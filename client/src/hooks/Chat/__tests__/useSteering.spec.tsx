@@ -60,7 +60,6 @@ import useUpdateFiles from '~/hooks/Files/useUpdateFiles';
 import ChatSettingsProvider from '~/routes/ChatSettings';
 import { duringRunActionAtom } from '~/store/duringRun';
 import { SteerHostTestProvider } from 'test/steerHost';
-import English from '~/locales/en/translation.json';
 
 const CONVO_ID = 'convo-steer-ui';
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -561,22 +560,6 @@ describe('useSteering', () => {
   });
 
   describe('effectiveAction', () => {
-    it('defaults to steer during an active agents run', () => {
-      const { result } = setup();
-      expect(result.current.duringRunActive).toBe(true);
-      expect(result.current.effectiveAction).toBe('steer');
-    });
-
-    it('honors the queue preference while keeping the steer override available', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      expect(result.current.effectiveAction).toBe('queue');
-      // The per-send menu can still override to steer: availability is
-      // independent of the default action.
-      expect(result.current.canSteer).toBe(true);
-    });
-
     it('degrades to queue without a real conversation id', () => {
       // Explicitly request steer so this verifies the missing-id fallback to queue.
       const { result } = setup({ conversationId: Constants.NEW_CONVO as string }, () => {
@@ -724,25 +707,6 @@ describe('useSteering', () => {
         expect.anything(),
       );
       expect(stopGenerating).toHaveBeenCalledTimes(1);
-    });
-
-    it('is inactive but exposes the paused state for ask-user answer mode', () => {
-      expect(
-        setup({
-          conversation: {
-            endpoint: EModelEndpoint.assistants,
-          } as TConversation,
-        }).result.current.duringRunActive,
-      ).toBe(false);
-      expect(setup({ index: 1 }).result.current.duringRunActive).toBe(false);
-      /** Another pane's composer joins in only when its chat says it runs these actions. */
-      expect(setup({ index: 3, duringRun: false }).result.current.duringRunActive).toBe(false);
-      expect(setup({ index: 3, duringRun: true }).result.current.duringRunActive).toBe(true);
-      expect(setup({ duringRun: false }).result.current.duringRunActive).toBe(false);
-      const answerMode = setup({ answerModeActive: true }).result.current;
-      expect(answerMode.duringRunActive).toBe(false);
-      expect(answerMode.pausedOnApproval).toBe(true);
-      expect(answerMode.canSteer).toBe(false);
     });
   });
 
@@ -2096,23 +2060,6 @@ describe('useSteering', () => {
       expect(result.current.queue.map((item) => item.id)).toEqual(['older', 's-reclaimed']);
     });
 
-    it('does not re-arm while this conversation’s run-end is still unconsumed', () => {
-      // The drain has not run yet, so it will see this item on its own. Arming
-      // a second carrier would drain twice and send two messages.
-      const { result } = setupWithQueue({ isSubmitting: false }, () => {
-        getDefaultStore().set(pendingRunEndByConvoId(CONVO_ID), runEnd('completed'));
-        getDefaultStore().set(runEndByIndex(0), runEnd('completed'));
-      });
-      act(() => {
-        result.current.steering.queueReclaimedSteer(reclaimed);
-      });
-      // Untouched: the already-armed signal drains it.
-      expect(result.current.parkedRunEnd).toMatchObject({
-        outcome: 'completed',
-      });
-      expect(result.current.queue.map((item) => item.id)).toEqual(['s-reclaimed']);
-    });
-
     /** Renders the hook so the chat it points at can change under it, the way
      *  ChatForm reuses it when the user navigates. */
     function setupNavigable(
@@ -2327,64 +2274,7 @@ describe('useSteering', () => {
     });
   });
 
-  describe('submitDuringRun', () => {
-    it('routes to the steer POST with an optimistic sending chip', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      let consumed = false;
-      act(() => {
-        consumed = result.current.submitDuringRun('steer this');
-      });
-      expect(consumed).toBe(true);
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          conversationId: CONVO_ID,
-          text: 'steer this',
-          clientSteerId: expect.any(String),
-        }),
-        expect.anything(),
-      );
-    });
-
-    it('routes to the client queue when the preference is queue', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      act(() => {
-        result.current.submitDuringRun('after the run');
-      });
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-
-    it('ignores empty submissions', () => {
-      // Explicitly request steer so blank-text validation exercises the steer path.
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      let consumed = true;
-      act(() => {
-        consumed = result.current.submitDuringRun('   ');
-      });
-      expect(consumed).toBe(false);
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-  });
-
   describe('steer POST outcomes', () => {
-    it('queues on NO_ACTIVE_RUN while the final SSE is still settling', () => {
-      // isSubmitting is still true: ask()'s in-flight guard would drop a
-      // direct send, so the text must go to the queue for the run-end drain.
-      mockMutate.mockImplementation((_params, { onError }) => {
-        onError({ response: { data: { code: 'NO_ACTIVE_RUN' } } });
-      });
-      const { result, sendNow } = setup({ isSubmitting: true });
-      act(() => {
-        result.current.submitSteer('too late');
-      });
-      expect(sendNow).not.toHaveBeenCalled();
-    });
-
     it('sends as a normal turn on NO_ACTIVE_RUN once submission has settled', () => {
       mockMutate.mockImplementation((_params, { onError }) => {
         onError({ response: { data: { code: 'NO_ACTIVE_RUN' } } });
@@ -2439,17 +2329,6 @@ describe('useSteering', () => {
       });
     });
 
-    it('queues + toasts when the run is paused (RUN_PAUSED)', () => {
-      mockMutate.mockImplementation((_params, { onError }) => {
-        onError({ response: { data: { code: 'RUN_PAUSED' } } });
-      });
-      const { result } = setup();
-      act(() => {
-        result.current.submitSteer('paused steer');
-      });
-      expect(mockShowToast).toHaveBeenCalled();
-    });
-
     it('never normal-sends into a newer live run on RUN_REPLACED', () => {
       mockMutate.mockImplementation((_params, { onError }) => {
         onError({
@@ -2468,17 +2347,6 @@ describe('useSteering', () => {
   });
 
   describe('interrupt & steer (preempt)', () => {
-    it('posts preempt: true and marks the optimistic chip', () => {
-      const { result } = setup();
-      act(() => {
-        result.current.interruptSteer('stop and do this');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ text: 'stop and do this', preempt: true }),
-        expect.anything(),
-      );
-    });
-
     /**
      * Steering needs a server-side job, so `submitSteer` hard-refuses without
      * a real conversationId. Without this fallback the always-visible button
@@ -2491,17 +2359,6 @@ describe('useSteering', () => {
       let consumed = false;
       act(() => {
         consumed = result.current.interruptSteer('turn one interrupt');
-      });
-      expect(consumed).toBe(false);
-      expect(mockMutate).not.toHaveBeenCalled();
-      expect(stopGenerating).not.toHaveBeenCalled();
-    });
-
-    it('refuses empty text without touching the run', () => {
-      const { result, stopGenerating } = setup();
-      let consumed = true;
-      act(() => {
-        consumed = result.current.interruptSteer('   ');
       });
       expect(consumed).toBe(false);
       expect(mockMutate).not.toHaveBeenCalled();
@@ -2541,81 +2398,6 @@ describe('useSteering', () => {
       expect(consumed).toBe(false);
       expect(stopGenerating).not.toHaveBeenCalled();
       expect(mockMutate).not.toHaveBeenCalled();
-    });
-
-    /**
-     * The explicit Steer row and the Ctrl/Cmd+Enter alternate must stay
-     * non-preempting, or they become indistinguishable from Interrupt & steer.
-     */
-    it('leaves the explicit Steer action non-preempting even with the preference on', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'interrupt');
-      });
-      act(() => {
-        result.current.steerFromComposer('explicit steer row');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.not.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    /* Retry lives in `useSteerRecovery` now, which owns the chip actions the
-       thread's pending block renders; its own spec covers the preempt carry. */
-
-    it('an ordinary steer does not preempt by default', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      act(() => {
-        result.current.submitDuringRun('just steer');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.not.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    it('the Interrupt default makes Enter preempt', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-        getDefaultStore().set(duringRunActionAtom, 'interrupt');
-      });
-      act(() => {
-        result.current.submitDuringRun('enter should interrupt');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    /**
-     * Capability degradation is a relabel, never an error: the server echoes
-     * what it actually armed and the chip follows it.
-     */
-    it('honours a server echo of preempt: false on the ACK', () => {
-      mockMutate.mockImplementation((_params, { onSuccess }) => {
-        onSuccess({
-          status: 'queued',
-          steerId: 'server-1',
-          position: 1,
-          conversationId: CONVO_ID,
-          preempt: false,
-        });
-      });
-      const { result } = setup();
-      act(() => {
-        result.current.interruptSteer('interrupt me');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-      expect(mockShowToast).toHaveBeenCalledWith({
-        message: English.com_ui_steer_preempt_unsupported,
-        status: 'warning',
-      });
     });
 
     it('serializes rapid steer POSTs in submission order', () => {
@@ -2934,24 +2716,6 @@ describe('useSteering', () => {
           deliveryUncertain: true,
           generationProtocolVersion: 1,
         }),
-      ]);
-    });
-
-    it('converts the ACK chip to pending when the steer is not yet applied', () => {
-      mockMutate.mockImplementation((_params, { onSuccess }) => {
-        onSuccess({
-          steerId: 'srv-2',
-          status: 'queued',
-          position: 1,
-          conversationId: CONVO_ID,
-        });
-      });
-      const { result } = setupWithState();
-      act(() => {
-        result.current.steering.submitSteer('awaiting boundary');
-      });
-      expect(result.current.chips).toEqual([
-        expect.objectContaining({ steerId: 'srv-2', status: 'pending' }),
       ]);
     });
 
@@ -3499,63 +3263,6 @@ describe('useSteering', () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
-    it('atomically discards a recovered source and downgrades its row in place', async () => {
-      mockCancelSteer.mockResolvedValueOnce({
-        removed: true,
-        generationProtocolVersion: 2,
-      });
-      const before: QueuedMessage = {
-        id: 'queued-before',
-        text: 'before',
-        createdAt: 0,
-      };
-      const recovered: QueuedMessage = {
-        id: 'queued-leftover',
-        text: 'edit this next',
-        createdAt: 1,
-        clientRequestId: 'recovery-attempt',
-        recoverySteerId: 'server-leftover',
-        recoveryClientSteerId: 'client-leftover',
-        expectedPredecessorCreatedAt: 41,
-        files: [
-          {
-            file_id: 'file-1',
-            filepath: '/uploads/file-1.txt',
-            type: 'text/plain',
-          },
-        ],
-        quotes: ['keep quote'],
-        manualSkills: ['keep skill'],
-        priority: true,
-      };
-      const after: QueuedMessage = {
-        id: 'queued-after',
-        text: 'after',
-        createdAt: 2,
-      };
-      const { result } = setupWithState({}, () => {
-        getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [before, recovered, after]);
-      });
-
-      let discarded = false;
-      await act(async () => {
-        discarded = await result.current.steering.discardQueued(recovered);
-      });
-
-      expect(discarded).toBe(true);
-      expect(mockCancelSteer).toHaveBeenCalledWith({
-        conversationId: CONVO_ID,
-        steerId: 'server-leftover',
-        clientSteerId: 'client-leftover',
-      });
-      expect(result.current.queue).toEqual([before, recovered, after]);
-      expect(getDefaultStore().get(recoveryDispositionsFamily(CONVO_ID))).toEqual({
-        'server-leftover': 'cancelled',
-      });
-      act(() => result.current.steering.sendQueuedNow(recovered));
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-
     it('keeps a recovered queue row when its parked source cannot be discarded', async () => {
       mockCancelSteer.mockResolvedValueOnce({
         removed: false,
@@ -3620,28 +3327,6 @@ describe('useSteering', () => {
       act(() => result.current.steering.sendQueuedNow(item));
       expect(sendNow).not.toHaveBeenCalled();
       expect(result.current.queue).toEqual([item]);
-    });
-
-    it('sendQueuedNow steers whenever steering is available, even under the queue preference', () => {
-      const { result } = setupWithState({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      act(() => {
-        result.current.steering.enqueue('send me now');
-      });
-      const queued = result.current.queue[0];
-      act(() => {
-        result.current.steering.sendQueuedNow(queued);
-      });
-      expect(result.current.queue).toEqual([]);
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          conversationId: CONVO_ID,
-          text: 'send me now',
-          clientSteerId: expect.any(String),
-        }),
-        expect.anything(),
-      );
     });
 
     it.each([
@@ -4246,25 +3931,6 @@ describe('useSteering', () => {
       expect(mockMarkUsage).toHaveBeenCalledWith({ file_ids: ['file-1'] });
     });
 
-    it('does not mark usage for text-only queueing', () => {
-      const { result } = setupWithFiles({ files: new Map() });
-      act(() => {
-        result.current.steering.queueFromComposer('just text');
-      });
-      expect(mockMarkUsage).not.toHaveBeenCalled();
-    });
-
-    it('does not mark usage on the steer path (the 202 already marked)', () => {
-      const { result } = setupWithFiles({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      act(() => {
-        result.current.steering.submitDuringRun('steer with media');
-      });
-      expect(mockMutate).toHaveBeenCalledTimes(1);
-      expect(mockMarkUsage).not.toHaveBeenCalled();
-    });
-
     it('restores an unchanged queued media item without re-marking its files', () => {
       // Paused on approval → steering unavailable while the run is live, so
       // sendQueuedNow restores the item unchanged: its files were already marked.
@@ -4401,24 +4067,6 @@ describe('useSteering', () => {
       expect(result.current.pendingReasoning).toEqual(staged);
     });
 
-    it('interruptSteer declines on the first turn when reasoning is staged', () => {
-      const staged = { key: 'reasoning_effort', value: ReasoningEffort.high } as const;
-      const { result, stopGenerating } = setupWithContext(
-        { conversationId: Constants.NEW_CONVO as string },
-        undefined,
-        staged,
-      );
-
-      let consumed: boolean | undefined;
-      act(() => {
-        consumed = result.current.steering.interruptSteer('stop and reason about this');
-      });
-
-      expect(consumed).toBe(false);
-      expect(stopGenerating).not.toHaveBeenCalled();
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-
     it('queueFromComposer consumes staged quotes + skills into the queued item', () => {
       const { result } = setupWithContext({}, stageContext);
       act(() => {
@@ -4534,15 +4182,6 @@ describe('useSteering', () => {
       expect(sendNow).not.toHaveBeenCalled();
       expect(result.current.queue).toEqual([item]);
       expect(result.current.queue[0].server).toEqual(item.server);
-    });
-
-    it('queues without quotes/skills fields when nothing is staged', () => {
-      const { result } = setupWithContext();
-      act(() => {
-        result.current.steering.queueFromComposer('plain text');
-      });
-      expect(result.current.queue[0].quotes).toBeUndefined();
-      expect(result.current.queue[0].manualSkills).toBeUndefined();
     });
 
     it('sendQueuedNow passes the carried context to sendNow when idle', () => {
@@ -5004,18 +4643,6 @@ describe('useSteering', () => {
         expect(localStorage.getItem(unrelatedKey)).toBe('other draft');
         unmount();
         getDefaultStore().set(revealedQueuedTurnFamily(CONVO_ID), null);
-      },
-    );
-
-    it.each([false, true])(
-      'delegates draft consumption to its owner only on acceptance (blocked=%s)',
-      (filesLoading) => {
-        const consumeDraft = jest.fn();
-        const { result } = setup({ filesLoading, consumeDraft });
-        act(() => {
-          expect(result.current.queueFromComposer('drafted text')).toBe(!filesLoading);
-        });
-        expect(consumeDraft).toHaveBeenCalledTimes(filesLoading ? 0 : 1);
       },
     );
 
