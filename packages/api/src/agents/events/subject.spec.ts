@@ -17,6 +17,7 @@ import {
   createMethods,
   tenantStorage,
   createTriggerRuns,
+  createEventLogs,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
@@ -46,6 +47,7 @@ import {
 } from '~/agents/authority/context';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
+import { createManualActivity, createManualCapSettlement, manualEnvelope } from './manual';
 import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
@@ -66,7 +68,6 @@ import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
 import { createSafeUser } from '~/utils/env';
-import { manualEnvelope } from './manual';
 import { createRun } from '~/agents/run';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -450,63 +451,120 @@ describe('manual subscription intent', () => {
     expect(runs.every((row) => row.reply == null)).toBe(true);
   });
 
-  it('returns the hourly refusal after transport acknowledgment without a chat link', async () => {
-    const subscription = await made(OWNER, { cap: { perHour: 1 } });
-    await grant(subscription, { everything: true });
-    await place(inputFor(fire(subscription)));
-    const methods = createMethods(mongoose);
-    await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
-    const envelope = manualEnvelope(subscription);
-    const draft = prepareAgentTriggerDelivery(envelope, {
-      requiredWorkerCapability: 'subscription_manual_v2',
-    });
-    const { delivery } = await methods.enqueueAgentTriggerDelivery(draft);
-    const req = fire(subscription, subscription.revision, draft.deliveryKey);
-    const now = new Date();
-    const fence = { workerId: 'worker', claimToken: 'capped' };
-    expect(
-      await methods.claimNextAgentTriggerDelivery({
-        ...fence,
-        now,
-        leaseUntil: new Date(+now + 60_000),
-        workerCapabilities: ['subscription_manual_v2'],
-      }),
-    ).toMatchObject({ deliveryKey: draft.deliveryKey });
-    const attempt = await methods.beginAgentTriggerDeliveryAttempt({
-      ...fence,
-      id: delivery.id,
-      now,
-    });
-    if (attempt == null) throw new Error('Delivery attempt was not started');
-    expect(
-      await methods.completeAgentTriggerDelivery({
+  it.each([
+    { capped: true, first: true },
+    { capped: true, first: false },
+    { capped: false, first: true },
+  ])(
+    'records manual delivery and log (capped: $capped, transport persisted first: $first)',
+    async ({ capped, first }) => {
+      const subscription = await made(OWNER, { cap: { perHour: 1 } });
+      await grant(subscription, { everything: true });
+      if (capped) await place(inputFor(fire(subscription)));
+      const methods = createMethods(mongoose);
+      await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
+      const envelope = manualEnvelope(subscription);
+      const draft = prepareAgentTriggerDelivery(envelope, {
+        requiredWorkerCapability: 'subscription_manual_v2',
+      });
+      const log = createEventLogs(mongoose);
+      const record = createManualActivity({
+        getSubscription: subscriptions.get,
+        getAppConfig,
+        record: log.recordManual,
+      });
+      host = build({
+        settleManualCap: createManualCapSettlement({
+          delivery: methods.settleManualSubscriptionCap,
+          log: log.settle,
+        }),
+      });
+      const { delivery } = await methods.enqueueAgentTriggerDelivery(draft);
+      await record(envelope);
+      const req = fire(subscription, subscription.revision, draft.deliveryKey);
+      const now = new Date();
+      const fence = { workerId: 'worker', claimToken: 'capped' };
+      expect(
+        await methods.claimNextAgentTriggerDelivery({
+          ...fence,
+          now,
+          leaseUntil: new Date(+now + 60_000),
+          workerCapabilities: ['subscription_manual_v2'],
+        }),
+      ).toMatchObject({ deliveryKey: draft.deliveryKey });
+      const attempt = await methods.beginAgentTriggerDeliveryAttempt({
         ...fence,
         id: delivery.id,
-        attempt,
-        result: { mode: 'fire', status: 'started', conversationId: req.body?.conversationId },
-        settledAt: now,
-      }),
-    ).toBe(true);
-    const handlers = createSubscriptionHandlers({
-      subscriptions,
-      connections,
-      access,
-      grants: () => host.service,
-      grantStates: host.grantStates,
-      receipts: methods.getManualSubscriptionReceipts,
-      visible: async () => new Set(),
-    });
-    const app = express();
-    app.use((req, _res, next) => {
-      Object.assign(req, { user: { id: OWNER } });
-      next();
-    });
-    app.get('/:id/runs/:key', handlers.receipt as express.RequestHandler);
-    const read = () => request(app).get(`/${subscription.id}/runs/${draft.deliveryKey}`);
-    await read().expect(200, { status: 'pending' });
-    await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'capped' });
-    await read().expect(200, { status: 'skipped_cap' });
-  });
+        now,
+      });
+      if (attempt == null) throw new Error('Delivery attempt was not started');
+      const complete = () =>
+        methods.completeAgentTriggerDelivery({
+          ...fence,
+          id: delivery.id,
+          attempt,
+          result: { mode: 'fire', status: 'started', conversationId: req.body?.conversationId },
+          settledAt: now,
+        });
+      if (first) await expect(complete()).resolves.toBe(true);
+      const handlers = createSubscriptionHandlers({
+        subscriptions,
+        connections,
+        access,
+        grants: () => host.service,
+        grantStates: host.grantStates,
+        receipts: methods.getManualSubscriptionReceipts,
+        visible: async () => new Set(),
+      });
+      const app = express();
+      app.use((req, _res, next) => {
+        Object.assign(req, { user: { id: OWNER } });
+        next();
+      });
+      app.get('/:id/runs/:key', handlers.receipt as express.RequestHandler);
+      const read = () => request(app).get(`/${subscription.id}/runs/${draft.deliveryKey}`);
+      await read().expect(200, { status: 'pending' });
+      if (capped) {
+        await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'capped' });
+        await read().expect(200, { status: 'skipped_cap' });
+        await expect(methods.getConvo(OWNER, String(req.body?.conversationId))).resolves.toBeNull();
+      } else {
+        await place(inputFor(req));
+        const conversationId = req.body?.conversationId;
+        await mongoose.models.Conversation.create({
+          conversationId,
+          user: OWNER,
+          endpoint: 'agents',
+        });
+        await read().expect(200, { status: 'admitted', conversationId });
+      }
+      if (!first) {
+        await expect(complete()).resolves.toBe(true);
+        await mongoose.models.ScheduleRun.updateOne(
+          { deliveryKey: draft.deliveryKey },
+          { $set: { settledAt: new Date(Date.now() - 31 * 60_000) } },
+        );
+        await expect(runAsSystem(() => host.reconcile())).resolves.toBe(1);
+      }
+      await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'duplicate' });
+      await record(envelope);
+      expect(await usage(subscription)).toBe(1);
+      const saved = await methods.getAgentTriggerDelivery(draft.deliveryKey);
+      expect(saved).toMatchObject({ status: 'succeeded', attempts: 1 });
+      expect(saved?.result).toEqual(
+        capped
+          ? { mode: 'fire', status: 'skipped_cap' }
+          : { mode: 'fire', status: 'started', conversationId: req.body?.conversationId },
+      );
+      expect(await log.list({ subscription: subscription.id }, { limit: 10 })).toMatchObject([
+        {
+          outcome: capped ? 'skipped' : 'queued',
+          delivery: draft.deliveryKey,
+          type: MANUAL_SUBSCRIPTION_EVENT,
+        },
+      ]);
+    },
+  );
 
   it('shares the webhook hourly allowance and does not overspend under concurrent manual admissions', async () => {
     const subscription = await made(OWNER, { cap: { perHour: 2 } });
