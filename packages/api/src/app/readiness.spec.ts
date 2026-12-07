@@ -117,9 +117,7 @@ describe('createReadinessHandler', () => {
 
   it('returns 503 while draining even with startup complete and Redis connected', () => {
     expect(
-      respond(
-        createReadinessHandler(() => true, clients(), { isDraining: () => true }),
-      ),
+      respond(createReadinessHandler(() => true, clients(), { isDraining: () => true })),
     ).toEqual({ code: 503, body: 'NOT_READY' });
   });
 
