@@ -135,9 +135,9 @@ type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
 type FixedAdmission = FixedDelivery & { agentId: string; configRevision?: number };
 
 export type ScheduleMethods = {
-  /** Only the acknowledged pending → admitted transition authorizes a creator. */
+  /** Only the acknowledged acquiring → admitted transition authorizes a creator. */
   admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
-  /** True is durable evidence of never_started, including on cancellation replay. */
+  /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
@@ -357,10 +357,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   });
 
   // Keep the explicit tenant predicate even when the tenant plugin injects its own.
-  const fixedDelivery = (ref: FixedDelivery) => ({
-    $and: [{ ...fixedRun(ref), deliveryKey: ref.deliveryKey }],
-  });
+  const fixedDelivery = (ref: FixedDelivery) => {
+    const { fixedScheduleTarget: _target, ...identity } = fixedRun(ref);
+    return { $and: [{ ...identity, deliveryKey: ref.deliveryKey }], kind: null };
+  };
   const admissionWrite = { timestamps: false, writeConcern: { w: 'majority' as const, j: true } };
+  const withoutFixedHold = (ref: FixedDelivery) => ({
+    $set: {
+      fixedScheduleAdmission: 'never_started',
+      fixedScheduleCancelledTarget: ref.conversationId,
+    },
+    $unset: { fixedScheduleTarget: 1 },
+  });
 
   async function admitFixedScheduleRun(ref: FixedAdmission): Promise<boolean> {
     if (getTenantId() === SYSTEM_TENANT_ID || ref.tenantId !== getTenantId() || !ref.agentId)
@@ -384,53 +392,141 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     if (!schedule) return false;
     const match = {
       ...fixedDelivery(ref),
+      fixedScheduleTarget: ref.conversationId,
       conversationId: ref.conversationId,
       configRevision: ref.configRevision ?? null,
       status: 'started',
     };
-    const result = await ScheduleRun().updateOne(
+    const claimed = await ScheduleRun().updateOne(
       { ...match, fixedScheduleAdmission: 'pending', abortRequestedAt: null },
+      { $set: { fixedScheduleAdmission: 'acquiring' } },
+      admissionWrite,
+    );
+    if (!claimed.acknowledged || claimed.modifiedCount !== 1) return false;
+
+    // Only the acknowledged claimant sends the parent CAS, once. A thrown write can
+    // leave the hold installed, but never authorizes a creator or another acquisition.
+    const acquired = await fixed.acquire(
+      { user: ref.userId, conversationId: ref.conversationId },
+      fixedOccurrenceToken(ref),
+      { agentId: ref.agentId, chatProjectId: schedule.chatProjectId },
+    );
+    if (!acquired) {
+      await ScheduleRun().updateOne(
+        { ...match, fixedScheduleAdmission: 'acquiring' },
+        withoutFixedHold(ref),
+        admissionWrite,
+      );
+      return false;
+    }
+
+    const admitted = await ScheduleRun().updateOne(
+      { ...match, fixedScheduleAdmission: 'acquiring', abortRequestedAt: null },
       { $set: { fixedScheduleAdmission: 'admitted' } },
       admissionWrite,
     );
-    if (!result.acknowledged || result.modifiedCount !== 1) return false;
-
-    // Only the CAS winner may acquire a hold. A lost acknowledgment is not proof of
-    // absence, so an exception leaves admission evidence intact and grants no writer.
-    const scope = { user: ref.userId, conversationId: ref.conversationId };
-    if (
-      await fixed.acquire(scope, fixedOccurrenceToken(ref), {
-        agentId: ref.agentId,
-        chatProjectId: schedule.chatProjectId,
-      })
-    )
-      return true;
-
-    // A definitive miss has no hold and no generation. Retain the decision, but let
-    // normal terminal bookkeeping and TTL run without waiting for provider drain.
-    await ScheduleRun().updateOne(
-      { ...match, fixedScheduleAdmission: 'admitted', jobCreatedAt: null },
-      { $set: { fixedScheduleAdmission: 'never_started' }, $unset: { fixedScheduleTarget: 1 } },
-      admissionWrite,
-    );
-    return false;
+    return admitted.acknowledged && admitted.modifiedCount === 1;
   }
 
   async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
+    const tenant = getTenantId();
+    if (
+      ref.tenantId === SYSTEM_TENANT_ID ||
+      (tenant !== SYSTEM_TENANT_ID && tenant !== ref.tenantId)
+    )
+      return false;
     const scope = fixedDelivery(ref);
-    const result = await ScheduleRun().updateOne(
-      { ...scope, fixedScheduleAdmission: 'pending', status: 'started' },
-      { $set: { fixedScheduleAdmission: 'never_started' } },
+    const target = { ...scope, fixedScheduleTarget: ref.conversationId };
+    const started = { ...target, status: 'started', jobCreatedAt: null };
+    const pending = await ScheduleRun().updateOne(
+      { ...started, fixedScheduleAdmission: 'pending' },
+      withoutFixedHold(ref),
       admissionWrite,
     );
-    if (!result.acknowledged) return false;
-    if (result.modifiedCount === 1) return true;
-    // A replay can confirm cancellation, but only after the decision is durable.
-    const cancelled = await ScheduleRun()
-      .exists({ ...scope, fixedScheduleAdmission: 'never_started' })
+    if (!pending.acknowledged) return false;
+    if (pending.modifiedCount === 1) return true;
+
+    const cancelled = { ...scope, fixedScheduleAdmission: 'never_started', jobCreatedAt: null };
+    const decision = await ScheduleRun()
+      .findOne({
+        ...scope,
+        $or: [
+          {
+            fixedScheduleCancelledTarget: ref.conversationId,
+            fixedScheduleAdmission: 'never_started',
+            jobCreatedAt: null,
+          },
+          {
+            fixedScheduleTarget: ref.conversationId,
+            fixedScheduleAdmission: 'never_started',
+            jobCreatedAt: null,
+          },
+          {
+            fixedScheduleTarget: ref.conversationId,
+            fixedScheduleAdmission: 'acquiring',
+            status: 'started',
+            jobCreatedAt: null,
+          },
+        ],
+      })
+      .select('+fixedScheduleAdmission +fixedScheduleTarget +fixedScheduleCancelledTarget')
       .read('primary')
-      .readConcern('majority');
-    return cancelled != null;
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          'fixedScheduleAdmission' | 'fixedScheduleTarget' | 'fixedScheduleCancelledTarget'
+        >
+      >();
+    if (!decision) return false;
+    if (decision.fixedScheduleAdmission === 'never_started') {
+      if (decision.fixedScheduleTarget == null) return true;
+      // Older pending cancellations kept the target but never acquired a hold.
+      if (decision.fixedScheduleCancelledTarget == null) return true;
+      if (decision.fixedScheduleTarget !== ref.conversationId) return false;
+    }
+
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    const token = fixedOccurrenceToken(ref);
+    const inPartition = <T>(run: () => Promise<T>) =>
+      tenantStorage.run({ userId: ref.userId, tenantId: ref.tenantId }, run);
+    if (decision.fixedScheduleAdmission === 'acquiring') {
+      // An exact majority-visible hold proves the one authorized parent CAS ran.
+      // Absence says nothing about a delayed writer. Admission and recovery contend
+      // on the same reservation; only the winner can proceed.
+      if (!(await inPartition(() => fixed.held(parent, token)))) return false;
+      const recovered = await ScheduleRun().updateOne(
+        { ...started, fixedScheduleAdmission: 'acquiring' },
+        {
+          $set: {
+            fixedScheduleAdmission: 'never_started',
+            fixedScheduleCancelledTarget: ref.conversationId,
+          },
+        },
+        admissionWrite,
+      );
+      if (!recovered.acknowledged || recovered.modifiedCount !== 1) return false;
+    }
+
+    // Keep the target until release is acknowledged. A crash at either write
+    // replays only this token, never the hold of a successor.
+    const cleared = await inPartition(async () => {
+      await fixed.release(parent, token);
+      // A no-op can race a peer's uncommitted release. Do not retire the receipt
+      // until the exact token is absent from the majority snapshot.
+      return !(await fixed.held(parent, token));
+    });
+    if (!cleared) return false;
+    const released = await ScheduleRun().updateOne(
+      {
+        ...cancelled,
+        fixedScheduleCancelledTarget: ref.conversationId,
+        fixedScheduleTarget: ref.conversationId,
+      },
+      { $unset: { fixedScheduleTarget: 1 } },
+      admissionWrite,
+    );
+    return released.acknowledged && released.modifiedCount === 1;
   }
 
   async function bindFixedScheduleGeneration(ref: FixedScheduleGeneration): Promise<boolean> {

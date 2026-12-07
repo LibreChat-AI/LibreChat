@@ -159,6 +159,7 @@ const hidden = {
   projection: {
     fixedScheduleTarget: 0,
     fixedScheduleAdmission: 0,
+    fixedScheduleCancelledTarget: 0,
     fixedDrainExecution: 0,
     fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
@@ -167,6 +168,7 @@ const hidden = {
 const after = {
   projection: {
     fixedScheduleAdmission: 0,
+    fixedScheduleCancelledTarget: 0,
     fixedDrainExecution: 0,
     fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
@@ -189,6 +191,12 @@ const refusals = [
     },
   },
 ];
+const fixedHoldPending = [
+  { fixedScheduleAdmission: 'acquiring' },
+  { fixedScheduleTarget: { $exists: true }, fixedScheduleCancelledTarget: { $exists: true } },
+];
+const finish = { $and: [{ $nor: fixedHoldPending }] };
+const pause = [...refusals, ...fixedHoldPending];
 const unclaimed = (cutoff: Date) => ({
   $or: [{ resumeClaimedAt: { $exists: false } }, { resumeClaimedAt: { $lt: cutoff } }],
 });
@@ -353,7 +361,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending(
               {
                 status: 'success',
@@ -392,7 +400,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending({ status: 'interrupted', bookkept: false, settledAt: now }),
             after,
           ],
@@ -411,7 +419,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text({
         method: 'findOneAndUpdate',
         args: [
-          { ...live, $nor: refusals },
+          { ...finish, ...live, $nor: refusals },
           ending({
             status: 'error',
             bookkept: false,
@@ -439,7 +447,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text({
         method: 'findOneAndUpdate',
         args: [
-          { ...live, $nor: refusals },
+          { ...finish, ...live, $nor: refusals },
           ending(
             { status: 'interrupted', bookkept: false, settledAt: now },
             { unset: { conversationId: 1 } },
@@ -468,12 +476,16 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, ending({ status: 'success', ...set }), after],
+          args: [
+            { ...finish, ...live, $nor: refusals },
+            ending({ status: 'success', ...set }),
+            after,
+          ],
         },
         {
           method: 'findOneAndUpdate',
           args: [
-            { $and: [live, { $or: refusals }] },
+            { $and: [{ ...live, ...finish }, { $or: refusals }] },
             ending({
               status: 'error',
               bookkept: false,
@@ -503,8 +515,14 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
     });
     expect(text(commands())).toBe(
       text([
-        { method: 'findOneAndUpdate', args: [{ ...live, $nor: refusals }, failed, after] },
-        { method: 'findOneAndUpdate', args: [{ $and: [live, { $or: refusals }] }, failed, after] },
+        {
+          method: 'findOneAndUpdate',
+          args: [{ ...finish, ...live, $nor: refusals }, failed, after],
+        },
+        {
+          method: 'findOneAndUpdate',
+          args: [{ $and: [{ ...live, ...finish }, { $or: refusals }] }, failed, after],
+        },
         mark,
       ]),
     );
@@ -531,7 +549,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            live,
+            { ...finish, ...live },
             ending({ status: 'skipped_overlap', bookkept: false, settledAt: now }),
             after,
           ],
@@ -578,7 +596,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...unclaimed(minutes(5)), ...live, $nor: refusals },
+            { ...finish, ...unclaimed(minutes(5)), ...live, $nor: refusals },
             ending({ status: 'success', bookkept: false, settledAt: now }),
             after,
           ],
@@ -586,7 +604,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { $and: [{ ...live, ...unclaimed(minutes(5)) }, { $or: refusals }] },
+            { $and: [{ ...live, ...unclaimed(minutes(5)), ...finish }, { $or: refusals }] },
             ending({ status: 'error', bookkept: false, settledAt: now, error: refusal }),
             after,
           ],
@@ -627,7 +645,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...live, $nor: pause },
             pausing({ conversationId: 'conversation-b', checkpointNamespace: 'ns-1' }),
             prior,
           ],
@@ -652,7 +670,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing({ checkpointNamespace: '' }), prior],
+          args: [{ ...live, $nor: pause }, pausing({ checkpointNamespace: '' }), prior],
         },
       ]),
     );
@@ -667,7 +685,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...live, $nor: pause }, pausing(), prior],
         },
       ]),
     );
@@ -689,12 +707,12 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...live, $nor: pause }, pausing(), prior],
         },
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending({ status: 'success', bookkept: false, settledAt: now }),
             after,
           ],
@@ -758,7 +776,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...unclaimed(minutes(5)), ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...unclaimed(minutes(5)), ...live, $nor: pause }, pausing(), prior],
         },
       ]),
     );

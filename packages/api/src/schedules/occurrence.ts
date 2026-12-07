@@ -60,7 +60,7 @@ export async function admitFixedOccurrence(
   return fixedOccurrenceToken(ref);
 }
 
-/** A job-store miss is not proof: an admitted creator may still be about to create its job. */
+/** Mongo must prove cancellation; an admitted creator may still be about to create its job. */
 export async function cancelUnstartedFixedOccurrence(
   run: Pick<
     IScheduleRun,

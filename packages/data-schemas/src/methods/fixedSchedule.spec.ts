@@ -9,8 +9,8 @@ import {
   fixedOccurrenceToken,
   withFixedScheduleWriter,
 } from './fixedSchedule';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createConversationMethods } from './conversation';
-import { tenantStorage } from '~/config/tenantContext';
 import { createScheduleMethods } from './schedule';
 import { createMessageMethods } from './message';
 import { createMethods } from './index';
@@ -615,19 +615,23 @@ it('matches the whole fixed delivery identity and fails closed for ordinary, leg
     await expect(schedules.cancelFixedScheduleRun(ref)).resolves.toBe(false);
   }));
 
-it.each(['admitFixedScheduleRun', 'cancelFixedScheduleRun'] as const)(
-  'does not authorize a creator after %s commits but its response is lost',
-  (decide) =>
+it.each(['claim', 'admission', 'pending cancellation'] as const)(
+  'does not authorize a creator when the %s acknowledgment is lost',
+  (step) =>
     inTenant(async () => {
       const ref = await reserve();
       const collection = mongoose.models.ScheduleRun.collection;
       const write = collection.updateOne.bind(collection);
       const lost = new Error('Mongo reply lost after commit');
-      const fault = jest.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const fault = jest.spyOn(collection, 'updateOne');
+      if (step === 'admission') fault.mockImplementationOnce(write);
+      fault.mockImplementationOnce(async (...args) => {
         await write(...args);
         throw lost;
       });
       try {
+        const decide =
+          step === 'pending cancellation' ? 'cancelFixedScheduleRun' : 'admitFixedScheduleRun';
         await expect(schedules[decide](ref)).rejects.toBe(lost);
       } finally {
         fault.mockRestore();
@@ -635,12 +639,12 @@ it.each(['admitFixedScheduleRun', 'cancelFixedScheduleRun'] as const)(
       const replay = createScheduleMethods(mongoose);
       await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
       await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(
-        decide === 'cancelFixedScheduleRun',
+        step === 'pending cancellation',
       );
     }),
 );
 
-it('fails closed but leaves the hold pinned when its pre-job acknowledgment is lost', () =>
+it('recovers a committed hold whose acknowledgment was lost, in the reservation tenant only', () =>
   inTenant(async () => {
     const ref = await reserve();
     const scope = { user: ref.userId, conversationId: ref.conversationId };
@@ -648,32 +652,182 @@ it('fails closed but leaves the hold pinned when its pre-job acknowledgment is l
     const collection = mongoose.models.Conversation.collection;
     const write = collection.findOneAndUpdate.bind(collection);
     const lost = new Error('Mongo hold reply lost after commit');
-    const fault = jest
-      .spyOn(collection, 'findOneAndUpdate')
-      .mockImplementationOnce(async (...args) => {
+    jest.spyOn(collection, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await write(...args);
+      throw lost;
+    });
+    await expect(schedules.admitFixedScheduleRun(ref)).rejects.toBe(lost);
+    const replay = createScheduleMethods(mongoose);
+    await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    expect(
+      await mongoose.models.ScheduleRun.exists({
+        scheduleId: ref.scheduleId,
+        fixedScheduleAdmission: 'acquiring',
+        jobCreatedAt: null,
+      }),
+    ).not.toBeNull();
+    await expect(inTenant(() => replay.cancelFixedScheduleRun(ref), 'tenant-b')).resolves.toBe(
+      false,
+    );
+    await expect(
+      runAsSystem(() => replay.cancelFixedScheduleRun({ ...ref, deliveryKey: randomUUID() })),
+    ).resolves.toBe(false);
+    await expect(hold.held(scope, token)).resolves.toBe(true);
+    await expect(runAsSystem(() => replay.cancelFixedScheduleRun(ref))).resolves.toBe(true);
+    await expect(hold.held(scope, token)).resolves.toBe(false);
+    await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(true);
+    await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+  }));
+
+function gate() {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+it.each(['admission', 'recovery'] as const)(
+  'allows only %s to win after the parent hold is committed',
+  (winner) =>
+    inTenant(async () => {
+      const ref = await reserve();
+      const scope = { user: ref.userId, conversationId: ref.conversationId };
+      const token = fixedOccurrenceToken(ref);
+      const collection = mongoose.models.Conversation.collection;
+      const write = collection.findOneAndUpdate.bind(collection);
+      const entered = gate();
+      const proceed = gate();
+      const committed = gate();
+      const acknowledge = gate();
+      // Pause the original caller after the real parent write but before it can admit.
+      const acquire = jest
+        .spyOn(collection, 'findOneAndUpdate')
+        .mockImplementationOnce(async (...args) => {
+          entered.open();
+          await proceed.wait;
+          const result = await write(...args);
+          committed.open();
+          await acknowledge.wait;
+          return result;
+        });
+      const admit = schedules.admitFixedScheduleRun(ref);
+      const cancel = () => createScheduleMethods(mongoose).cancelFixedScheduleRun(ref);
+      try {
+        await Promise.race([entered.wait, admit]);
+        // A parent CAS that has not executed yet is not recoverable.
+        await expect(cancel()).resolves.toBe(false);
+        proceed.open();
+        await Promise.race([committed.wait, admit]);
+        await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+        if (winner === 'recovery') {
+          await expect(cancel()).resolves.toBe(true);
+          acknowledge.open();
+          await expect(admit).resolves.toBe(false);
+        } else {
+          const observed = gate();
+          const recover = gate();
+          const read = collection.findOne.bind(collection);
+          const observation = jest
+            .spyOn(collection, 'findOne')
+            .mockImplementationOnce(async (...args) => {
+              const result = await read(...args);
+              observed.open();
+              await recover.wait;
+              return result;
+            });
+          const recovery = cancel();
+          try {
+            await Promise.race([observed.wait, recovery]);
+            acknowledge.open();
+            await expect(admit).resolves.toBe(true);
+            recover.open();
+            await expect(recovery).resolves.toBe(false);
+          } finally {
+            recover.open();
+            await recovery.catch(() => undefined);
+            observation.mockRestore();
+          }
+        }
+        await expect(cancel()).resolves.toBe(winner === 'recovery');
+        await expect(hold.held(scope, token)).resolves.toBe(winner === 'admission');
+        await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+        expect(acquire).toHaveBeenCalledTimes(1);
+      } finally {
+        proceed.open();
+        acknowledge.open();
+        await admit.catch(() => undefined);
+        acquire.mockRestore();
+      }
+    }),
+);
+
+it.each(['recovery decision', 'hold release'] as const)(
+  'replays cancellation when the acknowledgment of the %s is lost',
+  (step) =>
+    inTenant(async () => {
+      const ref = await reserve();
+      const scope = { user: ref.userId, conversationId: ref.conversationId };
+      const token = fixedOccurrenceToken(ref);
+      const parent = mongoose.models.Conversation.collection;
+      const runs = mongoose.models.ScheduleRun.collection;
+      const acquire = parent.findOneAndUpdate.bind(parent);
+      const lost = new Error('Mongo reply lost after commit');
+      jest.spyOn(parent, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+        await acquire(...args);
+        throw lost;
+      });
+      await expect(schedules.admitFixedScheduleRun(ref)).rejects.toBe(lost);
+      const collection = step === 'hold release' ? parent : runs;
+      const write = collection.updateOne.bind(collection);
+      const fault = jest.spyOn(collection, 'updateOne');
+      if (step === 'recovery decision') fault.mockImplementationOnce(write);
+      fault.mockImplementationOnce(async (...args) => {
         await write(...args);
         throw lost;
       });
-    try {
-      await expect(schedules.admitFixedScheduleRun(ref)).rejects.toBe(lost);
-    } finally {
+      await expect(schedules.cancelFixedScheduleRun(ref)).rejects.toBe(lost);
       fault.mockRestore();
-    }
-    const replay = createScheduleMethods(mongoose);
-    await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
-    await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(false);
-    expect(
-      await mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId }).select(
-        '+fixedScheduleAdmission',
-      ),
-    ).toMatchObject({ fixedScheduleAdmission: 'admitted' });
-    expect(
-      await mongoose.models.ScheduleRun.exists({ scheduleId: ref.scheduleId, jobCreatedAt: null }),
-    ).not.toBeNull();
-    expect(
-      await mongoose.models.Conversation.exists({ ...scope, fixedScheduleHold: token }),
-    ).not.toBeNull();
-  }));
+      await schedules.recordRunOutcome({
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        status: 'interrupted',
+        clearConversationId: true,
+        autoDisableAfterFailures: 3,
+      });
+      expect(
+        await mongoose.models.ScheduleRun.exists({
+          scheduleId: ref.scheduleId,
+          status: 'started',
+          fixedScheduleTarget: ref.conversationId,
+        }),
+      ).not.toBeNull();
+      const successor = randomUUID();
+      if (step === 'hold release') await expect(hold.acquire(scope, successor)).resolves.toBe(true);
+      const replay = createScheduleMethods(mongoose);
+      await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(true);
+      await expect(hold.held(scope, token)).resolves.toBe(false);
+      await expect(hold.held(scope, successor)).resolves.toBe(step === 'hold release');
+      await schedules.recordRunOutcome({
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        status: 'interrupted',
+        clearConversationId: true,
+        autoDisableAfterFailures: 3,
+      });
+      expect(
+        await mongoose.models.ScheduleRun.exists({
+          scheduleId: ref.scheduleId,
+          status: 'interrupted',
+          bookkept: true,
+          fixedScheduleTarget: { $exists: false },
+          settledAt: { $type: 'date' },
+        }),
+      ).not.toBeNull();
+      await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(true);
+      await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    }),
+);
 
 it.each([
   { expiredAt: new Date('2099-01-01') },
@@ -755,37 +909,17 @@ it('cannot retarget a fixed schedule or change its agent', () =>
     await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(true);
   }));
 
-it('does not displace a competing occurrence or authorize replay after a lost hold response', () =>
+it('does not displace a competing occurrence or authorize a second hold attempt', () =>
   inTenant(async () => {
     const ref = await reserve();
     const scope = { user: ref.userId, conversationId: ref.conversationId };
     const token = randomUUID();
     await expect(hold.acquire(scope, token)).resolves.toBe(true);
     await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
-    await expect(hold.claim(scope)).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await expect(schedules.cancelFixedScheduleRun(ref)).resolves.toBe(true);
+    await expect(hold.held(scope, token)).resolves.toBe(true);
     await hold.release(scope, token);
     await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
-
-    const next = await reserve();
-    const collection = mongoose.models.Conversation.collection;
-    const write = collection.findOneAndUpdate.bind(collection);
-    const lost = new Error('Hold response lost after commit');
-    const fault = jest
-      .spyOn(collection, 'findOneAndUpdate')
-      .mockImplementationOnce(async (...args) => {
-        await write(...args);
-        throw lost;
-      });
-    try {
-      await expect(schedules.admitFixedScheduleRun(next)).rejects.toBe(lost);
-    } finally {
-      fault.mockRestore();
-    }
-    await expect(schedules.cancelFixedScheduleRun(next)).resolves.toBe(false);
-    await expect(schedules.admitFixedScheduleRun(next)).resolves.toBe(false);
-    await expect(
-      hold.claim({ user: next.userId, conversationId: next.conversationId }),
-    ).rejects.toBeInstanceOf(FixedScheduleConflict);
   }));
 
 it('scrubs the immutable destination when erasing a fixed schedule', () =>

@@ -295,6 +295,13 @@ const refusals = (): Record<string, unknown>[] => [
   },
 ];
 
+// Keep an acquiring or recovering reservation active and discoverable until its
+// creator is admitted or cancellation has finished releasing the hold.
+const fixedHoldPending = [
+  { fixedScheduleAdmission: 'acquiring' },
+  { fixedScheduleTarget: { $exists: true }, fixedScheduleCancelledTarget: { $exists: true } },
+];
+
 /**
  * Holds a recovery replay off a run a resume claimed after the replay's snapshot was taken,
  * while a claim older than the cutoff, left by a worker that died, can still be recovered.
@@ -1048,7 +1055,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       {
         ...at,
         status: { $in: ACTIVE_RUN_STATUSES },
-        $nor: refusals(),
+        $nor: [...refusals(), ...fixedHoldPending],
         ...unclaimed(hold.resumeClaimStaleBefore),
         ...generated(hold.generation),
       },
@@ -1089,6 +1096,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       status: { $in: ACTIVE_RUN_STATUSES },
       ...unclaimed(outcome.resumeClaimStaleBefore),
       ...generated(outcome.generation),
+      $and: [{ $nor: fixedHoldPending }],
     };
     const overridable =
       outcome.status === 'success' ||

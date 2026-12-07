@@ -85,6 +85,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
     token: string,
     target?: Pick<Target, 'agentId' | 'chatProjectId'>,
   ) => Promise<boolean>;
+  held: (scope: Scope, token: string) => Promise<boolean>;
   release: (scope: Scope, token: string) => Promise<void>;
   claim: FixedScheduleClaim;
 } {
@@ -177,6 +178,11 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       await release(scope, token);
       return false;
     },
+    held: async (scope, token) =>
+      (await model()
+        .exists({ ...partition(scope), fixedScheduleHold: token })
+        .read('primary')
+        .readConcern('majority')) != null,
     release,
     claim: async (scope, { retention, session } = {}) => {
       const occurrence = writer.getStore();

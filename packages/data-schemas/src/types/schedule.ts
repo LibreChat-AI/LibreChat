@@ -117,7 +117,9 @@ export interface IScheduleRun {
   conversationId?: string;
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
-  fixedScheduleAdmission?: 'pending' | 'admitted' | 'never_started';
+  fixedScheduleAdmission?: 'pending' | 'acquiring' | 'admitted' | 'never_started';
+  /** Exact destination for cancellation replay, even after hold cleanup. */
+  fixedScheduleCancelledTarget?: string;
   /** Owner drain observed during a pause; not a terminal certificate. */
   fixedPausedDrainExecution?: string;
   fixedDrainExecution?: string;

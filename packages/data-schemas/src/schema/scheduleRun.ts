@@ -49,9 +49,10 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     fixedScheduleTarget: { type: String, select: false },
     fixedScheduleAdmission: {
       type: String,
-      enum: ['pending', 'admitted', 'never_started'],
+      enum: ['pending', 'acquiring', 'admitted', 'never_started'],
       select: false,
     },
+    fixedScheduleCancelledTarget: { type: String, select: false },
     fixedDrainExecution: { type: String, select: false },
     fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
