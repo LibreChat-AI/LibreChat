@@ -76,6 +76,7 @@ const {
   createAgentEventTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
+  startMeiliRetention,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
   createCodeApiUploadRegistry,
@@ -285,6 +286,15 @@ const startServer = async () => {
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
   const appConfig = await getAppConfig({ baseOnly: true });
+  registerShutdownTask(
+    'Meili retention',
+    startMeiliRetention(appConfig?.config?.meiliRetention, {
+      env: process.env,
+      indexes: mongoose.models,
+      locks: agentEventMethods,
+      logger,
+    }),
+  );
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
