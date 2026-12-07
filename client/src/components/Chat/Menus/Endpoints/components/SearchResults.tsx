@@ -1,7 +1,7 @@
 import React, { Fragment, useCallback, useMemo } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { VisuallyHidden } from '@ariakit/react';
-import { isAgentsEndpoint } from 'librechat-data-provider';
+import { isAgentsEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
@@ -11,6 +11,7 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import VirtualizedModelList from './VirtualizedModelList';
+import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
 import { useFavorites } from '~/hooks';
@@ -162,6 +163,7 @@ interface SearchResultsProps {
 }
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
+  const lang = useLocale();
   const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
     useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
@@ -206,10 +208,15 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
+          const label = resolveLocalizedString(spec.label, lang, spec.name) || spec.name;
+          const description =
+            spec.description != null
+              ? resolveLocalizedString(spec.description, lang, '') || undefined
+              : undefined;
           return (
             <OverflowTooltip
               key={spec.name}
-              description={spec.label}
+              description={label}
               side="top"
               focusOutline="hidden"
               tabIndex={-1}
@@ -221,13 +228,13 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                   aria-setsize={listboxSetSize}
                   className={cn(
                     'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
-                    spec.description ? 'items-start' : 'items-center',
+                    description ? 'items-start' : 'items-center',
                   )}
                 >
                   <div
                     className={cn(
                       'flex w-full min-w-0 gap-2 px-1 py-1',
-                      spec.description ? 'items-start' : 'items-center',
+                      description ? 'items-start' : 'items-center',
                     )}
                   >
                     {(spec.showIconInMenu ?? true) && (
@@ -241,9 +248,9 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                     )}
                     <div className="flex min-w-0 flex-col items-start gap-1">
                       <span data-overflow-target="" dir="auto" className="max-w-full truncate">
-                        {spec.label}
+                        {label}
                       </span>
-                      <SpecDescription description={spec.description} />
+                      <SpecDescription description={description} />
                     </div>
                   </div>
                   {selectedSpec === spec.name && (
@@ -251,7 +258,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                       <CheckCircle2
                         className={cn(
                           'text-text-primary size-4 shrink-0',
-                          spec.description ? 'mt-1' : '',
+                          description ? 'mt-1' : '',
                         )}
                         aria-hidden="true"
                       />

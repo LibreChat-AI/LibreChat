@@ -18,6 +18,7 @@ import {
   compactAgentsSchema,
   compactGoogleSchema,
   compactAssistantSchema,
+  resolveLocalizedString,
 } from './schemas';
 import { bedrockInputSchema } from './bedrock';
 import { ContentTypes } from './types/runs';
@@ -636,12 +637,20 @@ export function getEphemeralSender({
   modelLabel,
   specLabel,
   modelDisplayLabel,
+  lang,
 }: {
   modelLabel?: string | null;
-  specLabel?: string | null;
+  specLabel?: s.LocalizedStringInput | null;
   modelDisplayLabel?: string | null;
+  lang?: s.LocalizedLocaleInput;
 }): string {
-  return modelLabel ?? specLabel ?? modelDisplayLabel ?? '';
+  let resolvedSpecLabel: string | undefined;
+  if (typeof specLabel === 'string') {
+    resolvedSpecLabel = specLabel;
+  } else if (specLabel != null) {
+    resolvedSpecLabel = resolveLocalizedString(specLabel, lang) || undefined;
+  }
+  return modelLabel ?? resolvedSpecLabel ?? modelDisplayLabel ?? '';
 }
 
 /** Built-in endpoints; anything else in `endpoint` is a custom endpoint's own name. */

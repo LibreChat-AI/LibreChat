@@ -1,14 +1,14 @@
 import { useMemo, useCallback, useState, useEffect, useRef } from 'react';
 import { HatGlasses } from 'lucide-react';
 import { easings } from '@react-spring/web';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
 import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
-import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
 import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
+import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 import { announceGreetingSettled } from './welcome';
@@ -46,7 +46,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { user } = useAuthContext();
   const localize = useLocalize();
   const remScale = useRemScale();
-  const { isTemporary } = useChatSettings();
+  const { isTemporary, lang } = useChatSettings();
 
   const [textHasMultipleLines, setTextHasMultipleLines] = useState(false);
   const [lineCount, setLineCount] = useState(1);
@@ -78,8 +78,13 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     [conversation?.spec, startupConfig],
   );
 
-  const brandedSpecLabel = modelSpec?.showOnLanding ? modelSpec.label : '';
-  const brandedSpecDescription = (modelSpec?.showOnLanding && modelSpec.description) || '';
+  const brandedSpecLabel = modelSpec?.showOnLanding
+    ? resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name
+    : '';
+  const brandedSpecDescription =
+    modelSpec?.showOnLanding && modelSpec.description != null
+      ? resolveLocalizedString(modelSpec.description, lang, '')
+      : '';
   const isGreetingHeading = startupConfig?.interface?.landingHeading === 'greeting';
   /** Greeting mode drops the entity icon: the header selector already shows it. */
   const showIcon = isTemporary || !isGreetingHeading;
