@@ -3224,6 +3224,17 @@ export const endpointSchema = baseEndpointSchema.merge(
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
     /**
+     * Display labels keyed by model id (`claude-opus-4-8: 'Opus 4.8'`). Purely
+     * presentational: the id stays what is declared, matched and sent upstream,
+     * and an unlabelled model renders its id.
+     */
+    modelLabels: z
+      .record(
+        z.string(),
+        z.string().transform((label) => label.trim()),
+      )
+      .optional(),
+    /**
      * Forces the endpoint to use a provider's native client / request format
      * instead of the default OpenAI-compatible client. Currently supports
      * `anthropic`, for endpoints that speak the Anthropic `/v1/messages` API
@@ -7484,6 +7495,26 @@ export const specialVariables = {
 };
 
 export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariables}`;
+
+/**
+ * Looks up the trimmed display label for a model id, returning `undefined`
+ * when unset, inherited from Object.prototype, non-string, or blank.
+ */
+export function getModelLabel(
+  modelLabels: Record<string, string> | null | undefined,
+  modelId: string | null | undefined,
+): string | undefined {
+  if (!modelLabels || !modelId || !Object.prototype.hasOwnProperty.call(modelLabels, modelId)) {
+    return undefined;
+  }
+
+  const label = modelLabels[modelId];
+  if (typeof label !== 'string') {
+    return undefined;
+  }
+
+  return label.trim() || undefined;
+}
 
 /**
  * Retrieves a specific field from the endpoints configuration for a given endpoint key.

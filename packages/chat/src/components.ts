@@ -164,6 +164,7 @@ export {
   isDocumentId,
   getHeaderModelName,
   getHeaderHoverLabel,
+  resolveHeaderHoverLabel,
 } from './components/messages/HeaderLabel';
 export { messageFooterClasses, revealOnRowHoverClasses } from './components/messages/styles';
 export { getRunStepDurationLabels, getElapsedDurationLabels } from './components/messages/duration';
