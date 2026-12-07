@@ -27,11 +27,11 @@ export interface FixedScheduleJob {
 
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
 export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
-export type FixedSchedulePause = FixedScheduleDrain & {
+export type FixedSchedulePrivateDrain = FixedScheduleDrain & {
   streamId: string;
   checkpointNamespace: string;
-  actionId: string;
 };
+export type FixedSchedulePause = FixedSchedulePrivateDrain & { actionId: string };
 /** The claim uses a fresh attempt ID as the next provider execution ID. */
 export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };

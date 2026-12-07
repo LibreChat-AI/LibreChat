@@ -9,6 +9,7 @@ import type {
   FixedSchedulePause,
   FixedScheduleResume,
   FixedScheduleDrain,
+  FixedSchedulePrivateDrain,
   FixedScheduleStop,
   ScheduleHoldRef,
   ISchedule,
@@ -51,13 +52,13 @@ const LEASE_SKEW_MARGIN_MS = 30_000;
 const COUNTED_FOR_WINDOW = 64;
 
 /** Card statuses that represent a SETTLED occurrence — everything except the pause. */
-const TERMINAL_CARD_STATUSES: ScheduleRunStatus[] = [
+const TERMINAL_CARD_STATUSES = [
   'success',
   'error',
   'interrupted',
   'skipped_overlap',
   'skipped_balance',
-];
+] as const satisfies readonly ScheduleRunStatus[];
 
 /** A duplicate-key error whose conflict is the per-user {user, slot} cap index. */
 function isSlotConflict(error: unknown): boolean {
@@ -121,7 +122,7 @@ export interface RecordRunOutcomeParams {
    */
   resumeClaimStaleBefore?: Date;
   /** Exact terminal job observed by the caller, not evidence of provider drain on its own. */
-  fixedTerminal?: FixedScheduleDrain;
+  fixedTerminal?: FixedScheduleDrain | FixedSchedulePrivateDrain;
 }
 
 export interface UpdateScheduleOptions {
@@ -165,7 +166,7 @@ export type ScheduleMethods = {
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   /** Live proof is only supplied with an exact terminal job and provider receipt. */
   releaseSettledScheduleHold: (
-    ref: FixedScheduleDrain,
+    ref: FixedScheduleDrain | FixedSchedulePrivateDrain,
     token: string,
     liveProof?: true,
   ) => Promise<boolean>;
@@ -348,6 +349,9 @@ export type ScheduleMethods = {
   getUnbookkeptRuns: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   finalizeBookkeeping: (params: RecordRunOutcomeParams) => Promise<void>;
   recordRunOutcome: (params: RecordRunOutcomeParams) => Promise<void>;
+  recordPrivateFixedOutcome: (
+    params: RecordRunOutcomeParams & { fixedTerminal: FixedSchedulePrivateDrain },
+  ) => Promise<boolean>;
   recordFixedExpiryOutcome: (
     params: RecordRunOutcomeParams & { fixedTerminal: FixedScheduleDrain },
   ) => Promise<boolean>;
@@ -856,9 +860,12 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   function validPrivatePause(ref: FixedSchedulePause): boolean {
+    return !!ref.actionId && validPrivateDrain(ref);
+  }
+
+  function validPrivateDrain(ref: FixedSchedulePrivateDrain): boolean {
     return (
       validDrain(ref) &&
-      !!ref.actionId &&
       !!ref.checkpointNamespace &&
       Number.isFinite(ref.scheduledFor.getTime()) &&
       ref.streamId !== ref.conversationId &&
@@ -902,21 +909,32 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         ],
         firedAt: { $lt: olderThan },
       })
-      .select('+fixedScheduleTarget +fixedDrainExecution +fixedScheduleAdmission')
+      .select('+fixedScheduleTarget +fixedDrainExecution +fixedScheduleAdmission +fixedJob')
       .sort({ reconciledAt: 1, firedAt: 1 })
       .limit(limit)
       .read('primary')
       .lean<IScheduleRun[]>();
   }
 
+  function privateJob(ref: FixedSchedulePrivateDrain) {
+    return {
+      'fixedJob.streamId': ref.streamId,
+      'fixedJob.createdAt': ref.createdAt,
+      'fixedJob.checkpointNamespace': ref.checkpointNamespace,
+    };
+  }
+
   async function releaseSettledScheduleHold(
-    ref: FixedScheduleDrain,
+    ref: FixedScheduleDrain | FixedSchedulePrivateDrain,
     token: string,
     liveProof?: true,
   ): Promise<boolean> {
     if (!validDrain(ref) || token !== fixedOccurrenceToken(ref)) return false;
+    const privateDrain = 'streamId' in ref ? ref : undefined;
+    if (privateDrain && (liveProof || !validPrivateDrain(privateDrain))) return false;
     const { fixedScheduleTarget, ...scope } = fixedRun(ref);
     const proof = {
+      ...(privateDrain ? privateJob(privateDrain) : { fixedJob: null }),
       ...scope,
       jobCreatedAt: new Date(ref.createdAt),
       fixedScheduleAdmission: 'admitted',
@@ -2079,6 +2097,22 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         !validDrain(params.fixedTerminal))
     )
       return false;
+    const terminal = params.fixedTerminal;
+    const privateDrain = terminal && 'streamId' in terminal ? terminal : undefined;
+    if (privateDrain) {
+      if (
+        !requireFixedDrain ||
+        !validPrivateDrain(privateDrain) ||
+        params.scheduleId !== privateDrain.scheduleId ||
+        params.scheduledFor.getTime() !== privateDrain.scheduledFor.getTime()
+      )
+        return false;
+      params = {
+        ...params,
+        conversationId: privateDrain.conversationId,
+        clearConversationId: false,
+      };
+    }
     params = {
       ...params,
       ...projectScheduleMCPReceipt({ status: params.status, error: params.error, mcp: params.mcp }),
@@ -2139,13 +2173,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       params.fixedTerminal,
       requireFixedDrain,
     );
-    // A fixed expiry hook can be replayed after the terminal write or hold release.
+    // Exact settlement can replay after the terminal write or hold release.
     if (settled == null) {
       const terminal = requireFixedDrain && params.fixedTerminal;
       if (!terminal) return;
       const { fixedScheduleTarget, ...scope } = fixedRun(terminal);
       const certified = await ScheduleRun()
-        .exists({
+        .findOne({
+          ...(privateDrain ? privateJob(privateDrain) : { fixedJob: null }),
           $and: [scope],
           $or: [
             { fixedScheduleTarget },
@@ -2156,9 +2191,23 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           fixedDrainExecution: terminal.providerExecutionId,
           status: { $in: TERMINAL_CARD_STATUSES },
         })
+        .select('status bookkept error mcp')
         .read('primary')
-        .readConcern('majority');
+        .readConcern('majority')
+        .lean<
+          Pick<IScheduleRun, 'bookkept' | 'error' | 'mcp'> & {
+            status: (typeof TERMINAL_CARD_STATUSES)[number];
+          }
+        >();
       if (!certified) return false;
+      if (privateDrain && !certified.bookkept) {
+        await finalizeBookkeeping({
+          ...params,
+          status: certified.status,
+          error: certified.error,
+          mcp: certified.mcp,
+        });
+      }
       return;
     }
     // SINGLE SEAM: the config fence is DERIVED here from the row being settled, not
@@ -2879,6 +2928,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     recordRunOutcome: async (params) => {
       await recordRunOutcome(params);
     },
+    recordPrivateFixedOutcome: async (params) => (await recordRunOutcome(params, true)) !== false,
     recordFixedExpiryOutcome: async (params) => (await recordRunOutcome(params, true)) !== false,
     recordSkippedRun,
     getRunsForReconciliation,

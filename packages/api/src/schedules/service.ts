@@ -54,6 +54,12 @@ import {
   hasAbortInFlight,
 } from './types';
 import {
+  cancelUnstartedFixedOccurrence,
+  fixedOccurrenceDrained,
+  fixedTerminalExecution,
+  privateTerminalExecution,
+} from './occurrence';
+import {
   deleteAgentCheckpoint,
   captureAgentCheckpointGeneration,
   checkpointStorageConfigs,
@@ -63,11 +69,6 @@ import {
   PROVIDER_DRAIN_TIMEOUT_MS,
   APPROVAL_EXPIRED_ERROR,
 } from '../stream/interfaces/IJobStore';
-import {
-  cancelUnstartedFixedOccurrence,
-  fixedOccurrenceDrained,
-  fixedTerminalExecution,
-} from './occurrence';
 import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
@@ -79,6 +80,7 @@ import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
+import { isPrivateScheduleStream } from './private';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
@@ -132,6 +134,7 @@ export async function recordExpiredScheduleApproval(
     scheduledFor: job.scheduledFor,
     streamId,
     jobCreatedAt: job.createdAt,
+    ...(isPrivateScheduleStream(streamId) && { providerExecutionId: job.providerExecutionId }),
     status: 'interrupted',
     conversationId: job.conversationId ?? streamId,
     error: 'Approval expired before a decision was made',
@@ -149,6 +152,8 @@ export interface RecordScheduleOutcomeInput {
   /** Exact generation whose terminal evidence is being persisted. */
   streamId?: string;
   jobCreatedAt?: number;
+  /** Required for terminal settlement of a private occurrence. */
+  providerExecutionId?: string;
   status: ScheduleRunOutcomeStatus;
   conversationId?: string;
   checkpointNamespace?: string;
@@ -898,6 +903,25 @@ export function createSchedulesService(
             continue;
           }
           if (!run.jobCreatedAt) continue;
+          if (run.fixedJob) {
+            const job = run.fixedJob;
+            if (!run.fixedDrainExecution || job.createdAt !== run.jobCreatedAt.getTime()) continue;
+            const proof = {
+              scheduleId: run.scheduleId,
+              scheduledFor: run.scheduledFor,
+              userId: String(run.user),
+              tenantId: run.tenantId,
+              conversationId: run.fixedScheduleTarget,
+              streamId: job.streamId,
+              checkpointNamespace: job.checkpointNamespace,
+              createdAt: job.createdAt,
+              providerExecutionId: run.fixedDrainExecution,
+            };
+            await tenantStorage.run({ tenantId: proof.tenantId, userId: proof.userId }, () =>
+              methods.releaseSettledScheduleHold(proof, fixedOccurrenceToken(proof)),
+            );
+            continue;
+          }
           await engineDeps.clearReconciledJob(run.fixedScheduleTarget, {
             scheduleId: run.scheduleId,
             scheduledFor: run.scheduledFor,
@@ -1424,6 +1448,9 @@ export function createSchedulesService(
           scheduledFor: job.scheduledFor,
           streamId: job.streamId,
           jobCreatedAt: job.createdAt,
+          ...(isPrivateScheduleStream(job.streamId) && {
+            providerExecutionId: job.providerExecutionId,
+          }),
           conversationId: job.conversationId,
           status: intended.status,
           error: intended.error,
@@ -1489,8 +1516,109 @@ export function createSchedulesService(
     }
   }
 
+  /** The live private job and its exact owner receipt certify the Mongo transition.
+   * A durable terminal row takes over hold recovery only after bookkeeping commits. */
+  async function recordPrivateOutcome(
+    input: RecordScheduleOutcomeInput,
+    expiry?: SerializableJobData,
+  ): Promise<boolean> {
+    const { streamId, jobCreatedAt, providerExecutionId, scheduleId, scheduledFor, status } = input;
+    if (
+      !streamId ||
+      !jobCreatedAt ||
+      !providerExecutionId ||
+      !scheduleId ||
+      !scheduledFor ||
+      status === 'requires_action'
+    )
+      return false;
+    const store = GenerationJobManager.getJobStore();
+    for (let attempt = 0; attempt < OUTCOME_RETRY_ATTEMPTS; attempt++) {
+      try {
+        const job = await store.getJob(streamId);
+        if (
+          !job ||
+          job.streamId !== streamId ||
+          job.createdAt !== jobCreatedAt ||
+          job.providerExecutionId !== providerExecutionId ||
+          job.scheduleId !== scheduleId ||
+          new Date(job.scheduledFor ?? '').getTime() !== new Date(scheduledFor).getTime() ||
+          (input.conversationId != null && input.conversationId !== job.conversationId) ||
+          (expiry && (job.status !== 'aborted' || job.error !== APPROVAL_EXPIRED_ERROR))
+        )
+          return false;
+        const proof = privateTerminalExecution(job, expiry != null);
+        if (
+          !proof ||
+          !(await GenerationJobManager.hasProviderDrainReceipt(
+            streamId,
+            jobCreatedAt,
+            providerExecutionId,
+          ))
+        )
+          return false;
+        return await tenantStorage.run(
+          { tenantId: proof.tenantId, userId: proof.userId },
+          async () => {
+            const key = receiptKey(streamId, jobCreatedAt);
+            const boundary = mcpBoundaries.get(key);
+            if (boundary?.scheduleId === scheduleId) {
+              boundary.flight ??= boundary.quiesce();
+              await boundary.flight;
+              if (mcpBoundaries.get(key) === boundary) mcpBoundaries.delete(key);
+            }
+            let pending = pendingBearerFailures.get(key);
+            if (
+              pending?.identity?.scheduleId === scheduleId &&
+              !pending.admitted &&
+              !(await recordMCPToolAuthFailure(pending))
+            )
+              return false;
+            pending = pendingBearerFailures.get(key);
+            if (pending?.identity?.scheduleId === scheduleId && !pending.admitted) return false;
+            const mcp = mergeReceipts(
+              readScheduleMCPReceipts(job.scheduleOutcomeError),
+              job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
+              pending?.identity?.scheduleId === scheduleId ? pending.outcomes : [],
+            );
+            const owner = await engineDeps.getUserContext(proof.userId);
+            const limits = await getLimits(owner ?? undefined);
+            if (
+              !(await methods.recordPrivateFixedOutcome({
+                scheduleId,
+                scheduledFor: proof.scheduledFor,
+                status,
+                error: input.error,
+                mcp,
+                fixedTerminal: proof,
+                autoDisableAfterFailures: limits.autoDisableAfterFailures,
+                balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
+              }))
+            )
+              return false;
+            if (!(await methods.releaseSettledScheduleHold(proof, fixedOccurrenceToken(proof))))
+              return false;
+            if (pendingBearerFailures.get(key) === pending) pendingBearerFailures.delete(key);
+            if (job.terminalHostActionPending !== true)
+              await store.deleteJob(streamId, jobCreatedAt);
+            await eraseSettledSchedule(scheduleId).catch((err) => {
+              logger.warn(`[schedules] erase-on-settle failed for ${scheduleId}:`, err);
+            });
+            return true;
+          },
+        );
+      } catch (error) {
+        logger.warn('[schedules] private terminal settlement deferred:', error);
+      }
+    }
+    return false;
+  }
+
   async function recordScheduleOutcome(
-    {
+    input: RecordScheduleOutcomeInput,
+    expiry?: SerializableJobData,
+  ): Promise<boolean> {
+    const {
       scheduleId,
       scheduledFor,
       streamId,
@@ -1500,9 +1628,8 @@ export function createSchedulesService(
       checkpointNamespace,
       clearConversationId,
       error,
-    }: RecordScheduleOutcomeInput,
-    expiry?: SerializableJobData,
-  ): Promise<boolean> {
+    } = input;
+    if (isPrivateScheduleStream(streamId)) return recordPrivateOutcome(input, expiry);
     if (!scheduleId || !scheduledFor) {
       return true;
     }

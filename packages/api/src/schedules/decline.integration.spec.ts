@@ -20,12 +20,13 @@ import {
   loadFixedResumeTarget,
   registerFixedOccurrenceJob,
 } from './occurrence';
+import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { buildPendingAction } from '~/agents/hitl/policy';
+import { createSchedulesService } from './service';
 
 const db = new mongoose.Mongoose();
 let mongo: MongoMemoryServer;
@@ -388,10 +389,12 @@ it('binds one private job and checkpoint to the admitted occurrence and committe
   });
 });
 
-it('rotates a claimed private re-pause without touching the same-chat foreground job', async () => {
+const outcomes = ['success', 'interrupted', 'missing', 'certified'] as const;
+it.each(outcomes)('settles only exact private terminal proof (%s)', async (outcome) => {
   const owner = context();
   await tenantStorage.run(owner, async () => {
-    const f = await fixture(owner, 6);
+    const slot = outcome === 'missing' ? 8 : 6;
+    const f = await fixture(owner, slot);
     const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
     const anchor = randomUUID();
     await methods.saveMessage(
@@ -404,7 +407,27 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       getJob: (id) => store.getJob(id),
       recordPause: record,
     });
-    const jobs = new GenerationJobManagerClass();
+    const jobs = GenerationJobManager;
+    const service = createSchedulesService({
+      methods: {
+        ...methods,
+        getRoleByName: async () => null,
+        getFiles: async () => [],
+        extendFilesTTL: async () => 0,
+        releaseSettledScheduleHold: (...args) => methods.releaseSettledScheduleHold(...args),
+      },
+      preflightMCP: async () => [],
+      getAppConfig: async () => undefined,
+      findUserById: async () => null,
+      findBalance: async () => null,
+      upsertBalance: async () => null,
+      initializeNullBalance: async () => null,
+      resolveAgentFireAccess: async () => 'ok',
+      getChatProject: async () => null,
+      isUserDeleting: async () => false,
+      enqueueAgentTrigger: async () => undefined,
+      getTriggerDelivery: async () => null,
+    });
     jobs.configure({
       jobStore: store,
       eventTransport: new InMemoryEventTransport(),
@@ -484,7 +507,7 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
         autoDisableAfterFailures: 3,
       });
       expect(await methods.recordFixedScheduleDrain(proof, 'paused')).toBe(false);
-      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 6 });
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
       expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(true);
       expect(record).toHaveBeenCalledTimes(1);
       const paused = await db.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
@@ -536,9 +559,9 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       ).resolves.toBeNull();
       const claim = { ...proof, attempt: randomUUID() };
       const reserve = (fixed?: FixedScheduleResume) =>
-        methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, 6, fixed);
+        methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, slot, fixed);
       const release = (fixed?: FixedScheduleResume) =>
-        methods.releaseRunResumeClaim(ref.scheduleId, ref.scheduledFor, 6, fixed);
+        methods.releaseRunResumeClaim(ref.scheduleId, ref.scheduledFor, slot, fixed);
       expect(await reserve()).toEqual({ conflict: 'not-paused' });
       for (const stale of [
         { ...claim, actionId: 'old' },
@@ -559,14 +582,14 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       ).toEqual({ conflict: 'not-paused' });
       const retry = { ...claim, attempt: randomUUID() };
       const outcomes = await Promise.all([reserve(claim), reserve(retry)]);
-      expect(outcomes).toContainEqual({ capacitySlot: 6 });
+      expect(outcomes).toContainEqual({ capacitySlot: slot });
       expect(outcomes).toContainEqual({ conflict: 'not-paused' });
       const [winner, loser] =
         outcomes[0] && 'capacitySlot' in outcomes[0] ? [claim, retry] : [retry, claim];
       expect(await release()).toBe(false);
       expect(await release(loser)).toBe(false);
       expect(await release(winner)).toBe(true);
-      expect(await reserve(loser)).toEqual({ capacitySlot: 6 });
+      expect(await reserve(loser)).toEqual({ capacitySlot: slot });
       expect(await release(winner)).toBe(false);
       await expect(load()).resolves.toBeNull();
 
@@ -609,7 +632,7 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       expect(
         await tenantStorage.run(context(), () => methods.recordFixedSchedulePause(nextProof)),
       ).toBe(false);
-      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 6 });
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
       expect(
         await jobs.approvals.pause(streamId, nextAction, {
           persistencePending: true,
@@ -666,9 +689,131 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       expect(await release(loser)).toBe(false);
       expect(await reserve(loser)).toEqual({ conflict: 'not-paused' });
       const subsequent = { ...nextProof, attempt: randomUUID() };
-      expect(await reserve(subsequent)).toEqual({ capacitySlot: 6 });
+      expect(await reserve(subsequent)).toEqual({ capacitySlot: slot });
       expect(await methods.recordFixedSchedulePause(nextProof)).toBe(false);
-      expect(await release(subsequent)).toBe(true);
+      const finish = {
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        streamId,
+        conversationId: ref.conversationId,
+        jobCreatedAt: createdAt,
+        providerExecutionId: subsequent.attempt,
+        status: outcome === 'interrupted' ? ('interrupted' as const) : ('success' as const),
+      };
+      await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+      expect(
+        await jobs.approvals.resolve(
+          streamId,
+          nextAction.actionId,
+          { providerExecutionId: subsequent.attempt, providerDrained: true },
+          createdAt,
+          next,
+        ),
+      ).toBe(true);
+      expect(await jobs.beginProviderExecution(streamId, createdAt, subsequent.attempt)).toBe(true);
+      const stopAttempt =
+        outcome === 'interrupted' && (await methods.beginFixedScheduleStop(proof));
+      if (outcome === 'interrupted') {
+        expect(stopAttempt).toEqual(expect.any(String));
+        expect((await jobs.abortJob(streamId, { expectedCreatedAt: createdAt })).success).toBe(
+          true,
+        );
+      } else {
+        expect(
+          await jobs.completeJob(streamId, undefined, createdAt, {
+            expectedProviderExecutionId: subsequent.attempt,
+          }),
+        ).toBe(true);
+      }
+      // An owner-loss repair can set the job flag without a provider receipt.
+      expect(
+        await store.markProviderExecutionDrained(streamId, createdAt, subsequent.attempt),
+      ).toBe(true);
+      await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+      expect(await jobs.markProviderExecutionDrained(streamId, createdAt, subsequent.attempt)).toBe(
+        true,
+      );
+      for (const stale of [
+        { ...finish, providerExecutionId: next },
+        { ...finish, jobCreatedAt: createdAt - 1 },
+        { ...finish, scheduledFor: new Date(ref.scheduledFor.getTime() + 1) },
+        { ...finish, conversationId: 'foreign' },
+      ]) {
+        await expect(service.recordScheduleOutcome(stale)).resolves.toBe(false);
+      }
+      // Mongo also rejects the predecessor proof, even if presented as already drained.
+      expect(
+        await methods.recordPrivateFixedOutcome({
+          ...finish,
+          fixedTerminal: nextProof,
+          autoDisableAfterFailures: 3,
+        }),
+      ).toBe(false);
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+
+      if (stopAttempt) {
+        const stop = { ...proof, attempt: stopAttempt, providerExecutionId: subsequent.attempt };
+        expect(await methods.bindFixedScheduleStop(stop)).toBe(true);
+        expect(await methods.acknowledgeFixedScheduleStop({ ...stop, attempt: randomUUID() })).toBe(
+          false,
+        );
+        expect(
+          await methods.acknowledgeFixedScheduleStop({ ...stop, providerExecutionId: next }),
+        ).toBe(false);
+        await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect(await methods.acknowledgeFixedScheduleStop(stop)).toBe(true);
+      }
+      if (outcome === 'missing') {
+        expect(await store.deleteJob(streamId, createdAt)).toBe(true);
+        await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+        await service.engineDeps.reconcileFixedHolds?.(new Date(), 100);
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+      } else {
+        if (outcome === 'certified') {
+          const release = jest
+            .spyOn(methods, 'releaseSettledScheduleHold')
+            .mockResolvedValue(false);
+          try {
+            await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+          } finally {
+            release.mockRestore();
+          }
+          expect(await f.run()).toMatchObject({ status: 'success', bookkept: true });
+          expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+          expect(await store.deleteJob(streamId, createdAt)).toBe(true);
+          await service.engineDeps.reconcileFixedHolds?.(new Date(), 100);
+        } else if (outcome === 'success') {
+          // The owning recovery seam uses the retained job, not the foreground stream.
+          await expect(runAsSystem(() => service.reconcileRetainedJobs())).resolves.toBeGreaterThan(
+            0,
+          );
+        } else {
+          await expect(service.recordScheduleOutcome(finish)).resolves.toBe(true);
+        }
+        const settled = await db.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
+          .select(
+            '+fixedScheduleTarget +fixedDrainExecution +fixedResumeAttempt +fixedPausedDrainExecution',
+          )
+          .lean();
+        expect(settled).toMatchObject({
+          status: finish.status,
+          bookkept: true,
+          fixedDrainExecution: subsequent.attempt,
+        });
+        expect(settled).not.toHaveProperty('capacitySlot');
+        expect(settled).not.toHaveProperty('fixedScheduleTarget');
+        expect(settled).not.toHaveProperty('fixedResumeAttempt');
+        expect(settled).not.toHaveProperty('fixedPausedDrainExecution');
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        expect(await methods.getScheduleById(ref.scheduleId)).toMatchObject({
+          lastRun: { status: finish.status, conversationId: ref.conversationId },
+        });
+      }
       expect(await store.getJob(ref.conversationId)).toMatchObject({
         status: 'running',
         createdAt: foreground.createdAt,
@@ -682,7 +827,7 @@ it('rotates a claimed private re-pause without touching the same-chat foreground
       await recorder({ ...live, providerDrained: false }, true);
       expect(record).toHaveBeenCalledTimes(2);
     } finally {
-      await jobs.destroy();
+      await jobs.destroy({ settlementBudgetMs: 0 });
     }
   });
 });

@@ -291,14 +291,18 @@ export async function stopGeneration(
      * publish a conservative reconciliation frame instead of an unsafe normal FINAL. */
     beforePublish: async (pending) => {
       const save = () =>
-        persistFixedOccurrence(pending.jobData ?? undefined, user.id, streamId, () =>
-          persistStoppedTurn(pending, {
-            input,
-            deps,
-            shouldPruneCheckpoint,
-            checkpointNamespace,
-            checkpointGeneration,
-          }),
+        persistFixedOccurrence(
+          pending.jobData ?? undefined,
+          user.id,
+          fixed?.conversationId ?? streamId,
+          () =>
+            persistStoppedTurn(pending, {
+              input,
+              deps,
+              shouldPruneCheckpoint,
+              checkpointNamespace,
+              checkpointGeneration,
+            }),
         );
       if (!fixed || !attempt) return save();
       const providerExecutionId = pending.jobData?.providerExecutionId;
@@ -404,6 +408,7 @@ export async function stopGeneration(
       scheduledFor: fixed.scheduledFor,
       streamId,
       jobCreatedAt: fixed.createdAt,
+      ...(streamId !== fixed.conversationId && { providerExecutionId }),
       status: 'interrupted',
       conversationId: fixed.conversationId,
       error: 'Scheduled run was stopped',
@@ -649,7 +654,7 @@ async function persistStoppedTurn(
   if (shouldPruneCheckpoint) {
     try {
       await deps.checkpoints.remove(
-        streamId,
+        jobData?.fixedScheduleToken ? (jobData.conversationId ?? streamId) : streamId,
         agents?.checkpointer,
         checkpointGeneration,
         checkpointNamespace !== ''

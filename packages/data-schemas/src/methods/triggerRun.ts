@@ -29,8 +29,8 @@ import type {
 } from '~/types/triggerRun';
 import type {
   FixedScheduleDrain,
+  FixedSchedulePrivateDrain,
   FixedScheduleResume,
-  FixedSchedulePause,
   IScheduleRunDocument,
   IScheduleRunReply,
   IScheduleRun,
@@ -441,7 +441,7 @@ export type TriggerRuns = {
   finish: (
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
-    terminal?: FixedScheduleDrain,
+    terminal?: FixedScheduleDrain | FixedSchedulePrivateDrain,
     requireFixedDrain?: true,
   ) => Promise<TriggerRunSettlement | null>;
   /**
@@ -932,7 +932,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     );
   }
 
-  function privateOccurrence(fixed: FixedSchedulePause) {
+  function privateOccurrence(fixed: FixedSchedulePrivateDrain) {
     return {
       kind: null,
       user: fixed.userId,
@@ -948,7 +948,10 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     };
   }
 
-  function matchesOccurrence(at: ReturnType<typeof where>, fixed: FixedSchedulePause): boolean {
+  function matchesOccurrence(
+    at: ReturnType<typeof where>,
+    fixed: FixedSchedulePrivateDrain,
+  ): boolean {
     return (
       at != null &&
       !('kind' in at) &&
@@ -1198,19 +1201,44 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function finish(
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
-    terminal?: FixedScheduleDrain,
+    terminal?: FixedScheduleDrain | FixedSchedulePrivateDrain,
     requireFixedDrain?: true,
   ): Promise<TriggerRunSettlement | null> {
     const at = where(ref);
     if (at == null) return null;
     const now = new Date();
+    const privateDrain = terminal && 'streamId' in terminal ? terminal : undefined;
+    if (privateDrain && (!requireFixedDrain || !matchesOccurrence(at, privateDrain))) return null;
     const live = {
       ...at,
-      status: { $in: ACTIVE_RUN_STATUSES },
-      ...unclaimed(outcome.resumeClaimStaleBefore),
-      ...generated(outcome.generation),
-      // Legacy settlement cannot certify the private job or its provider drain.
-      fixedJob: null,
+      ...(privateDrain
+        ? {
+            ...privateOccurrence(privateDrain),
+            // A running private continuation must match its reserved provider,
+            // not the staged drain of the pause it resumed from.
+            $or: [
+              {
+                status: 'started',
+                resumeClaimedAt: { $ne: null },
+                fixedResumeAttempt: privateDrain.providerExecutionId,
+                fixedPausedDrainExecution: { $nin: [null, privateDrain.providerExecutionId] },
+                'fixedJob.pausedActionId': { $ne: null },
+              },
+              {
+                status: 'requires_action',
+                resumeClaimedAt: null,
+                fixedResumeAttempt: null,
+                fixedPausedDrainExecution: privateDrain.providerExecutionId,
+                'fixedJob.pausedActionId': { $ne: null },
+              },
+            ],
+          }
+        : {
+            status: { $in: ACTIVE_RUN_STATUSES },
+            ...unclaimed(outcome.resumeClaimStaleBefore),
+            ...generated(outcome.generation),
+            fixedJob: null,
+          }),
       $and: [{ $nor: fixedHoldPending }],
     };
     const overridable =
@@ -1277,7 +1305,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
                   ...(!provider ? [{ abortSource: { $ne: 'stop' } }] : []),
                 ],
               },
-              ...(provider
+              ...(provider && !privateDrain
                 ? [
                     {
                       $or: [
@@ -1296,7 +1324,11 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
           ? {
               ...patch,
               $set: { ...patch.$set, fixedDrainExecution: provider },
-              $unset: { ...patch.$unset, fixedPausedDrainExecution: 1 },
+              $unset: {
+                ...patch.$unset,
+                fixedPausedDrainExecution: 1,
+                ...(privateDrain && { fixedResumeAttempt: 1, resumeClaimedAt: 1 }),
+              },
             }
           : patch;
       };

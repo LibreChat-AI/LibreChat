@@ -12,6 +12,7 @@ import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
   FixedSchedulePause,
+  FixedSchedulePrivateDrain,
   FixedScheduleDrain,
   ScheduleMethods,
   IScheduleRun,
@@ -180,6 +181,7 @@ export async function registerFixedOccurrenceJob(
       scheduleId: ref.scheduleId,
       scheduledFor: ref.scheduledFor.toISOString(),
       fixedScheduleToken: fixedOccurrenceToken(ref),
+      preserveForScheduleReconcile: true,
     },
   });
   const checkpointNamespace = job.metadata?.checkpointNamespace;
@@ -340,6 +342,30 @@ export function fixedTerminalExecution(
   const expiry = settlingExpiry && isScheduleOnlyExpiry(job);
   if (ref && fixedOccurrenceDrained(job, ref, expiry)) {
     return { ...ref, providerExecutionId: job.providerExecutionId };
+  }
+}
+
+export function privateTerminalExecution(
+  job: SerializableJobData,
+  settlingExpiry: boolean,
+): FixedSchedulePrivateDrain | undefined {
+  if (
+    !job.fixedScheduleToken ||
+    job.streamId !== `fixed-schedule:${job.fixedScheduleToken}` ||
+    job.streamId === job.conversationId ||
+    !job.checkpointNamespace ||
+    !job.providerExecutionId ||
+    job.providerExecutionStartedId !== job.providerExecutionId
+  )
+    return;
+  const ref = fixedGeneration(job, job.createdAt);
+  if (ref && fixedOccurrenceDrained(job, ref, settlingExpiry && isScheduleOnlyExpiry(job))) {
+    return {
+      ...ref,
+      streamId: job.streamId,
+      checkpointNamespace: job.checkpointNamespace,
+      providerExecutionId: job.providerExecutionId,
+    };
   }
 }
 
