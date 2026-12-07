@@ -34,7 +34,7 @@ const labelVariants: (props?: LabelVariantOptions) => string = cva('', {
       /** The name of a settings row: the theme's label size and weight, at the line height of body
        *  text (20 over 14) unless the theme's label leading is looser, so every row reads alike
        *  whichever primitive heads it instead of sitting at a form label's leading of 1. */
-      row: 'text-(length:--theme-label-size) leading-[max(1.4286,var(--theme-label-leading))] font-theme-label text-text-primary',
+      row: 'text-(length:--theme-label-size) leading-[max(calc(20/14),var(--theme-label-leading))] font-theme-label text-text-primary',
       /** Eyebrow above a field or settings group. */
       section: 'text-[11px] font-medium uppercase tracking-wide text-text-secondary',
     },
