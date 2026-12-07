@@ -147,13 +147,13 @@ describe('ExpandedPanel', () => {
   });
 
   describe('workspace navigation toggle', () => {
-    it('leads with new chat so its divider can meet the page header, the workspace toggle below', () => {
+    it('puts the workspace toggle under the header ahead of new chat', () => {
       renderPanel({ workspace: true });
       const panel = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
       const buttons = panel?.querySelectorAll('button, a') ?? [];
       const order = Array.from(buttons).map((node) => node.getAttribute('data-testid'));
-      expect(order.indexOf('new-chat-button')).toBe(0);
-      expect(order.indexOf('workspace-navigation-toggle')).toBeGreaterThan(0);
+      expect(order.indexOf('workspace-navigation-toggle')).toBe(0);
+      expect(order.indexOf('new-chat-button')).toBeGreaterThan(0);
       expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
       expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
     });

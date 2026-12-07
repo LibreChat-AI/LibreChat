@@ -13,7 +13,7 @@ export const TONE_TEXT: Record<BalanceTone, string> = {
   danger: 'text-text-destructive',
 };
 
-const TONE_VARIANT = {
+export const TONE_VARIANT = {
   normal: 'default',
   warning: 'warning',
   danger: 'error',
@@ -34,7 +34,7 @@ export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   };
 }
 
-function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
+export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   /** Re-render once a minute so "in 5 minutes" counts down while the view stays open */

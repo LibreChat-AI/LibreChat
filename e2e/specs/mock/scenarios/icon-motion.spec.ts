@@ -295,9 +295,9 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
       .poll(async () => (await observerSnapshot(page)).filter((e) => e.connected).length)
       .toBe(0);
 
-    await (isPhone(page) ? toggle : newChat).focus();
+    await toggle.focus();
     await page.keyboard.press('Tab');
-    const activeTarget = isPhone(page) ? page.locator(':focus') : toggle;
+    const activeTarget = isPhone(page) ? page.locator(':focus') : newChat;
     await expect(activeTarget).toBeFocused();
     const focusInfo = await activeTarget.evaluate((el) => ({
       focusVisible: el.matches(':focus-visible'),

@@ -16,7 +16,9 @@ import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
+import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
 import { useLocalize } from '~/hooks';
@@ -232,6 +234,34 @@ function ExpandedPanel({
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
+  const { data: config } = useGetStartupConfig();
+  const toggle = workspace ? (
+    <WorkspaceToggle header={showLabels} />
+  ) : (
+    <TooltipAnchor
+      side={tooltipSide}
+      description={toggleSidebarHint}
+      render={
+        <Button
+          id={expanded ? CLOSE_SIDEBAR_ID : undefined}
+          data-testid={expanded ? 'close-sidebar-button' : 'open-sidebar-button'}
+          size="icon"
+          variant="nav"
+          aria-label={localize(toggleLabel)}
+          aria-expanded={expanded}
+          aria-keyshortcuts={toggleSidebarAriaKey}
+          className="h-9 w-9 shrink-0"
+          onClick={() => toggleClick?.()}
+        >
+          <SidebarIcon
+            icon={Sidebar}
+            animation={expanded ? 'panel-left-close' : 'panel-left-open'}
+            className="h-5 w-5 shrink-0 rtl:-scale-x-100"
+          />
+        </Button>
+      }
+    />
+  );
 
   return (
     <div
@@ -246,49 +276,25 @@ function ExpandedPanel({
         } as CSSProperties
       }
     >
-      <div className="border-border-light -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center border-b px-2">
-        <NewChatButton
-          setActive={setActive}
-          switchToHistory={switchToHistory}
-          showLabels={showLabels}
-        />
+      <div className="border-border-light -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center gap-2 border-b px-2">
+        <img src="assets/logo.svg" alt="" className="size-9 shrink-0 object-contain p-1" />
+        {showLabels && (
+          <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
+            {config?.appTitle || DEFAULT_APP_TITLE}
+          </span>
+        )}
+        {showLabels && toggle}
       </div>
-      {workspace ? (
-        <WorkspaceToggle />
-      ) : (
-        <TooltipAnchor
-          side={tooltipSide}
-          description={toggleSidebarHint}
-          enabled={!showLabels}
-          render={
-            <Button
-              id={expanded ? CLOSE_SIDEBAR_ID : undefined}
-              data-testid={expanded ? 'close-sidebar-button' : 'open-sidebar-button'}
-              size={showLabels ? 'nav-row' : 'icon'}
-              variant="nav"
-              aria-label={localize(toggleLabel)}
-              aria-expanded={expanded}
-              aria-keyshortcuts={toggleSidebarAriaKey}
-              className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 shrink-0'}
-              onClick={() => toggleClick?.()}
-            >
-              <SidebarIcon
-                icon={Sidebar}
-                animation={expanded ? 'panel-left-close' : 'panel-left-open'}
-                className="h-5 w-5 shrink-0 rtl:-scale-x-100"
-              />
-              <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
-                {localize(toggleLabel)}
-              </span>
-            </Button>
-          }
-        />
-      )}
+      {!showLabels && toggle}
+      <NewChatButton
+        setActive={setActive}
+        switchToHistory={switchToHistory}
+        showLabels={showLabels}
+      />
       {coreReady ? (
         <>
-          <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
-          <div className="border-border-inset mx-2 border-b" />
           <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto">
+            <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => (
               <NavIconButton
                 key={link.id}

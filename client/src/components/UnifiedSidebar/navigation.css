@@ -28,7 +28,7 @@
 [data-sidebar-labels] [data-testid='nav-agents-marketplace-button'],
 [data-sidebar-labels] [data-testid='open-sidebar-button'],
 [data-sidebar-labels] [data-testid='close-sidebar-button'],
-[data-sidebar-labels] [data-testid='account-usage-button'] {
+[data-sidebar-labels] [data-testid='account-usage-button']:not([data-usage-card]) {
   position: relative;
   justify-content: flex-start;
   padding-inline: 0.4375rem;

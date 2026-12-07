@@ -1994,6 +1994,7 @@
   "com_ui_creating_image": "Creating image. May take a moment",
   "com_ui_current": "Current",
   "com_ui_current_turn": "Current turn",
+  "com_ui_current_usage": "Current usage",
   "com_ui_currently_production": "Currently in production",
   "com_ui_custom": "Custom",
   "com_ui_custom_header_name": "Custom Header Name",
