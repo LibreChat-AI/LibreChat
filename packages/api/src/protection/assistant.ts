@@ -4,6 +4,7 @@ import {
   Constants,
   DEFAULT_PII_REDACTION_MAX_CHARACTERS,
   ErrorTypes,
+  EModelEndpoint,
   assistantTextProtectionSchema,
 } from 'librechat-data-provider';
 import {
@@ -92,7 +93,7 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
     body.quotes?.length ||
     body.responseMessageId != null ||
     (toolText &&
-      (req.path !== '/' ||
+      ((req.path !== '/' && req.path !== `/${EModelEndpoint.agents}`) ||
         (body.parentMessageId != null && body.parentMessageId !== Constants.NO_PARENT)))
   ) {
     res.status(400).json({
