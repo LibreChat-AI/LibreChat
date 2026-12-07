@@ -4,6 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   Tools,
   Constants,
+  ErrorTypes,
   Permissions,
   ResourceType,
   AccessRoleIds,
@@ -448,7 +449,7 @@ export function createAgentErrorResponse(error: CreateAgentError): {
     case 'subagent_agents_missing':
     case 'subagent_agents_forbidden':
       return agentReferenceErrorResponse(error);
-    case 'content_filter_block':
+    case ErrorTypes.CONTENT_FILTER_BLOCK:
     case 'content_filter_uninspectable':
       return agentContentFilterErrorResponse(error);
     default:
