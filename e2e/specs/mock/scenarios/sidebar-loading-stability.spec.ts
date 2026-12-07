@@ -283,7 +283,7 @@ test('desktop rail actions and footer stay anchored across staggered capability 
   const { moved } = await readDisplacements(page);
   expect(moved).toEqual({});
 
-  // Verify keyboard DOM order preserves top actions -> capability rail -> Credits -> AccountSettings.
+  // Verify keyboard DOM order preserves top actions (New chat leads, so its divider meets the page header) -> capability rail -> Credits -> AccountSettings.
   const railOrder = await page.evaluate(() => {
     const rail = document.querySelector('aside [data-sidebar-labels]');
     if (!rail) {
@@ -293,8 +293,8 @@ test('desktop rail actions and footer stay anchored across staggered capability 
       (el) => el.getAttribute('data-testid') ?? '',
     );
   });
-  expect(railOrder.indexOf('close-sidebar-button')).toBe(0);
-  expect(railOrder.indexOf('new-chat-button')).toBe(1);
+  expect(railOrder.indexOf('new-chat-button')).toBe(0);
+  expect(railOrder.indexOf('close-sidebar-button')).toBe(1);
   expect(railOrder.indexOf('nav-panel-conversations')).toBeLessThan(
     railOrder.indexOf('nav-panel-parameters'),
   );
