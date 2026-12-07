@@ -550,4 +550,7 @@ convoSchema.index(
 // index for MeiliSearch sync operations
 convoSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
 
+// Bounded candidate pages for owner-scoped session inspection.
+convoSchema.index({ user: 1, tenantId: 1, endpoint: 1, _id: -1 });
+
 export default convoSchema;
