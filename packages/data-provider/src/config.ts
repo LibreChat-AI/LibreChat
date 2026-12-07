@@ -2060,6 +2060,9 @@ const agentBuilderListLimitSchema = z.number().int().min(1).max(AGENT_BUILDER_LI
 /** The Agent Builder tool that creates an agent; see {@link agentBuilderConfigSchema}. */
 export const CREATE_AGENT_TOOL_NAME = 'create_agent';
 
+/** The Agent Builder tool that updates an agent; see {@link agentBuilderConfigSchema}. */
+export const UPDATE_AGENT_TOOL_NAME = 'update_agent';
+
 /** Agent fields an Agent Builder write operation can list in `fields`. */
 export const AGENT_BUILDER_FIELDS = [
   'name',
@@ -2102,6 +2105,8 @@ export const agentBuilderConfigSchema = z
         },
       )
       .optional(),
+    /** `update_agent`. Listing `tools` offers `add_tools` and `remove_tools`. */
+    update: agentBuilderOperationSchema.optional(),
     list: z
       .object({
         /** Omitted: the smaller of the default page size and `maxLimit`. */
@@ -4120,7 +4125,7 @@ export const interfaceSchema = z
     sidebarLabels: z.boolean().optional(),
     /** Opens navigation sections in the main canvas instead of beside a conversation. */
     sidebarPresentation: z.enum(['panel', 'workspace']).optional(),
-    playground: z.boolean().default(false),
+    playground: z.boolean().default(true),
     privacyPolicy: z
       .object({
         externalUrl: linkUrlSchema.optional(),
@@ -4464,7 +4469,7 @@ export const interfaceSchema = z
       .default(DEFAULT_HISTORY_CACHE_MAX_BYTES),
   })
   .prefault({
-    playground: false,
+    playground: true,
     modelSelect: true,
     runningChatRename: true,
     codeHighlightThrottleMs: DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
@@ -6714,6 +6719,7 @@ export enum ViolationTypes {
 export enum ErrorTypes {
   ASSISTANT_OUTPUT_UNSUPPORTED = 'assistant_output_unsupported',
   ASSISTANT_OUTPUT_WITHHELD = 'assistant_output_withheld',
+  ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
   /**
    * No User-provided Key.
    */
@@ -7065,6 +7071,8 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
+  ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',
 }
 
 /**

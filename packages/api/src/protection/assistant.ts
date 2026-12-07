@@ -1,6 +1,7 @@
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import {
+  Constants,
   DEFAULT_PII_REDACTION_MAX_CHARACTERS,
   ErrorTypes,
   assistantTextProtectionSchema,
@@ -10,6 +11,7 @@ import {
   initializeModel,
   ProviderTextProtectionError,
   PROVIDER_TEXT_PROTECTION_VERSION,
+  PROVIDER_TEXT_BATCHING_VERSION,
 } from '@librechat/agents';
 import type {
   OpenAIClientOptions,
@@ -28,6 +30,7 @@ export type AssistantConfig = {
 
 type Policy = NonNullable<NonNullable<TCustomConfig['outputProtection']>['assistantText']>;
 interface AssistantProtection extends ProviderTextProtection {
+  readonly maxCharacters: number;
   readonly inspect: (
     input: Parameters<ProviderTextProtection['inspect']>[0],
   ) => ProviderTextProtectionResult;
@@ -98,6 +101,19 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   next();
 };
 
+export function assistantBatchJob(config?: AssistantConfig | null): { assistantBatch?: true } {
+  const policy = config?.config?.outputProtection?.assistantText;
+  return policy?.batching != null && createAssistantProtection(policy).batching != null
+    ? { assistantBatch: true }
+    : {};
+}
+
+export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
+  const config = (req as typeof req & { config?: AssistantConfig }).config;
+  if (assistantBatchJob(config).assistantBatch !== true) return next();
+  res.status(501).json({ code: 'STEER_UNSUPPORTED' });
+};
+
 export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {
   if (!requiresAssistantProtection((req as typeof req & { config?: AssistantConfig }).config)) {
     return next();
@@ -124,6 +140,64 @@ function classify(content: string): 'prose' | 'unsupported' {
     : 'prose';
 }
 
+/** Only literal ASCII patterns are certified; all regex features retain whole-reply semantics. */
+function getBatching(
+  config: ReturnType<typeof assistantTextProtectionSchema.parse>,
+): ProviderTextProtection['batching'] {
+  if (config.batching == null || config.starterPatterns?.length !== 0) return;
+  let width = 0;
+  for (const { regex } of config.customPatterns ?? []) {
+    if (!/^[a-zA-Z0-9 _-]+$/.test(regex)) return;
+    width = Math.max(width, regex.length);
+  }
+  if (width === 0) return;
+  // Include the local structural controls, longest of which is eight characters.
+  width = Math.max(width, 8);
+  if (config.batching.batchBytes < (width - 1) * 2 || config.batching.flushMs > config.timeoutMs) {
+    throw new ProviderTextProtectionError('incompatible');
+  }
+  if (PROVIDER_TEXT_BATCHING_VERSION !== 1) {
+    throw new ProviderTextProtectionError('incompatible');
+  }
+  return { version: 1, ...config.batching, maxMatchChars: width };
+}
+
+// Prefix-sensitive structured-text classification is not window-local. The
+// batched profile conservatively withholds these markers anywhere in the reply.
+const structured = /[\x60[{]|<\/?think>/i;
+
+export function excludeAssistantPrefix(row: {
+  readonly finish_reason?: string | null;
+  readonly isCreatedByUser?: boolean;
+}): boolean {
+  return (
+    row.isCreatedByUser !== true &&
+    (row.finish_reason === Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON ||
+      row.finish_reason === Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON)
+  );
+}
+
+export type AssistantRun = { Graph?: { providerTextProtection?: ProviderTextProtection } };
+
+export function settleAssistantPrefix(
+  run: AssistantRun | null | undefined,
+  error: unknown,
+  fields?: { finish_reason: string } | null,
+): { fields: { finish_reason: string } | null | undefined; notice?: string } {
+  if (run?.Graph?.providerTextProtection?.batching == null) return { fields };
+  const blocked = error instanceof ProviderTextProtectionError && error.code === 'blocked';
+  return {
+    fields: fields ?? {
+      finish_reason: String(
+        blocked
+          ? Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON
+          : Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
+      ),
+    },
+    ...(blocked && { notice: JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_BLOCKED }) }),
+  };
+}
+
 export function createAssistantProtection(config: Policy): AssistantProtection {
   if (PROVIDER_TEXT_PROTECTION_VERSION !== 1) {
     throw new ProviderTextProtectionError('incompatible');
@@ -144,13 +218,17 @@ export function createAssistantProtection(config: Policy): AssistantProtection {
     throw new ProviderTextProtectionError('unavailable');
   }
   const maxAttemptBytes = maxCharacters * 16 + 65_536;
+  const batching = getBatching(parsed.data);
   const protection: AssistantProtection = {
     version: 1,
+    maxCharacters,
+    ...(batching != null && { batching }),
     timeoutMs,
     maxAttemptBytes,
     // A shared allowance for concurrent attempts using this deployment policy snapshot.
     maxBufferedBytes: Math.max(8_388_608, maxAttemptBytes),
-    classify,
+    classify:
+      batching == null ? classify : (text) => (structured.test(text) ? 'unsupported' : 'prose'),
     inspect({ content, target, signal }) {
       if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
       if (content.length > maxCharacters) {
@@ -176,6 +254,7 @@ export function createAssistantProtection(config: Policy): AssistantProtection {
 export function createAssistantModel(
   agents: readonly AgentInputs[],
   multiAgent: boolean,
+  maxCharacters?: number,
 ): BaseChatModel {
   const agent = agents[0];
   const options = agent?.clientOptions;
@@ -207,6 +286,7 @@ export function createAssistantModel(
   // admits only text, so check the native iterator before those controls reach graph state.
   const stream = model._streamResponseChunks;
   model._streamResponseChunks = async function* (messages, options) {
+    let remaining = maxCharacters;
     for await (const chunk of stream.call(this, messages, options)) {
       const message = chunk.message;
       if (
@@ -224,6 +304,9 @@ export function createAssistantModel(
         message.additional_kwargs.tool_calls?.length
       ) {
         throw new ProviderTextProtectionError('unsupported');
+      }
+      if (remaining != null && (remaining -= message.content.length) < 0) {
+        throw new ProviderTextProtectionError('overflow');
       }
       yield chunk;
     }

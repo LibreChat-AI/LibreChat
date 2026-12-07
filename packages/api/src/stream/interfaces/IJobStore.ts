@@ -1,14 +1,15 @@
 import type {
+  IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
+import type {
   Agents,
   TFile,
   TPendingSteer,
   TMessageTrigger,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
-import type {
-  IAgentEventActorContextMeta,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -203,6 +204,9 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
@@ -245,6 +249,8 @@ export interface SerializableJobData {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -543,6 +549,7 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'ephemeralRun'
     | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -588,6 +595,7 @@ export type JobMetadataPatch = Partial<
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
+    | 'assistantBatch'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'

@@ -32,6 +32,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  rejectBatchedAssistantSteer: (...args) =>
+    jest.requireActual('@librechat/api').rejectBatchedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {

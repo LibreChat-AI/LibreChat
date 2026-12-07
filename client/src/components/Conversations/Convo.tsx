@@ -17,7 +17,14 @@ import {
   usePinConversationMutation,
   useUpdateConversationMutation,
 } from '~/data-provider';
-import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
+import {
+  cn,
+  logger,
+  setDocumentTitle,
+  isConversationUnseen,
+  hasRealTitle,
+  rowActionCellClasses,
+} from '~/utils';
 import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
@@ -531,9 +538,10 @@ function Conversation({
       {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
-          'me-1 flex shrink-0 items-center justify-center',
+          workspace
+            ? rowActionCellClasses
+            : cn('me-1 flex shrink-0 items-center justify-center', actionWidthClassName),
           actionVisibilityClassName,
-          actionWidthClassName,
         )}
       >
         {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}

@@ -1444,7 +1444,7 @@ function Palette({
                   than two icons swapping. */}
               <Plus
                 className={cn(
-                  'size-5',
+                  'animate-composer-icon size-5',
                   open || dictating
                     ? 'text-text-primary rotate-45'
                     : 'text-text-secondary group-hover:text-text-primary',

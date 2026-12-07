@@ -319,6 +319,13 @@ export const assistantTextProtectionSchema = createPiiFilterSchema(messageFilter
   .extend({
     action: z.literal('block').optional(),
     timeoutMs: z.number().int().positive().max(300_000),
+    batching: z
+      .object({
+        batchBytes: z.number().int().min(2).max(524_288),
+        flushMs: z.number().int().positive().max(300_000),
+      })
+      .strict()
+      .optional(),
   })
   .refine(hasActivePiiPatterns, { message: 'At least one PII pattern must be selected' });
 

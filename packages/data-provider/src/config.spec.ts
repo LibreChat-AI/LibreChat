@@ -581,6 +581,21 @@ describe('agent builder configuration', () => {
     ]);
   });
 
+  it('accepts an update operation with any known fields and requires its fields', () => {
+    const result = parse({ update: { fields: ['description', 'tools'] } });
+    expect(result.success).toBe(true);
+    expect(result.data?.endpoints?.agents?.builder).toEqual({
+      update: { fields: ['description', 'tools'] },
+    });
+    expect(issuePaths({ update: {} })).toEqual(['endpoints.agents.builder.update.fields']);
+    expect(issuePaths({ update: { fields: [] } })).toEqual([
+      'endpoints.agents.builder.update.fields',
+    ]);
+    expect(issuePaths({ update: { fields: ['description', 'avatar'] } })).toEqual([
+      'endpoints.agents.builder.update.fields.1',
+    ]);
+  });
+
   it('rejects an operation or option it does not know', () => {
     expect(parse({ delete: { fields: ['name'] } }).success).toBe(false);
     expect(parse({ create: { fields: ['provider', 'model'], all: true } }).success).toBe(false);
@@ -3805,10 +3820,10 @@ it.each([{ baseMs: 1 }, { maxMs: 600001 }, { baseMs: 1000, maxMs: 500 }])(
 );
 
 describe('conversation playground', () => {
-  it('requires an explicit deployment opt-in', () => {
-    expect(interfaceSchema.parse(undefined).playground).toBe(false);
-    expect(interfaceSchema.parse({}).playground).toBe(false);
-    expect(interfaceSchema.parse({ playground: true }).playground).toBe(true);
+  it('is on unless the deployment turns it off', () => {
+    expect(interfaceSchema.parse(undefined).playground).toBe(true);
+    expect(interfaceSchema.parse({}).playground).toBe(true);
+    expect(interfaceSchema.parse({ playground: false }).playground).toBe(false);
     expect(interfaceSchema.safeParse({ playground: 'true' }).success).toBe(false);
   });
 });

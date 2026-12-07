@@ -1,6 +1,7 @@
 export * from './access';
 export * from './avatars';
 export * from './attachments';
+export * from './attachable';
 export * from './chain';
 export * from './callerCapabilities';
 export * from './client';
@@ -102,6 +103,7 @@ export * from './responses';
 export * from './skills';
 export * from './specs';
 export * from './toggles';
+export * from './ephemeral';
 export * from './phases';
 export * from './stepBudget';
 export * from './startup';

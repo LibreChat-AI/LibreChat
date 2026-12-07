@@ -19,6 +19,7 @@ import type {
   TMessageTrigger,
   Agents,
 } from 'librechat-data-provider';
+import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
   SerializableJobData,
@@ -110,7 +111,7 @@ import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
-import { sanitizeJobMetadata, isListedChatJob } from './metadata';
+import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
 
 /** Terminal error surfaced to a client still attached when its approval window lapses. */
 const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
@@ -766,6 +767,7 @@ export interface InterruptedGeneration {
   userId: string;
   tenantId?: string;
   responseMessageId?: string;
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 }
 
 export type InterruptedGenerationHandler = (target: InterruptedGeneration) => Promise<void>;
@@ -1115,6 +1117,7 @@ class GenerationJobManagerClass {
         ...(job.tenantId != null && { tenantId: job.tenantId }),
         /** An unsaved response leaves the user message as the turn's anchor. */
         responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+        ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
       });
     } catch (error) {
       logger.error(
@@ -3341,6 +3344,7 @@ class GenerationJobManagerClass {
         isRegenerate: jobData.isRegenerate,
         mcpRequestBody: jobData.mcpRequestBody,
         eventProject: jobData.eventProject,
+        ephemeralRun: jobData.ephemeralRun,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,
@@ -5421,6 +5425,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
+              ...partialAssistantFields(jobData),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,

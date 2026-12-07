@@ -138,9 +138,11 @@ describe('ExpandedPanel', () => {
 
   it.each([true, false])('renders account usage when expanded=%s', async (expanded) => {
     renderPanel({ expanded });
-    fireEvent.click(await screen.findByRole('button', { name: 'Account usage' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('3,100,000 credits');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
+      '3,100,000 credits left',
+    );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });
 

@@ -1,5 +1,6 @@
 import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { getSafeErrorMetadata } from '../utils/errors';
 
@@ -103,6 +104,46 @@ export function indexHistoryRows<T extends StoredRow>(
     restoreCreatedAt(reused, byId.get(reused.id));
   }
   return byId;
+}
+
+/** Follow the selected branch through omitted rows without putting them in the prompt. */
+export function orderHistory({
+  messages,
+  parentMessageId,
+  mapMethod,
+  mapCondition,
+  checkpointFor,
+  reusedUserMessage,
+  omit,
+}: {
+  messages?: readonly TMessage[] | null;
+  parentMessageId?: string | null;
+  mapMethod?: ((row: TMessage) => TMessage) | null;
+  mapCondition?: ((row: TMessage) => boolean) | null;
+  checkpointFor?: (row: TMessage) => TMessage | null;
+  reusedUserMessage?: ReusedUserMessage;
+  omit?: (row: TMessage) => boolean;
+}): TMessage[] {
+  if (!messages?.length) return [];
+  const byId = indexHistoryRows(messages, reusedUserMessage);
+  const ordered: TMessage[] = [];
+  const visited = new Set<string>();
+  let id = parentMessageId;
+  while (id && !visited.has(id)) {
+    const row = byId.get(id);
+    if (!row) break;
+    visited.add(id);
+    if (!omit?.(row)) {
+      const checkpoint = checkpointFor?.(row);
+      const resolved = checkpoint ?? row;
+      ordered.push(
+        mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
+      );
+      if (checkpoint) break;
+    }
+    id = row.parentMessageId === Constants.NO_PARENT ? null : row.parentMessageId;
+  }
+  return ordered.reverse();
 }
 
 function restoreCreatedAt(reused: ReusedUserMessage, row: StoredRow | undefined): void {

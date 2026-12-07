@@ -176,7 +176,7 @@ const FileContainer = ({
       </div>
     </div>
   ) : (
-    <div className="w-56 max-w-full p-1.5">
+    <div className="w-56 max-w-full p-2">
       <div className="flex flex-row items-center gap-2">
         <FilePreview file={file} fileType={fileType} className="relative" />
         <div className="min-w-0 flex-1 overflow-hidden text-start">

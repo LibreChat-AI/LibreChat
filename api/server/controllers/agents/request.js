@@ -71,6 +71,8 @@ const {
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
+  assistantBatchJob,
+  partialAssistantFields,
   ensureEventTurnConversation,
   canPersistEventFireError,
   persistEventTurnSnapshot,
@@ -94,6 +96,7 @@ const {
 
   admitTurnTitle,
   settleStoppedTurn,
+  toEphemeralRun,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -1764,6 +1767,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       }),
       initialMetadata: {
         ...getPromptAnchorMetadata(req.config, anchor.createdAt),
+        ...assistantBatchJob(req.config),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
@@ -1782,6 +1786,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
+        // A model-only run's settings, which turns queued or promoted behind it replay.
+        ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -2076,6 +2082,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           sender: client?.sender ?? 'AI',
           content: snapshot.content,
           unfinished: snapshot.unfinished,
+          ...partialAssistantFields(jobRecord),
           error: snapshot.error,
           isCreatedByUser: false,
           user: userId,
