@@ -28,6 +28,7 @@ const {
   withBalanceReservations,
   findCheckpointSummaryPart,
   getSummaryPartText,
+  resolveCheckpointMessage,
   runAfterSeed,
   saveTurnConversation,
   seedTurnConversation,
@@ -1489,7 +1490,10 @@ class BaseClient {
    * @returns {TMessage[]} An array containing the messages in the order they should be displayed, starting with the most recent message with a 'summary' property if the 'summary' option is true, and ending with the message identified by 'parentMessageId'.
    */
   static getMessagesForConversation(options) {
-    return orderHistory(options);
+    return orderHistory({
+      ...options,
+      checkpointFor: options.summary ? resolveCheckpointMessage : undefined,
+    });
   }
 
   /**

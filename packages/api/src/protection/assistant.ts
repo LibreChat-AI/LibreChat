@@ -138,7 +138,9 @@ function classify(content: string): 'prose' | 'unsupported' {
 }
 
 /** Only literal ASCII patterns are certified; all regex features retain whole-reply semantics. */
-function getBatching(config: Policy): ProviderTextProtection['batching'] {
+function getBatching(
+  config: ReturnType<typeof assistantTextProtectionSchema.parse>,
+): ProviderTextProtection['batching'] {
   if (config.batching == null || config.starterPatterns?.length !== 0) return;
   let width = 0;
   for (const { regex } of config.customPatterns ?? []) {
@@ -180,9 +182,11 @@ export function settleAssistantPrefix(
   const blocked = error instanceof ProviderTextProtectionError && error.code === 'blocked';
   return {
     fields: {
-      finish_reason: blocked
-        ? Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON
-        : Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
+      finish_reason: String(
+        blocked
+          ? Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON
+          : Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
+      ),
     },
     ...(blocked && { notice: JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_BLOCKED }) }),
   };

@@ -2,7 +2,6 @@ import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
-import { resolveCheckpointMessage } from '../agents/compaction';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
@@ -113,7 +112,7 @@ export function orderHistory({
   parentMessageId,
   mapMethod,
   mapCondition,
-  summary = false,
+  checkpointFor,
   reusedUserMessage,
   omit,
 }: {
@@ -121,7 +120,7 @@ export function orderHistory({
   parentMessageId?: string | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
   mapCondition?: ((row: TMessage) => boolean) | null;
-  summary?: boolean;
+  checkpointFor?: (row: TMessage) => TMessage | null;
   reusedUserMessage?: ReusedUserMessage;
   omit?: (row: TMessage) => boolean;
 }): TMessage[] {
@@ -135,7 +134,7 @@ export function orderHistory({
     if (!row) break;
     visited.add(id);
     if (!omit?.(row)) {
-      const checkpoint = summary ? resolveCheckpointMessage(row) : null;
+      const checkpoint = checkpointFor?.(row);
       const resolved = checkpoint ?? row;
       ordered.push(
         mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,

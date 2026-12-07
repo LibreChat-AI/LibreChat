@@ -307,7 +307,7 @@ it('streams an approved prefix, then aborts a blocked batch without committing t
   const provider = await fixture([prefix, 'private phrase ', 'example'], hold);
   const manager = jobManager();
   try {
-    const appConfig = {
+    const appConfig: Parameters<typeof createRun>[0]['appConfig'] = {
       config: {
         outputProtection: {
           ...config.outputProtection,
