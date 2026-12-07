@@ -240,10 +240,13 @@ it('refuses steering only for effective batching, using the client queue code', 
   const json = jest.fn();
   const response = { status: jest.fn(() => ({ json })) };
   for (const assistantText of profiles) {
+    const request = {
+      method: 'POST',
+      path: '/chat/steer',
+      config: { config: { outputProtection: { version: 1, assistantText } } },
+    };
     rejectBatchedAssistantSteer(
-      { config: { config: { outputProtection: { version: 1, assistantText } } } } as Parameters<
-        typeof rejectBatchedAssistantSteer
-      >[0],
+      request as unknown as Parameters<typeof rejectBatchedAssistantSteer>[0],
       response as unknown as Parameters<typeof rejectBatchedAssistantSteer>[1],
       next,
     );
