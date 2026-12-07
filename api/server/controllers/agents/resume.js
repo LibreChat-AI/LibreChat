@@ -68,6 +68,7 @@ const {
   announceReply,
   createScheduleResume,
   GENERIC_RESUME_ERROR,
+  recordPublicScheduleResumeOutcome,
   resumedTerminalOptions,
   resumedTerminalOutcome,
   resumedTerminalFailure,
@@ -710,16 +711,14 @@ async function finalizeResumedTurn({
       stepLimit: stepLimitReached,
       content,
     });
-    if (meta.scheduleId && !fixedProvider) {
-      await recordScheduleOutcome({
-        scheduleId: meta.scheduleId,
-        scheduledFor: meta.scheduledFor,
-        streamId,
-        jobCreatedAt: job.createdAt,
-        conversationId,
-        ...outcome,
-      });
-    }
+    await recordPublicScheduleResumeOutcome(recordScheduleOutcome, fixedProvider, {
+      scheduleId: meta.scheduleId,
+      scheduledFor: meta.scheduledFor,
+      streamId,
+      jobCreatedAt: job.createdAt,
+      conversationId,
+      ...outcome,
+    });
     await settleResumedRun(req, job, {
       conversationId,
       ...outcome,

@@ -289,6 +289,14 @@ function createResumeExecution(
   };
 }
 
+export function recordPublicScheduleResumeOutcome(
+  record: ScheduleExecutionMethods['recordScheduleOutcome'],
+  provider: string | undefined,
+  outcome: RecordScheduleOutcomeInput,
+): Promise<boolean> | undefined {
+  if (outcome.scheduleId && !provider) return record(outcome);
+}
+
 export function resumedTerminalOptions(provider?: string): {
   persistencePending: true;
   expectedProviderExecutionId?: string;
