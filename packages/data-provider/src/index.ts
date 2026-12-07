@@ -73,6 +73,7 @@ export * from './types/background';
 export * from './types/pullRequest';
 export * from './types/eventTypes';
 export * from './events/fields';
+export type { ProviderDescriptor } from './descriptor';
 export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';

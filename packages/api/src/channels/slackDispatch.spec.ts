@@ -661,6 +661,7 @@ describe('shared Slack service routing', () => {
     ).toBe('signing-secret');
     await post('/app', { tenantId: 'org-b', appId: 'A123' }).expect(404);
     expect(bootstrap.body.workers.discoveryBatchSize).toBe(2);
+    expect(bootstrap.body.messageAdapter).toBe(false);
     expect(JSON.stringify(bootstrap.body)).not.toContain('oauth-secret');
     enabled = false;
     await request.get('/bootstrap').set('Authorization', `Bearer ${serviceToken}`).expect(404);

@@ -1456,6 +1456,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .object({
       enabled: z.boolean().default(false),
       gateway: sharedSlackGatewayPolicySchema.prefault({}),
+      /** Use the Channels adapter for shared Slack message webhooks only. */
+      messageAdapter: z.boolean().default(false),
       flowLifetimeMs: z
         .number()
         .int()
