@@ -6448,6 +6448,39 @@ describe('Conversation Operations', () => {
         expect(read.docsExamined).toBeLessThan(30);
       }
     });
+
+    it('reads only the tagged conversations when filtering by a rare tag', async () => {
+      /* A tag filter had no index that finds tagged rows, so it fetched the user's whole
+         list and sorted it in memory to return a handful. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${i}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: false,
+          tags: i % 50 === 0 ? ['rare'] : [],
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const { conversations } = await getConvosByCursor('user123', { tags: ['rare'], limit: 10 });
+      await db.command({ profile: 0 });
+      const [read] = await db
+        .collection('system.profile')
+        .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+        .toArray();
+      await db.collection('system.profile').drop();
+
+      expect(conversations).toHaveLength(4);
+      expect(read.docsExamined).toBeLessThan(10);
+    });
   });
 
   describe('getConvosByCursor archivedAt sorting', () => {

@@ -523,6 +523,13 @@ convoSchema.index(
   { partialFilterExpression: { 'playgroundPublication.published': true } },
 );
 
+/** The bookmark filter pages one tag by `updatedAt`. Partial on rows that carry a tag, so the
+ *  untagged majority never writes to it; the list query names the same `tags.0` predicate. */
+convoSchema.index(
+  { user: 1, tags: 1, updatedAt: -1, _id: -1 },
+  { partialFilterExpression: { 'tags.0': { $exists: true } } },
+);
+
 /** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 
