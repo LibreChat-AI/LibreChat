@@ -449,15 +449,29 @@ describe('manual subscription intent', () => {
     );
     expect(runs.map((row) => row.status).sort()).toEqual(['skipped_cap', 'started']);
     expect(runs.every((row) => row.reply == null)).toBe(true);
+    // A host without the settlement dependency cannot mark the cap as projected.
+    expect(
+      await mongoose.models.ScheduleRun.exists({
+        deliveryKey: next.body?.clientRequestId,
+        status: 'skipped_cap',
+        bookkept: false,
+      }),
+    ).not.toBeNull();
   });
 
   it.each([
-    { capped: true, first: true },
-    { capped: true, first: false },
-    { capped: false, first: true },
+    { capped: true, first: true, status: 'started', interleave: false },
+    { capped: true, first: false, status: 'started', interleave: false },
+    { capped: true, first: true, status: 'resumed', interleave: false },
+    { capped: true, first: false, status: 'resumed', interleave: false },
+    { capped: true, first: true, status: 'settled', interleave: false },
+    { capped: true, first: false, status: 'settled', interleave: false },
+    { capped: true, first: false, status: 'settled', interleave: true },
+    { capped: true, first: true, status: 'skipped_balance', interleave: false },
+    { capped: false, first: true, status: 'resumed', interleave: false },
   ])(
-    'records manual delivery and log (capped: $capped, transport persisted first: $first)',
-    async ({ capped, first }) => {
+    'records manual delivery and log ($status, capped: $capped, transport first: $first, interleaved: $interleave)',
+    async ({ capped, first, status, interleave }) => {
       const subscription = await made(OWNER, { cap: { perHour: 1 } });
       await grant(subscription, { everything: true });
       if (capped) await place(inputFor(fire(subscription)));
@@ -498,15 +512,34 @@ describe('manual subscription intent', () => {
         now,
       });
       if (attempt == null) throw new Error('Delivery attempt was not started');
+      const conversationId = req.body?.conversationId;
+      const result = {
+        mode: 'fire',
+        status,
+        ...(status !== 'skipped_balance' && { conversationId }),
+        ...((status === 'started' || status === 'resumed') && { streamId: conversationId }),
+      };
+      const run = { deliveryKey: draft.deliveryKey };
+      const bookkept = () => mongoose.models.ScheduleRun.exists({ ...run, bookkept: true });
       const complete = () =>
         methods.completeAgentTriggerDelivery({
           ...fence,
           id: delivery.id,
           attempt,
-          result: { mode: 'fire', status: 'started', conversationId: req.body?.conversationId },
+          result,
           settledAt: now,
         });
       if (first) await expect(complete()).resolves.toBe(true);
+      if (interleave) {
+        // Complete after the cap update misses, before its fallback read sees the row.
+        const collection = mongoose.models.AgentTriggerDelivery.collection;
+        const update = collection.updateOne.bind(collection);
+        jest.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
+          const result = await update(...args);
+          await complete();
+          return result;
+        });
+      }
       const handlers = createSubscriptionHandlers({
         subscriptions,
         connections,
@@ -523,14 +556,20 @@ describe('manual subscription intent', () => {
       });
       app.get('/:id/runs/:key', handlers.receipt as express.RequestHandler);
       const read = () => request(app).get(`/${subscription.id}/runs/${draft.deliveryKey}`);
-      await read().expect(200, { status: 'pending' });
+      await read().expect(200, { status: status === 'skipped_balance' ? status : 'pending' });
       if (capped) {
         await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'capped' });
         await read().expect(200, { status: 'skipped_cap' });
-        await expect(methods.getConvo(OWNER, String(req.body?.conversationId))).resolves.toBeNull();
+        await expect(methods.getConvo(OWNER, String(conversationId))).resolves.toBeNull();
+        expect((await bookkept()) != null).toBe(first);
+        if (interleave) {
+          expect(await methods.getAgentTriggerDelivery(draft.deliveryKey)).toMatchObject({
+            status: 'succeeded',
+            result,
+          });
+        }
       } else {
         await place(inputFor(req));
-        const conversationId = req.body?.conversationId;
         await mongoose.models.Conversation.create({
           conversationId,
           user: OWNER,
@@ -539,12 +578,13 @@ describe('manual subscription intent', () => {
         await read().expect(200, { status: 'admitted', conversationId });
       }
       if (!first) {
-        await expect(complete()).resolves.toBe(true);
-        await mongoose.models.ScheduleRun.updateOne(
-          { deliveryKey: draft.deliveryKey },
-          { $set: { settledAt: new Date(Date.now() - 31 * 60_000) } },
-        );
+        if (!interleave) await expect(complete()).resolves.toBe(true);
+        await mongoose.models.ScheduleRun.updateOne(run, {
+          $set: { settledAt: new Date(Date.now() - 31 * 60_000) },
+        });
         await expect(runAsSystem(() => host.reconcile())).resolves.toBe(1);
+        expect(await bookkept()).not.toBeNull();
+        await expect(runAsSystem(() => host.reconcile())).resolves.toBe(0);
       }
       await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'duplicate' });
       await record(envelope);
@@ -552,9 +592,7 @@ describe('manual subscription intent', () => {
       const saved = await methods.getAgentTriggerDelivery(draft.deliveryKey);
       expect(saved).toMatchObject({ status: 'succeeded', attempts: 1 });
       expect(saved?.result).toEqual(
-        capped
-          ? { mode: 'fire', status: 'skipped_cap' }
-          : { mode: 'fire', status: 'started', conversationId: req.body?.conversationId },
+        capped && status !== 'skipped_balance' ? { mode: 'fire', status: 'skipped_cap' } : result,
       );
       expect(await log.list({ subscription: subscription.id }, { limit: 10 })).toMatchObject([
         {

@@ -871,8 +871,7 @@ export function createSubscriptionHost(deps: {
 
   async function accountManualCap(ref: RunRef, owner: string, tenantId: string | null) {
     if (
-      deps.settleManualCap &&
-      !(await deps.settleManualCap({
+      !(await deps.settleManualCap?.({
         deliveryKey: ref.delivery.key,
         subscription: ref.subject.id,
         owner,

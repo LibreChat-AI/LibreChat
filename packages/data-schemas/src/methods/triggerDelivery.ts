@@ -2677,9 +2677,15 @@ export function createAgentTriggerDeliveryMethods(
       'envelope.event.source.type': 'subscription',
       'envelope.event.source.id': subscription,
     };
+    // A retry can acknowledge the same generation without proving admission.
+    const provisional = {
+      status: 'succeeded',
+      'result.mode': 'fire',
+      'result.status': { $in: ['started', 'resumed', 'settled'] },
+    };
     return runAsSystem(async () => {
       const updated = await Delivery().updateOne(
-        { ...scope, status: 'succeeded', 'result.status': 'started' },
+        { ...scope, ...provisional },
         { $set: { result: { mode: 'fire', status: 'skipped_cap' } } },
         { timestamps: false },
       );
@@ -2688,10 +2694,7 @@ export function createAgentTriggerDeliveryMethods(
       const unsettled = await Delivery()
         .exists({
           ...scope,
-          $or: [
-            { status: { $in: UNDELIVERED_STATUSES } },
-            { status: 'succeeded', 'result.status': 'started' },
-          ],
+          $or: [{ status: { $in: UNDELIVERED_STATUSES } }, provisional],
         })
         .read('primary');
       return unsettled == null;
