@@ -132,11 +132,19 @@ export interface UpdateScheduleOptions {
 }
 
 type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
-type FixedAdmission = FixedDelivery & { agentId: string; configRevision?: number };
+type FixedAdmission = FixedDelivery & {
+  agentId: string;
+  configRevision?: number;
+  creator?: string;
+};
+type FixedDecline = FixedDelivery & { creator: string };
 
 export type ScheduleMethods = {
   /** Only the acknowledged acquiring → admitted transition authorizes a creator. */
   admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
+  /** Only the acknowledged creator may record a definite refusal before job creation. */
+  declineFixedScheduleRun: (ref: FixedDecline, token: string) => Promise<void>;
+  releaseDeclinedScheduleHold: (ref: FixedDelivery) => Promise<void>;
   /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
@@ -422,10 +430,86 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
     const admitted = await ScheduleRun().updateOne(
       { ...match, fixedScheduleAdmission: 'acquiring', abortRequestedAt: null },
-      { $set: { fixedScheduleAdmission: 'admitted' } },
+      {
+        $set: {
+          fixedScheduleAdmission: 'admitted',
+          ...(ref.creator && { fixedScheduleCreator: ref.creator }),
+        },
+      },
       admissionWrite,
     );
     return admitted.acknowledged && admitted.modifiedCount === 1;
+  }
+
+  const declinedHold = (ref: FixedDelivery) => ({
+    ...fixedDelivery(ref),
+    status: 'interrupted',
+    jobCreatedAt: null,
+    fixedScheduleAdmission: 'never_started',
+    fixedScheduleTarget: ref.conversationId,
+    fixedScheduleCancelledTarget: ref.conversationId,
+  });
+
+  async function releaseDeclinedScheduleHold(ref: FixedDelivery): Promise<void> {
+    const tenant = getTenantId();
+    if (
+      ref.tenantId === SYSTEM_TENANT_ID ||
+      (tenant !== SYSTEM_TENANT_ID && tenant !== ref.tenantId)
+    )
+      return;
+    const match = declinedHold(ref);
+    // This is a positive Mongo receipt; a missing job never permits release.
+    if (!(await ScheduleRun().exists(match).read('primary').readConcern('majority'))) return;
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    const token = fixedOccurrenceToken(ref);
+    const cleared = await tenantStorage.run(
+      { userId: ref.userId, tenantId: ref.tenantId },
+      async () => {
+        await fixed.release(parent, token);
+        return !(await fixed.held(parent, token));
+      },
+    );
+    if (!cleared) return;
+    await ScheduleRun().updateOne(
+      match,
+      { $unset: { fixedScheduleTarget: 1 }, $set: { settledAt: new Date() } },
+      admissionWrite,
+    );
+  }
+
+  async function declineFixedScheduleRun(ref: FixedDecline, token: string): Promise<void> {
+    const tenant = getTenantId();
+    if (
+      tenant === SYSTEM_TENANT_ID ||
+      tenant !== ref.tenantId ||
+      !ref.creator ||
+      token !== fixedOccurrenceToken(ref)
+    )
+      return;
+    const declined = await ScheduleRun().updateOne(
+      {
+        ...fixedDelivery(ref),
+        status: 'started',
+        conversationId: ref.conversationId,
+        fixedScheduleTarget: ref.conversationId,
+        fixedScheduleAdmission: 'admitted',
+        fixedScheduleCreator: ref.creator,
+        jobCreatedAt: null,
+      },
+      {
+        $set: {
+          status: 'interrupted',
+          bookkept: false,
+          fixedScheduleAdmission: 'never_started',
+          fixedScheduleCancelledTarget: ref.conversationId,
+          error: 'The conversation changed before the scheduled run could start',
+        },
+        $unset: { capacitySlot: 1, conversationId: 1, fixedScheduleCreator: 1 },
+      },
+      admissionWrite,
+    );
+    if (declined.acknowledged && declined.modifiedCount === 1)
+      await releaseDeclinedScheduleHold(ref);
   }
 
   async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
@@ -446,17 +530,24 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     if (!pending.acknowledged) return false;
     if (pending.modifiedCount === 1) return true;
 
-    const cancelled = { ...scope, fixedScheduleAdmission: 'never_started', jobCreatedAt: null };
+    const cancelled = {
+      ...scope,
+      status: 'started',
+      fixedScheduleAdmission: 'never_started',
+      jobCreatedAt: null,
+    };
     const decision = await ScheduleRun()
       .findOne({
         ...scope,
         $or: [
           {
+            $or: [{ status: 'started' }, { fixedScheduleTarget: null }],
             fixedScheduleCancelledTarget: ref.conversationId,
             fixedScheduleAdmission: 'never_started',
             jobCreatedAt: null,
           },
           {
+            status: 'started',
             fixedScheduleTarget: ref.conversationId,
             fixedScheduleAdmission: 'never_started',
             jobCreatedAt: null,
@@ -538,7 +629,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         status: 'started',
         $or: [{ jobCreatedAt: null }, { jobCreatedAt }],
       },
-      { $set: { jobCreatedAt } },
+      { $set: { jobCreatedAt }, $unset: { fixedScheduleCreator: 1 } },
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
@@ -634,10 +725,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return ScheduleRun()
       .find({
         fixedScheduleTarget: { $exists: true },
-        bookkept: true,
+        $or: [
+          { bookkept: true },
+          { status: 'interrupted', fixedScheduleAdmission: 'never_started' },
+        ],
         firedAt: { $lt: olderThan },
       })
-      .select('+fixedScheduleTarget +fixedDrainExecution')
+      .select('+fixedScheduleTarget +fixedDrainExecution +fixedScheduleAdmission')
       .sort({ reconciledAt: 1, firedAt: 1 })
       .limit(limit)
       .read('primary')
@@ -2542,6 +2636,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   return {
     admitFixedScheduleRun,
+    declineFixedScheduleRun,
+    releaseDeclinedScheduleHold,
     cancelFixedScheduleRun,
     bindFixedScheduleGeneration,
     beginFixedScheduleStop,

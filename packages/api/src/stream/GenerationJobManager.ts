@@ -734,6 +734,8 @@ export interface CreateGenerationJobOptions {
   /** Atomically refuse to replace a running/paused predecessor while allowing
    * an absent or terminal predecessor. Used by automatic continuations. */
   rejectActivePredecessor?: boolean;
+  /** Only invoked at the store CAS boundary on a definite, unapplied refusal. */
+  onPredecessorRefused?: () => Promise<void>;
 }
 
 /**
@@ -2838,6 +2840,16 @@ class GenerationJobManagerClass {
       );
     } catch (error) {
       if (error instanceof JobPredecessorMismatchError) {
+        if (error.definiteRefusal && options.onPredecessorRefused) {
+          try {
+            await options.onPredecessorRefused();
+          } catch (declineError) {
+            logger.warn(
+              '[GenerationJobManager] Could not confirm generation refusal cleanup',
+              getSafeErrorMetadata(declineError),
+            );
+          }
+        }
         throw error;
       }
       if (error instanceof JobCreationSupersededError) {

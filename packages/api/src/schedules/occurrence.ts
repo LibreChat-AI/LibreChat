@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isAllDataRetention } from 'librechat-data-provider';
 import {
   fixedOccurrenceToken,
@@ -29,7 +30,8 @@ export async function admitFixedOccurrence(
     isNewConversation: boolean;
   },
   admit: ScheduleMethods['admitFixedScheduleRun'],
-): Promise<string | undefined> {
+  decline: ScheduleMethods['declineFixedScheduleRun'],
+): Promise<{ token: string; decline: () => Promise<void> } | undefined> {
   if (input.isNewConversation) return;
   const fire = readScheduleFireContext(req);
   if (!fire) return;
@@ -48,6 +50,7 @@ export async function admitFixedOccurrence(
     tenantId: getTenantId(),
     conversationId: input.conversationId,
     deliveryKey: input.deliveryKey,
+    creator: randomUUID(),
   };
   if (
     !(await admit({
@@ -57,7 +60,13 @@ export async function admitFixedOccurrence(
     }))
   )
     throw new Error('Fixed schedule occurrence is unavailable');
-  return fixedOccurrenceToken(ref);
+  const token = fixedOccurrenceToken(ref);
+  return {
+    token,
+    decline: async () => {
+      await decline(ref, token);
+    },
+  };
 }
 
 /** Mongo must prove cancellation; an admitted creator may still be about to create its job. */

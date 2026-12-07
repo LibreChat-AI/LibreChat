@@ -511,7 +511,11 @@ export class JobCreationSupersededError extends Error {
 export class JobPredecessorMismatchError extends Error {
   readonly code = 'GENERATION_PREDECESSOR_MISMATCH';
 
-  constructor(readonly currentJob: GenerationPredecessorState) {
+  constructor(
+    readonly currentJob: GenerationPredecessorState,
+    /** The store observed a refusal with no possibly applied create for this attempt. */
+    readonly definiteRefusal = false,
+  ) {
     super('Generation predecessor changed before creation');
     this.name = 'JobPredecessorMismatchError';
   }

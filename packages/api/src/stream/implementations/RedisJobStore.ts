@@ -75,6 +75,7 @@ import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
+import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
@@ -2446,18 +2447,29 @@ export class RedisJobStore implements IJobStoreV2 {
         typeof previousOwner[6] === 'string' && previousOwner[6] !== ''
           ? previousOwner[6]
           : undefined;
-      throw new JobPredecessorMismatchError({
-        createdAt: currentCreatedAt,
-        active:
-          previousOwner[7] === '1' ||
-          currentStatus === 'running' ||
-          currentStatus === 'requires_action',
-        verified: previousOwner[8] !== '0',
-        ...(currentStatus !== undefined && { status: currentStatus }),
-        ...(currentConversationId !== undefined && {
-          conversationId: currentConversationId,
-        }),
-      });
+      // A replay after a lost reply can refuse even though the first EVAL committed.
+      const options = this.isCluster ? (this.redis as Cluster).options : undefined;
+      const node = options ? options.redisOptions : (this.redis as Redis).options;
+      const definite =
+        node?.autoResendUnfulfilledCommands === false &&
+        node.maxRetriesPerRequest === 0 &&
+        (node.reconnectOnError == null || node.reconnectOnError === reconnectOnReadonly) &&
+        (!options || options.retryDelayOnFailover === 0);
+      throw new JobPredecessorMismatchError(
+        {
+          createdAt: currentCreatedAt,
+          active:
+            previousOwner[7] === '1' ||
+            currentStatus === 'running' ||
+            currentStatus === 'requires_action',
+          verified: previousOwner[8] !== '0',
+          ...(currentStatus !== undefined && { status: currentStatus }),
+          ...(currentConversationId !== undefined && {
+            conversationId: currentConversationId,
+          }),
+        },
+        definite,
+      );
     }
     const previousUserId =
       Array.isArray(previousOwner) && typeof previousOwner[0] === 'string' ? previousOwner[0] : '';

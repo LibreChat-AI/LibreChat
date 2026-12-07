@@ -884,8 +884,20 @@ export function createSchedulesService(
     reconcileFixedHolds: async (olderThan, limit) => {
       const runs = await methods.getScheduleHoldsForRelease(olderThan, limit);
       for (const run of runs) {
-        if (!run.fixedScheduleTarget || !run.jobCreatedAt) continue;
+        if (!run.fixedScheduleTarget) continue;
         try {
+          if (run.fixedScheduleAdmission === 'never_started' && run.deliveryKey) {
+            await methods.releaseDeclinedScheduleHold({
+              scheduleId: run.scheduleId,
+              scheduledFor: run.scheduledFor,
+              userId: String(run.user),
+              tenantId: run.tenantId,
+              conversationId: run.fixedScheduleTarget,
+              deliveryKey: run.deliveryKey,
+            });
+            continue;
+          }
+          if (!run.jobCreatedAt) continue;
           await engineDeps.clearReconciledJob(run.fixedScheduleTarget, {
             scheduleId: run.scheduleId,
             scheduledFor: run.scheduledFor,

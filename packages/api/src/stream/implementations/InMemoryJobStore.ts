@@ -414,15 +414,18 @@ export class InMemoryJobStore implements IJobStoreV2 {
             current?.status === 'requires_action' ||
             current?.terminalPersistencePending === true))
       ) {
-        throw new JobPredecessorMismatchError({
-          createdAt: current.createdAt,
-          active: true,
-          verified: true,
-          status: current.status,
-          ...(current.conversationId !== undefined && {
-            conversationId: current.conversationId,
-          }),
-        });
+        throw new JobPredecessorMismatchError(
+          {
+            createdAt: current.createdAt,
+            active: true,
+            verified: true,
+            status: current.status,
+            ...(current.conversationId !== undefined && {
+              conversationId: current.conversationId,
+            }),
+          },
+          true,
+        );
       }
       if (
         expectedPredecessorCreatedAt == null ||
@@ -430,15 +433,18 @@ export class InMemoryJobStore implements IJobStoreV2 {
       ) {
         return;
       }
-      throw new JobPredecessorMismatchError({
-        createdAt: currentCreatedAt ?? expectedPredecessorCreatedAt,
-        active: current?.status === 'running' || current?.status === 'requires_action',
-        verified: currentCreatedAt != null,
-        ...(current !== undefined && { status: current.status }),
-        ...(current?.conversationId !== undefined && {
-          conversationId: current.conversationId,
-        }),
-      });
+      throw new JobPredecessorMismatchError(
+        {
+          createdAt: currentCreatedAt ?? expectedPredecessorCreatedAt,
+          active: current?.status === 'running' || current?.status === 'requires_action',
+          verified: currentCreatedAt != null,
+          ...(current !== undefined && { status: current.status }),
+          ...(current?.conversationId !== undefined && {
+            conversationId: current.conversationId,
+          }),
+        },
+        true,
+      );
     };
 
     /** Validate the source and payload before any predecessor/parked mutation.

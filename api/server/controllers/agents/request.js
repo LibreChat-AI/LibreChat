@@ -112,6 +112,7 @@ const {
   saveMessage,
   settleCompactionSnapshot,
   admitFixedScheduleRun,
+  declineFixedScheduleRun,
   bindFixedScheduleGeneration,
   saveConvo,
   getMessages,
@@ -1758,7 +1759,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
-    const fixedScheduleToken = await admitFixedOccurrence(
+    const fixedOccurrence = await admitFixedOccurrence(
       req,
       {
         userId,
@@ -1770,9 +1771,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         isTemporary: isScheduledFire && !isNewConvo && isTemporaryTurn(req),
       },
       admitFixedScheduleRun,
+      declineFixedScheduleRun,
     );
+    const fixedScheduleToken = fixedOccurrence?.token;
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
+      ...(fixedOccurrence && { onPredecessorRefused: fixedOccurrence.decline }),
       ...(recoveredSteerId && { recoveredSteerId }),
       ...(recoveredSteerPayload && { recoveredSteerPayload }),
       ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {

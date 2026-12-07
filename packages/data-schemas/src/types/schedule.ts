@@ -118,6 +118,8 @@ export interface IScheduleRun {
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
   fixedScheduleAdmission?: 'pending' | 'acquiring' | 'admitted' | 'never_started';
+  /** Opaque capability for the admitted creator's pre-create refusal. */
+  fixedScheduleCreator?: string;
   /** Exact destination for cancellation replay, even after hold cleanup. */
   fixedScheduleCancelledTarget?: string;
   /** Owner drain observed during a pause; not a terminal certificate. */

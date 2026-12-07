@@ -31,20 +31,33 @@ const req = {
 
 it('admits only an existing destination enrolled by the verified schedule delivery', async () => {
   const target = jest.fn(async () => true);
+  const decline = jest.fn(async () => undefined);
   await expect(
-    admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target),
+    admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target, decline),
   ).resolves.toBeUndefined();
   await expect(
-    admitFixedOccurrence(req, { ...input, isNewConversation: true }, target),
+    admitFixedOccurrence(req, { ...input, isNewConversation: true }, target, decline),
   ).resolves.toBeUndefined();
   expect(target).not.toHaveBeenCalled();
   await tenantStorage.run(ref, async () => {
-    await expect(admitFixedOccurrence(req, input, target)).resolves.toBe(fixedOccurrenceToken(ref));
+    const occurrence = await admitFixedOccurrence(req, input, target, decline);
+    expect(occurrence?.token).toBe(fixedOccurrenceToken(ref));
+    await occurrence?.decline();
+    expect(decline).toHaveBeenCalledWith(
+      {
+        ...ref,
+        scheduledFor: new Date(ref.scheduledFor),
+        deliveryKey: 'delivery',
+        creator: expect.any(String),
+      },
+      fixedOccurrenceToken(ref),
+    );
     expect(target).toHaveBeenCalledWith({
       ...ref,
       scheduledFor: new Date(ref.scheduledFor),
       deliveryKey: 'delivery',
       agentId: 'agent',
+      creator: expect.any(String),
     });
   });
 });
@@ -55,9 +68,9 @@ it.each([
   { retentionMode: RetentionMode.EPHEMERAL },
 ])('refuses effective expiring retention before acquiring the hold: %j', async (retention) => {
   const admit = jest.fn(async () => true);
-  await expect(admitFixedOccurrence(req, { ...input, ...retention }, admit)).rejects.toThrow(
-    'Fixed schedule occurrence is unavailable',
-  );
+  await expect(
+    admitFixedOccurrence(req, { ...input, ...retention }, admit, jest.fn()),
+  ).rejects.toThrow('Fixed schedule occurrence is unavailable');
   expect(admit).not.toHaveBeenCalled();
 });
 
