@@ -94,10 +94,18 @@ export interface EphemeralRunAccessDeps {
   getRoleByName: CheckAccessParams['getRoleByName'];
 }
 
+/**
+ * `denied`: the user is gone or their role no longer grants one of the run's
+ * tools. `unreachable`: a selected MCP server is missing from the user's
+ * catalog, which a revoked server and a catalog that failed to resolve in part
+ * both produce, so admission retries it before holding the turn.
+ */
+export type EphemeralRunAccessResult = 'allowed' | 'denied' | 'unreachable';
+
 export type EphemeralRunAccess = (
   userId: string,
   run: AgentQueuedTurnEphemeralRun,
-) => Promise<boolean>;
+) => Promise<EphemeralRunAccessResult>;
 
 export interface EphemeralRunAccessHandle {
   authorize: EphemeralRunAccess;
@@ -117,7 +125,7 @@ export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): Ephemera
   const authorize: EphemeralRunAccess = async (userId, run) => {
     const user = await deps.getUserById(userId, 'role tenantId');
     if (user == null) {
-      return false;
+      return 'denied';
     }
     for (const tool of run.tools) {
       const permissionType = toolRolePermissions[tool];
@@ -131,20 +139,21 @@ export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): Ephemera
           throwOnError: true,
         }))
       ) {
-        return false;
+        return 'denied';
       }
     }
     const servers = (run.ephemeralAgent?.mcp ?? []).filter((name) => name !== Constants.mcp_clear);
     if (servers.length === 0) {
-      return true;
+      return 'allowed';
     }
     if (lookup == null) {
       throw new Error('MCP server lookup is not available yet');
     }
     const accessible = await lookup(userId, user.role);
-    return servers.every(
+    const reachable = servers.every(
       (name) => accessible != null && Object.prototype.hasOwnProperty.call(accessible, name),
     );
+    return reachable ? 'allowed' : 'unreachable';
   };
   return {
     authorize,

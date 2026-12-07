@@ -129,7 +129,7 @@ describe('createEphemeralRunAccess', () => {
 
     await expect(
       check(USER_ID, run({ web_search: true, mcp: ['docs'] }, [Tools.web_search])),
-    ).resolves.toBe(true);
+    ).resolves.toBe('allowed');
     expect(getAccessibleMCPServers).toHaveBeenCalledWith(USER_ID, 'USER');
   });
 
@@ -137,14 +137,14 @@ describe('createEphemeralRunAccess', () => {
     const { check } = access({ webSearch: false });
 
     await expect(check(USER_ID, run({ web_search: true }, [Tools.web_search]))).resolves.toBe(
-      false,
+      'denied',
     );
   });
 
   it('checks a tool a model spec turned on, though no toggle requested it', async () => {
     const { check } = access({ webSearch: false });
 
-    await expect(check(USER_ID, run({}, [Tools.web_search]))).resolves.toBe(false);
+    await expect(check(USER_ID, run({}, [Tools.web_search]))).resolves.toBe('denied');
   });
 
   it('throws when the role cannot be read, so admission retries instead of failing', async () => {
@@ -158,26 +158,26 @@ describe('createEphemeralRunAccess', () => {
   it('refuses a run whose MCP server the user can no longer reach', async () => {
     const { check } = access({ servers: [] });
 
-    await expect(check(USER_ID, run({ mcp: ['docs'] }))).resolves.toBe(false);
+    await expect(check(USER_ID, run({ mcp: ['docs'] }))).resolves.toBe('unreachable');
   });
 
   it('throws for a run with servers until the MCP lookup is bound', async () => {
     const { check } = access({ bound: false });
 
     await expect(check(USER_ID, run({ mcp: ['docs'] }))).rejects.toThrow();
-    await expect(check(USER_ID, run({}))).resolves.toBe(true);
+    await expect(check(USER_ID, run({}))).resolves.toBe('allowed');
   });
 
   it('reads no servers for a run that cleared its selection', async () => {
     const { check, getAccessibleMCPServers } = access({ servers: [] });
 
-    await expect(check(USER_ID, run({ mcp: [Constants.mcp_clear] }))).resolves.toBe(true);
+    await expect(check(USER_ID, run({ mcp: [Constants.mcp_clear] }))).resolves.toBe('allowed');
     expect(getAccessibleMCPServers).not.toHaveBeenCalled();
   });
 
   it('refuses a user that no longer exists', async () => {
     const { check } = access({ user: null });
 
-    await expect(check(USER_ID, run({}))).resolves.toBe(false);
+    await expect(check(USER_ID, run({}))).resolves.toBe('denied');
   });
 });

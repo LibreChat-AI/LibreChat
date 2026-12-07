@@ -1485,7 +1485,7 @@ describe('Agent queued turns in a model-only chat', () => {
 
   it('replays the frozen run once its tools are still allowed', async () => {
     const { methods, spies } = ephemeralMethods();
-    const authorizeEphemeralRun = jest.fn(async () => true);
+    const authorizeEphemeralRun = jest.fn(async () => 'allowed' as const);
     const resolve = createAgentQueuedTurnResolver({
       methods,
       getGenerationJob: async () => null,
@@ -1511,9 +1511,14 @@ describe('Agent queued turns in a model-only chat', () => {
   });
 
   it.each([
-    ['a tool or MCP server is no longer allowed', jest.fn(async () => false)],
-    ['no access check is wired', undefined],
-  ])('holds the turn for review when %s', async (_case, authorizeEphemeralRun) => {
+    ['a tool is no longer allowed', jest.fn(async () => 'denied' as const), {}],
+    ['no access check is wired', undefined, {}],
+    [
+      'an MCP server is still unreachable on the last attempt',
+      jest.fn(async () => 'unreachable' as const),
+      { attempt: 5, maxAttempts: 5 },
+    ],
+  ])('holds the turn for review when %s', async (_case, authorizeEphemeralRun, attempts) => {
     const { methods, spies } = ephemeralMethods();
     const resolve = createAgentQueuedTurnResolver({
       methods,
@@ -1521,7 +1526,9 @@ describe('Agent queued turns in a model-only chat', () => {
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
     });
 
-    await expect(resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1' })).resolves.toEqual({
+    await expect(
+      resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1', ...attempts }),
+    ).resolves.toEqual({
       status: 'settled',
     });
     expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
@@ -1529,6 +1536,28 @@ describe('Agent queued turns in a model-only chat', () => {
         disposition: 'dead',
         failure: expect.objectContaining({ code: 'EPHEMERAL_TOOL_UNAVAILABLE' }),
       }),
+    );
+    expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+  });
+
+  it('retries an unreachable MCP server as a counted attempt before holding the turn', async () => {
+    const { methods, spies } = ephemeralMethods();
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      authorizeEphemeralRun: async () => 'unreachable',
+    });
+
+    /** A catalog that failed to resolve in part looks the same as a revoked server. */
+    await expect(
+      resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1', attempt: 2, maxAttempts: 5 }),
+    ).rejects.toMatchObject({
+      code: 'EPHEMERAL_MCP_UNREACHABLE',
+      retryable: true,
+      deferWithoutAttempt: false,
+    });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.not.objectContaining({ disposition: 'dead' }),
     );
     expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
   });
@@ -1558,7 +1587,7 @@ describe('Agent queued turns in a model-only chat', () => {
       const resolve = createAgentQueuedTurnResolver({
         methods,
         getGenerationJob: async () => null,
-        authorizeEphemeralRun: async () => true,
+        authorizeEphemeralRun: async () => 'allowed',
       });
 
       await expect(

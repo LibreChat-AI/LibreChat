@@ -22,10 +22,10 @@ import type {
   AgentTriggerExecutionHostDeps,
 } from './triggers/host';
 import type { AgentContinueTriggerEnvelope, AgentTriggerEnvelope } from './triggers/envelope';
+import type { EphemeralRunAccess, EphemeralRunAccessResult } from './ephemeral';
 import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
-import type { EphemeralRunAccess } from './ephemeral';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
@@ -750,9 +750,9 @@ function createAgentQueuedTurnResolver({
       return { status: 'settled' };
     }
     if (claim.ephemeralRun != null) {
-      let allowed = false;
+      let access: EphemeralRunAccessResult = 'denied';
       try {
-        allowed = (await authorizeEphemeralRun?.(userId, claim.ephemeralRun)) === true;
+        access = (await authorizeEphemeralRun?.(userId, claim.ephemeralRun)) ?? 'denied';
       } catch (error) {
         await releaseClaim(methods, envelope, claim).catch(() => undefined);
         logger.warn('[agent-queued-turns] Model-only turn access is temporarily unavailable', {
@@ -766,7 +766,21 @@ function createAgentQueuedTurnResolver({
           deferWithoutAttempt: true,
         });
       }
-      if (!allowed) {
+      /** A server missing from the catalog may be a partial resolution failure,
+       * so it spends a counted attempt before the turn is held for review. */
+      if (
+        access === 'unreachable' &&
+        context.attempt != null &&
+        context.maxAttempts != null &&
+        context.attempt < context.maxAttempts
+      ) {
+        await releaseClaim(methods, envelope, claim);
+        throw executionError('An MCP server this queued turn uses is not reachable yet.', {
+          code: 'EPHEMERAL_MCP_UNREACHABLE',
+          retryable: true,
+        });
+      }
+      if (access !== 'allowed') {
         await deadClaim(
           methods,
           envelope,

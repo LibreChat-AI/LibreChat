@@ -87,7 +87,7 @@ beforeEach(async () => {
   ephemeralAllowed = true;
   lifecycle = createAgentQueuedTurnLifecycle({
     methods,
-    authorizeEphemeralRun: async () => ephemeralAllowed,
+    authorizeEphemeralRun: async () => (ephemeralAllowed ? 'allowed' : 'denied'),
     getGenerationJob: async (id) => (await GenerationJobManager.getJob(id)) ?? null,
     completeSteerHandoff: (handoff) =>
       completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
