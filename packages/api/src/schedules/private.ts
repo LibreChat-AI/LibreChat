@@ -4,7 +4,7 @@ export function isPrivateScheduleStream(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith('fixed-schedule:');
 }
 
-/** Private occurrence jobs have no public chat handle or attachment route. */
+/** Private occurrence job IDs are never public chat handles. */
 export const rejectPrivateScheduleStream: RequestHandler = (req, res, next) => {
   const { streamId, conversationId } = req.params;
   const body = req.body;

@@ -10,6 +10,7 @@ export * from './readiness';
 export * from './trigger';
 export * from './occurrence';
 export * from './private';
+export * from './stream';
 export * from './resume';
 export * from './reference';
 export * from './types';

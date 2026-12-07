@@ -28,6 +28,7 @@ const {
   generationRetryLimiter,
   startSseKeepalive,
   rejectPrivateScheduleStream,
+  rejectFixedStreamReference,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -70,6 +71,7 @@ const skills = require('./skills');
 const openai = require('./openai');
 const { v1 } = require('./v1');
 const chat = require('./chat');
+const fixedStream = require('./fixedStream');
 
 const { LIMIT_MESSAGE_IP, LIMIT_MESSAGE_USER } = process.env ?? {};
 
@@ -181,6 +183,9 @@ router.post(
  * Stream endpoints - mounted before chatRouter to bypass rate limiters
  * These are GET requests and don't need message body validation or rate limiting
  */
+
+router.get('/chat/fixed/stream/:conversationId', rejectPrivateScheduleStream, fixedStream);
+router.use('/chat/stream', rejectFixedStreamReference);
 
 /**
  * @route GET /chat/stream/:streamId

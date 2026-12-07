@@ -28,6 +28,8 @@ const PRODUCT_HEADERS = new Set(
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
+  // Private fixed-run replay carries owner-only text even with network body capture enabled.
+  /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
   /\/api\/user\/(?:verify|email)(?:\/|$)/i,

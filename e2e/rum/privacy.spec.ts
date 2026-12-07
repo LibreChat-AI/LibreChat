@@ -189,6 +189,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/agents/chat/fixed/stream/chat-123',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),
@@ -313,6 +320,7 @@ for (const mode of ['proxy', 'direct'] as const) {
             authorization: `Bearer response-${secret}`,
             'x-api-key': `response-api-${secret}`,
             'x-auth-token': `response-token-${secret}`,
+            'x-librechat-fixed-stream-token': `response-stream-${secret}`,
             'x-signature': `response-signature-${secret}`,
             'x-request-id': 'safe-response-id',
           },
@@ -336,6 +344,7 @@ for (const mode of ['proxy', 'direct'] as const) {
             Authorization: `Bearer request-${secret}`,
             'X-API-Key': `request-api-${secret}`,
             'X-Auth-Token': `request-token-${secret}`,
+            'X-LibreChat-Fixed-Stream-Token': `request-stream-${secret}`,
             'X-Signature': `request-signature-${secret}`,
             'X-Request-ID': 'safe-request-id',
           };
@@ -361,6 +370,7 @@ for (const mode of ['proxy', 'direct'] as const) {
         expect(headers.authorization).toBe(`Bearer request-${secret}`);
         expect(headers['x-api-key']).toBe(`request-api-${secret}`);
         expect(headers['x-auth-token']).toBe(`request-token-${secret}`);
+        expect(headers['x-librechat-fixed-stream-token']).toBe(`request-stream-${secret}`);
         expect(headers['x-signature']).toBe(`request-signature-${secret}`);
       }
       for (const transport of ['fetch', 'xhr']) {
@@ -377,7 +387,13 @@ for (const mode of ['proxy', 'direct'] as const) {
       const exported = Buffer.concat(traces).toString();
       expect(exported).not.toContain(secret);
       for (const direction of ['request', 'response']) {
-        for (const header of ['authorization', 'x_api_key', 'x_auth_token', 'x_signature']) {
+        for (const header of [
+          'authorization',
+          'x_api_key',
+          'x_auth_token',
+          'x_librechat_fixed_stream_token',
+          'x_signature',
+        ]) {
           expect(exported).not.toContain(`http.${direction}.header.${header}`);
         }
         expect(exported.includes(`http.${direction}.header.x_request_id`)).toBe(

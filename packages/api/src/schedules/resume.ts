@@ -3,6 +3,7 @@ import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJob } from '~/types/stream';
+import type { ServerRequest } from '~/types/http';
 import { createFixedPauseReferences } from './reference';
 
 export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const;
@@ -23,7 +24,7 @@ export function createFixedApprovalResolver(deps: {
 }): (req: Request, res: Response) => Promise<GenerationJob | null> {
   return async (req, res) => {
     const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
-    const user = req.user;
+    const user = (req as ServerRequest).user;
     const reference = req.headers[FIXED_APPROVAL_HEADER];
     const key = deps.getKey();
     if (
@@ -63,9 +64,10 @@ export function createFixedApprovalResolver(deps: {
 export function matchesFixedApprovalRequest(req: Request, target: Target): boolean {
   const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
   const { pause } = target;
+  const user = (req as ServerRequest).user;
   return (
-    req.user?.id === pause.userId &&
-    req.user.tenantId === pause.tenantId &&
+    user?.id === pause.userId &&
+    user.tenantId === pause.tenantId &&
     conversationId === pause.conversationId &&
     actionId === pause.actionId &&
     generationCreatedAt === pause.createdAt

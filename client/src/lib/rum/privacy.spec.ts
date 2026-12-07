@@ -253,6 +253,8 @@ it.each(['request', 'response'])(
       'x-access-token',
       'x-librechat-fixed-approval-token',
       'x_librechat_fixed_approval_token',
+      'x-librechat-fixed-stream-token',
+      'x_librechat_fixed_stream_token',
       'X_Refresh_Token',
       'x-amz-security-token',
       'signature',
@@ -345,6 +347,8 @@ it.each([
   '/api/admin/skills/sync/credentials/github',
   '/api/admin/events/connections',
   '/api/admin/events/connections/install',
+  '/api/agents/chat/fixed/stream/chat-123',
+  '/librechat/api/agents/chat/fixed/stream/chat-123/',
   '/api/agents/events/setup/connections',
   '/api/agents/events/setup/connections/install',
   '/librechat/api/agents/events/setup/connections',
@@ -401,6 +405,7 @@ it.each([
 
 it.each([
   '/api/agents/chat',
+  '/api/agents/chat/stream/chat-123',
   '/api/messages',
   '/api/user',
   '/api/user/preferences',

@@ -548,6 +548,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         pause: expect.objectContaining({ streamId, createdAt, providerExecutionId: provider }),
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
         expiresAt: action.expiresAt,
+        generationProtocolVersion: 2,
       });
       await expect(jobs.getActiveJobIdsForUser(ref.userId, tenantId)).resolves.toEqual([
         ref.conversationId,
@@ -786,6 +787,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         }),
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
         expiresAt: nextAction.expiresAt,
+        generationProtocolVersion: 2,
       });
       const nextRef = await issuer.issue('approval', resolved, {
         ...expected,

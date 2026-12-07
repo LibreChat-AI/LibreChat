@@ -128,6 +128,7 @@ export async function loadFixedResumeTarget(
   pause: FixedSchedulePause;
   checkpoint: { threadId: string; namespace: string };
   expiresAt?: number;
+  generationProtocolVersion?: 1 | 2;
 } | null> {
   if (
     ref.userId !== expected.userId ||
@@ -153,6 +154,7 @@ export async function loadFixedResumeTarget(
     pause,
     checkpoint: { threadId: pause.conversationId, namespace: pause.checkpointNamespace },
     expiresAt: found.job.pendingAction?.expiresAt,
+    generationProtocolVersion: found.job.generationProtocolVersion,
   };
 }
 

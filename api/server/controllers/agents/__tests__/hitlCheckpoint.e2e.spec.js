@@ -50,6 +50,7 @@ jest.mock('~/models', () => ({
   saveMessage: jest.fn(async (req, message) => message),
   getConvo: jest.fn(async () => null),
   getMessages: jest.fn(async () => []),
+  getFixedScheduleJob: (...args) => mockMethods.getFixedScheduleJob(...args),
 }));
 
 jest.mock('~/server/cleanup', () => ({
@@ -59,6 +60,47 @@ jest.mock('~/server/cleanup', () => ({
 jest.mock('~/server/services/MCPRequestContext', () => ({
   getMCPRequestContext: jest.fn(() => null),
   cleanupMCPRequestContextForReq: jest.fn(),
+}));
+
+jest.mock('~/server/middleware', () => {
+  const pass = (_req, _res, next) => next();
+  return {
+    requireJwtAuth: (req, res, next) => (req.user ? next() : res.sendStatus(401)),
+    uaParser: pass,
+    checkBan: pass,
+    moderateText: pass,
+    requireTermsAcceptance: pass,
+    messageIpLimiter: pass,
+    strictConfigMiddleware: pass,
+    messageUserLimiter: pass,
+    loadStreamKeepaliveMs: () => 0,
+  };
+});
+jest.mock('~/server/routes/agents/v1', () => ({ v1: require('express').Router() }));
+jest.mock('~/server/routes/agents/openai', () => require('express').Router());
+jest.mock('~/server/routes/agents/responses', () => require('express').Router());
+jest.mock('~/server/routes/agents/management', () => require('express').Router());
+jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
+jest.mock('~/server/routes/agents/skills', () => require('express').Router());
+jest.mock('~/server/routes/agents/chat', () => require('express').Router());
+jest.mock('~/server/services/Responses', () => ({
+  reviewBackgroundResponse: jest.fn(),
+  submitBackgroundResponseReview: jest.fn(),
+  cancelOwnerBackgroundResponse: jest.fn(),
+}));
+jest.mock('~/server/services/Agents/stop', () => jest.fn());
+jest.mock('~/server/controllers/agents/steer', () =>
+  Object.assign(jest.fn(), {
+    SteerDeliveryController: jest.fn(),
+    SteerCancelController: jest.fn(),
+    SteerArmController: jest.fn(),
+  }),
+);
+jest.mock('~/server/controllers/agents/queuedTurns', () => ({
+  AgentQueuedTurnEnqueueController: jest.fn(),
+  AgentQueuedTurnEnqueueV2Controller: jest.fn(),
+  AgentQueuedTurnListController: jest.fn(),
+  AgentQueuedTurnCancelController: jest.fn(),
 }));
 
 // Import after mocks — these are the REAL implementations.
@@ -82,8 +124,10 @@ const {
   createSchedulesService,
   registerFixedOccurrenceJob,
   FIXED_APPROVAL_HEADER,
+  FIXED_STREAM_HEADER,
 } = require('@librechat/api');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
+const agentsRouter = require('~/server/routes/agents');
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const MONGO_CFG = { type: 'mongo', ttl: 3600 };
@@ -153,6 +197,45 @@ async function waitFor(predicate, { timeoutMs = 10_000, intervalMs = 50 } = {}) 
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   throw new Error('waitFor: condition not met within timeout');
+}
+
+/** Read the initial replay without closing the socket, then collect live frames and FINAL. */
+function startSse(query) {
+  const frames = [];
+  let resolveSync;
+  const sync = new Promise((resolve) => {
+    resolveSync = resolve;
+  });
+  let raw = '';
+  query.buffer(true).parse((res, callback) => {
+    let pending = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk) => {
+      raw += chunk;
+      pending += chunk;
+      const blocks = pending.split('\n\n');
+      pending = blocks.pop();
+      for (const block of blocks) {
+        const data = block.split('\n').find((line) => line.startsWith('data: '));
+        if (!data || !block.startsWith('event: ')) continue;
+        const frame = JSON.parse(data.slice(6));
+        frames.push(frame);
+        if (frame.sync) resolveSync(frame);
+      }
+    });
+    res.on('end', () => {
+      if (!res.destroyed || res.complete) callback(null, frames);
+    });
+  });
+  const done = query.timeout({ deadline: 12_000 }).then((res) => {
+    if (res.status !== 200 || !frames[0]?.sync) throw new Error(`Missing SSE sync (${res.status})`);
+    return { headers: res.headers, frames, raw };
+  });
+  // The foreground stays open; the test owns both sockets even if an assertion throws.
+  done.catch(() => {});
+  const initial = Promise.race([sync, done.then(() => frames[0])]);
+  initial.catch(() => {});
+  return { frames, done, sync: initial, abort: () => query.abort() };
 }
 
 async function checkpointCounts(conversationId) {
@@ -357,7 +440,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(job).toBeDefined();
   });
 
-  test('owner approval resumes the registered private checkpoint without an SSE attachment', async () => {
+  test('only the current owner can replay and follow the private checkpoint through HTTP resume', async () => {
     const conversationId = randomUUID();
     const tenantId = 'fixed-tenant';
     const owner = { userId: USER_ID, tenantId };
@@ -511,24 +594,47 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       await GenerationJobManager.markProviderExecutionDrained(streamId, createdAt, first),
     ).toBe(true);
 
-    const getKey = () => 'ab'.repeat(32);
+    const getKey = () => process.env.CREDS_KEY;
     const refs = createFixedPauseReferences({
       key: getKey(),
       registry: mockMethods,
       store: GenerationJobManager.getJobStore(),
     });
-    const issue = () =>
-      refs.issue('approval', ref, {
+    const issue = (purpose = 'approval') =>
+      refs.issue(purpose, ref, {
         ...owner,
         conversationId,
         createdAt,
         actionId: pendingAction.actionId,
       });
     const foreign = { userId: '507f1f77bcf86cd799439012', tenantId };
+    const otherTenant = { ...owner, tenantId: 'other-tenant' };
     expect(await tenantStorage.run(foreign, issue)).toBeNull();
     const token = await asOwner(issue);
     expect(token).toEqual(expect.any(String));
+    const streamToken = await asOwner(() => issue('stream'));
+    expect(streamToken).toEqual(expect.any(String));
+    const privateText = 'Private replay text.';
+    const hidden = 'private-provider-metadata';
+    GenerationJobManager.setContentParts(
+      streamId,
+      [
+        { type: 'text', text: privateText, hidden, streamId },
+        { type: 'think', think: hidden },
+      ],
+      createdAt,
+    );
+    GenerationJobManager.setContentParts(
+      conversationId,
+      [{ type: 'text', text: 'Foreground replay text.' }],
+      foreground.createdAt,
+    );
+    let releaseResume;
+    const resumeGate = new Promise((resolve) => {
+      releaseResume = resolve;
+    });
     let continuation;
+
     const initialize = jest.fn(async ({ req, checkpointNamespace: namespace }) => ({
       client: {
         contentParts: [],
@@ -550,6 +656,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             status: 'started',
             fixedResumeAttempt: live.metadata.providerExecutionStartedId,
           });
+          await resumeGate;
           const rebuilt = await buildHitlRun({
             saver,
             conversationId,
@@ -561,7 +668,23 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             signal: abortController.signal,
           });
           expect(rebuilt.getInterrupt()).toBeFalsy();
-          this.contentParts.push({ type: 'text', text: 'Done.' });
+          await GenerationJobManager.emitChunk(
+            streamId,
+            {
+              event: 'on_run_step',
+              data: { streamId, raw: hidden },
+            },
+            { expectedCreatedAt: createdAt },
+          );
+          await GenerationJobManager.emitChunk(
+            streamId,
+            {
+              event: 'on_message_delta',
+              data: { streamId, delta: { content: { type: 'text', text: 'Live text.', hidden } } },
+            },
+            { expectedCreatedAt: createdAt },
+          );
+          this.contentParts.push({ type: 'text', text: 'Done.', hidden });
         },
       },
     }));
@@ -569,7 +692,12 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     const jobs = GenerationJobManager;
     // The fixture supplies the authenticated principal before the real chat resume middleware.
     app.use(express.json(), (req, _res, next) => {
-      const principal = req.get('authorization') === 'Bearer owner' ? owner : foreign;
+      const principal = {
+        'Bearer owner': owner,
+        'Bearer foreign': foreign,
+        'Bearer other-tenant': otherTenant,
+      }[req.get('authorization')];
+      if (!principal) return next();
       req.user = { id: principal.userId, tenantId: principal.tenantId, role: 'USER' };
       req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
       tenantStorage.run(principal, next);
@@ -587,6 +715,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       return continuation.catch(next);
     });
     app.use('/api/agents/chat', router);
+    app.use('/api/agents', agentsRouter);
     const body = {
       conversationId,
       actionId: pendingAction.actionId,
@@ -616,14 +745,138 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       .send({ ...body, conversationId: streamId });
     expect(raw.status).toBe(404);
     expect(raw.text).not.toContain(streamId);
-    const response = await post();
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      conversationId,
-      status: 'resuming',
-      generationProtocolVersion: expect.any(Number),
-    });
+    const foregroundPath = `/api/agents/chat/stream/${conversationId}?resume=true`;
+    const privatePath = `/api/agents/chat/fixed/stream/${conversationId}`;
+    const get = (path, reference, auth = 'owner') => {
+      const query = request(app)
+        .get(path)
+        .set('Authorization', `Bearer ${auth}`)
+        .set('x-librechat-generation-protocol', '2');
+      return reference == null ? query : query.set(FIXED_STREAM_HEADER, reference);
+    };
+    for (const denied of [
+      await get(privatePath),
+      await get(privatePath, token),
+      await get(privatePath, 'malformed-reference'),
+      await get(privatePath, streamToken, 'foreign'),
+      await get(privatePath, streamToken, 'other-tenant'),
+      await get(privatePath.replace(conversationId, randomUUID()), streamToken),
+      await get(foregroundPath, streamToken),
+    ]) {
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ code: 'FIXED_STREAM_NOT_FOUND' });
+    }
+    expect((await get(privatePath, streamToken, 'anonymous')).status).toBe(401);
+    for (const route of ['stream', 'fixed/stream']) {
+      const denied = await get(
+        `/api/agents/chat/${route}/${encodeURIComponent(streamId)}`,
+        streamToken,
+      );
+      expect(denied.status).toBe(404);
+      expect(denied.text).not.toContain(streamId);
+    }
+
+    const foregroundStream = startSse(get(foregroundPath));
+    const privateStream = startSse(get(privatePath, streamToken));
+    try {
+      const foregroundSync = await foregroundStream.sync;
+      expect(foregroundSync.resumeState).toMatchObject({
+        aggregatedContent: [{ type: 'text', text: 'Foreground replay text.' }],
+        pendingAction: { actionId: fgAction.actionId },
+      });
+      expect(await privateStream.sync).toEqual({
+        sync: true,
+        resumeState: {
+          conversationId,
+          runSteps: [],
+          aggregatedContent: [{ type: 'text', text: privateText }],
+        },
+        pendingEvents: [],
+      });
+      // Hold a second attachment after replay preparation, then let the resume claim
+      // invalidate the pause before the handler can send its prepared snapshot.
+      let finishAttach;
+      let notifyPrepared;
+      const prepared = new Promise((resolve) => {
+        notifyPrepared = resolve;
+      });
+      const attachGate = new Promise((resolve) => {
+        finishAttach = resolve;
+      });
+      const subscribe = jobs.subscribeWithResume.bind(jobs);
+      const spy = jest
+        .spyOn(jobs, 'subscribeWithResume')
+        .mockImplementationOnce(async (...args) => {
+          const attachment = await subscribe(...args);
+          notifyPrepared();
+          await attachGate;
+          return attachment;
+        });
+      const racing = get(privatePath, streamToken).timeout({ deadline: 5_000 });
+      const denied = racing.then((res) => res);
+      denied.catch(() => {});
+      let response;
+      try {
+        await Promise.race([
+          prepared,
+          denied.then(() => {
+            throw new Error('Attachment was not prepared');
+          }),
+        ]);
+        response = await post();
+      } finally {
+        finishAttach();
+        spy.mockRestore();
+      }
+      expect((await denied).body).toEqual({ code: 'FIXED_STREAM_NOT_FOUND' });
+      expect((await denied).status).toBe(404);
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        conversationId,
+        status: 'resuming',
+        generationProtocolVersion: expect.any(Number),
+      });
+      // The old pause token no longer attaches even while the same generation is running.
+      expect((await get(privatePath, streamToken)).status).toBe(404);
+      releaseResume();
+      const sse = await privateStream.done;
+      expect(sse.headers['content-type']).toContain('text/event-stream');
+      expect(sse.headers['x-librechat-generation-protocol']).toBe('2');
+      expect(sse.frames.slice(1)).toEqual([
+        {
+          event: 'on_message_delta',
+          data: { delta: { content: { type: 'text', text: 'Live text.' } } },
+        },
+        {
+          final: true,
+          generationProtocolVersion: 2,
+          conversation: { conversationId },
+          responseMessage: {
+            conversationId,
+            isCreatedByUser: false,
+            content: [{ type: 'text', text: 'Done.' }],
+          },
+        },
+      ]);
+      for (const forbidden of [
+        streamToken,
+        streamId,
+        checkpointNamespace,
+        first,
+        hidden,
+        token,
+        'Foreground replay text.',
+      ]) {
+        expect(sse.raw).not.toContain(forbidden);
+      }
+      expect(foregroundStream.frames).toEqual([foregroundSync]);
+    } finally {
+      releaseResume();
+      privateStream.abort();
+      foregroundStream.abort();
+    }
     await continuation;
+    expect((await get(privatePath, streamToken)).status).toBe(404);
     expect(toolExecutions).toBe(1);
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(await asOwner(() => mockMethods.getFixedScheduleJob(ref))).toBeNull();
