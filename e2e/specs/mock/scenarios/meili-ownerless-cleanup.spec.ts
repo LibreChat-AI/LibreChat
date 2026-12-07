@@ -417,8 +417,10 @@ for (const mode of ['incremental', 'bulk'] as const) {
         ]);
       }
 
-      expect(search.writes.get('messages')).toStrictEqual([approved]);
-      expect(messages).toStrictEqual(searchIndex('messageId', [approved, control]).documents);
+      // The projection carries the retention deadline as a number, which the expiry sweep filters on.
+      const projected = { ...approved, _retentionExpiresAt: active.expiredAt.getTime() };
+      expect(search.writes.get('messages')).toStrictEqual([projected]);
+      expect(messages).toStrictEqual(searchIndex('messageId', [projected, control]).documents);
 
       const records = await withScenarioDb(mongoUri, (db) =>
         db.collection('messages').find({}).toArray(),
