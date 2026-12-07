@@ -142,6 +142,7 @@ export interface SlackWorkspaceConnect {
 export interface SharedSlackGatewayBootstrap {
   gateway: ChannelGatewayWirePolicy;
   workers: SharedSlackGatewayPolicy;
+  messageAdapter: boolean;
 }
 
 export interface SharedSlackAppSecurity {

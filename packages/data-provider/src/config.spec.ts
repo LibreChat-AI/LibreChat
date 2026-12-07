@@ -4173,6 +4173,13 @@ describe('complete channel operator configuration', () => {
   ])('rejects malformed shared gateway policy %p', (channels) => {
     expect(agentsEndpointSchema.safeParse({ channels }).success).toBe(false);
   });
+  it('opts shared Slack message webhooks in explicitly', () => {
+    const parse = (slackApp: object) =>
+      agentsEndpointSchema.parse({ channels: { slackApp } }).channels?.slackApp;
+    expect(parse({})?.messageAdapter).toBe(false);
+    expect(parse({ messageAdapter: true })?.messageAdapter).toBe(true);
+    expect(() => parse({ messageAdapter: 'true' })).toThrow();
+  });
   it('keeps channel execution disabled by default and accepts explicit enablement with runtime limits', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels?.enabled).toBe(false);
     const parsed = configSchema.parse({
