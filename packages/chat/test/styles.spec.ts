@@ -74,6 +74,7 @@ describe('the stylesheets behind the package’s classes', () => {
       'fade-in',
       'scroll-animation-enter-active',
       'katex',
+      'composer-slot-resize',
       'composer-effort-thumb',
       'composer-label-in-up',
       'scrollbar-gutter-spacer',
