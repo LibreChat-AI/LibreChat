@@ -1,3 +1,4 @@
+/* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import Redis from 'ioredis';
 import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
 import { fixedOccurrenceDrained, loadFixedOccurrence, persistFixedOccurrence } from './occurrence';
@@ -84,40 +85,38 @@ it('restores writer scope from stored metadata and requires the exact terminal d
 });
 
 const redisEndpoint = process.env.FIXED_SCHEDULE_TEST_REDIS;
-(redisEndpoint ? it : it.skip)(
-  'round-trips the occurrence token through the Redis job hash',
-  async () => {
-    const redis = new Redis(redisEndpoint!, { maxRetriesPerRequest: 1 });
-    const store = new RedisJobStore(redis);
-    const conversationId = `fixed-${Date.now()}`;
-    const token = fixedOccurrenceToken({ ...ref, conversationId });
-    let createdAt: number | undefined;
+const testRedis = redisEndpoint ? it : it.skip;
+testRedis('round-trips the occurrence token through the Redis job hash', async () => {
+  const redis = new Redis(redisEndpoint!, { maxRetriesPerRequest: 1 });
+  const store = new RedisJobStore(redis);
+  const conversationId = `fixed-${Date.now()}`;
+  const token = fixedOccurrenceToken({ ...ref, conversationId });
+  let createdAt: number | undefined;
+  try {
+    const job = await store.createJob(
+      conversationId,
+      ref.userId,
+      conversationId,
+      ref.tenantId,
+      sanitizeJobMetadata({
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        fixedScheduleToken: token,
+        preserveForScheduleReconcile: true,
+      }),
+    );
+    createdAt = job.createdAt;
+    expect(await store.getJob(conversationId)).toEqual(
+      expect.objectContaining({ fixedScheduleToken: token }),
+    );
+    expect(await store.getScheduleReconcileJobs(10)).toEqual([
+      expect.objectContaining({ streamId: conversationId, fixedScheduleToken: token }),
+    ]);
+  } finally {
     try {
-      const job = await store.createJob(
-        conversationId,
-        ref.userId,
-        conversationId,
-        ref.tenantId,
-        sanitizeJobMetadata({
-          scheduleId: ref.scheduleId,
-          scheduledFor: ref.scheduledFor,
-          fixedScheduleToken: token,
-          preserveForScheduleReconcile: true,
-        }),
-      );
-      createdAt = job.createdAt;
-      expect(await store.getJob(conversationId)).toEqual(
-        expect.objectContaining({ fixedScheduleToken: token }),
-      );
-      expect(await store.getScheduleReconcileJobs(10)).toEqual([
-        expect.objectContaining({ streamId: conversationId, fixedScheduleToken: token }),
-      ]);
+      if (createdAt != null) await store.deleteJob(conversationId, createdAt);
     } finally {
-      try {
-        if (createdAt != null) await store.deleteJob(conversationId, createdAt);
-      } finally {
-        redis.disconnect();
-      }
+      redis.disconnect();
     }
-  },
-);
+  }
+});
