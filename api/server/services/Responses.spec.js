@@ -24,12 +24,15 @@ jest.mock('../../../packages/api/src/agents/responses/authority', () => ({
 jest.mock('../../../packages/api/src/agents/responses/host', () => ({
   createBackgroundResponsesHost: jest.fn(() => ({ initialize: jest.fn() })),
 }));
+/** `beforeEach` resets the module registry, and these factories would load both packages whole again
+ * for every test. Neither holds state a test reads, so one copy of each serves every load. */
+const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
+const mockActualApi = jest.requireActual('@librechat/api');
 jest.mock('@librechat/api', () => ({
   createInteractiveResponsesHost: jest.requireActual(
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,
-  createAgentTriggerProducerBinding:
-    jest.requireActual('@librechat/api').createAgentTriggerProducerBinding,
+  createAgentTriggerProducerBinding: mockActualApi.createAgentTriggerProducerBinding,
   getRemoteAgentPermissions: jest.requireActual('../../../packages/api/src/apiKeys/service')
     .getRemoteAgentPermissions,
   createBackgroundResponseAuthority: jest.requireMock(
@@ -40,7 +43,7 @@ jest.mock('@librechat/api', () => ({
   GenerationJobManager: {},
 }));
 jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
+  ...mockActualSchemas,
   createResponseStorage: jest.fn(),
   logger: {},
 }));
