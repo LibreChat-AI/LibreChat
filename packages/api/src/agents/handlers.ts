@@ -25,7 +25,6 @@ import type {
   ToolExecuteBatchRequest,
   SubagentTaskConfig,
   SubagentExecutionContext,
-  CallerCapabilityProjectionSnapshot,
   StreamEventData,
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
