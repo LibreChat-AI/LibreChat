@@ -87,24 +87,36 @@ import type { CurrencyConfig } from './tokens';
 
 export { formatBalanceAmount };
 
-/** What has been spent, in the unit the deployment chose to show; null when the allowance is
- *  unknown, since a spent amount is measured against it. */
-export function formatUsedAmount(
+export type UsageUnit =
+  | 'com_ui_usage_used'
+  | 'com_ui_usage_credits_used'
+  | 'com_ui_usage_remaining';
+
+/**
+ * The balance's figure in the unit the deployment chose to show: what has been used, measured
+ * against the allowance. Without an allowance there is nothing to measure a percent against and
+ * an amount cannot be told from the whole, so an amount falls back to what remains; a percent
+ * has no such fallback and is null.
+ */
+export function usageFigure(
   summary: BalanceSummary,
   currency?: CurrencyConfig,
-): string | null {
+): { value: string; unit: UsageUnit } | null {
   const { display, credits, allotment, usedPercent } = summary;
   if (display === 'percent') {
-    return usedPercent == null ? null : `${usedPercent}%`;
+    return usedPercent == null ? null : { value: `${usedPercent}%`, unit: 'com_ui_usage_used' };
   }
   if (allotment == null) {
-    return null;
+    return {
+      value: formatBalanceAmount(credits, display, currency),
+      unit: 'com_ui_usage_remaining',
+    };
   }
-  return formatBalanceAmount(
-    Math.min(Math.max(allotment - credits, 0), allotment),
-    display,
-    currency,
-  );
+  const used = Math.min(Math.max(allotment - credits, 0), allotment);
+  return {
+    value: formatBalanceAmount(used, display, currency),
+    unit: display === 'credits' ? 'com_ui_usage_credits_used' : 'com_ui_usage_used',
+  };
 }
 
 const MINUTE_MS = 60_000;

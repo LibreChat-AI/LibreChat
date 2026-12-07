@@ -7,7 +7,7 @@ import {
   formatBalanceAmount,
   formatResetDate,
   formatTimeUntil,
-  formatUsedAmount,
+  usageFigure,
 } from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
@@ -24,19 +24,14 @@ export const TONE_VARIANT = {
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What has been used, in the unit the deployment chose to show; null when the allowance is unknown. */
+/** What has been used, in the unit the deployment chose to show (what remains without an allowance). */
 export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   const localize = useLocalize();
-  const value = formatUsedAmount(summary, currency);
-  if (value == null) {
+  const figure = usageFigure(summary, currency);
+  if (figure == null) {
     return null;
   }
-  return {
-    value,
-    unit: localize(
-      summary.display === 'credits' ? 'com_ui_usage_credits_used' : 'com_ui_usage_used',
-    ),
-  };
+  return { value: figure.value, unit: localize(figure.unit) };
 }
 
 export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {

@@ -23,17 +23,12 @@ import Meter, { TONE_TEXT, TONE_VARIANT, useRefillText } from './Meter';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 import useBalanceSummary from '~/hooks/useBalanceSummary';
-import { formatUsedAmount } from '~/utils/balance';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { usageFigure } from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
 
 const VALUE_TONE = { ...TONE_TEXT, normal: 'text-text-secondary' };
-
-/** The short form of the card's figure, sized for the end of a nav row. */
-function compactValue(state: BalanceState, currency?: CurrencyConfig): string | null {
-  return state.status === 'success' ? formatUsedAmount(state.summary, currency) : null;
-}
 
 /** The labeled rail's card: the figure, a thin bar and the reset line, at a glance. */
 function Face({
@@ -137,14 +132,11 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
 
   const label = localize('com_ui_usage');
   const tone = state.status === 'success' ? state.summary.tone : 'normal';
-  const value = compactValue(state, currency);
+  const figure = state.status === 'success' ? usageFigure(state.summary, currency) : null;
+  const value = figure?.value ?? null;
+  const unit = figure ? localize(figure.unit) : '';
   const card = labels && !mobile;
   const used = state.status === 'success' ? state.summary.usedPercent : null;
-  const unit = localize(
-    state.status === 'success' && state.summary.display === 'credits'
-      ? 'com_ui_usage_credits_used'
-      : 'com_ui_usage_used',
-  );
 
   const manage = () => {
     openingSettings.current = pinned;

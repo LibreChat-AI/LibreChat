@@ -4112,6 +4112,7 @@
   "com_ui_usage": "Usage",
   "com_ui_usage_credits_used": "credits used",
   "com_ui_usage_explainer": "Each message spends credits based on the model and how long the conversation is. Your allowance resets on a schedule set by your admin.",
+  "com_ui_usage_remaining": "remaining",
   "com_ui_usage_used": "used",
   "com_ui_use_2fa_code": "Use 2FA Code Instead",
   "com_ui_use_backup_code": "Use Backup Code Instead",

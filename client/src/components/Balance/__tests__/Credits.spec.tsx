@@ -196,6 +196,19 @@ describe('sidebar credits', () => {
     expect(card).not.toHaveTextContent('0% used');
   });
 
+  it('shows what remains when there is no allowance to measure use against', async () => {
+    harness.getConfig.mockResolvedValue(
+      response({
+        ...config({ display: 'credits' }),
+        balance: { enabled: true, startBalance: 0, display: 'credits' },
+      }),
+    );
+    harness.getBalance.mockResolvedValue(response({ tokenCredits: 900, autoRefillEnabled: false }));
+    renderCredits();
+    const card = await openCard();
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('900 remaining');
+  });
+
   it('keeps exhausted credits visible after a real failed refetch', async () => {
     harness.getBalance
       .mockResolvedValueOnce(response({ ...balance, tokenCredits: 0 }))
