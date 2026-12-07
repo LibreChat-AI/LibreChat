@@ -31,10 +31,17 @@ export interface PlaygroundMethods {
   getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null>;
 }
 
-export function createPlaygroundMethods(mongoose: typeof import('mongoose')): PlaygroundMethods {
+export function createPlaygroundMethods(
+  mongoose: typeof import('mongoose'),
+  guardFixedSchedule = false,
+): PlaygroundMethods {
   let enabled = false;
   function storage() {
-    return playgroundHistory(mongoose.models.Conversation, mongoose.models.Message);
+    return playgroundHistory(
+      mongoose.models.Conversation,
+      mongoose.models.Message,
+      guardFixedSchedule,
+    );
   }
   async function getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
@@ -102,6 +109,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         retain,
         author,
         config,
+        guardFixedSchedule,
       ),
   };
 }

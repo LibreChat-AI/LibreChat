@@ -20,6 +20,8 @@ interface Occurrence extends Scope {
 }
 
 const writer = new AsyncLocalStorage<Occurrence>();
+export const noFixedScheduleHold: { fixedScheduleHold: null } = { fixedScheduleHold: null };
+
 const eligible: FilterQuery<IConversation> = {
   expiredAt: null,
   retentionDeadline: null,
@@ -74,7 +76,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       const filter = partition(scope);
       const held = await withoutMeiliIndexing(
         model().findOneAndUpdate(
-          { ...filter, ...eligible, fixedScheduleHold: null },
+          { ...filter, ...eligible, ...noFixedScheduleHold, playgroundPublication: null },
           { $set: { fixedScheduleHold: token } },
           { timestamps: false, projection: { _id: 1 } },
         ),
@@ -119,7 +121,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       const matched = await withoutMeiliIndexing(
         model().findOneAndUpdate(
           token == null
-            ? { ...filter, fixedScheduleHold: null }
+            ? { ...filter, ...noFixedScheduleHold }
             : { ...filter, ...eligible, fixedScheduleHold: token },
           { $set: { fixedScheduleClaim: randomUUID() } },
           { timestamps: false, projection: { _id: 1 }, session },
