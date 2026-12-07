@@ -110,12 +110,8 @@ export function assistantBatchJob(config?: AssistantConfig | null): { assistantB
 
 export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
   const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (config?.config?.outputProtection?.assistantText?.batching == null) return next();
-  res.status(400).json({
-    code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    error: 'content_filter_block',
-    message: 'Steering is not supported with batched assistant reply protection.',
-  });
+  if (assistantBatchJob(config).assistantBatch !== true) return next();
+  res.status(501).json({ code: 'STEER_UNSUPPORTED' });
 };
 
 export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {

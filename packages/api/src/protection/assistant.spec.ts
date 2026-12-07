@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   admitAssistantRequest,
+  rejectBatchedAssistantSteer,
   isInteractiveAssistantRequest,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
@@ -224,6 +225,33 @@ it('only marks requests admitted by the authenticated interactive router', () =>
   expect(json).toHaveBeenLastCalledWith(
     expect.objectContaining({ code: 'assistant_output_unsupported' }),
   );
+});
+
+it('refuses steering only for effective batching, using the client queue code', () => {
+  const policy = config.outputProtection.assistantText;
+  const batching = { batchBytes: 128, flushMs: 25 };
+  const profiles = [
+    policy,
+    { ...policy, batching, starterPatterns: undefined },
+    { ...policy, batching, customPatterns: [{ ...policy.customPatterns[0], regex: '^private' }] },
+    { ...policy, batching },
+  ];
+  const next = jest.fn();
+  const json = jest.fn();
+  const response = { status: jest.fn(() => ({ json })) };
+  for (const assistantText of profiles) {
+    rejectBatchedAssistantSteer(
+      { config: { config: { outputProtection: { version: 1, assistantText } } } } as Parameters<
+        typeof rejectBatchedAssistantSteer
+      >[0],
+      response as unknown as Parameters<typeof rejectBatchedAssistantSteer>[1],
+      next,
+    );
+  }
+  expect(next).toHaveBeenCalledTimes(3);
+  expect(response.status).toHaveBeenCalledTimes(1);
+  expect(response.status).toHaveBeenCalledWith(501);
+  expect(json).toHaveBeenCalledWith({ code: 'STEER_UNSUPPORTED' });
 });
 
 it('suppresses auxiliary producers only when protection is required', () => {
