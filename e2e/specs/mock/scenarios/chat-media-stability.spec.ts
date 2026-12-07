@@ -515,9 +515,11 @@ test.describe('chat media loading, scroll lock, and lightbox pan/zoom', () => {
         timeout: 20000,
       });
       const navUser = page.getByTestId('nav-user');
+      const openSidebar = page.locator('button[aria-label="Open sidebar"]:visible').first();
+      await expect(navUser.or(openSidebar).filter({ visible: true }).first()).toBeVisible({
+        timeout: 15000,
+      });
       if (!(await navUser.isVisible())) {
-        const openSidebar = page.locator('button[aria-label="Open sidebar"]:visible').first();
-        await expect(openSidebar).toBeVisible({ timeout: 10000 });
         await openSidebar.click();
       }
       await expect(navUser).toBeVisible({ timeout: 15000 });
