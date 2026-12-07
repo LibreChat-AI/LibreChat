@@ -1363,9 +1363,16 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       const eligible = {
         kind: 'subscription',
         subject: { $in: scope.subjects },
-        $or: [{ stopItem: scope.item }, { stopItem: { $exists: false }, 'reply.item': scope.item }],
         scheduledFor: { $lte: new Date(scope.cutoff) },
-        ...(scope.tenantId ? { tenantId: scope.tenantId } : tenantPartitionFilter('Run Stop')),
+        $and: [
+          {
+            $or: [
+              { stopItem: scope.item },
+              { stopItem: { $exists: false }, 'reply.item': scope.item },
+            ],
+          },
+          scope.tenantId ? { tenantId: scope.tenantId } : tenantPartitionFilter('Run Stop'),
+        ],
       };
       const live = { ...eligible, status: { $in: ACTIVE_RUN_STATUSES } };
       await Run().updateMany(
