@@ -386,7 +386,7 @@ it('binds one private job and checkpoint to the admitted occurrence and committe
   });
 });
 
-it('projects an acknowledged private pause from started through the provider owner drain', async () => {
+it('projects a private pause and fences its resume capacity and approval CAS from foreground', async () => {
   const owner = context();
   await tenantStorage.run(owner, async () => {
     const f = await fixture(owner, 6);
@@ -491,6 +491,68 @@ it('projects an acknowledged private pause from started through the provider own
       expect(await methods.recordFixedSchedulePause(proof)).toBe(true);
       expect(await methods.recordFixedSchedulePause({ ...proof, actionId: 'old' })).toBe(false);
       expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+
+      const foreground = await jobs.createJob(ref.conversationId, ref.userId, ref.conversationId);
+      const claim = { ...proof, attempt: randomUUID() };
+      const reserve = (fixed?: typeof claim) =>
+        methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, 6, fixed);
+      const release = (fixed?: typeof claim) =>
+        methods.releaseRunResumeClaim(ref.scheduleId, ref.scheduledFor, 6, fixed);
+      expect(await reserve()).toEqual({ conflict: 'not-paused' });
+      for (const stale of [
+        { ...claim, actionId: 'old' },
+        { ...claim, providerExecutionId: 'old' },
+        { ...claim, createdAt: createdAt + 1 },
+        { ...claim, streamId: ref.conversationId },
+        { ...claim, checkpointNamespace: 'other' },
+        { ...claim, scheduledFor: new Date(ref.scheduledFor.getTime() + 1) },
+      ]) {
+        expect(await reserve(stale)).toEqual({ conflict: 'not-paused' });
+      }
+      expect(await tenantStorage.run(context(), () => reserve(claim))).toEqual({
+        conflict: 'not-paused',
+      });
+      expect(
+        await tenantStorage.run({ ...owner, tenantId: 'foreign' }, () => reserve(claim)),
+      ).toEqual({ conflict: 'not-paused' });
+      const retry = { ...claim, attempt: randomUUID() };
+      const outcomes = await Promise.all([reserve(claim), reserve(retry)]);
+      expect(outcomes).toContainEqual({ capacitySlot: 6 });
+      expect(outcomes).toContainEqual({ conflict: 'not-paused' });
+      const [winner, loser] =
+        outcomes[0] && 'capacitySlot' in outcomes[0] ? [claim, retry] : [retry, claim];
+      expect(await release()).toBe(false);
+      expect(await release(loser)).toBe(false);
+      expect(await release(winner)).toBe(true);
+      expect(await reserve(loser)).toEqual({ capacitySlot: 6 });
+      expect(await release(winner)).toBe(false);
+
+      const next = randomUUID();
+      expect(
+        await jobs.approvals.resolve(
+          streamId,
+          action.actionId,
+          { providerExecutionId: next, providerDrained: true },
+          createdAt,
+          provider,
+        ),
+      ).toBe(true);
+      expect(await jobs.beginProviderExecution(streamId, createdAt, next)).toBe(true);
+      expect(await store.getJob(streamId)).toMatchObject({
+        status: 'running',
+        conversationId: ref.conversationId,
+        checkpointNamespace,
+        createdAt,
+        providerExecutionStartedId: next,
+      });
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 6 });
+      expect(await store.getJob(ref.conversationId)).toMatchObject({
+        status: 'running',
+        createdAt: foreground.createdAt,
+        checkpointNamespace: foreground.metadata.checkpointNamespace,
+      });
+      expect(foreground.metadata.checkpointNamespace).not.toBe(checkpointNamespace);
+
       await store.deleteJob(streamId, createdAt);
       await store.createJob(streamId, ref.userId, ref.conversationId, ref.tenantId);
       await recorder({ ...live, providerDrained: false }, true);

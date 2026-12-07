@@ -32,6 +32,7 @@ export type FixedSchedulePause = FixedScheduleDrain & {
   checkpointNamespace: string;
   actionId: string;
 };
+export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
 export interface ISchedule {
@@ -200,6 +201,7 @@ export interface IScheduleRun {
   stopRequested?: boolean;
   stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
+  fixedResumeAttempt?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

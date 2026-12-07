@@ -67,6 +67,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     },
     fixedScheduleCreator: { type: String, select: false },
     fixedScheduleCancelledTarget: { type: String, select: false },
+    fixedResumeAttempt: { type: String, select: false },
     fixedDrainExecution: { type: String, select: false },
     fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {

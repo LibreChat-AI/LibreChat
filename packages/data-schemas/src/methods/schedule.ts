@@ -7,6 +7,7 @@ import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
   FixedSchedulePause,
+  FixedScheduleResume,
   FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleHoldRef,
@@ -291,11 +292,13 @@ export type ScheduleMethods = {
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<TriggerRunClaim>;
   releaseRunResumeClaim: (
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<boolean>;
   markRunAbortPersisted: (scheduleId: string, scheduledFor: Date) => Promise<void>;
   setRunFireDetails: (
@@ -820,18 +823,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   /** Project the first private pause only. A future private resume must rotate its fence. */
   async function recordFixedSchedulePause(ref: FixedSchedulePause): Promise<boolean> {
-    if (
-      !validDrain(ref) ||
-      !ref.actionId ||
-      !ref.checkpointNamespace ||
-      !Number.isFinite(ref.scheduledFor.getTime()) ||
-      ref.streamId === ref.conversationId ||
-      ref.streamId !== fixedStream(ref) ||
-      ref.tenantId === SYSTEM_TENANT_ID ||
-      ref.tenantId !== getTenantId() ||
-      ref.userId !== getUserId()
-    )
-      return false;
+    if (!validPrivatePause(ref)) return false;
     const paused = await runs.pause(occurrence(ref.scheduleId, ref.scheduledFor), { fixed: ref });
     if (!paused) return false;
     await projectLastRun(
@@ -845,6 +837,29 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       },
     );
     return true;
+  }
+
+  function validPrivatePause(ref: FixedSchedulePause): boolean {
+    return (
+      validDrain(ref) &&
+      !!ref.actionId &&
+      !!ref.checkpointNamespace &&
+      Number.isFinite(ref.scheduledFor.getTime()) &&
+      ref.streamId !== ref.conversationId &&
+      ref.streamId === fixedStream(ref) &&
+      ref.tenantId !== SYSTEM_TENANT_ID &&
+      ref.tenantId === getTenantId() &&
+      ref.userId === getUserId()
+    );
+  }
+
+  function validPrivateResume(ref: FixedScheduleResume): boolean {
+    return (
+      validPrivatePause(ref) &&
+      typeof ref.attempt === 'string' &&
+      ref.attempt.length > 0 &&
+      ref.attempt.length <= 128
+    );
   }
 
   function validDrain(ref: FixedScheduleDrain): boolean {
@@ -1707,8 +1722,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<TriggerRunClaim> {
-    return runs.claim(occurrence(scheduleId, scheduledFor), capacitySlot);
+    if (fixed && !validPrivateResume(fixed)) return { conflict: 'not-paused' };
+    return runs.claim(occurrence(scheduleId, scheduledFor), capacitySlot, fixed);
   }
 
   /** Roll back a resume reservation only while the exact slot this caller claimed
@@ -1719,8 +1736,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<boolean> {
-    return runs.release(occurrence(scheduleId, scheduledFor), capacitySlot);
+    if (fixed && !validPrivateResume(fixed)) return false;
+    return runs.release(occurrence(scheduleId, scheduledFor), capacitySlot, fixed);
   }
 
   /** Stamped by the interactive Stop route once ALL its writes (checkpoint prune,
