@@ -1,6 +1,16 @@
-import { memo, useRef, useMemo, useState, useEffect, useCallback, useLayoutEffect } from 'react';
+import { memo, useRef, useMemo, useState, useEffect, useCallback } from 'react';
+import { CircleHelp } from 'lucide-react';
 import { Constants, reasoningOverrideSchema } from 'librechat-data-provider';
-import { Button, ESide, InfoHoverCard, useLocalize, cn } from '@librechat/client';
+import {
+  Button,
+  HoverCard,
+  IconButton,
+  HoverCardTrigger,
+  HoverCardContent,
+  HoverCardPortal,
+  useLocalize,
+  cn,
+} from '@librechat/client';
 import type { SettingDefinition, TConversation, TReasoningOverride } from 'librechat-data-provider';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import useReducedMotion from '../../../react/motion';
@@ -34,12 +44,6 @@ const LEAN_STIFFNESS = 0.55;
 const LEAN_STRETCH = 0.16;
 const LEAN_SQUASH = 0.08;
 
-/** Cached geometry for an active drag, captured once on pointerdown so moves never force layout. */
-type TrackBounds = {
-  left: number;
-  width: number;
-  scale: number;
-};
 /** Which way each arrow key moves along the track. */
 const ARROW_STEP: Record<string, number | undefined> = {
   ArrowLeft: -1,
@@ -114,20 +118,12 @@ export interface EffortProps {
 function Effort({ setting, conversation, value, onChange }: EffortProps): React.JSX.Element | null {
   const localize = useLocalize();
   const trackRef = useRef<HTMLDivElement>(null);
-  const fillLeafRef = useRef<HTMLSpanElement>(null);
-  const thumbLeafRef = useRef<HTMLSpanElement>(null);
-  /** Refs drive the gesture (pointermove fires before a state flush would land);
+  /** Ref drives the gesture (pointermove fires before a state flush would land);
    *  the state only feeds styling. */
   const draggingRef = useRef(false);
-  const activePointerIdRef = useRef<number | null>(null);
-  const trackBoundsRef = useRef<TrackBounds | null>(null);
-  const pendingClientXRef = useRef<number | null>(null);
-  const lastCommittedIndexRef = useRef<number | null>(null);
-  const frameRef = useRef<number | null>(null);
   /** One per stop, so an arrow key can move focus along with the selection. */
   const stopRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [trackWidth, setTrackWidth] = useState(0);
   const reducedMotion = useReducedMotion();
 
   const { levels, ungradedValue } = useMemo(() => {
@@ -210,134 +206,78 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
     (value: string) => resolveEffortLabel(setting, value, localize),
     [setting, localize],
   );
-  useLayoutEffect(() => {
-    const track = trackRef.current;
-    if (!track) {
-      return;
-    }
-    const updateWidth = (next: number) => {
-      if (next > 0) {
-        setTrackWidth((prev) => (prev === next ? prev : next));
-      }
-    };
-    updateWidth(track.clientWidth);
-    if (typeof ResizeObserver === 'undefined') {
-      return;
-    }
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? track.clientWidth;
-      updateWidth(width);
-    });
-    observer.observe(track);
-    return () => observer.disconnect();
-  }, [levels.length]);
-
-  const computePointer = useCallback(
-    (clientX: number) => {
-      const track = trackRef.current;
-      if (!track || levels.length === 0) {
-        return null;
-      }
-      let bounds = trackBoundsRef.current;
-      if (!bounds) {
-        const rect = track.getBoundingClientRect();
-        const layoutWidth = track.clientWidth;
-        bounds = {
-          left: rect.left,
-          width: rect.width,
-          scale: layoutWidth > 0 && rect.width > 0 ? rect.width / layoutWidth : 1,
-        };
-      }
-      const scaledThumb = THUMB * bounds.scale;
-      const usable = bounds.width - scaledThumb;
-      if (usable <= 0) {
-        return null;
-      }
-      const ratio = (clientX - bounds.left - scaledThumb / 2) / usable;
-      const index = Math.round(Math.min(1, Math.max(0, ratio)) * (levels.length - 1));
-      const stopClientX =
-        bounds.left +
-        scaledThumb / 2 +
-        (levels.length === 1 ? 1 : index / (levels.length - 1)) * usable;
-      const distance = (clientX - stopClientX) / (bounds.scale || 1);
-      const lean = leanFor(distance);
-      const strength = Math.abs(lean) / MAX_LEAN;
-      return {
-        index,
-        lean,
-        stretch: 1 + LEAN_STRETCH * strength,
-        squash: 1 - LEAN_SQUASH * strength,
-      };
-    },
-    [levels.length],
-  );
+  const activeUngradedValue =
+    current != null && UNGRADED_VALUES.has(current) ? current : ungradedValue;
+  const ungradedLabel =
+    activeUngradedValue != null ? label(activeUngradedValue) : localize('com_ui_auto');
 
   /**
    * Nearest stop to a pointer position, so a sweep snaps rather than drifts.
    *
-   * Both leaf transform updates and stop commits are coalesced to one animation
-   * frame: moves only store the latest `clientX` against cached pointerdown
-   * bounds, avoiding per-event layout reads and inherited style recalculations.
+   * Writes are coalesced to one per frame: a burst of moves within a single
+   * task would each write from the same stale conversation snapshot, and an
+   * earlier value could land last. Only the newest index is ever committed.
    */
-  const flushPointer = useCallback(
-    (commitOnly: boolean) => {
-      const clientX = pendingClientXRef.current;
-      pendingClientXRef.current = null;
-      if (clientX == null) {
-        return;
-      }
-      const next = computePointer(clientX);
-      if (!next) {
-        return;
-      }
-      if (!commitOnly && !reducedMotion) {
-        const leanPx = `${next.lean.toFixed(2)}px`;
-        if (thumbLeafRef.current) {
-          thumbLeafRef.current.style.transform = `translate3d(${leanPx}, 0, 0) scale(${next.stretch.toFixed(3)}, ${next.squash.toFixed(3)})`;
-        }
-        if (fillLeafRef.current) {
-          fillLeafRef.current.style.transform = `translate3d(${leanPx}, 0, 0)`;
-        }
-      }
-      if (levels[next.index] != null && next.index !== lastCommittedIndexRef.current) {
-        lastCommittedIndexRef.current = next.index;
-        select(levels[next.index]);
-      }
-    },
-    [computePointer, levels, reducedMotion, select],
-  );
-
-  const schedulePointer = useCallback(
+  const pendingRef = useRef<number | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const selectFromPointer = useCallback(
     (clientX: number) => {
-      pendingClientXRef.current = clientX;
+      const track = trackRef.current;
+      if (!track || levels.length === 0) {
+        return;
+      }
+      const rect = track.getBoundingClientRect();
+      const usable = rect.width - THUMB;
+      if (usable <= 0) {
+        return;
+      }
+      const ratio = (clientX - rect.left - THUMB / 2) / usable;
+      const index = Math.round(Math.min(1, Math.max(0, ratio)) * (levels.length - 1));
+      pendingRef.current = index;
+      /* The thumb leans toward the pointer from the stop it is on, stretching
+         along the pull, and only moves stops once the pointer crosses halfway.
+         Written straight to the track as custom properties: the thumb follows
+         the pointer at frame rate without re-rendering anything. */
+      if (!reducedMotion) {
+        const stopX =
+          rect.left + THUMB / 2 + (levels.length === 1 ? 1 : index / (levels.length - 1)) * usable;
+        const lean = leanFor(clientX - stopX);
+        const strength = Math.abs(lean) / MAX_LEAN;
+        track.style.setProperty('--effort-lean', `${lean.toFixed(2)}px`);
+        track.style.setProperty('--effort-stretch', (1 + LEAN_STRETCH * strength).toFixed(3));
+        track.style.setProperty('--effort-squash', (1 - LEAN_SQUASH * strength).toFixed(3));
+      }
       if (frameRef.current != null) {
         return;
       }
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null;
-        flushPointer(false);
+        const index = pendingRef.current;
+        pendingRef.current = null;
+        if (index != null && levels[index] != null) {
+          select(levels[index]);
+        }
       });
     },
-    [flushPointer],
+    [levels, select, reducedMotion],
   );
 
-  const cancelPendingFrame = useCallback(() => {
-    if (frameRef.current != null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-  }, []);
-
-  /** Lets go of the lean; the thumb and fill settle back onto the active stop. */
+  /** Lets go of the lean; the thumb springs back onto its stop. */
   const settle = useCallback(() => {
-    thumbLeafRef.current?.style.removeProperty('transform');
-    fillLeafRef.current?.style.removeProperty('transform');
-    trackBoundsRef.current = null;
-    pendingClientXRef.current = null;
-    lastCommittedIndexRef.current = null;
+    const track = trackRef.current;
+    track?.style.removeProperty('--effort-lean');
+    track?.style.removeProperty('--effort-stretch');
+    track?.style.removeProperty('--effort-squash');
   }, []);
 
-  useEffect(() => () => cancelPendingFrame(), [cancelPendingFrame]);
+  useEffect(
+    () => () => {
+      if (frameRef.current != null) {
+        cancelAnimationFrame(frameRef.current);
+      }
+    },
+    [],
+  );
 
   if (levels.length === 0) {
     return null;
@@ -364,28 +304,12 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
      thumb lifting rather than as a misaligned track. */
   const centerOf = (index: number) =>
     `calc(${THUMB / 2}px + ${ratioOf(index)} * (100% - ${THUMB}px))`;
-  /* Ends at the thumb's centre via transform inside the rounded rail clip so
-     the fill never animates layout width, and stays covered by the thumb even
-     at max lean (MAX_LEAN < THUMB / 2). */
-  const fillTransform = (index: number) => {
-    const remainder = 1 - ratioOf(index);
-    const percent = Number((-remainder * 100).toFixed(6));
-    const pixels = Number((remainder * THUMB - THUMB / 2).toFixed(6));
-    return `translate3d(calc(${percent}% ${pixels < 0 ? '-' : '+'} ${Math.abs(pixels)}px), 0, 0)`;
-  };
-  const thumbGlideStyle: CSSProperties =
-    trackWidth > 0
-      ? {
-          width: THUMB_ACTIVE,
-          height: THUMB_ACTIVE,
-          transform: `translate3d(${(THUMB / 2 + ratioOf(shownIndex) * (trackWidth - THUMB) - THUMB_ACTIVE / 2).toFixed(3)}px, 0, 0)`,
-        }
-      : {
-          width: THUMB_ACTIVE,
-          height: THUMB_ACTIVE,
-          left: centerOf(shownIndex),
-          transform: 'translate3d(-50%, 0, 0)',
-        };
+  /* Ends at the thumb's centre, so the thumb covers the fill's end even while
+     it leans toward the pointer (up to MAX_LEAN, well inside its radius), and
+     the fill disappears entirely beneath it at the first stop. The two glide
+     on the same curve, so that holds mid-animation as well. */
+  const fillWidth = (index: number) =>
+    `calc(${THUMB / 2}px + ${ratioOf(index)} * (100% - ${THUMB}px))`;
 
   /* `descriptionCode` is what says whether this is a translation key or the
      literal text an admin wrote. Translating it either way sent literal text
@@ -396,6 +320,7 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
     descriptionText =
       setting.descriptionCode === true ? localize(setting.description) : setting.description;
   }
+  const thumbSize = dragging ? THUMB_ACTIVE : THUMB;
 
   return (
     <div className="w-[268px] p-3">
@@ -409,14 +334,6 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
         dir="ltr"
         style={{ height: THUMB_ACTIVE }}
         onPointerDown={(e) => {
-          if (e.pointerType === 'mouse' && e.button !== 0) {
-            return;
-          }
-          if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
-            return;
-          }
-          cancelPendingFrame();
-          activePointerIdRef.current = e.pointerId;
           /* Capture keeps the sweep alive past the track's edges. It throws for
              pointers the element never saw, which must not abort the gesture. */
           try {
@@ -424,58 +341,26 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           } catch {
             /* no capture available: the drag still tracks via pointermove */
           }
-          const rect = e.currentTarget.getBoundingClientRect();
-          const layoutWidth = e.currentTarget.clientWidth;
-          trackBoundsRef.current = {
-            left: rect.left,
-            width: rect.width,
-            scale: layoutWidth > 0 && rect.width > 0 ? rect.width / layoutWidth : 1,
-          };
-          if (layoutWidth > 0 && trackWidth !== layoutWidth) {
-            setTrackWidth(layoutWidth);
-          }
-          lastCommittedIndexRef.current = null;
           draggingRef.current = true;
           setDragging(true);
-          schedulePointer(e.clientX);
+          selectFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
-          if (draggingRef.current && activePointerIdRef.current === e.pointerId) {
-            schedulePointer(e.clientX);
+          if (draggingRef.current) {
+            selectFromPointer(e.clientX);
           }
         }}
         onPointerUp={(e) => {
-          if (activePointerIdRef.current !== e.pointerId) {
-            return;
-          }
           try {
             e.currentTarget.releasePointerCapture(e.pointerId);
           } catch {
             /* nothing was captured */
           }
-          cancelPendingFrame();
-          flushPointer(true);
-          activePointerIdRef.current = null;
           draggingRef.current = false;
           setDragging(false);
           settle();
         }}
-        onPointerCancel={(e) => {
-          if (activePointerIdRef.current !== e.pointerId) {
-            return;
-          }
-          cancelPendingFrame();
-          activePointerIdRef.current = null;
-          draggingRef.current = false;
-          setDragging(false);
-          settle();
-        }}
-        onLostPointerCapture={(e) => {
-          if (activePointerIdRef.current !== e.pointerId) {
-            return;
-          }
-          cancelPendingFrame();
-          activePointerIdRef.current = null;
+        onPointerCancel={() => {
           draggingRef.current = false;
           setDragging(false);
           settle();
@@ -508,60 +393,62 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
         {/* The semantic accent keeps the track intentional in every theme.
             Always mounted: unmounting it at the first stop made the fill snap
             out of existence on the way down instead of shrinking, which reads
-            as a glitch. Position and opacity run on compositor layers inside
-            the rounded rail clip so neither layout width nor border radius
-            distorts while gliding or leaning. */}
+            as a glitch. Width and opacity run on their own layers so they can
+            keep their own clocks: the fill clears fast (nearest scale to
+            90ms) so it is already gone before the thumb starts uncovering
+            the rail. */}
         <span
           aria-hidden="true"
-          style={{ height: TRACK_H }}
-          className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 overflow-hidden rounded-full"
+          style={{ height: TRACK_H, width: fillWidth(shownIndex) }}
+          className="composer-effort-glide absolute top-1/2 left-0 -translate-y-1/2"
         >
           <span
-            style={{ transform: fillTransform(shownIndex) }}
-            className="composer-effort-glide block h-full w-full"
-          >
-            <span
-              ref={fillLeafRef}
-              data-dragging={dragging || undefined}
-              className={cn(
-                'composer-effort-fill bg-accent-primary block h-full w-full',
-                /* At the first stop the fill lies wholly under the thumb, and a
-                   thumb leaning away from the rail's end would uncover its start. */
-                isUngraded || shownIndex === 0 ? 'opacity-0' : 'opacity-100',
-              )}
-            />
-          </span>
-        </span>
-
-        {/* Drawn in the ungraded mode too: they show the rail has positions to
-            pick, so it does not read as an empty bar. */}
-        {levels.map((value, index) => (
-          <span
-            key={`stop-${value}`}
-            aria-hidden="true"
-            data-testid="composer-thinking-stop"
-            style={{ left: centerOf(index) }}
+            data-dragging={dragging || undefined}
             className={cn(
-              'absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 transition-colors',
-              index < activeIndex ? 'bg-surface-fixed' : 'bg-text-secondary',
+              'composer-effort-fill bg-accent-primary block h-full rounded-full',
+              /* At the first stop the fill lies wholly under the thumb, and a
+                 thumb leaning away from the rail's end would uncover its start. */
+              isUngraded || shownIndex === 0 ? 'opacity-0' : 'opacity-100',
             )}
           />
-        ))}
+        </span>
+
+        {!isUngraded &&
+          levels.map((value, index) => (
+            <span
+              key={`stop-${value}`}
+              aria-hidden="true"
+              style={{ left: centerOf(index) }}
+              className={cn(
+                'absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 transition-colors',
+                index < activeIndex ? 'bg-surface-fixed' : 'bg-text-secondary',
+              )}
+            />
+          ))}
+
+        {/* The ungraded mode has no position on the track, so the rail names it
+            outright rather than looking broken. */}
+        {isUngraded && (
+          <span
+            aria-hidden="true"
+            className="text-text-secondary pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-medium tracking-wide uppercase"
+          >
+            {ungradedLabel}
+          </span>
+        )}
 
         {/* Always mounted: unmounting it on the way into the ungraded mode pulled
             the cover off the fill mid-fade. It holds still until the fill has
             gone, then fades itself: its own opacity leg (nearest scale to
             140ms) is delayed on the way in (nearest scale to the fill's
             90ms), so the cover does not lift before the rail underneath is
-            clean. Fixed at THUMB_ACTIVE and scaled down to THUMB at rest so
-            holding and gliding stay 100% compositor-driven. */}
+            clean. */}
         <span
           aria-hidden="true"
-          style={thumbGlideStyle}
-          className="composer-effort-glide pointer-events-none absolute top-0 left-0"
+          style={{ left: centerOf(shownIndex), height: thumbSize, width: thumbSize }}
+          className="composer-effort-glide absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
         >
           <span
-            ref={thumbLeafRef}
             data-dragging={dragging || undefined}
             className="composer-effort-thumb block h-full w-full"
           >
@@ -656,11 +543,21 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
               </Button>
             )}
             {descriptionText != null && descriptionText !== '' && (
-              <InfoHoverCard
-                side={ESide.Top}
-                text={descriptionText}
-                label={localize('com_ui_more_info')}
-              />
+              <HoverCard openDelay={200}>
+                <HoverCardTrigger asChild>
+                  {/* A button rather than a bare span: this is the only place
+                      the provider's own explanation of the parameter appears,
+                      and hovering was the only way to reach it. */}
+                  <IconButton label={localize('com_ui_more_info')} size="xs">
+                    <CircleHelp className="text-text-secondary h-3.5 w-3.5" aria-hidden="true" />
+                  </IconButton>
+                </HoverCardTrigger>
+                <HoverCardPortal>
+                  <HoverCardContent side="top" className="w-72">
+                    <span className="text-sm">{descriptionText}</span>
+                  </HoverCardContent>
+                </HoverCardPortal>
+              </HoverCard>
             )}
           </span>
         </div>
