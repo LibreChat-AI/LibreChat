@@ -257,10 +257,12 @@ projects:
 
 # Custom interface configuration
 interface:
-  # Enforce desktop sidebar labels (true) or icons only (false).
-  # Omit this setting to let users choose in Settings > General > Layout.
+  # Force desktop sidebar labels (true) or icons only (false) for every user.
+  # The yaml value always wins over a saved browser choice, and the user's switch in
+  # Settings > General > Layout is disabled with a note. Omit it to let users choose.
   # sidebarLabels: true
-  # Open sections as full pages instead of side panels (default: panel).
+  # Force sections to open as full pages (workspace) or as side panels (panel) for every user.
+  # Same behavior as sidebarLabels. Omit it to let users choose (default: panel).
   # sidebarPresentation: workspace
   # Allow conversation owners to insert user or assistant text without sending a model request.
   # Each conversation opens with playground mode off.
