@@ -31,6 +31,8 @@ let copyKeys: Record<string, string> | undefined;
 function errorCopy(): Record<string, string> {
   copyKeys ??= {
     [ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED]: 'com_error_assistant_output_unsupported',
+    [ErrorTypes.TOOL_OUTPUT_UNSUPPORTED]: 'com_error_tool_output_unsupported',
+    [ErrorTypes.TOOL_OUTPUT_WITHHELD]: 'com_error_tool_output_withheld',
     [ErrorTypes.ASSISTANT_OUTPUT_WITHHELD]: 'com_error_assistant_output_withheld',
     [ErrorTypes.ASSISTANT_OUTPUT_BLOCKED]: 'com_error_assistant_output_blocked',
     [ErrorTypes.AGENT_ACCESS]: 'com_error_agent_access',

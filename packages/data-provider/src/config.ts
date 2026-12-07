@@ -6719,6 +6719,8 @@ export enum ViolationTypes {
 export enum ErrorTypes {
   ASSISTANT_OUTPUT_UNSUPPORTED = 'assistant_output_unsupported',
   ASSISTANT_OUTPUT_WITHHELD = 'assistant_output_withheld',
+  TOOL_OUTPUT_WITHHELD = 'tool_output_withheld',
+  TOOL_OUTPUT_UNSUPPORTED = 'tool_output_unsupported',
   ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
   /**
    * No User-provided Key.
