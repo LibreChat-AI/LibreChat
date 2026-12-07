@@ -2902,6 +2902,67 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
+    /**
+     * A project deletion landing between the schedule policy check and the resume claim
+     * passes both: the claim does not re-check project policy, and deletion leaves the
+     * schedule row and its revision untouched. The post-claim project fence must then stop
+     * and settle the occurrence rather than leave it paused or start the continuation.
+     */
+    it('settles a scheduled resume whose project is deleted after the policy check', async () => {
+      const scheduledFor = '2026-08-17T12:00:00.000Z';
+      withProject(3, 3);
+      const paused = await mockGenerationJobManager.getJob();
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({
+          metadata: {
+            pendingAction: paused.metadata.pendingAction,
+            scheduleId: 'schedule-1',
+            scheduledFor,
+            scheduleConfigRevision: 4,
+            checkpointNamespace: '1000',
+          },
+        }),
+      );
+      mockIsScheduleLive.mockImplementation(async () => {
+        mockGetChatProject.mockResolvedValue(null);
+        mockGetConvo.mockResolvedValue({ ...projectConversation, chatProjectId: undefined });
+        return true;
+      });
+
+      const res = await post(approveBody());
+      await settled;
+
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'PROJECT_CONTEXT_CHANGED' });
+      expect(mockClaimScheduleResume).toHaveBeenCalled();
+      expect(mockFinalizeScheduleResumeClaim).toHaveBeenCalled();
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        'Project context changed before approval could be resumed',
+        1000,
+      );
+      expect(mockRecordScheduleOutcome).toHaveBeenCalledWith({
+        scheduleId: 'schedule-1',
+        scheduledFor,
+        streamId: CONVO_ID,
+        jobCreatedAt: 1000,
+        status: 'interrupted',
+        conversationId: CONVO_ID,
+        error: 'Project context changed before approval could be resumed',
+      });
+      expect(mockGenerationJobManager.completeJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordScheduleOutcome.mock.invocationCallOrder[0],
+      );
+      expect(mockReleaseScheduleResumeFence).toHaveBeenCalledWith(
+        'schedule-1',
+        'resume:resume-token',
+      );
+      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDeleteAgentCheckpoint).toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
+    });
+
     it('terminalizes and prunes the claimed epoch when project context changes', async () => {
       withProject(4, 3);
       const res = await post(approveBody());
