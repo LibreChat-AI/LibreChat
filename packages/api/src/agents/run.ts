@@ -84,6 +84,7 @@ import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { RunFileSession } from './files/session';
+import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
@@ -2480,6 +2481,7 @@ export async function createRun({
   subagentTasks,
   runFiles,
   watch,
+  sessionReads,
   steering,
   activityLabel,
   activityPhase,
@@ -2605,6 +2607,7 @@ export async function createRun({
   runFiles?: RunFileSession;
   /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
   watch?: { agentId: string; tools: GenericTool[] };
+  sessionReads?: SessionTools;
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -3157,6 +3160,27 @@ export async function createRun({
     // Following a pull request continues this conversation, so only its own agent is offered it.
     if (watch != null && !isSubagent && agent.id === watch.agentId) {
       graphTools = [...(graphTools ?? []), ...watch.tools];
+    }
+    if (
+      appConfig?.endpoints?.agents?.sessionReads === true &&
+      sessionReads != null &&
+      !isSubagent &&
+      agent === agents[0] &&
+      sessionReads.agentId === agent.id &&
+      !summarizeOnly &&
+      !isTemporary &&
+      !granted &&
+      grantExecution == null &&
+      !eventActorCheckpointing &&
+      registration == null &&
+      !sessionReads.tools.some(
+        ({ name }) =>
+          toolRegistry?.has(name) ||
+          toolDefinitions.some((def) => def.name === name) ||
+          tools?.some((tool) => tool?.name === name),
+      )
+    ) {
+      graphTools = [...(graphTools ?? []), ...sessionReads.tools];
     }
     if (graphTools) {
       /**

@@ -219,6 +219,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'registration.samlPendingRequests': 'startup',
+  'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2016,6 +2017,32 @@ export const hostFileEditLimitsSchema = z
 
 export type HostFileEditLimits = z.infer<typeof hostFileEditLimitsSchema>;
 
+/** Keep the original content envelope as the ceiling for excerpts and redaction. */
+export const SESSION_READ_EXCERPT_MAX = 1600;
+export const SESSION_READ_PARTS_MAX = 16;
+
+export const sessionReadBudgetsSchema = z
+  .object({
+    /** MongoDB execution limit for each direct session-reader query. */
+    timeoutMs: z.number().int().min(100).max(10_000).default(2000),
+    ledgerRows: z.number().int().min(1).max(500).default(500),
+    excerptChars: z
+      .number()
+      .int()
+      .min(1)
+      .max(SESSION_READ_EXCERPT_MAX)
+      .default(SESSION_READ_EXCERPT_MAX),
+    excerptParts: z
+      .number()
+      .int()
+      .min(1)
+      .max(SESSION_READ_PARTS_MAX)
+      .default(SESSION_READ_PARTS_MAX),
+  })
+  .strict();
+
+export type TSessionReadBudgets = z.infer<typeof sessionReadBudgetsSchema>;
+
 /** Server-side resource and recovery policy for ephemeral child activity. */
 export const subagentActivityConfigSchema = z.object({
   /** Run each background child as a resumable generation job keyed by its thread id, so its
@@ -2390,6 +2417,10 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Whether a self-spawned copy of an agent keeps that agent's explicit subagents, so
        * the copy can delegate to them. Off, the copy has the agent's tools only. */
       subagentSelfNesting: z.boolean().optional().default(true),
+      /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
+      sessionReads: z.boolean().optional().default(false),
+      /** Operator budgets for enabled reads; omission preserves the built-in limits. */
+      sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */
       subagentActivity: subagentActivityConfigSchema.optional(),
       /** Run-scoped file access for explicitly opted-in subagent delegations. */

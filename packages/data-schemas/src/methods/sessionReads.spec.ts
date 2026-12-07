@@ -1,0 +1,319 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
+import type { SessionReaderScope } from './sessionReads';
+import { tenantStorage } from '~/config/tenantContext';
+import { createModels } from '~/models';
+import { createMethods } from './index';
+
+const tenantId = 'session-reader-tenant';
+const user = new mongoose.Types.ObjectId();
+const other = new mongoose.Types.ObjectId();
+const scope: SessionReaderScope = {
+  userId: String(user),
+  tenantId,
+  role: 'ADMIN',
+  idOnTheSource: null,
+};
+const conversationId = randomUUID();
+const agentId = 'agent_session_reader';
+const createdAt = new Date('2026-01-01');
+const later = new Date('2099-01-01');
+const within = <T>(fn: () => Promise<T>) =>
+  tenantStorage.run({ tenantId, userId: String(user) }, fn);
+const storage = createMethods(mongoose);
+const db = storage.createSessionReader();
+let mongo: MongoMemoryServer;
+let grantId: mongoose.Types.ObjectId;
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+  createModels(mongoose);
+  await mongoose.connect(mongo.getUri(), { monitorCommands: true });
+  await Promise.all(
+    ['AclEntry', 'Agent', 'Conversation', 'Message', 'Transaction', 'Role', 'Group'].map((name) =>
+      mongoose.models[name].init(),
+    ),
+  );
+  const [agent] = await Promise.all([
+    mongoose.models.Agent.collection.insertOne({
+      id: agentId,
+      tenantId,
+      name: 'Visible',
+      instructions: 'private agent instructions',
+    }),
+    mongoose.models.Agent.collection.insertOne({ id: 'agent_denied', tenantId, name: 'Denied' }),
+    mongoose.models.Role.collection.insertOne({
+      name: 'ADMIN',
+      tenantId,
+      permissions: { AGENTS: { USE: true } },
+    }),
+  ]);
+  grantId = (
+    await mongoose.models.AclEntry.collection.insertOne({
+      tenantId,
+      principalId: user,
+      principalType: PrincipalType.USER,
+      resourceId: agent.insertedId,
+      resourceType: ResourceType.AGENT,
+      permBits: PermissionBits.VIEW,
+    })
+  ).insertedId;
+  const base = {
+    user: String(user),
+    tenantId,
+    agent_id: agentId,
+    endpoint: 'agents',
+    isTemporary: false,
+    title: 'Visible',
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await mongoose.models.Conversation.collection.insertMany([
+    { ...base, conversationId },
+    { ...base, conversationId, tenantId: 'other' },
+    { ...base, conversationId, user: String(other) },
+    ...[
+      { isArchived: true },
+      { isTemporary: true, expiredAt: later },
+      { expiredAt: createdAt },
+      { retentionDeadline: createdAt },
+      { subagentThread: { parentConversationId: conversationId } },
+      { agentEventBinding: { bindingId: 'hidden' } },
+      { agent_id: 'agent_denied' },
+      { agent_id: 'ephemeral' },
+      { endpoint: 'openAI' },
+      { messageDeletionInProgress: 'deleting' },
+      { playgroundPublication: { published: false } },
+    ].map((fields) => ({ ...base, conversationId: randomUUID(), ...fields })),
+  ]);
+  const event = {
+    tenantId,
+    user: String(user),
+    conversationId,
+    createdAt,
+    isTemporary: false,
+    unfinished: false,
+    isCreatedByUser: false,
+  };
+  await mongoose.models.Message.collection.insertMany([
+    { ...event, messageId: 'first', text: 'User question', isCreatedByUser: true },
+    {
+      ...event,
+      messageId: 'second',
+      content: [
+        { type: 'tool_call', tool_call: { args: 'secret args', output: 'secret output' } },
+        { type: 'think', think: 'secret reasoning' },
+        { type: 'text', text: 'Visible answer' },
+      ],
+      metadata: { key: 'secret metadata' },
+    },
+    { ...event, messageId: 'private', privateText: 'ciphertext', text: 'owner-only' },
+    { ...event, messageId: 'long', text: '🦉'.repeat(1700) },
+    ...[
+      { unfinished: true },
+      { error: true },
+      { isTemporary: true, expiredAt: later },
+      { expiredAt: createdAt },
+      { checkpointReservation: {} },
+      { snapshotOwner: {} },
+      { playgroundTurn: 'staged' },
+      { playgroundEdge: 'staged' },
+      { subagentTask: {} },
+      { tenantId: 'other' },
+      { user: String(other) },
+      { trigger: {} },
+    ].map((fields, i) => ({ ...event, messageId: `excluded-${i}`, text: 'secret', ...fields })),
+  ]);
+  const tx = { tenantId, user, conversationId, tokenType: 'prompt', rawAmount: -7, tokenValue: -1 };
+  await mongoose.models.Transaction.collection.insertMany([
+    tx,
+    { ...tx, user: other },
+    { ...tx, tenantId: 'other' },
+    { ...tx, conversationId: randomUUID() },
+    { ...tx, tokenType: 'credits', rawAmount: 100, tokenValue: 100 },
+  ]);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo?.stop();
+});
+
+it('checks current roles and agent grants without an admin or conversation-share override', async () => {
+  await within(async () => {
+    expect(await db.canReadAgentSessions(scope)).toBe(true);
+    const listed = await db.listReadableAgents(scope, 20);
+    expect(listed.rows).toEqual([{ id: agentId, name: 'Visible' }]);
+    expect(await db.getReadableSession(scope, conversationId)).toMatchObject({
+      agentId,
+      conversationId,
+    });
+    const otherOwner = { ...scope, userId: String(other) };
+    await expect(db.getReadableSession(otherOwner, conversationId)).rejects.toThrow(
+      'Invalid session read scope',
+    );
+    await tenantStorage.run({ tenantId, userId: String(other) }, async () => {
+      expect(await db.getReadableSession(otherOwner, conversationId)).toBeNull();
+    });
+    await mongoose.models.AclEntry.collection.updateOne(
+      { _id: grantId },
+      { $set: { expiredAt: new Date(Date.now() - 1000) } },
+    );
+    try {
+      expect(await db.getReadableSession(scope, conversationId)).toBeNull();
+    } finally {
+      await mongoose.models.AclEntry.collection.updateOne(
+        { _id: grantId },
+        { $unset: { expiredAt: 1 } },
+      );
+    }
+  });
+  await expect(db.getReadableSession(scope, conversationId)).rejects.toThrow(
+    'Invalid session read scope',
+  );
+});
+
+it('walks bounded candidate pages, returning only eligible sessions', async () => {
+  await within(async () => {
+    const seen: string[] = [];
+    let after;
+    for (let i = 0; i < 14; i++) {
+      const page = await db.listReadableSessions(scope, 2, after);
+      seen.push(...page.rows.map((row) => row.conversationId));
+      if (!page.next) break;
+      after = page.next;
+    }
+    expect(seen).toEqual([conversationId]);
+  });
+});
+
+it('projects committed events in stable order with a fixed query budget', async () => {
+  const commands: string[] = [];
+  const timeouts: number[] = [];
+  const listener = ({
+    commandName,
+    command,
+  }: {
+    commandName: string;
+    command: { maxTimeMS?: number };
+  }) => {
+    commands.push(commandName);
+    if (command.maxTimeMS != null) timeouts.push(command.maxTimeMS);
+  };
+  await within(async () => {
+    const client = mongoose.connection.getClient();
+    client.on('commandStarted', listener);
+    try {
+      const page = await db.listReadableSessionEvents(scope, conversationId, 20);
+      expect(commands).toEqual(['find', 'find', 'find', 'distinct', 'aggregate', 'find']);
+      expect(timeouts).toEqual([2000, 2000, 2000, 2000]);
+      expect(page?.next).toBeNull();
+      expect(page?.rows).toEqual([
+        {
+          messageId: 'long',
+          createdAt,
+          role: 'assistant',
+          text: '🦉'.repeat(1600),
+          truncated: true,
+        },
+        { messageId: 'private', createdAt, role: 'assistant', text: '', truncated: false },
+        {
+          messageId: 'second',
+          createdAt,
+          role: 'assistant',
+          text: 'Visible answer',
+          truncated: false,
+        },
+        { messageId: 'first', createdAt, role: 'user', text: 'User question', truncated: false },
+      ]);
+    } finally {
+      client.off('commandStarted', listener);
+    }
+    let after;
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const page = await db.listReadableSessionEvents(scope, conversationId, 3, after);
+      ids.push(...(page?.rows ?? []).map((row) => row.messageId));
+      if (!page?.next) break;
+      after = page.next;
+    }
+    expect(ids).toEqual(['long', 'private', 'second', 'first']);
+  });
+});
+
+it('returns only session-attributable prompt/completion rows', async () => {
+  await within(async () => {
+    expect(await db.readSessionUsage(scope, conversationId)).toEqual({
+      rows: [{ tokenType: 'prompt', rawAmount: -7, tokenValue: -1 }],
+      capped: false,
+    });
+    expect(await db.readSessionUsage(scope, randomUUID())).toBeNull();
+  });
+});
+
+it('applies overrides to Mongo queries without changing authorization, paging or private text isolation', async () => {
+  const reader = storage.createSessionReader({
+    timeoutMs: 4000,
+    ledgerRows: 1,
+    excerptChars: 3,
+    excerptParts: 2,
+  });
+  const tx = await mongoose.models.Transaction.collection.insertOne({
+    tenantId,
+    user,
+    conversationId,
+    tokenType: 'completion',
+    rawAmount: -4,
+    tokenValue: -2,
+  });
+  const commands: Array<{ find?: string; aggregate?: string; maxTimeMS?: number; limit?: number }> =
+    [];
+  const listener = ({ command }: { command: (typeof commands)[number] }) => {
+    if (command.maxTimeMS != null) commands.push(command);
+  };
+  const client = mongoose.connection.getClient();
+  client.on('commandStarted', listener);
+  try {
+    await within(async () => {
+      await expect(reader.canReadAgentSessions(scope)).resolves.toBe(true);
+      await expect(reader.readSessionUsage(scope, conversationId)).resolves.toEqual({
+        rows: [{ tokenType: 'completion', rawAmount: -4, tokenValue: -2 }],
+        capped: true,
+      });
+      const page = await reader.listReadableSessionEvents(scope, conversationId, 20);
+      expect(page?.next).toBeNull();
+      expect(
+        page?.rows.map(({ messageId, text, truncated, redactionText }) => ({
+          messageId,
+          text,
+          truncated,
+          redactionText,
+        })),
+      ).toEqual([
+        {
+          messageId: 'long',
+          text: '🦉'.repeat(3),
+          truncated: true,
+          redactionText: '🦉'.repeat(1600),
+        },
+        { messageId: 'private', text: '', truncated: false, redactionText: '' },
+        { messageId: 'second', text: '', truncated: true, redactionText: 'Visible answer' },
+        { messageId: 'first', text: 'Use', truncated: true, redactionText: 'User question' },
+      ]);
+      await expect(reader.listReadableSessionEvents(scope, conversationId, 21)).rejects.toThrow(
+        'Invalid session read limit',
+      );
+      await expect(
+        reader.readSessionUsage({ ...scope, userId: String(other) }, conversationId),
+      ).rejects.toThrow('Invalid session read scope');
+    });
+    expect(commands).toHaveLength(9);
+    expect(commands.every(({ maxTimeMS }) => maxTimeMS === 4000)).toBe(true);
+    expect(commands).toContainEqual(expect.objectContaining({ find: 'transactions', limit: 2 }));
+  } finally {
+    client.off('commandStarted', listener);
+    await mongoose.models.Transaction.collection.deleteOne({ _id: tx.insertedId });
+  }
+});
