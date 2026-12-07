@@ -67,6 +67,8 @@ const {
   applyResumeRetention,
   announceReply,
   persistFixedOccurrence,
+  isPrivateScheduleStream,
+  respondToFixedResumeLoad,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -78,6 +80,7 @@ const {
 const {
   saveMessage,
   getConvo,
+  getFixedScheduleJob,
   getChatProject,
   addConvoToolApprovalAllows,
   getMessages,
@@ -799,8 +802,18 @@ async function finalizeResumedTurn({
  * @param {express.NextFunction} next
  * @param {Function} initializeClient
  * @param {Function} addTitle
+ * @param {import('@librechat/api').ResolvedFixedResume} [fixed] - Server-resolved only.
  */
-const ResumeAgentController = async (req, res, next, initializeClient, addTitle) => {
+const ResumeAgentController = async (req, res, next, initializeClient, addTitle, fixed) => {
+  if (fixed !== undefined) {
+    return respondToFixedResumeLoad(
+      fixed,
+      req,
+      res,
+      { getFixedScheduleJob },
+      GenerationJobManager.getJobStore(),
+    );
+  }
   const userId = req.user.id;
   let generationProtocolVersion = negotiateNewGenerationProtocol(req);
   const { conversationId, actionId, generationCreatedAt } = req.body;
@@ -826,7 +839,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     );
   }
 
-  const job = await GenerationJobManager.getJob(streamId);
+  const job = isPrivateScheduleStream(streamId)
+    ? undefined
+    : await GenerationJobManager.getJob(streamId);
   if (!job) {
     return sendGenerationJson(
       res,

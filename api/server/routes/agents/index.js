@@ -27,6 +27,7 @@ const {
   generationRetryProbeLimiter,
   generationRetryLimiter,
   startSseKeepalive,
+  rejectPrivateScheduleStream,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -152,6 +153,7 @@ const privateTextIngress = createPrivateTextIngress({
 const chatConfigMiddleware = strictConfigMiddleware;
 router.use(
   '/chat',
+  rejectPrivateScheduleStream,
   unless((req) => !isPreDenialTextSubmission(req), strictConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
@@ -187,7 +189,7 @@ router.post(
  * @description Sends sync event with resume state, replays missed chunks, then streams live
  * @query resume=true - Indicates this is a reconnection (sends sync event)
  */
-router.get('/chat/stream/:streamId', async (req, res) => {
+router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, res) => {
   const { streamId } = req.params;
   const isResume = req.query.resume === 'true';
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
@@ -470,7 +472,7 @@ router.get('/chat/active', async (req, res) => {
  * @access Private
  * @returns { active, streamId, status, aggregatedContent, createdAt, resumeState }
  */
-router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res) => {
+const chatStatus = async (req, res) => {
   const { conversationId } = req.params;
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
 
@@ -590,7 +592,13 @@ router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res
         ? toClientPendingAction(pendingAction)
         : undefined,
   });
-});
+};
+router.get(
+  '/chat/status/:conversationId',
+  rejectPrivateScheduleStream,
+  chatConfigMiddleware,
+  chatStatus,
+);
 
 /**
  * @route POST /chat/abort

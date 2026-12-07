@@ -154,7 +154,9 @@ export type ScheduleMethods = {
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
   claimFixedScheduleJob: (ref: FixedDecline, anchorMessageId: string) => Promise<string | null>;
   bindFixedScheduleJob: (ref: FixedDecline, job: FixedScheduleJob) => Promise<boolean>;
-  getFixedScheduleJob: (ref: FixedDelivery) => Promise<FixedScheduleJob | null>;
+  getFixedScheduleJob: (
+    ref: FixedDelivery,
+  ) => Promise<(FixedScheduleJob & { pausedProviderExecutionId?: string }) | null>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
@@ -713,21 +715,35 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
-  async function getFixedScheduleJob(ref: FixedDelivery): Promise<FixedScheduleJob | null> {
+  async function getFixedScheduleJob(
+    ref: FixedDelivery,
+  ): ReturnType<ScheduleMethods['getFixedScheduleJob']> {
     const row = await ScheduleRun()
       .findOne(registeredJob(ref))
-      .select('fixedJob')
+      .select('status +fixedJob +fixedPausedDrainExecution')
       .read('primary')
       .readConcern('majority')
-      .lean<Pick<IScheduleRun, 'fixedJob'>>();
+      .lean<Pick<IScheduleRun, 'fixedJob' | 'status' | 'fixedPausedDrainExecution'>>();
     const job = row?.fixedJob;
-    if (!job?.streamId || !job.anchorMessageId || !job.createdAt || !job.checkpointNamespace)
+    if (
+      !row ||
+      !job?.streamId ||
+      !job.anchorMessageId ||
+      !job.createdAt ||
+      !job.checkpointNamespace
+    )
       return null;
     return {
       streamId: job.streamId,
       anchorMessageId: job.anchorMessageId,
       createdAt: job.createdAt,
       checkpointNamespace: job.checkpointNamespace,
+      ...(row.status === 'requires_action' &&
+        job.pausedActionId &&
+        row.fixedPausedDrainExecution && {
+          pausedActionId: job.pausedActionId,
+          pausedProviderExecutionId: row.fixedPausedDrainExecution,
+        }),
     };
   }
 

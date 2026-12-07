@@ -110,6 +110,7 @@ import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
+import { isPrivateScheduleStream } from '~/schedules/private';
 import { sanitizeJobMetadata, isListedChatJob } from './metadata';
 
 /** Un-awaited coalesced publications allowed per stream before the emitter
@@ -10508,15 +10509,19 @@ class GenerationJobManagerClass {
 
   /**
    * The user's running chats: the stream ids a client lists as conversations.
-   * A job whose stream is a subagent child thread is left out. It still answers its own
-   * status and stream reads, and cleanup enumeration still counts it.
+   * Subagent child threads and private schedule jobs are excluded from chat listings.
+   * Cleanup enumeration still counts them.
    * Performs self-healing cleanup of stale entries.
    *
    * @param userId - The user ID to query
    * @returns Array of conversation IDs with active jobs
    */
   async getActiveJobIdsForUser(userId: string, tenantId?: string): Promise<string[]> {
-    return this.jobStore.getActiveJobIdsByUser(userId, tenantId, isListedChatJob);
+    return this.jobStore.getActiveJobIdsByUser(
+      userId,
+      tenantId,
+      (job) => isListedChatJob(job) && !isPrivateScheduleStream(job.streamId),
+    );
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

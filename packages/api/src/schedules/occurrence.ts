@@ -3,6 +3,8 @@ import { isAllDataRetention } from 'librechat-data-provider';
 import {
   fixedOccurrenceToken,
   getTenantId,
+  getUserId,
+  SYSTEM_TENANT_ID,
   tenantStorage,
   withFixedScheduleWriter,
 } from '@librechat/data-schemas';
@@ -81,6 +83,18 @@ export async function getFixedOccurrenceJob(
   store: Pick<IJobStoreV2, 'getJob'>,
   anchorMessageId?: string,
 ): Promise<SerializableJobData | null> {
+  return (await readFixedOccurrenceJob(ref, registry, store, anchorMessageId))?.job ?? null;
+}
+
+async function readFixedOccurrenceJob(
+  ref: FixedDelivery,
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+  store: Pick<IJobStoreV2, 'getJob'>,
+  anchorMessageId?: string,
+): Promise<{
+  entry: NonNullable<Awaited<ReturnType<ScheduleMethods['getFixedScheduleJob']>>>;
+  job: SerializableJobData;
+} | null> {
   const entry = await registry.getFixedScheduleJob(ref);
   if (!entry || (anchorMessageId != null && entry.anchorMessageId !== anchorMessageId)) return null;
   const job = await store.getJob(entry.streamId);
@@ -97,7 +111,51 @@ export async function getFixedOccurrenceJob(
     job.conversationId !== ref.conversationId
   )
     return null;
-  return job;
+  return { entry, job };
+}
+
+/** Input from a server-side occurrence resolver, never from a chat request body. */
+export type ResolvedFixedResume = FixedDelivery & { anchorMessageId: string };
+
+/** Read-only controller admission. Mongo remains the arbiter when claiming capacity. */
+export async function loadFixedResumeTarget(
+  ref: ResolvedFixedResume,
+  expected: { userId: string; conversationId: string; actionId: string; createdAt: number },
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+  store: Pick<IJobStoreV2, 'getJob'>,
+): Promise<{
+  pause: FixedSchedulePause;
+  checkpoint: { threadId: string; namespace: string };
+} | null> {
+  if (
+    ref.userId !== expected.userId ||
+    ref.userId !== getUserId() ||
+    ref.tenantId === SYSTEM_TENANT_ID ||
+    ref.tenantId !== getTenantId() ||
+    ref.conversationId !== expected.conversationId ||
+    !ref.anchorMessageId ||
+    !Number.isFinite(ref.scheduledFor.getTime())
+  )
+    return null;
+  const found = await readFixedOccurrenceJob(ref, registry, store, ref.anchorMessageId);
+  if (
+    !found ||
+    found.job.createdAt !== expected.createdAt ||
+    found.entry.pausedActionId !== expected.actionId ||
+    found.entry.pausedProviderExecutionId !== found.job.providerExecutionId
+  )
+    return null;
+  const pause = privatePause(found.job, true);
+  if (
+    !pause ||
+    pause.actionId !== expected.actionId ||
+    found.job.pendingAction?.threadId !== pause.conversationId
+  )
+    return null;
+  return {
+    pause,
+    checkpoint: { threadId: pause.conversationId, namespace: pause.checkpointNamespace },
+  };
 }
 
 /** Registry seam for an admitted reservation. Does not dispatch or start a provider. */
@@ -290,14 +348,14 @@ export function fixedTerminalExecution(
   }
 }
 
-function privatePause(job: SerializableJobData): FixedSchedulePause | undefined {
+function privatePause(job: SerializableJobData, drained = false): FixedSchedulePause | undefined {
   const action = job.pendingAction;
   if (
     !job.fixedScheduleToken ||
     job.streamId === job.conversationId ||
     job.status !== 'requires_action' ||
     job.terminalPersistencePending !== false ||
-    job.providerDrained !== false ||
+    job.providerDrained !== drained ||
     !job.providerExecutionId ||
     job.providerExecutionStartedId !== job.providerExecutionId ||
     !job.checkpointNamespace ||

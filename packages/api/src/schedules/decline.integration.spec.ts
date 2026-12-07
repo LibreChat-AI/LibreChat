@@ -16,6 +16,7 @@ import {
   admitFixedOccurrence,
   createFixedDrainRecorder,
   getFixedOccurrenceJob,
+  loadFixedResumeTarget,
   registerFixedOccurrenceJob,
 } from './occurrence';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
@@ -419,7 +420,13 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
       expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
       const action = buildPendingAction(
         buildToolApprovalPayload([{ name: 'read', arguments: {}, tool_call_id: 'tool' }]),
-        { streamId, conversationId: ref.conversationId, runId: 'run', responseMessageId: 'reply' },
+        {
+          streamId,
+          conversationId: ref.conversationId,
+          threadId: ref.conversationId,
+          runId: 'run',
+          responseMessageId: 'reply',
+        },
       );
       expect(
         await jobs.approvals.pause(streamId, action, {
@@ -493,6 +500,32 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
       expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
 
       const foreground = await jobs.createJob(ref.conversationId, ref.userId, ref.conversationId);
+      const resolved = { ...ref, anchorMessageId: anchor };
+      const expected = {
+        userId: ref.userId,
+        conversationId: ref.conversationId,
+        actionId: action.actionId,
+        createdAt,
+      };
+      const load = () => loadFixedResumeTarget(resolved, expected, methods, store);
+      await expect(load()).resolves.toEqual({
+        pause: expect.objectContaining({ streamId, createdAt, providerExecutionId: provider }),
+        checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
+      });
+      await expect(jobs.getActiveJobIdsForUser(ref.userId, tenantId)).resolves.toEqual([
+        ref.conversationId,
+      ]);
+      await expect(
+        loadFixedResumeTarget(
+          { ...resolved, anchorMessageId: randomUUID() },
+          expected,
+          methods,
+          store,
+        ),
+      ).resolves.toBeNull();
+      await expect(
+        loadFixedResumeTarget(resolved, { ...expected, actionId: 'old' }, methods, store),
+      ).resolves.toBeNull();
       const claim = { ...proof, attempt: randomUUID() };
       const reserve = (fixed?: typeof claim) =>
         methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, 6, fixed);
@@ -526,6 +559,7 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
       expect(await release(winner)).toBe(true);
       expect(await reserve(loser)).toEqual({ capacitySlot: 6 });
       expect(await release(winner)).toBe(false);
+      await expect(load()).resolves.toBeNull();
 
       const next = randomUUID();
       expect(
@@ -555,6 +589,7 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
 
       await store.deleteJob(streamId, createdAt);
       await store.createJob(streamId, ref.userId, ref.conversationId, ref.tenantId);
+      await expect(load()).resolves.toBeNull();
       await recorder({ ...live, providerDrained: false }, true);
       expect(record).toHaveBeenCalledTimes(1);
     } finally {

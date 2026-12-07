@@ -9,6 +9,8 @@ export * from './outcome';
 export * from './readiness';
 export * from './trigger';
 export * from './occurrence';
+export * from './private';
+export * from './resume';
 export * from './types';
 export * from './mcp';
 
