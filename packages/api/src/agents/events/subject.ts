@@ -38,6 +38,7 @@ import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { createManualCapSettlement } from './manual';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
 import type { ReplyTarget } from './provider';
@@ -331,6 +332,7 @@ export function createSubscriptionHost(deps: {
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   isOutOfBalance?: (owner: IUser) => Promise<boolean>;
+  settleManualCap?: ReturnType<typeof createManualCapSettlement>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
@@ -775,10 +777,15 @@ export function createSubscriptionHost(deps: {
       return;
     }
     const capped = usage === 'capped';
-    await deps.runs.declineAdmission(ref, capped ? 'skipped_cap' : 'refused', {
+    const ended = await deps.runs.declineAdmission(ref, capped ? 'skipped_cap' : 'refused', {
       generation,
       keepReply: false,
     });
+    if (ended && capped) {
+      await accountManualCap(ref, identity.ownerId, identity.tenantId).catch((error: unknown) => {
+        logger.warn('[events] manual cap bookkeeping deferred', getSafeErrorMetadata(error));
+      });
+    }
     throw refusal(capped ? 'capped' : 'binding_mismatch', identity);
   }
 
@@ -860,6 +867,20 @@ export function createSubscriptionHost(deps: {
     if (!generation) return;
     const ended = await deps.runs.finish(ref, { status: 'interrupted', error: reason, generation });
     if (ended != null) await account(ref, owner, ended.status, ended.revision);
+  }
+
+  async function accountManualCap(ref: RunRef, owner: string, tenantId: string | null) {
+    if (
+      !(await deps.settleManualCap?.({
+        deliveryKey: ref.delivery.key,
+        subscription: ref.subject.id,
+        owner,
+        tenantId,
+      }))
+    )
+      return false;
+    await deps.runs.settled(ref);
+    return true;
   }
 
   /**
@@ -975,7 +996,11 @@ export function createSubscriptionHost(deps: {
         }
         // An ended run whose answer was never posted, by this sweep or before a crash, is posted
         // by its accounting; one already claimed posts nothing.
-        await account(ref as RunRef, run.owner, status, run.revision);
+        if (status === 'skipped_cap' && run.manualAdmitted === false) {
+          if (!(await accountManualCap(ref as RunRef, run.owner, run.tenantId ?? null))) continue;
+        } else {
+          await account(ref as RunRef, run.owner, status, run.revision);
+        }
         finished++;
       } catch {
         // One row that cannot be finished now is left for the next pass; the rest go on.

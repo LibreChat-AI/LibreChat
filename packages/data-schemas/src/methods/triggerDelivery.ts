@@ -495,6 +495,12 @@ export interface AgentTriggerDeliveryMethods {
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
+  settleManualSubscriptionCap: (scope: {
+    deliveryKey: string;
+    subscription: string;
+    owner: string;
+    tenantId: string | null;
+  }) => Promise<boolean>;
   retireAgentTriggerDelivery: (
     input: {
       deliveryKey: string;
@@ -2654,6 +2660,47 @@ export function createAgentTriggerDeliveryMethods(
       });
     }
     return true;
+  }
+
+  /** Projects the run's cap outcome without changing the transport lifecycle or its fences. */
+  async function settleManualSubscriptionCap({
+    deliveryKey,
+    subscription,
+    owner,
+    tenantId,
+  }: Parameters<AgentTriggerDeliveryMethods['settleManualSubscriptionCap']>[0]): Promise<boolean> {
+    const scope = {
+      deliveryKey,
+      user: owner,
+      tenantId,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      'envelope.mode': 'fire',
+      'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      'envelope.event.source.type': 'subscription',
+      'envelope.event.source.id': subscription,
+    };
+    // A retry can acknowledge the same generation without proving admission.
+    const provisional = {
+      status: 'succeeded',
+      'result.mode': 'fire',
+      'result.status': { $in: ['started', 'resumed', 'settled'] },
+    };
+    return runAsSystem(async () => {
+      const updated = await Delivery().updateOne(
+        { ...scope, ...provisional },
+        { $set: { result: { mode: 'fire', status: 'skipped_cap' } } },
+        { timestamps: false },
+      );
+      if (updated.matchedCount === 1) return true;
+      // When the run row wins the race, leave bookkeeping open for the existing sweep.
+      const unsettled = await Delivery()
+        .exists({
+          ...scope,
+          $or: [{ status: { $in: UNDELIVERED_STATUSES } }, provisional],
+        })
+        .read('primary');
+      return unsettled == null;
+    });
   }
 
   /** Retires an internally pre-admitted delivery when its producer can prove
@@ -5752,6 +5799,7 @@ export function createAgentTriggerDeliveryMethods(
     beginAgentTriggerDeliveryAttempt,
     deferAgentTriggerDeliveryAttempt,
     completeAgentTriggerDelivery,
+    settleManualSubscriptionCap,
     retireAgentTriggerDelivery,
     renewAgentTriggerDeliveryProducerLease,
     getAgentTriggerDeliveryProducerLease,

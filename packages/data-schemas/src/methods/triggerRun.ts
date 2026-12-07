@@ -542,7 +542,8 @@ type StrandedField =
   | 'firedAt'
   | 'revision'
   | 'conversationId'
-  | 'jobCreatedAt';
+  | 'jobCreatedAt'
+  | 'manualAdmitted';
 const STRANDED: readonly StrandedField[] = [
   'status',
   'owner',
@@ -551,6 +552,7 @@ const STRANDED: readonly StrandedField[] = [
   'revision',
   'conversationId',
   'jobCreatedAt',
+  'manualAdmitted',
 ];
 
 export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerRuns {
