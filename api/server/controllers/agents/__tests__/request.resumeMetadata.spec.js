@@ -259,6 +259,9 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
+  partialAssistantFields: (...args) =>
+    jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
