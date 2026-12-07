@@ -158,8 +158,11 @@ const refusal = 'MCP unattended authorization unavailable';
 const hidden = {
   projection: {
     fixedScheduleTarget: 0,
+    fixedJob: 0,
     fixedScheduleAdmission: 0,
+    fixedScheduleCreator: 0,
     fixedScheduleCancelledTarget: 0,
+    fixedResumeAttempt: 0,
     fixedDrainExecution: 0,
     fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
@@ -167,8 +170,11 @@ const hidden = {
 };
 const after = {
   projection: {
+    fixedJob: 0,
     fixedScheduleAdmission: 0,
+    fixedScheduleCreator: 0,
     fixedScheduleCancelledTarget: 0,
+    fixedResumeAttempt: 0,
     fixedDrainExecution: 0,
     fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
@@ -178,7 +184,8 @@ const after = {
 };
 const prior = { ...hidden, returnDocument: 'before', returnOriginal: true };
 const key = { scheduleId: 'sched_a', scheduledFor: at };
-const live = { ...key, status: { $in: ['started', 'requires_action'] } };
+const active = { ...key, status: { $in: ['started', 'requires_action'] } };
+const live = { ...active, fixedJob: null };
 const refusals = [
   { 'mcp.detail': 'unattended_auth_required' },
   {
@@ -604,7 +611,12 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { $and: [{ ...live, ...unclaimed(minutes(5)), ...finish }, { $or: refusals }] },
+            {
+              $and: [
+                { ...active, ...unclaimed(minutes(5)), fixedJob: null, ...finish },
+                { $or: refusals },
+              ],
+            },
             ending({ status: 'error', bookkept: false, settledAt: now, error: refusal }),
             after,
           ],
