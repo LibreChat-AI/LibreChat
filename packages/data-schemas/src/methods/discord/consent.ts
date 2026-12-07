@@ -199,7 +199,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           .findOne({
             ...scope(),
             ticketHash: digest.parse(ticketHash),
-            state: { $in: ['pending', 'accepted', 'staged'] },
+            // An activated ticket stays readable so its browser can show that linking finished.
+            state: { $in: ['pending', 'accepted', 'staged', 'active'] },
           })
           .read('primary')
           .lean(),

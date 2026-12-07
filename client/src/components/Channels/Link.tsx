@@ -193,14 +193,21 @@ function OwnedLink({
   let copy: (typeof pageCopy)[keyof typeof pageCopy] = pageCopy.pending;
   if (unusable) copy = pageCopy.unusable;
   else if (accepted || active) copy = pageCopy[data.state];
-  const discordCopy = unusable
-    ? { title: pageCopy.unusable.title, description: 'com_ui_discord_consent_expired' as const }
+  const linked = {
+    title: 'com_ui_discord_link_result_title_linked' as const,
+    description: 'com_ui_discord_link_result_linked' as const,
+  };
+  const waiting = active
+    ? linked
     : {
         title: 'com_ui_discord_consent_title' as const,
         description: modal
           ? ('com_ui_discord_pin_disclosure' as const)
           : ('com_ui_discord_consent_disclosure' as const),
       };
+  const discordCopy = unusable
+    ? { title: pageCopy.unusable.title, description: 'com_ui_discord_consent_expired' as const }
+    : waiting;
   const code = modal && accepted && !unusable ? proof.pin : undefined;
   const destination =
     proof?.workspaceName && proof.channelName

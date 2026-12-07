@@ -415,5 +415,26 @@ describe.each(['standalone', 'replica set'])('Discord account link HTTP on %s', 
       if (!oauth.ok) throw new Error('expected a preview');
       expect(oauth.value).not.toHaveProperty('pin');
     });
+
+    it('tells the returning browser that the link was completed in Discord', async () => {
+      const ticket = 'q'.repeat(43);
+      const row = await f.issue(ticket);
+      await post(ticket, row.revision);
+      await db.models.DiscordConsent.updateOne(
+        { userId: f.userId, state: 'accepted' },
+        { $set: { state: 'active' } },
+      );
+      const done = await f.scoped(() =>
+        f.browser.preview({ userId: f.userId, name: 'Owner' }, ticket),
+      );
+      expect(done).toMatchObject({ ok: true, value: { state: 'active' } });
+      if (!done.ok) throw new Error('expected a preview');
+      expect(done.value).not.toHaveProperty('pin');
+      const other = { userId: String(new db.Types.ObjectId()), name: 'Other' };
+      expect(await f.scoped(() => f.browser.preview(other, ticket))).toEqual({
+        ok: false,
+        error: { code: 'invalid_ticket' },
+      });
+    });
   });
 });

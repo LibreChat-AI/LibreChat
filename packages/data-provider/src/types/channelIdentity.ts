@@ -51,7 +51,7 @@ export interface ChannelLinkView {
 /** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
 export interface DiscordConsentPreview {
   provider: 'discord';
-  state: 'pending' | 'accepted';
+  state: 'pending' | 'accepted' | 'active';
   revision: string;
   expiresAtMs: number;
   accountLabel: string;

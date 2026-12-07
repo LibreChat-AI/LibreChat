@@ -129,7 +129,7 @@ export function createDiscordBrowserConsent(deps: {
     if (!row || !names) return null;
     const view: DiscordConsentPreview = {
       provider: 'discord',
-      state: row.state === 'accepted' ? 'accepted' : 'pending',
+      state: row.state === 'active' || row.state === 'accepted' ? row.state : 'pending',
       revision: row.revision,
       expiresAtMs: row.expiresAt.getTime(),
       accountLabel: row.label ?? label,
