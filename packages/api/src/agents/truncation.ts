@@ -211,7 +211,7 @@ export function recordModelTruncation(
 export function settleOutputTruncation(
   sink: OutputTruncationSink | null | undefined,
   contentParts: TruncationContentPart[],
-  { continued = false }: { continued?: boolean } = {},
+  { continued = false, batched = false }: { continued?: boolean; batched?: boolean } = {},
 ): { finish_reason: string } | undefined {
   const endings = Object.values(sink?.calls ?? {});
   const codes = new Set<ErrorTypes>();
@@ -230,5 +230,6 @@ export function settleOutputTruncation(
   if (codes.size === 0 && endings.includes('partial')) {
     return { finish_reason: 'length' };
   }
-  return continued ? { finish_reason: 'stop' } : undefined;
+  // A successful batch must replace the display-only finish reason of a disconnect snapshot.
+  return continued || batched ? { finish_reason: 'stop' } : undefined;
 }

@@ -338,26 +338,35 @@ it('streams an approved prefix, then aborts a blocked batch without committing t
   }
 });
 
-it('admits ordinary prose starting with a SQL keyword in the batched profile', async () => {
-  const provider = await fixture(['With ', 'pleasure, I can help.']);
+it('reuses approved batched prose on the next provider call', async () => {
+  const text = 'With Paris as your base, you can visit Versailles.';
+  const provider = await fixture(['With Paris ', 'as your base, you can visit Versailles.']);
   try {
-    const job = await setup(provider.agent, {
-      appConfig: {
-        config: {
-          outputProtection: {
-            ...config.outputProtection,
-            assistantText: {
-              ...config.outputProtection.assistantText,
-              batching: { batchBytes: 128, flushMs: 25 },
-            },
+    const appConfig: Parameters<typeof createRun>[0]['appConfig'] = {
+      config: {
+        outputProtection: {
+          ...config.outputProtection,
+          assistantText: {
+            ...config.outputProtection.assistantText,
+            batching: { batchBytes: 128, flushMs: 25 },
           },
         },
-        fileStrategy: FileSources.local,
-        imageOutputType: 'png',
       },
-    });
-    await job.stream();
-    expect(JSON.stringify(job.contentParts)).toContain('With pleasure, I can help.');
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+    };
+    const first = await setup(provider.agent, { appConfig });
+    await first.stream();
+    expect(JSON.stringify(first.contentParts)).toContain(text);
+    const { messages } = formatAgentMessages([
+      { role: 'user', content: 'Please explain.' },
+      { role: 'assistant', content: first.contentParts as TPayload[number]['content'] },
+      { role: 'user', content: 'Follow up.' },
+    ]);
+    const next = await setup(provider.agent, { appConfig, messages });
+    await next.stream();
+    expect(provider.outbound).toHaveLength(2);
+    expect(provider.outbound[1]).toContain(text);
   } finally {
     await provider.close();
   }

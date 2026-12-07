@@ -367,7 +367,8 @@ export function inspectAssistantHistory(
     if (content === '') continue;
     if (signal.aborted) throw new ProviderTextProtectionError('cancelled');
     if (performance.now() >= deadline) throw new ProviderTextProtectionError('timeout');
-    if (classify(content) !== 'prose') throw new ProviderTextProtectionError('unsupported');
+    if (protection.classify(content) !== 'prose')
+      throw new ProviderTextProtectionError('unsupported');
     const result = protection.inspect({
       version: 1,
       content,

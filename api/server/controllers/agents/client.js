@@ -5148,6 +5148,7 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        batched: run.Graph?.providerTextProtection?.batching != null,
       });
       completionContent = contentBeforeReshape;
     } catch (err) {

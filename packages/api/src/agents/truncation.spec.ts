@@ -254,6 +254,15 @@ describe('settleOutputTruncation', () => {
     expect(parts).toEqual([think]);
   });
 
+  it('replaces a provisional batch finish reason without overriding length', () => {
+    expect(settleOutputTruncation(undefined, [], { batched: true })).toEqual({
+      finish_reason: 'stop',
+    });
+    expect(
+      settleOutputTruncation({ calls: { 'agent=a': 'partial' } }, [], { batched: true }),
+    ).toEqual({ finish_reason: 'length' });
+  });
+
   it('finishes a completed continuation as stop so a stored length does not survive', () => {
     expect(
       settleOutputTruncation({ calls: { 'agent=a': 'complete' } }, [], { continued: true }),
