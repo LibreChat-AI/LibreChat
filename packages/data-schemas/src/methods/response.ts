@@ -7,6 +7,7 @@ import type {
   ResponseResumeIntent,
   ResponseTerminalReceipt,
 } from '~/models/response';
+import type { FixedScheduleClaim } from './fixedSchedule';
 import type { ResponseTurnWrites } from './responseTurn';
 import {
   responseScopeKeys,
@@ -306,7 +307,10 @@ function terminalProviderFilter(receipt: ResponseTerminalReceipt) {
 /** Authorization precedes this storage boundary; every read/write remains owner- and tenant-scoped. */
 export function createResponseStorage(
   mongoose: typeof import('mongoose'),
-  options?: { getMCPAppMessageBudget?: () => Promise<number | undefined> },
+  options?: {
+    getMCPAppMessageBudget?: () => Promise<number | undefined>;
+    claimFixedScheduleWrite?: FixedScheduleClaim;
+  },
 ): ResponseStorage {
   const model = createStoredResponseModel(mongoose);
   let indexPromise: Promise<void> | undefined;
@@ -539,6 +543,7 @@ export function createResponseStorage(
                 },
               },
               async () => budget,
+              options?.claimFixedScheduleWrite,
             );
           }
           const record = await model

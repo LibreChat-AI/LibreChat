@@ -2,6 +2,7 @@ import { isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ClientSession, FilterQuery, Model, Types } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { FixedScheduleClaim } from './fixedSchedule';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createFallbackRetentionDate } from '~/utils/retention';
@@ -25,6 +26,7 @@ type Conversion = {
 export function createConversationRetention(
   mongoose: typeof import('mongoose'),
   session?: ClientSession,
+  claim?: FixedScheduleClaim,
 ): {
   stampForcedRetention: (
     ctx: Context,
@@ -123,6 +125,7 @@ export function createConversationRetention(
       }
     }
 
+    if (claim) await claim({ user: userId, conversationId }, { retention: true, session });
     if (stored.expiredAt == null && stored.retentionDeadline == null) {
       // Reserve the deadline before touching children, but leave a legacy parent
       // outside Mongo's TTL index until its dependent records are aligned.

@@ -286,6 +286,8 @@ export interface IConversation extends Document {
     action: string;
     base: string | null;
   };
+  fixedScheduleHold?: string;
+  fixedScheduleClaim?: string;
   messageHistoryRevision?: string;
   messageDeletionInProgress?: string;
   conversationId: string;

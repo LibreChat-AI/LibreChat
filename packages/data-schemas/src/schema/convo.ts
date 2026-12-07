@@ -54,6 +54,8 @@ const convoSchema: Schema<IConversation> = new Schema(
       ),
       select: false,
     },
+    fixedScheduleHold: { type: String, select: false },
+    fixedScheduleClaim: { type: String, select: false },
     messageHistoryRevision: { type: String },
     messageDeletionInProgress: { type: String, select: false },
     user: {
