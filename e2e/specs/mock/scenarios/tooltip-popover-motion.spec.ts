@@ -88,7 +88,7 @@ function expectOriginMatches(result: Awaited<ReturnType<typeof readOriginMatch>>
 test.describe('tooltip and popover motion, positioning, and reduced motion', () => {
   test.setTimeout(90_000);
 
-  test('tooltip uses GPU CSS motion with trigger-relative origin, instant warm/keyboard paths, and reduced-motion opt-out @scenario:tooltip-motion-and-reduced-motion', async ({
+  test('tooltip uses GPU CSS motion with trigger-relative origin, the same motion on warm and keyboard paths, and reduced-motion opt-out @scenario:tooltip-motion-and-reduced-motion', async ({
     page,
     isMobile,
   }) => {
@@ -104,13 +104,11 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
         page.getByTestId('new-chat-button'),
         'the new chat button',
       );
-      // Keyboard focus shows instantaneously (0s) with trigger-relative origin and dismisses cleanly on Escape.
+      // Keyboard focus shows with the same enter motion and trigger-relative origin and dismisses cleanly on Escape.
       await page.keyboard.press('Tab');
       await tooltipBtn.focus();
       const kbdTooltip = page.getByRole('tooltip');
       await expect(kbdTooltip).toBeVisible();
-      await expect(kbdTooltip).toHaveAttribute('data-instant', '');
-      await expect(kbdTooltip).toHaveCSS('transition-duration', '0s');
       const kbdOrigin = await readOriginMatch(kbdTooltip, '--popover-transform-origin');
       expectOriginMatches(kbdOrigin);
       await page.keyboard.press('Escape');
@@ -127,7 +125,6 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
 
       const coldTooltip = page.getByRole('tooltip');
       await expect(coldTooltip).toBeVisible({ timeout: 3000 });
-      await expect(coldTooltip).not.toHaveAttribute('data-instant', '');
       await expect(coldTooltip).toHaveAttribute('data-side', 'right');
       await expect(coldTooltip).toHaveCSS('transition-duration', '0.125s, 0.125s');
       await expect(coldTooltip).toHaveCSS('transition-timing-function', `${EASE_OUT}, ${EASE_OUT}`);
@@ -140,7 +137,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       const coldOrigin = await readOriginMatch(coldTooltip, '--popover-transform-origin');
       expectOriginMatches(coldOrigin);
 
-      // Warm sweep to top-edge Model Selector button: instant (0s), single tooltip (no overlap), flipped data-side="bottom".
+      // Warm sweep to top-edge Model Selector button: no show delay, still animated, flipped data-side="bottom".
       const modelBtn = modelSelectorTrigger(page);
       const modelBox = await modelBtn.boundingBox();
       expect(modelBox).not.toBeNull();
@@ -148,12 +145,10 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
         steps: 3,
       });
 
-      const warmTooltip = page.getByRole('tooltip');
-      await expect(warmTooltip).toHaveCount(1);
+      const warmTooltip = page.getByRole('tooltip').last();
       await expect(warmTooltip).toBeVisible();
-      await expect(warmTooltip).toHaveAttribute('data-instant', '');
       await expect(warmTooltip).toHaveAttribute('data-side', 'bottom');
-      await expect(warmTooltip).toHaveCSS('transition-duration', '0s');
+      await expect(warmTooltip).toHaveCSS('transition-duration', '0.125s, 0.125s');
       const flippedOrigin = await readOriginMatch(warmTooltip, '--popover-transform-origin');
       expectOriginMatches(flippedOrigin);
 

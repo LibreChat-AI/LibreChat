@@ -28,6 +28,9 @@ interface TooltipAnchorProps extends Omit<Ariakit.TooltipAnchorProps, 'store'> {
   /** Overrides the popup's z-index, for anchors inside a host layer above the default. */
   zIndex?: number;
   side?: 'top' | 'bottom' | 'left' | 'right';
+  /** Off for an anchor whose own visible text already says what the tooltip would. The anchor
+   *  stays the same element, so it can switch back without remounting. */
+  enabled?: boolean;
 }
 
 type Sanitizer = ReturnType<typeof DOMPurify>;
@@ -131,7 +134,6 @@ const TooltipPopup = memo(function TooltipPopup({
   const store = Ariakit.useTooltipStore({ placement: side, hideTimeout: 0 });
   const open = Ariakit.useStoreState(store, (state) => state.open);
   const currentPlacement = Ariakit.useStoreState(store, (state) => state.currentPlacement);
-  const [instant, setInstant] = useState(false);
 
   /** `side` is physical; resolve it against the anchor's own direction so `right` stays the
    *  inline-end side in an RTL layout without every caller having to know. The selector re-runs
@@ -157,10 +159,9 @@ const TooltipPopup = memo(function TooltipPopup({
           return;
         }
         store.setAnchorElement(anchor);
-        /** Moving from one tooltip to the next shows it without the wait or entrance motion. */
+        /** Moving from one tooltip to the next shows it without the wait, and still enters. */
         if (active != null && active !== store) {
-          setInstant(true);
-          store.setState('animated', false);
+          store.setState('animated', true);
           store.show();
           return;
         }
@@ -171,7 +172,6 @@ const TooltipPopup = memo(function TooltipPopup({
           if (!mouseMoving || !anchor.isConnected) {
             return;
           }
-          setInstant(false);
           store.setState('animated', true);
           store.setAnchorElement(anchor);
           store.show();
@@ -179,8 +179,7 @@ const TooltipPopup = memo(function TooltipPopup({
         }, showTimeout ?? timeout);
       },
       focus: (anchor) => {
-        setInstant(true);
-        store.setState('animated', false);
+        store.setState('animated', true);
         store.setAnchorElement(anchor);
         store.show();
       },
@@ -215,8 +214,6 @@ const TooltipPopup = memo(function TooltipPopup({
       if (active != null && active !== store && !replacing.has(store)) {
         const previous = active;
         replacing.add(previous);
-        previous.setState('animated', false);
-        previous.setState('animating', false);
         previous.hide();
         queueMicrotask(() => replacing.delete(previous));
       }
@@ -271,7 +268,6 @@ const TooltipPopup = memo(function TooltipPopup({
       portalElement={portalElement}
       className="tooltip"
       data-side={currentSide}
-      data-instant={instant ? '' : undefined}
       style={resolvedZIndex != null ? { zIndex: resolvedZIndex } : undefined}
     >
       <Ariakit.TooltipArrow />
@@ -332,6 +328,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
     onKeyDown,
     tabIndex,
     showOnHover = true,
+    enabled = true,
     onMouseEnter,
     onMouseMove,
     onMouseLeave,
@@ -420,7 +417,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
         }}
         onMouseMove={(event) => {
           onMouseMove?.(event);
-          if (disabled || event.defaultPrevented || !entered.current) {
+          if (disabled || !enabled || event.defaultPrevented || !entered.current) {
             return;
           }
           if (showOnHover === false || (typeof showOnHover === 'function' && !showOnHover(event))) {
@@ -444,7 +441,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
         }}
         onFocusVisible={(event) => {
           onFocusVisible?.(event);
-          if (event.defaultPrevented) {
+          if (!enabled || event.defaultPrevented) {
             return;
           }
           if (handle.current) {
