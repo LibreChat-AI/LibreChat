@@ -73,6 +73,17 @@ const steerSourceSchema = new Schema(
   { _id: false },
 );
 
+const ephemeralRunSchema = new Schema(
+  {
+    endpoint: { type: String, required: true, maxlength: 256 },
+    endpointType: { type: String, maxlength: 256 },
+    spec: { type: String, maxlength: 256 },
+    settings: { type: Schema.Types.Mixed },
+    ephemeralAgent: { type: Schema.Types.Mixed },
+  },
+  { _id: false },
+);
+
 const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
   {
     user: {
@@ -121,6 +132,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     },
     scheduledAt: { type: Date },
     steerSource: { type: steerSourceSchema },
+    ephemeralRun: { type: ephemeralRunSchema },
     claimId: { type: String, maxlength: 128 },
     claimBy: { type: String, maxlength: 256 },
     claimUntil: { type: Date },

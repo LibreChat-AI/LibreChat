@@ -5,6 +5,7 @@ import {
   createModels,
   createMethods,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
 } from '@librechat/data-schemas';
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerContinuePreparation } from '~/agents/triggers/host';
@@ -45,6 +46,7 @@ let conversationId: string;
 let envelopes: AgentContinueTriggerEnvelope[];
 let requiredCapabilities: (string | undefined)[];
 let lifecycle: AgentQueuedTurnLifecycle;
+let ephemeralAllowed: boolean;
 let deps: SteerPromotionDeps & { steering: typeof GenerationJobManager.steering };
 
 beforeAll(async () => {
@@ -82,8 +84,10 @@ beforeEach(async () => {
   });
   envelopes = [];
   requiredCapabilities = [];
+  ephemeralAllowed = true;
   lifecycle = createAgentQueuedTurnLifecycle({
     methods,
+    authorizeEphemeralRun: async () => ephemeralAllowed,
     getGenerationJob: async (id) => (await GenerationJobManager.getJob(id)) ?? null,
     completeSteerHandoff: (handoff) =>
       completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
@@ -1117,5 +1121,155 @@ describe('promoteInterruptedSteers', () => {
     expect(byShutdown.promotedSteers).toEqual([
       expect.objectContaining({ clientSteerId: CLIENT_STEER_ID }),
     ]);
+  });
+});
+
+describe('promoting the steers of a model-only chat', () => {
+  const run = {
+    endpoint: 'openAI',
+    settings: { model: 'gpt-5', temperature: 0.2 },
+    ephemeralAgent: { web_search: true },
+  };
+  const user = () => new mongoose.Types.ObjectId(userId);
+  const promotedRow = () =>
+    methods.getAgentQueuedTurnByClientRequestId({
+      user: user(),
+      conversationId,
+      clientRequestId: getPromotedSteerRequestId(CLIENT_STEER_ID),
+    });
+
+  beforeEach(async () => {
+    await mongoose.models.Conversation.updateOne(
+      { conversationId },
+      { $set: { endpoint: 'openAI', model: 'gpt-5' }, $unset: { agent_id: 1 } },
+    );
+  });
+
+  /** A running model-only generation with one accepted steer. */
+  async function acceptEphemeralSteer(responseId?: string) {
+    const job = await GenerationJobManager.createJob(conversationId, userId, conversationId, {
+      initialMetadata: {
+        generationProtocolVersion: 2,
+        endpoint: 'openAI',
+        ephemeralRun: run,
+        ...(responseId != null && { responseMessageId: responseId }),
+      },
+    });
+    const accepted = await handleSteerRequest(
+      { id: userId },
+      {
+        conversationId,
+        generationCreatedAt: job.createdAt,
+        clientSteerId: CLIENT_STEER_ID,
+        text: 'also cover the error path',
+        promoteLeftover: true,
+      },
+      { generationProtocolVersion: 2 },
+    );
+    expect(accepted.status).toBe(202);
+    return job;
+  }
+
+  it('queues the steer under the frozen run and replays that run at admission', async () => {
+    const job = await acceptEphemeralSteer();
+    const claim = await endRunUnapplied(job.createdAt);
+
+    const result = await promoteDrainedSteers(
+      {
+        claim,
+        conversationId,
+        user: { id: userId },
+        responseMessageId,
+        responseContent: [],
+        completed: true,
+        ephemeralRun: run,
+      },
+      deps,
+    );
+
+    expect(result.pendingSteers).toEqual([]);
+    expect(result.promotedSteers).toHaveLength(1);
+    const row = await promotedRow();
+    expect(row).toMatchObject({ status: 'queued', ephemeralRun: run });
+    /** Only a worker that can replay a model-only run may take this delivery. */
+    expect(requiredCapabilities).toEqual([AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4]);
+    expect(envelopes[0].event.id).toBe(`${row?.queuedTurnId}:v4`);
+
+    await publishFinal(claim);
+    await expect(prepare(envelopes[0])).resolves.toMatchObject({
+      status: 'ready',
+      input: 'also cover the error path',
+      parentMessageId: responseMessageId,
+      ephemeral: {
+        endpoint: 'openAI',
+        body: { model: 'gpt-5', temperature: 0.2, ephemeralAgent: { web_search: true } },
+      },
+    });
+  });
+
+  it('holds the turn for review when a tool of the run is no longer allowed', async () => {
+    const job = await acceptEphemeralSteer();
+    const claim = await endRunUnapplied(job.createdAt);
+    await promoteDrainedSteers(
+      {
+        claim,
+        conversationId,
+        user: { id: userId },
+        responseMessageId,
+        responseContent: [],
+        completed: true,
+        ephemeralRun: run,
+      },
+      deps,
+    );
+    await publishFinal(claim);
+    ephemeralAllowed = false;
+
+    await expect(prepare(envelopes[0])).resolves.toMatchObject({ status: 'settled' });
+    const dead = await promotedRow();
+    expect(toQueuedTurnReceipt(dead!)).toMatchObject({
+      status: 'dead',
+      failure: { code: 'EPHEMERAL_TOOL_UNAVAILABLE' },
+      steer: { owned: true },
+    });
+  });
+
+  it('leaves the steer on the legacy path when the run was not recorded', async () => {
+    const job = await acceptEphemeralSteer();
+    const claim = await endRunUnapplied(job.createdAt);
+
+    const result = await promoteDrainedSteers(
+      {
+        claim,
+        conversationId,
+        user: { id: userId },
+        responseMessageId,
+        responseContent: [],
+        completed: true,
+      },
+      deps,
+    );
+
+    expect(result.promotedSteers).toEqual([]);
+    expect(result.pendingSteers).toHaveLength(1);
+    await expect(promotedRow()).resolves.toBeNull();
+  });
+
+  it('promotes the steer of a run a shutdown ended with the run it recorded', async () => {
+    await acceptEphemeralSteer(responseMessageId);
+    GenerationJobManager.setInterruptedGenerationHandler((target) => {
+      expect(target.ephemeralRun).toEqual(run);
+      return promoteInterruptedSteers(target, deps);
+    });
+
+    await GenerationJobManager.destroy();
+    GenerationJobManager.setInterruptedGenerationHandler(undefined);
+
+    await expect(promotedRow()).resolves.toMatchObject({
+      status: 'queued',
+      parentMessageId: responseMessageId,
+      ephemeralRun: run,
+    });
+    expect(requiredCapabilities).toEqual([AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4]);
   });
 });

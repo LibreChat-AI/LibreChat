@@ -11,6 +11,7 @@ const {
   createBackgroundToolDeadClaimRecovery,
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
+  createEphemeralRunAccess,
   completePromotedSteerHandoff,
   AGENT_QUEUED_TURN_SOURCE,
   GenerationJobManager,
@@ -73,11 +74,23 @@ const eventActorAdapter = createAgentEventContinueResolver({
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 let service;
+/** Bound by `initializeAgentTriggerService`, so this module stays off the MCP service graph. */
+let getAccessibleMCPServers;
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
+  authorizeEphemeralRun: createEphemeralRunAccess({
+    getUserById: methods.getUserById,
+    getRoleByName: methods.getRoleByName,
+    getAccessibleMCPServers: (...args) => {
+      if (getAccessibleMCPServers == null) {
+        throw new Error('Agent trigger service is not initialized');
+      }
+      return getAccessibleMCPServers(...args);
+    },
+  }),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
@@ -112,6 +125,7 @@ service = createAgentTriggerService({
 });
 
 const initializeAgentTriggerService = async (options) => {
+  getAccessibleMCPServers = options?.getAccessibleMCPServers;
   await service.initialize(options);
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,

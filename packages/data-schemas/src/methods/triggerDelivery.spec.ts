@@ -15,6 +15,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
 } from '~/types/triggerDelivery';
 import {
@@ -1542,6 +1543,7 @@ describe('agent trigger delivery methods', () => {
     AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
     AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
     AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+    AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   ])('keeps %s fenced through lease recovery', async (capability) => {
     const queued = await methods.enqueueAgentTriggerDelivery(
       enqueueInput({
@@ -1567,6 +1569,7 @@ describe('agent trigger delivery methods', () => {
         workerCapabilities: [
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+          AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
         ].filter((earlier) => earlier !== capability),
         claimToken: 'old-claim',
       }),
