@@ -52,11 +52,12 @@ function paint(draw: (c: CanvasRenderingContext2D) => void) {
 
 type Rect = ReturnType<typeof paint>[number];
 
-/** The painted rectangles that leave a w x h box, by key; none means every one stays inside. A
- * single assertion over them stands in for one per rectangle, which took seconds. */
+/** The painted rectangles that do not stay inside a w x h box, by key; none means every one does. A
+ * single assertion over them stands in for one per rectangle, which took seconds. The bounds are
+ * written as they must hold, so a NaN coordinate fails them and is reported. */
 const escaping = (rects: Rect[], w: number, h: number, sideways = true) =>
   rects
-    .filter((r) => r.y < 0 || r.y + r.h > h || (sideways && (r.x < 0 || r.x + r.w > w)))
+    .filter((r) => !(r.y >= 0 && r.y + r.h <= h && (!sideways || (r.x >= 0 && r.x + r.w <= w))))
     .map((r) => r.key);
 
 const signature = (face: string, extra: Partial<FaceState> = {}) =>
