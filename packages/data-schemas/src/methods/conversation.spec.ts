@@ -6481,6 +6481,55 @@ describe('Conversation Operations', () => {
       expect(conversations).toHaveLength(4);
       expect(read.docsExamined).toBeLessThan(10);
     });
+
+    it('pages a title-sorted list without repeating or skipping untitled legacy chats', async () => {
+      /* Legacy chats lacking both `title` and `isArchived` came back ahead of the other
+         untitled chats whatever their `updatedAt`, so title-sorted pages repeated rows in one
+         direction and skipped them in the other. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 40 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          ...(i % 2 === 0 ? {} : { isArchived: false }),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      /* An explicit null was never listed as active, and still is not. */
+      const nullArchived = uuidv4();
+      await Conversation.collection.insertOne({
+        conversationId: nullArchived,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        expiredAt: null,
+        isArchived: null,
+        createdAt: new Date(base + 500),
+        updatedAt: new Date(base + 500),
+      });
+
+      for (const sortDirection of ['asc', 'desc']) {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await getConvosByCursor('user123', {
+            sortBy: 'title',
+            sortDirection,
+            limit: 5,
+            cursor,
+          });
+          ids.push(...page.conversations.map((convo) => convo.conversationId));
+          cursor = page.nextCursor;
+        } while (cursor && ids.length <= 80);
+
+        expect(ids).toHaveLength(40);
+        expect(new Set(ids).size).toBe(40);
+        expect(ids).not.toContain(nullArchived);
+      }
+    });
   });
 
   describe('getConvosByCursor archivedAt sorting', () => {
