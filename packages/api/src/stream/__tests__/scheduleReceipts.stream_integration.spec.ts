@@ -477,7 +477,13 @@ describe('retention re-arm writer loss', () => {
             String(job.createdAt),
             mode,
           ],
-          { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] },
+          {
+            cwd: process.cwd(),
+            /** The cache job sets USE_REDIS, which makes the build open its own cache client and log
+             * "client ready" on stdout ahead of the protocol lines read below. */
+            env: { ...process.env, USE_REDIS: 'false' },
+            stdio: ['pipe', 'pipe', 'pipe'],
+          },
         );
         const next = () =>
           new Promise<string>((resolve, reject) => {
