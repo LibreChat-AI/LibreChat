@@ -172,7 +172,7 @@ jest.mock('~/data-provider/Events', () => ({
   useEventConnections: () => mockConnectionsState,
   useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
   useEventGrant: () => ({ data: undefined }),
-  useEventGrants: () => mockGrantStates,
+  useEventGrantStates: () => mockGrantStates,
   useEventSubscriptionMutations: () => ({
     create: { mutate: jest.fn(), isLoading: false },
     update: { mutate: mockUpdateSubMutate, isLoading: false },

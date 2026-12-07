@@ -9,13 +9,7 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import type {
-  RunGrantFailureReason,
-  ScheduleMCPOutcome,
-  SubscriptionIdentity,
-  Subscription,
-  Connection,
-} from 'librechat-data-provider';
-import type {
+  SubscriptionGrantStorage,
   TriggerRunGeneration,
   RunGrantStorage,
   RecordedRunRef,
@@ -23,6 +17,14 @@ import type {
   TriggerRuns,
   IUser,
 } from '@librechat/data-schemas';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  RunGrantView,
+  SubscriptionIdentity,
+  Subscription,
+  Connection,
+} from 'librechat-data-provider';
 import type {
   RunGrantExecution,
   RunGrantExecutionFactory,
@@ -46,9 +48,9 @@ import {
   requireCurrentGrant,
 } from '~/agents/authority/execution';
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { createRunGrantService, RunGrantError } from '~/agents/authority/service';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
-import { createRunGrantService } from '~/agents/authority/service';
 import { admitEventProject, restoreEventProject } from './project';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
@@ -74,6 +76,25 @@ export interface SubscriptionInput extends SubjectInput {
 }
 
 type Adapter = SubjectAdapter<SubscriptionIdentity, SubscriptionInput>;
+
+/** Whose subscriptions: an owner, within their tenant. */
+export type SubscriptionOwner = Pick<SubscriptionIdentity, 'ownerId' | 'tenantId'>;
+
+/** Asks `read` once per key; later calls with the same key share the first answer. */
+function once<Args extends unknown[], T>(
+  read: (...args: Args) => Promise<T>,
+  key: (...args: Args) => string,
+): (...args: Args) => Promise<T> {
+  const kept = new Map<string, Promise<T>>();
+  return (...args) => {
+    const name = key(...args);
+    const found = kept.get(name);
+    if (found) return found;
+    const answer = read(...args);
+    kept.set(name, answer);
+    return answer;
+  };
+}
 
 /** The subscription a run's context says it acts for, whichever of the run's turns this is. */
 function named({ executionContext }: SubscriptionInput): string | undefined {
@@ -272,6 +293,11 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
   reconcile: () => Promise<number>;
   /** What the owner may allow the subscription's runs, and the grant they made. */
   service: RunGrantService<SubscriptionIdentity>;
+  /**
+   * The state of the grant every subscription of one owner holds, by subscription id, as
+   * `service.view` would read each. A subscription whose grant cannot be read is left out.
+   */
+  grantStates: (owner: SubscriptionOwner) => Promise<Record<string, RunGrantView['state']>>;
   execution: RunGrantExecutionFactory<SubscriptionIdentity>;
   /** Present when the host was given what a readiness check needs. */
   preflight?: SubscriptionPreflight;
@@ -288,7 +314,7 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
  * every delivery, resume and reporting turn.
  */
 export function createSubscriptionHost(deps: {
-  storage: RunGrantStorage<SubscriptionIdentity>;
+  storage: SubscriptionGrantStorage;
   /** The owner's subscription by id, or `null`. */
   getSubscription: (id: string, owner: string) => Promise<Subscription | null>;
   /** A connection of the caller's tenant by id, or `null`. */
@@ -392,44 +418,63 @@ export function createSubscriptionHost(deps: {
       permissions: [Permissions.USE],
     });
 
-  /** The consent service over one way of reading the owner and their configuration. */
-  const createService = (source: Pick<RunGrantOfferDeps, 'findUser' | 'getAppConfig'>) => {
+  /**
+   * The consent service over one way of reading the owner and their configuration. Given
+   * `batch`, it serves one owner's reads of many subscriptions at once: grants come from
+   * `batch.storage`, and what depends only on the owner, or on the owner and an agent, is
+   * asked once for all of them. Only a service built for one request may keep answers.
+   */
+  const createService = (
+    source: Pick<RunGrantOfferDeps, 'findUser' | 'getAppConfig'>,
+    batch?: { storage: RunGrantStorage<SubscriptionIdentity> },
+  ) => {
+    const agentOf = (identity: SubscriptionIdentity): string =>
+      JSON.stringify([identity.ownerId, identity.tenantId, identity.agentId]);
+    const mayUseAgent = batch ? once(canUseAgent, (agentId) => agentId) : canUseAgent;
+    const mayUseMCP = batch ? once(canUseMCP, () => '') : canUseMCP;
+    const canPauseRuns = deps.canPauseRuns;
+    const pauses = canPauseRuns && (batch ? once(canPauseRuns, () => '') : canPauseRuns);
+    const getMaxLifetimeHours = deps.getMaxLifetimeHours;
+    const lifetime =
+      getMaxLifetimeHours && (batch ? once(getMaxLifetimeHours, () => '') : getMaxLifetimeHours);
     // No server is declared for subscriptions, so none is offered as a recipient to bind:
     // the agents' MCP tools are offered among their other tools, by the key the agent has
     // each by, and one that is allowed is called as the owner's own use would call it.
     const offer = createRunGrantOffer<SubscriptionIdentity>(
-      { ...deps.enrollment, ...source, canUseRoot: canUseAgent, canUseMCP },
+      { ...deps.enrollment, ...source, canUseRoot: mayUseAgent, canUseMCP: mayUseMCP },
       { resources: () => undefined, otherTools: 'offer' },
     );
+    // What is offered depends on the owner and the agent alone, never on the subscription.
+    const targets = batch ? once(offer.targets, agentOf) : offer.targets;
+    const tools = batch ? once(offer.tools, agentOf) : offer.tools;
+    const servers = batch ? once(offer.servers, agentOf) : offer.servers;
     return createRunGrantService<SubscriptionIdentity>({
-      storage: deps.storage,
+      storage: batch?.storage ?? deps.storage,
       // A subscription always needs its grant, from the moment it is created.
       getLimits: async (identity) => {
-        const user = deps.getMaxLifetimeHours && (await loadOwner(identity, source.findUser));
+        const user = lifetime && (await loadOwner(identity, source.findUser));
         return {
           enabled: true,
-          maxLifetimeHours: user
-            ? await deps.getMaxLifetimeHours!(user)
-            : DEFAULT_RUN_GRANT_LIFETIME_HOURS,
+          maxLifetimeHours: user ? await lifetime!(user) : DEFAULT_RUN_GRANT_LIFETIME_HOURS,
           requireAfterMs: 0,
         };
       },
       canUse: async (identity) => {
         const user = await loadOwner(identity, source.findUser);
-        return user != null && (await canUseAgent(identity.agentId, user));
+        return user != null && (await mayUseAgent(identity.agentId, user));
       },
       canUseMCP: async (identity) => {
         const user = await loadOwner(identity, source.findUser);
-        return user != null && (await canUseMCP(user));
+        return user != null && (await mayUseMCP(user));
       },
-      resolveEnrollment: offer.targets,
-      resolveTools: offer.tools,
-      resolveServers: offer.servers,
+      resolveEnrollment: targets,
+      resolveTools: tools,
+      resolveServers: servers,
       // A run that asks its owner first waits for them as a schedule's does, so a tool to ask
       // about is offered only where the deployment can hold that wait.
       canPause: async (identity) => {
         const user = await loadOwner(identity, source.findUser);
-        return user != null && (await deps.canPauseRuns?.(user)) === true;
+        return user != null && (await pauses?.(user)) === true;
       },
     });
   };
@@ -437,6 +482,46 @@ export function createSubscriptionHost(deps: {
     findUser: deps.findUser,
     getAppConfig: deps.enrollment.getAppConfig,
   });
+
+  /**
+   * Every grant of the owner is read at once, the owner once, and each agent's access and
+   * offer once however many of the owner's subscriptions run it. Each grant's state is then
+   * what `service.view` would answer for it alone.
+   */
+  const grantStates: SubscriptionHost['grantStates'] = async (owner) => {
+    const [owned, user] = await Promise.all([
+      deps.storage.readOwnedRunGrants(owner),
+      loadOwner(owner),
+    ]);
+    if (owned.length === 0) return {};
+    const snapshots = new Map(
+      owned.map(({ identity, snapshot }) => [identity.subscriptionId, snapshot]),
+    );
+    const batch = createService(
+      {
+        findUser: async () => user,
+        getAppConfig: once(deps.enrollment.getAppConfig, (options) => JSON.stringify(options)),
+      },
+      {
+        storage: {
+          ...deps.storage,
+          readRunGrant: async (identity) => snapshots.get(identity.subscriptionId) ?? null,
+        },
+      },
+    );
+    const states: Record<string, RunGrantView['state']> = {};
+    await Promise.all(
+      owned.map(async ({ identity }) => {
+        try {
+          states[identity.subscriptionId] = (await batch.view(identity)).state;
+        } catch (error) {
+          // A grant its own read would refuse is left out, as that read leaves it unshown.
+          if (!(error instanceof RunGrantError)) throw error;
+        }
+      }),
+    );
+    return states;
+  };
 
   const granted = createRunGrantExecution<SubscriptionIdentity>({
     storage: {
@@ -1012,6 +1097,7 @@ export function createSubscriptionHost(deps: {
     skipForBalance,
     restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
+    grantStates,
     execution,
     ...(preflight && { preflight }),
     settle,

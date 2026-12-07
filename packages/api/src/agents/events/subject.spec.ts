@@ -23,7 +23,7 @@ import {
 } from '@librechat/data-schemas';
 import type {
   AgentGraphAccessContext,
-  RunGrantStorage,
+  SubscriptionGrantStorage,
   Subscriptions,
   Connections,
   AppConfig,
@@ -79,7 +79,7 @@ const TOOLS = ['web_search', 'execute_code', 'query_mcp_warehouse', Constants.SU
 let server: MongoMemoryServer;
 let subscriptions: Subscriptions;
 let connections: Connections;
-let storage: RunGrantStorage<SubscriptionIdentity>;
+let storage: SubscriptionGrantStorage;
 let host: SubscriptionHost;
 let access: jest.Mock<Promise<AgentAccess>, [string, IUser]>;
 let findUser: jest.Mock<Promise<IUser | null>, [string]>;
@@ -327,6 +327,7 @@ describe('manual subscription intent', () => {
       getAppConfig,
       visible: async () => new Set(),
       grants: () => host.service,
+      grantStates: host.grantStates,
       manual: {
         checkManualGrant: host.checkManualGrant,
         enqueue: async (envelope, options) => {
@@ -491,6 +492,7 @@ describe('manual subscription intent', () => {
       connections,
       access,
       grants: () => host.service,
+      grantStates: host.grantStates,
       receipts: methods.getManualSubscriptionReceipts,
       visible: async () => new Set(),
     });
@@ -1327,48 +1329,51 @@ describe("the owner's grant, made through the consent service", () => {
             [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true },
           },
         }) as IRole,
-      enrollment: {
-        getAppConfig: async () =>
-          ({
-            // What schedules may be granted says nothing about subscriptions.
-            interfaceConfig: {
-              schedules: {
-                mcpConsent: {
-                  enabled: false,
-                  resources: {
-                    warehouse: {
-                      url: 'https://warehouse.example/mcp',
-                      credentialMode: 'anonymous',
-                      issuer: null,
-                      audience: null,
-                      scopes: [],
-                    },
-                  },
+      enrollment: enrollment(),
+      ...overrides,
+    });
+  /** The owner's configuration in this deployment, and the agent graph it walks. */
+  const enrollment = (getNodes?: HostDeps['enrollment']['getNodes']): HostDeps['enrollment'] => ({
+    getAppConfig: async () =>
+      ({
+        // What schedules may be granted says nothing about subscriptions.
+        interfaceConfig: {
+          schedules: {
+            mcpConsent: {
+              enabled: false,
+              resources: {
+                warehouse: {
+                  url: 'https://warehouse.example/mcp',
+                  credentialMode: 'anonymous',
+                  issuer: null,
+                  audience: null,
+                  scopes: [],
                 },
               },
             },
-            endpoints: { agents: { capabilities: [AgentCapabilities.tools] } },
-            mcpConfig: {
-              warehouse: { type: 'streamable-http', url: 'https://warehouse.example/mcp' },
-            },
-          }) as unknown as AppConfig,
-        getModelsConfig: async () => ({ test: ['test'] }),
-        ensureConfigServers: async () => ({}),
-        getServers: async () => ({
-          warehouse: { type: 'streamable-http' as const, url: 'https://warehouse.example/mcp' },
-        }),
-        getNodes: async (ids: string[]) =>
-          ids.map((id) => ({
-            id,
-            provider: 'test',
-            model: 'test',
-            tools: ['web_search', 'query_mcp_warehouse'],
-            agent_ids: [],
-          })),
-        resolveGraphAccess: async () => ({}) as AgentGraphAccessContext,
-      },
-      ...overrides,
-    });
+          },
+        },
+        endpoints: { agents: { capabilities: [AgentCapabilities.tools] } },
+        mcpConfig: {
+          warehouse: { type: 'streamable-http', url: 'https://warehouse.example/mcp' },
+        },
+      }) as unknown as AppConfig,
+    getModelsConfig: async () => ({ test: ['test'] }),
+    ensureConfigServers: async () => ({}),
+    getServers: async () => ({
+      warehouse: { type: 'streamable-http' as const, url: 'https://warehouse.example/mcp' },
+    }),
+    getNodes: async (ids: string[]) =>
+      ids.map((id) => ({
+        id,
+        provider: 'test',
+        model: 'test',
+        tools: ['web_search', 'query_mcp_warehouse'],
+        agent_ids: [],
+      })),
+    resolveGraphAccess: async () => ({}) as AgentGraphAccessContext,
+    ...(getNodes && { getNodes }),
+  });
 
   it('offers the whole agent or its tools one by one, and says the grant is required', async () => {
     host = served();
@@ -1471,6 +1476,96 @@ describe("the owner's grant, made through the consent service", () => {
     // An owner who is gone has no setting to read: the default bounds what is shown.
     findUser.mockResolvedValue(null);
     await expect(host.service.view(identity)).resolves.toMatchObject({ offer: null });
+  });
+
+  it("reads every grant of the owner's at once, each as its own view reads it", async () => {
+    const getNodes = jest.fn(async (ids: string[]) =>
+      ids.map((id) => ({
+        id,
+        provider: 'test',
+        model: 'test',
+        tools: ['web_search', 'query_mcp_warehouse'],
+        agent_ids: [],
+      })),
+    );
+    host = served();
+    const confirm = async (subscription: Subscription) => {
+      const identity = identityOf(subscription);
+      const offered = await host.service.view(identity);
+      return host.service.confirm(identity, {
+        offerDigest: offered.offer!.digest,
+        expectedRevision: offered.revision,
+        lifetimeHours: 1,
+        allow: {},
+        everything: true,
+      });
+    };
+    const missing = await made();
+    const active = await made();
+    await confirm(active);
+    const changed = await made();
+    await confirm(changed);
+    await subscriptions.update(changed.id, OWNER, { prompt: 'Do something else.' });
+    const revoked = await made(OWNER, { agentId: 'agent_other' });
+    await host.service.revoke(identityOf(revoked), (await confirm(revoked)).revision!);
+    const theirs = await made(OTHER);
+    await confirm(theirs);
+
+    const readRunGrant = jest.fn(storage.readRunGrant);
+    const readOwnedRunGrants = jest.fn(storage.readOwnedRunGrants);
+    host = served({
+      storage: { ...storage, readRunGrant, readOwnedRunGrants },
+      enrollment: enrollment(getNodes),
+    });
+    access.mockClear();
+    findUser.mockClear();
+    const reads: string[] = [];
+    mongoose.set('debug', (collection: string, method: string) => {
+      reads.push(`${collection}.${method}`);
+    });
+    let states: Awaited<ReturnType<SubscriptionHost['grantStates']>>;
+    try {
+      states = await host.grantStates({ ownerId: OWNER, tenantId: null });
+    } finally {
+      mongoose.set('debug', false);
+    }
+
+    expect(states).toEqual({
+      [missing.id]: 'missing',
+      [active.id]: 'active',
+      [changed.id]: 'changed',
+      [revoked.id]: 'revoked',
+    });
+    // One read of the grants, none one by one, and no other read of the database.
+    expect(reads).toEqual(['agenteventsubscriptions.find']);
+    expect(readOwnedRunGrants).toHaveBeenCalledTimes(1);
+    expect(readRunGrant).not.toHaveBeenCalled();
+    // The owner once, and each agent's access and offer once for all of its subscriptions.
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(access.mock.calls.map(([agentId]) => agentId).sort()).toEqual(['agent_other', AGENT]);
+    expect(getNodes).toHaveBeenCalledTimes(2);
+    for (const subscription of [missing, active, changed, revoked]) {
+      const view = await host.service.view(identityOf(subscription));
+      expect(states[subscription.id]).toBe(view.state);
+    }
+  });
+
+  it('answers nothing for an owner with no subscription in their tenant, whoever else has one', async () => {
+    host = served();
+    await made(OTHER);
+    await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).resolves.toEqual({});
+    await expect(host.grantStates({ ownerId: OTHER, tenantId: 'another-tenant' })).resolves.toEqual(
+      {},
+    );
+  });
+
+  it('lets an unexpected failure of one grant reach the caller as it is', async () => {
+    host = served();
+    await made();
+    access.mockRejectedValueOnce(new Error('acl store down'));
+    await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).rejects.toThrow(
+      'acl store down',
+    );
   });
 });
 
