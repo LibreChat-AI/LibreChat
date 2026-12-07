@@ -237,7 +237,7 @@ function ExpandedPanel({
     <div
       data-sidebar-labels={showLabels}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
-      className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 py-2"
+      className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"
       style={
         {
           width: pxToRem(showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH),
@@ -246,6 +246,13 @@ function ExpandedPanel({
         } as CSSProperties
       }
     >
+      <div className="border-border-light -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center border-b px-2">
+        <NewChatButton
+          setActive={setActive}
+          switchToHistory={switchToHistory}
+          showLabels={showLabels}
+        />
+      </div>
       {workspace ? (
         <WorkspaceToggle />
       ) : (
@@ -277,11 +284,6 @@ function ExpandedPanel({
           }
         />
       )}
-      <NewChatButton
-        setActive={setActive}
-        switchToHistory={switchToHistory}
-        showLabels={showLabels}
-      />
       {coreReady ? (
         <>
           <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />

@@ -97,7 +97,7 @@ const BackupCodesItem: React.FC = () => {
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-3">
-          <Label className="font-light">{localize('com_ui_backup_codes')}</Label>
+          <Label variant="row">{localize('com_ui_backup_codes')}</Label>
         </div>
         <OGDialogTrigger asChild>
           <Button variant="outline">{localize('com_ui_manage')}</Button>

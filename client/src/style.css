@@ -56,6 +56,9 @@ html {
 
 /* transitions-dev tokens: semantic names shared by every t-* class below. */
 :root {
+  /* Height of the top bar the sidebar rail's first row and every page header share, so the
+     divider under New chat and the one under the page header read as one line. */
+  --chrome-bar-h: 3.5rem;
   --resize-dur: 300ms;
   --resize-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --icon-swap-dur: 200ms;
@@ -100,6 +103,11 @@ html {
     opacity var(--icon-swap-dur) var(--icon-swap-ease),
     filter var(--icon-swap-dur) var(--icon-swap-ease),
     transform var(--icon-swap-dur) var(--icon-swap-ease);
+}
+/* An icon's parts move past its 24-unit frame (the Chats bubble swings out of the top-left
+   corner), so inside a scope the frame stops clipping them. Nothing at rest reaches past it. */
+[data-icon-motion-scope] svg.lucide {
+  overflow: visible;
 }
 /* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
 [data-icon-motion='off'] .t-icon-swap .t-icon {
