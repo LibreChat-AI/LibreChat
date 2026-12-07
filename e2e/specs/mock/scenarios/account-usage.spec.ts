@@ -92,3 +92,40 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   await trigger.click();
   await expect(usage.getByTestId('balance-value')).toHaveText('41,000 credits left');
 });
+
+test('previews usage on hover in the labeled sidebar and hides it when disabled @scenario:sidebar-usage-hover-card', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Hover and the labeled rail are desktop behavior.');
+  let enabled = true;
+  await page.addInitScript(() => window.localStorage.setItem('sidebarLabels', '"labels"'));
+  await page.route('**/api/config', async (route) => {
+    const response = await route.fetch();
+    const config = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...config, balance: { enabled, startBalance: 100000, display: 'percent' } },
+    });
+  });
+  await page.route('**/api/balance', (route) =>
+    route.fulfill({ json: { tokenCredits: 6000, autoRefillEnabled: false } }),
+  );
+  await page.goto('/c/new');
+  const row = await reachableInSidebar(
+    page,
+    page.getByTestId('account-usage-button'),
+    'the usage row',
+  );
+  await expect(row).toContainText('Usage');
+  await expect(row).toContainText('6%');
+  await row.hover();
+  await expect(page.getByTestId('balance-value')).toHaveText('6% left');
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await page.mouse.move(700, 400);
+  await expect(page.getByTestId('balance-value')).toBeHidden();
+  enabled = false;
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+  await expect(page.getByTestId('account-usage-button')).toHaveCount(0);
+});
