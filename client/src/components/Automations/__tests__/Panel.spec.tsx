@@ -11,6 +11,9 @@ import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import AutomationsPanel from '../Panel';
 
+let mockClustered = false;
+const mockSchedulesQuery = jest.fn();
+const mockEventSubscriptions = jest.fn();
 const mockNavigate = jest.fn();
 const mockShowToast = jest.fn();
 const mockAnnouncePolite = jest.fn();
@@ -148,17 +151,24 @@ jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
     data: {
       agentEventsEnabled: true,
+      automationsUnavailable: mockClustered ? 'clustered' : undefined,
       interface: { schedules: true },
     },
   }),
-  useSchedulesQuery: () => mockSchedulesState,
+  useSchedulesQuery: () => {
+    mockSchedulesQuery();
+    return mockSchedulesState;
+  },
   useUpdateScheduleMutation: () => ({ mutate: mockUpdateScheduleMutate, isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: mockRunScheduleMutate, isLoading: false }),
   useDeleteScheduleMutation: () => ({ mutate: mockDeleteScheduleMutate, isLoading: false }),
 }));
 
 jest.mock('~/data-provider/Events', () => ({
-  useAllEventSubscriptions: () => mockSubsState,
+  useAllEventSubscriptions: () => {
+    mockEventSubscriptions();
+    return mockSubsState;
+  },
   useEventConnections: () => mockConnectionsState,
   useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
   useEventGrant: () => ({ data: undefined }),
@@ -292,6 +302,7 @@ function renderPanel({
 describe('AutomationsPanel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockClustered = false;
     mockSchedulesState = {
       data: { schedules: sampleSchedules, limits: { maxPerUser: 10 } },
       isLoading: false,
@@ -315,6 +326,15 @@ describe('AutomationsPanel', () => {
       refetch: mockRefetchConnections,
     };
     mockGrantStates = new Map();
+  });
+
+  it('shows only the clustered notice without mounting automation queries', () => {
+    mockClustered = true;
+    renderPanel({ target: { kind: 'schedule', id: 'new' } });
+    expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New automation' })).not.toBeInTheDocument();
+    expect(mockSchedulesQuery).not.toHaveBeenCalled();
+    expect(mockEventSubscriptions).not.toHaveBeenCalled();
   });
 
   it('renders grouped Needs attention, Schedules, and Event triggers sections with no inline switches', () => {

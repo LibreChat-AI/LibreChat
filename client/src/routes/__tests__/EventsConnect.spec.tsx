@@ -98,6 +98,18 @@ beforeEach(() => {
 });
 
 describe('EventsConnect', () => {
+  it('shows a terminal notice and does not attempt binding when clustered events are unsupported', async () => {
+    service.getAgentEventSetupAccess.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 501, data: { code: 'AGENT_EVENTS_NOT_SUPPORTED' } },
+    });
+    renderAt(CALLBACK);
+
+    expect(await screen.findByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+  });
   it('takes the callback off the address before anything is asked, then connects', async () => {
     let seen = '';
     service.getAgentEventSetupAccess.mockImplementation(async () => {

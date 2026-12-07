@@ -110,6 +110,27 @@ function ListSkeleton() {
  * groups, and opens schedules and event subscriptions directly in-panel (or full page in workspace mode).
  */
 export default function AutomationsPanel() {
+  const { data: startupConfig } = useGetStartupConfig();
+  const localize = useLocalize();
+  const titleId = useId();
+  if (startupConfig?.automationsUnavailable === 'clustered') {
+    return (
+      <section aria-labelledby={titleId} className="flex h-full w-full flex-col pt-2">
+        <PanelHeader title={localize('com_ui_automations')} titleId={titleId} />
+        <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
+          <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+        </PanelContent>
+      </section>
+    );
+  }
+  return <AvailableAutomations config={startupConfig} />;
+}
+
+function AvailableAutomations({
+  config: startupConfig,
+}: {
+  config: ReturnType<typeof useGetStartupConfig>['data'];
+}) {
   const localize = useLocalize();
   const titleId = useId();
   const navigate = useNavigate();
@@ -123,7 +144,6 @@ export default function AutomationsPanel() {
   const connectionText = useConnectionText();
   const { isAuthenticated } = useAuthContext();
   const { announcePolite } = useLiveAnnouncer();
-  const { data: startupConfig } = useGetStartupConfig();
 
   const mayUseSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,

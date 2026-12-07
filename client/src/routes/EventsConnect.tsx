@@ -7,6 +7,7 @@ import type { Pending } from '~/components/Events/pending';
 import { isProvider, providerLabels, returnPath, take } from '~/components/Events/pending';
 import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
 import { useEventSetupAccess } from '~/data-provider/Events';
+import { setupErrorCode } from '~/components/Events/errors';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import Connections from '~/components/Events/Connections';
 import Callback from '~/components/Events/Callback';
@@ -40,6 +41,9 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   }
   if (access.isLoading) {
     return <Loading />;
+  }
+  if (setupErrorCode(access.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
+    return <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>;
   }
   if (access.isError || access.data == null) {
     return (

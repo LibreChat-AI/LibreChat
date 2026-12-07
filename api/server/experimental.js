@@ -57,6 +57,7 @@ const {
   configureMessageFilterRegexValidator,
   configureFileConfigRegexEngine,
   configureAgentEventRuntime,
+  rejectClusteredAgentEvents,
   GenerationJobManager,
   createAgentEventTerminalHandler,
   createCompactionRetirement,
@@ -126,6 +127,7 @@ const createSpaFallback = require('./utils/fallback');
 const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
+const requireJwtAuth = require('./middleware/requireJwtAuth');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
 
@@ -401,6 +403,7 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  app.locals.automationsUnavailable = 'clustered';
   const readiness = createStartupReadiness({
     useRedis: cacheConfig.USE_REDIS,
     ioredis: ioredisClient,
@@ -452,17 +455,6 @@ if (cluster.isMaster) {
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
   const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
-  const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
-
-  const rejectScheduleWritesUntilReady = (req, res, next) => {
-    if (SCHEDULE_ENGINE_OPTIONAL_METHODS.has(req.method)) {
-      return next();
-    }
-    return res.status(501).json({
-      code: 'SCHEDULES_NOT_SUPPORTED',
-      error: 'Scheduled chats are not available in clustered mode.',
-    });
-  };
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -761,11 +753,12 @@ if (cluster.isMaster) {
     );
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
+    app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);
     app.use('/api/agents', routes.agents);
     app.use('/api/channels', routes.channels);
     app.use('/api/banner', routes.banner);
     app.use('/api/memories', routes.memories);
-    app.use('/api/schedules', rejectScheduleWritesUntilReady, routes.schedules);
+    app.use('/api/schedules', routes.schedules);
     app.use('/api/permissions', routes.accessPermissions);
     app.use('/api/tags', routes.tags);
     app.use('/api/mcp', routes.mcp);

@@ -24,7 +24,9 @@ export function useSettingsContext(): SettingsContextValue {
   const { agentsConfig } = useGetAgentsConfig();
   const pullRequestConnection = usePullRequestConnectionStatus();
   const { hasAnyPersonalizationFeature, hasMemoryOptOut } = usePersonalizationAccess();
-  const eventsOn = startupConfig?.agentEventsEnabled === true;
+  const eventsOn =
+    startupConfig?.agentEventsEnabled === true &&
+    startupConfig.automationsUnavailable !== 'clustered';
   const eventSetup = useEventSetupAccess(eventsOn);
   const settingsOpen = useAtomValue(settingsOpenAtom);
   const setEventConnectionsDialog = useSetAtom(eventConnectionsDialogAtom);

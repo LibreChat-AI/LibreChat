@@ -24,7 +24,10 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
   });
-  const offered = startupConfig?.agentEventsEnabled === true && canUseEvents;
+  const offered =
+    startupConfig?.agentEventsEnabled === true &&
+    startupConfig.automationsUnavailable !== 'clustered' &&
+    canUseEvents;
   const list = useEventSubscriptions(offered && agentId ? agentId : undefined);
   const setTarget = useSetAtom(automationsTargetAtom);
   const setPanel = useSetAtom(activePanelAtom);

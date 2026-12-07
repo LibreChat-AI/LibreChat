@@ -127,6 +127,18 @@ function renderSection(
   };
 }
 
+it('shows a clustered notice instead of creation and setup controls', () => {
+  renderSection({ unavailable: true });
+
+  expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+  expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('agent-automations-manage')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('agent-automations-summary')).not.toBeInTheDocument();
+  expect(mockSchedulesQuery).toHaveBeenCalledWith({ enabled: false });
+  expect(mockEventSubscriptions).toHaveBeenCalledWith(undefined);
+  expect(mockEventSetupAccess).toHaveBeenCalledWith(false);
+});
+
 beforeEach(() => {
   localStorage.clear();
   mockSchedulesFail = false;
