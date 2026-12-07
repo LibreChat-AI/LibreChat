@@ -130,6 +130,34 @@ describe('activityRows', () => {
     });
   });
 
+  it('labels manual activity without a provider and distinguishes an unconfirmed start', () => {
+    const [row] = buildActivityRows({
+      scheduleRuns: [],
+      schedulesById,
+      nameOf: () => 'Agent',
+      localize,
+      eventEntries: [
+        {
+          id: 'manual',
+          type: 'subscription.manual',
+          receivedAt: '2026-12-06T00:00:00Z',
+          outcome: 'failed',
+          reason: 'manual_unconfirmed',
+          subscription: 'sub-1',
+        },
+      ],
+    });
+    expect(row).toMatchObject({
+      name: 'com_ui_events_manual_activity',
+      provider: undefined,
+      statusLabel: 'com_ui_events_manual_start_unconfirmed',
+      automationKey: 'event:sub-1',
+      bucket: 'failed',
+      url: undefined,
+      conversationId: undefined,
+    });
+  });
+
   it('filters by result bucket and automation key (qualified or bare)', () => {
     const rows = buildActivityRows({
       scheduleRuns,

@@ -29,6 +29,7 @@ export type TriggerRun = {
   tenantId?: string;
   status: ScheduleRunStatus;
   conversationId?: string;
+  manualAdmitted?: boolean;
   /** Absent on a run recorded before the field was; `null` for a run filed under no project. */
   chatProjectId?: string | null;
   mcp?: ScheduleMCPOutcome[];

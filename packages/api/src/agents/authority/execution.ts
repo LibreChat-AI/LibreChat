@@ -14,7 +14,7 @@ import type {
   ScheduledMCPIdentity,
   CodeWorkspaceSelection,
 } from 'librechat-data-provider';
-import type { RunGrantStorage } from '@librechat/data-schemas';
+import type { RunGrantSnapshot, RunGrantStorage } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ParsedServerConfig, RequestScopedMCPConnectionStore } from '~/mcp/types';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
@@ -63,6 +63,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   /** Trusted admission provenance retained through credential/session preparation. */
   readonly manual?: boolean;
   readonly enrolled: boolean;
+  /** The grant snapshot fenced at admission, when the caller requires a live revision. */
+  readonly admission?: { grant: string; expiresAtMs: number };
   /**
    * Whether work this run sends to the background can be finished under the same grant: the
    * turn that picks it up resolves the subject's grant again. True for a schedule. False for
@@ -279,6 +281,8 @@ export interface RunGrantExecutionOptions {
    */
   principal?: ExecutionPrincipal;
   manual?: boolean;
+  /** Require a live grant for this exact enabled configuration. */
+  requiredConfigRevision?: number;
   legacy?: boolean;
   /** Tool calls the owner approved in the request that resumed this run. */
   approvedToolCalls?: readonly string[];
@@ -313,6 +317,30 @@ export interface RunGrantExecutionFactory<
   ): Promise<boolean>;
 }
 
+export function requireCurrentGrant<Identity extends RunGrantIdentity>(
+  identity: Identity,
+  revision: number,
+  snapshot: RunGrantSnapshot<Identity> | null,
+): void {
+  const agent = identity.agentId;
+  if (
+    !snapshot?.enabled ||
+    snapshot.agentId !== agent ||
+    snapshot.configRevision !== revision ||
+    snapshot.compatible === false
+  ) {
+    throw new RunGrantPolicyError('binding_mismatch', '', agent);
+  }
+  const grant = snapshot.enrollment;
+  if (!grant) throw new RunGrantPolicyError('consent_missing', '', agent);
+  if (grant.scheduleRevision !== revision)
+    throw new RunGrantPolicyError('binding_mismatch', '', agent);
+  const lifetime = grantLifetime(grant);
+  if (lifetime.revoked) throw new RunGrantPolicyError('consent_revoked', '', agent);
+  if (lifetime.expiresAtMs <= Date.now())
+    throw new RunGrantPolicyError('consent_expired', '', agent);
+}
+
 export function createRunGrantExecution<Identity extends RunGrantIdentity = ScheduledMCPIdentity>(
   deps: RunGrantExecutionDeps<Identity>,
 ): RunGrantExecutionFactory<Identity> {
@@ -322,6 +350,8 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     options: RunGrantExecutionOptions = {},
   ): Promise<RunGrantExecution<Identity> | undefined> {
     const snapshot = await deps.storage.readRunGrant(identity);
+    const revision = options.requiredConfigRevision;
+    if (revision != null) requireCurrentGrant(identity, revision, snapshot);
     if (snapshot?.compatible === false) throw new RunGrantPolicyError('binding_mismatch', '');
     if (!snapshot) return;
     const workspaces = options.workspaceDefaults;
@@ -514,6 +544,10 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      ...(revision != null &&
+        snapshot.enrollment && {
+          admission: { grant: snapshot.enrollment.revision, expiresAtMs: liveUntil },
+        }),
       detaches: deps.detaches === true,
       completion: options.completion === true,
       ...(scheduleWorkspace && { scheduleWorkspace }),

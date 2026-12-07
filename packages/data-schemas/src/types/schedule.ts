@@ -128,6 +128,8 @@ export interface IScheduleRun {
   /** A started row used only to durably settle admission failure bookkeeping. It
    * never dispatched generation work and therefore does not consume capacity. */
   admissionOnly?: boolean;
+  /** False while a manual subscription reservation is awaiting its hourly debit. */
+  manualAdmitted?: boolean;
   /** When an abort was requested; capacity is held until settlement is confirmed. */
   abortRequestedAt?: Date;
   /** Who requested the abort: the interactive Stop route ('stop', which persists a

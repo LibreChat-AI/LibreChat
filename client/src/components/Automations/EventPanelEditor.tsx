@@ -57,6 +57,7 @@ import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
+import RunNow from './RunNow';
 import { cn } from '~/utils';
 
 const PANEL_FORM_ID = 'automations-event-panel-form';
@@ -76,6 +77,7 @@ interface EventPanelEditorProps {
   placeholders: boolean;
   /** Server-reported maximum conditions per subscription. */
   ruleLimit?: number;
+  manualRuns?: boolean;
   /** True when the subscription vanished from the list while this editor remained open. */
   removed?: boolean;
   /** Returns to the Automations list. */
@@ -96,6 +98,7 @@ export default function EventPanelEditor({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed = false,
   onBack,
   onDeleted,
@@ -134,6 +137,7 @@ export default function EventPanelEditor({
       decided={decided}
       placeholders={placeholders}
       ruleLimit={ruleLimit}
+      manualRuns={manualRuns}
       removed={removed || gone}
       shouldAutoFocus={saved.focus}
       onBack={onBack}
@@ -161,6 +165,7 @@ function EventPanelBody({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed,
   shouldAutoFocus,
   onBack,
@@ -176,6 +181,7 @@ function EventPanelBody({
   decided?: readonly SubscriptionActors[];
   placeholders: boolean;
   ruleLimit?: number;
+  manualRuns?: boolean;
   removed: boolean;
   shouldAutoFocus: boolean;
   onBack: () => void;
@@ -700,6 +706,14 @@ function EventPanelBody({
                   {localize('com_ui_events_test')}
                 </Button>
               </div>
+
+              {manualRuns && !readOnly && !removed && (
+                <RunNow
+                  subscription={current}
+                  granted={!grant.isError && grantState === 'active'}
+                  disabled={f.isDirty || f.isSaving || f.toggling}
+                />
+              )}
 
               {!readOnly && (
                 <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>

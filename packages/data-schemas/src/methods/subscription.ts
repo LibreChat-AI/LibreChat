@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Connection, Subscription, SubscriptionUpdate } from 'librechat-data-provider';
+import type {
+  Connection,
+  Subscription,
+  SubscriptionUpdate,
+  SubscriptionIdentity,
+} from 'librechat-data-provider';
 import type { SubscriptionRecord } from '~/models/subscription';
 import type { DuplicateKeyError } from './triggerRun';
 import { SUBSCRIPTION_SLOT_INDEX, createAgentEventSubscriptionModel } from '~/models/subscription';
@@ -103,6 +108,12 @@ export type Subscriptions = {
     perHour: number,
     revision: number,
     at?: Date,
+  ) => Promise<'taken' | 'capped' | 'stale'>;
+  /** Takes a manual run only while the exact grant and configuration are still live. */
+  takeManual: (
+    identity: SubscriptionIdentity,
+    binding: { revision: number; grant: string; expiresAtMs: number },
+    perHour: number,
   ) => Promise<'taken' | 'capped' | 'stale'>;
   /**
    * Counts a finished run into the subscription's failure streak: a success ends the streak,
@@ -423,6 +434,48 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     return 'capped';
   }
 
+  const takeManual: Subscriptions['takeManual'] = async (identity, binding, perHour) => {
+    if (perHour < 1) return 'capped';
+    const at = Date.now();
+    const expired = () => Date.now() >= binding.expiresAtMs;
+    if (!(at < binding.expiresAtMs)) return 'stale';
+    const hour = hourOf(new Date(at));
+    const live = {
+      id: identity.subscriptionId,
+      user: identity.ownerId,
+      // Tenant middleware may add its own partition; it must not replace this one.
+      $and: [{ tenantId: identity.tenantId }],
+      agentId: identity.agentId,
+      enabled: true,
+      revision: binding.revision,
+      'grant.revision': binding.grant,
+      'grant.revokedAtMs': null,
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (expired()) return 'stale';
+      const counted = await Model.updateOne(
+        { ...live, 'usage.hour': { $gte: hour }, 'usage.runs': { $lt: perHour } },
+        { $inc: { 'usage.runs': 1 } },
+      );
+      // A classic update cannot compare against the server clock. Refuse if the deadline
+      // passes in flight, even if the write landed. Do not refund into a moving counter.
+      if (expired()) return 'stale';
+      if (counted.modifiedCount === 1) return 'taken';
+      const started = await Model.updateOne(
+        { ...live, $or: [{ usage: null }, { 'usage.hour': { $lt: hour } }] },
+        { $set: { usage: { hour, runs: 1 } } },
+      );
+      if (expired()) return 'stale';
+      if (started.modifiedCount === 1) return 'taken';
+      const row = await Model.findOne(live, { usage: 1 })
+        .read('primary')
+        .lean<Pick<SubscriptionRecord, 'usage'>>();
+      if (row == null || expired()) return 'stale';
+      if (row.usage != null && row.usage.hour >= hour && row.usage.runs >= perHour) return 'capped';
+    }
+    return 'capped';
+  };
+
   async function tally(
     id: string,
     owner: string,
@@ -479,6 +532,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     listening,
     stopSubjects,
     take,
+    takeManual,
     tally,
     count,
   };

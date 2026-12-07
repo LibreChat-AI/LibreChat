@@ -157,6 +157,7 @@ function EventEditorRoute({
       decided={subscriptions.data?.actors}
       placeholders={subscriptions.data?.placeholders === true}
       ruleLimit={subscriptions.data?.rules}
+      manualRuns={subscriptions.data?.manualRuns === true && subscriptions.data?.recorded !== false}
       removed={removed}
       onLeave={onLeave}
     />

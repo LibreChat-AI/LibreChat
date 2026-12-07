@@ -10,6 +10,8 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -91,6 +93,8 @@ export interface AgentTriggerSourceDispatcher {
 export interface AgentTriggerServiceDeps {
   /** Protocol-owned execution handlers reuse this queue without going through chat ingress. */
   sourceDispatchers?: ReadonlyMap<string, AgentTriggerSourceDispatcher>;
+  /** Records an accepted manual subscription delivery before execution. */
+  recordManualActivity?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   /** Source-owned live authority recheck immediately before queued dispatch. */
   authorizeSource?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
@@ -345,6 +349,7 @@ function createDeliveryStore(
         ...input,
         workerCapabilities: [
           ...sourceCapabilities,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -507,6 +512,15 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const parsed = parseAgentTriggerEnvelope(envelope);
     await requireActivePrincipal(parsed.principal.userId);
     await deps.authorizeSource?.(parsed);
+    if (
+      options?.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+    ) {
+      if (!deps.recordManualActivity) {
+        throw new AgentTriggerServiceUnavailableError('Manual activity recording is unavailable');
+      }
+      options.signal?.throwIfAborted();
+      await deps.recordManualActivity(parsed);
+    }
     const source = deps.sourceDispatchers?.get(parsed.event.source.type);
     if (source) return source.dispatch(parsed, options);
     return host.dispatch(parsed, options);
@@ -778,9 +792,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               methods,
               supportsDetachedActionCompletion,
               () => purgeRecoveryLoop?.wake(),
-              [...(deps.sourceDispatchers?.values() ?? [])].flatMap((source) => [
-                source.workerCapability,
-              ]),
+              [
+                ...[...(deps.sourceDispatchers?.values() ?? [])].map(
+                  (source) => source.workerCapability,
+                ),
+                ...(deps.recordManualActivity
+                  ? [AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2]
+                  : []),
+              ],
             ),
             dispatch: dispatchForActivePrincipal,
             ...(deps.settleSourceBeforeDeadLetter != null && {

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { backgroundResultMetadata } from 'librechat-data-provider';
+import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
+import type { ManualSubscriptionRun } from 'librechat-data-provider';
 import type { FilterQuery, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
@@ -20,6 +21,8 @@ import type {
   IAgentTriggerUserPurge,
   IAgentTriggerUserPurgeDocument,
 } from '~/types/triggerDelivery';
+import type { IScheduleRun } from '~/types/schedule';
+import type { IConversation } from '~/types/convo';
 import type { EventStopScope } from './triggerRun';
 import type { MessageMethods } from './message';
 import {
@@ -33,8 +36,11 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -633,6 +639,10 @@ export interface AgentTriggerDeliveryMethods {
     sourceKeyId: string,
     tenantId?: string,
   ) => Promise<AgentTriggerDeliveryStatusRecord | null>;
+  getManualSubscriptionReceipts: (
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ) => Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>>;
   getAgentTriggerDeadLetters: (limit?: number) => Promise<AgentTriggerDeliveryRecord[]>;
   /** One page of a tenant partition's dead letters, newest first; `undefined` reads the tenantless rows. */
   listAgentTriggerDeadLetterPage: (
@@ -1556,7 +1566,9 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -5121,6 +5133,102 @@ export function createAgentTriggerDeliveryMethods(
     return delivery;
   }
 
+  async function getManualSubscriptionReceipts(
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ): Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>> {
+    if (keys.length === 0) return [];
+    const rows = await Delivery()
+      .find({
+        deliveryKey: keys.length === 1 ? keys[0] : { $in: keys },
+        tenantId: scope.tenantId,
+        ...(scope.owner != null && { user: scope.owner }),
+        ...(scope.subscription != null && { 'envelope.event.source.id': scope.subscription }),
+        'envelope.mode': 'fire',
+        'envelope.event.source.type': 'subscription',
+        'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      })
+      .select(
+        '-_id deliveryKey status result.status lastError.certainty user envelope.event.source.id',
+      )
+      .lean<
+        Array<
+          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'status' | 'user' | 'lastError'> & {
+            envelope: { event: { source: { id: string } } };
+            result?: { status?: string };
+          }
+        >
+      >();
+    if (rows.length === 0) return [];
+
+    // The loopback may acknowledge before initialization. Only the subscription's run
+    // can prove admission or refusal, and only a persisted chat can be opened.
+    const Run = mongoose.models.ScheduleRun as Model<IScheduleRun>;
+    const recorded = await Run.find({
+      kind: 'subscription',
+      tenantId: scope.tenantId,
+      ...(scope.owner != null && { user: scope.owner }),
+      ...(scope.subscription != null && { subject: scope.subscription }),
+      deliveryKey: { $in: rows.map((row) => row.deliveryKey) },
+    })
+      .select('-_id deliveryKey subject user status manualAdmitted conversationId')
+      .lean<
+        Pick<
+          IScheduleRun,
+          'deliveryKey' | 'subject' | 'user' | 'status' | 'manualAdmitted' | 'conversationId'
+        >[]
+      >();
+    const runs = new Map(recorded.map((run) => [run.deliveryKey, run]));
+    const candidates = new Map<string, string>();
+    const receipts = rows.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const { deliveryKey: key, status, result, lastError, user, envelope } = row;
+      const found = runs.get(key);
+      const run =
+        found?.subject === envelope.event.source.id && String(found?.user) === String(user)
+          ? found
+          : undefined;
+      let receipt: ManualSubscriptionRun = { status: 'pending' };
+      switch (run?.status) {
+        case 'skipped_cap':
+        case 'skipped_balance':
+        case 'skipped_overlap':
+        case 'refused':
+          return { key, receipt: { status: run.status } };
+      }
+      if (status === 'succeeded' && result?.status === 'skipped_balance')
+        return { key, receipt: { status: 'skipped_balance' } };
+      if (
+        (run == null &&
+          (status === 'dead' || status === 'capability_dead') &&
+          lastError?.certainty === 'definite') ||
+        (run != null && run.status !== 'started' && run.status !== 'requires_action')
+      )
+        receipt = { status: 'unconfirmed' };
+      if (run?.manualAdmitted === true && run.conversationId)
+        candidates.set(key, run.conversationId);
+      return { key, receipt };
+    });
+    if (candidates.size === 0) return receipts;
+
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const chats = await Conversation.find({
+      conversationId: { $in: [...new Set(candidates.values())] },
+      user: scope.owner ?? { $in: [...new Set(rows.map((row) => String(row.user)))] },
+      tenantId: scope.tenantId,
+      subagentThread: null,
+      ...activeExpirationFilter<IConversation>(),
+    })
+      .select('-_id user conversationId')
+      .lean<Pick<IConversation, 'user' | 'conversationId'>[]>();
+    const visible = new Set(chats.map((chat) => `${chat.user}:${chat.conversationId}`));
+    return receipts.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const conversationId = candidates.get(row.key);
+      if (conversationId && visible.has(`${runs.get(row.key)?.user}:${conversationId}`))
+        return { key: row.key, receipt: { status: 'admitted', conversationId } };
+      return row;
+    });
+  }
+
   async function getAgentTriggerDeadLetters(limit = 50): Promise<AgentTriggerDeliveryRecord[]> {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new TypeError('Agent trigger dead-letter limit must be a positive integer');
@@ -5675,6 +5783,7 @@ export function createAgentTriggerDeliveryMethods(
     deadLetterAgentTriggerDelivery,
     getAgentTriggerDelivery,
     getAgentTriggerDeliveryStatus,
+    getManualSubscriptionReceipts,
     getAgentTriggerDeadLetters,
     listAgentTriggerDeadLetterPage,
     getAgentTriggerDeadLetter,

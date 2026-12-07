@@ -28,6 +28,7 @@ import type {
   ConnectionChoice,
   ConfirmRunGrant,
   SubscriptionRun,
+  ManualSubscriptionRun,
   Subscription,
   RunGrantView,
   ListedWatch,
@@ -186,6 +187,57 @@ export function useEventActivity(id: string, enabled = true) {
       getNextPageParam: (last) => last.next,
     },
   );
+}
+
+export function useEventRun(id: string) {
+  return useMutation(
+    [MutationKeys.runAgentEventSubscription, id],
+    (expectedRevision: number) => dataService.runAgentEventSubscription(id, { expectedRevision }),
+    {
+      retry: false,
+    },
+  );
+}
+
+// A click gets at most twelve non-overlapping reads, not a polling loop on the editor or list.
+const RECEIPT_READS = 12;
+export function useEventReceipt(id: string, key?: string) {
+  const client = useQueryClient();
+  const query = useQuery<ManualSubscriptionRun>(
+    [QueryKeys.agentEventSubscriptionReceipt, id, key],
+    ({ signal }) =>
+      dataService.getAgentEventSubscriptionReceipt(id, key ?? '', { signal, timeout: 5000 }),
+    {
+      enabled: key != null,
+      retry: false,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      refetchIntervalInBackground: true,
+      refetchInterval: (data, query) =>
+        (data == null || data.status === 'pending') &&
+        query.state.dataUpdateCount + query.state.errorUpdateCount < RECEIPT_READS
+          ? 1500
+          : false,
+      onSuccess: (receipt) => {
+        if (receipt.status === 'pending') return;
+        void client.invalidateQueries([QueryKeys.agentEventSubscriptionRuns, id]);
+        void client.invalidateQueries([QueryKeys.agentEventSubscriptionActivity, id], {
+          refetchType: 'none',
+        });
+        void client.invalidateQueries([QueryKeys.agentEventActivity], { refetchType: 'none' });
+      },
+    },
+  );
+  const terminal = query.data != null && query.data.status !== 'pending';
+  const { dataUpdateCount = 0, errorUpdateCount = 0 } =
+    client.getQueryState([QueryKeys.agentEventSubscriptionReceipt, id, key]) ?? {};
+  const fetching = query.isFetching;
+  return {
+    receipt: query.data,
+    checking:
+      key != null && !terminal && (fetching || dataUpdateCount + errorUpdateCount < RECEIPT_READS),
+  };
 }
 
 /** Runs a sample of one event type through a subscription's rules; nothing is started. */
