@@ -1,5 +1,11 @@
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { logger, runAsSystem, tenantStorage, isRuntimeDisabled } from '@librechat/data-schemas';
+import {
+  logger,
+  runAsSystem,
+  tenantStorage,
+  isRuntimeDisabled,
+  fixedOccurrenceToken,
+} from '@librechat/data-schemas';
 import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
   isScheduleMCPAuthorizationFailure,
@@ -846,6 +852,17 @@ export function createSchedulesService(
             scheduledFor: run.scheduledFor,
             createdAt: run.jobCreatedAt.getTime(),
             fixedSchedule: true,
+            ...(run.fixedDrainExecution && {
+              fixedDrain: {
+                scheduleId: run.scheduleId,
+                scheduledFor: run.scheduledFor,
+                userId: String(run.user),
+                tenantId: run.tenantId,
+                conversationId: run.fixedScheduleTarget,
+                createdAt: run.jobCreatedAt.getTime(),
+                providerExecutionId: run.fixedDrainExecution,
+              },
+            }),
           });
         } catch {
           logger.warn('[schedules] fixed hold release deferred for a run');
@@ -855,13 +872,17 @@ export function createSchedulesService(
     },
     clearReconciledJob: async (conversationId, identity) => {
       const store = GenerationJobManager.getJobStore();
-      if (store == null) {
+      const job = await store?.getJob(conversationId);
+      const drain = identity.fixedDrain;
+      if (drain && (!job || job.createdAt !== drain.createdAt)) {
+        // The terminal owner's receipt survives job loss. Never delete a successor.
+        await methods.releaseSettledScheduleHold(drain, fixedOccurrenceToken(drain));
         return;
       }
-      const job = await store.getJob(conversationId);
       // Only delete when the job still carries THIS run's identity, so a
       // replacement generation occupying the same conversationId is never destroyed.
       if (
+        store == null ||
         job == null ||
         (identity.fixedSchedule && !job.fixedScheduleToken) ||
         !jobMatchesIdentity(job, identity)
@@ -887,6 +908,20 @@ export function createSchedulesService(
         if (
           !fixedOccurrenceDrained(job, ref) ||
           !job.providerExecutionId ||
+          (drain &&
+            (drain.providerExecutionId !== job.providerExecutionId ||
+              fixedOccurrenceToken(drain) !== job.fixedScheduleToken))
+        )
+          return;
+        const execution = {
+          ...ref,
+          createdAt: job.createdAt,
+          providerExecutionId: job.providerExecutionId,
+        };
+        // A paused owner cannot certify terminal drain. Preserve the exact live
+        // receipt path for terminalized pauses and older owners with no Mongo receipt.
+        if (
+          !drain &&
           !(await GenerationJobManager.hasProviderDrainReceipt(
             conversationId,
             job.createdAt,
@@ -894,7 +929,13 @@ export function createSchedulesService(
           ))
         )
           return;
-        if (!(await methods.releaseSettledScheduleHold(ref, job.fixedScheduleToken, job.createdAt)))
+        if (
+          !(await methods.releaseSettledScheduleHold(
+            execution,
+            job.fixedScheduleToken,
+            drain ? undefined : true,
+          ))
+        )
           return;
       }
       if (job.preserveForScheduleReconcile === true)

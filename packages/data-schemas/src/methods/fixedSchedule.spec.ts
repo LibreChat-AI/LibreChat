@@ -337,6 +337,7 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
       });
       const ref = { scheduleId, scheduledFor, userId: String(owner), tenantId, conversationId };
       const token = fixedOccurrenceToken(ref);
+      const drain = { ...ref, createdAt, providerExecutionId: randomUUID() };
       await methods.reserveStartedRun({
         scheduleId,
         scheduledFor,
@@ -356,10 +357,22 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
         ),
       ).rejects.toBeInstanceOf(FixedScheduleConflict);
       expect(await hold.acquire({ user: String(owner), conversationId }, token)).toBe(true);
-      expect(await methods.releaseSettledScheduleHold(ref, token, createdAt)).toBe(false);
+      expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(false);
       await expect(hold.claim({ user: String(owner), conversationId })).rejects.toBeInstanceOf(
         FixedScheduleConflict,
       );
+      expect(await methods.recordFixedScheduleDrain(drain)).toBe(false);
+      expect(await methods.bindFixedScheduleGeneration(drain)).toBe(true);
+      expect(await methods.recordFixedScheduleDrain({ ...drain, tenantId: 'other' })).toBe(false);
+      expect(await methods.recordFixedScheduleDrain({ ...drain, createdAt: createdAt - 1 })).toBe(
+        false,
+      );
+      expect(await methods.recordFixedScheduleDrain(drain)).toBe(true);
+      expect(await methods.recordFixedScheduleDrain(drain)).toBe(true);
+      expect(
+        await methods.recordFixedScheduleDrain({ ...drain, providerExecutionId: 'stale' }),
+      ).toBe(false);
+      expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(false);
       if (scenario !== 'no abort') {
         await methods.requestRunAbort(scheduleId, scheduledFor, 'stop');
         // An expired stamp must not substitute for the acknowledgment.
@@ -385,26 +398,25 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
         expect.objectContaining({ bookkept: true, fixedScheduleTarget: conversationId }),
       ]);
       expect(pending[0].settledAt).toBeUndefined();
-      // A terminal card with no generation binding cannot certify a dead/ambiguous delivery.
-      expect(await methods.releaseSettledScheduleHold(ref, token, createdAt)).toBe(false);
-      await mongoose.models.ScheduleRun.updateOne(
-        { scheduleId, scheduledFor },
-        { $set: { jobCreatedAt: new Date(createdAt) } },
-      );
-      expect(await methods.releaseSettledScheduleHold(ref, randomUUID(), createdAt)).toBe(false);
-      expect(await methods.releaseSettledScheduleHold(ref, token, createdAt - 1)).toBe(false);
+      expect(
+        await methods.releaseSettledScheduleHold({ ...drain, providerExecutionId: 'stale' }, token),
+      ).toBe(false);
+      expect(await methods.releaseSettledScheduleHold(drain, randomUUID())).toBe(false);
+      expect(
+        await methods.releaseSettledScheduleHold({ ...drain, createdAt: createdAt - 1 }, token),
+      ).toBe(false);
       if (scenario !== 'no abort') {
-        expect(await methods.releaseSettledScheduleHold(ref, token, createdAt)).toBe(false);
+        expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(false);
         expect(await methods.getScheduleHoldsForRelease(new Date(), 20)).toEqual(
           expect.arrayContaining([expect.objectContaining({ scheduleId })]),
         );
         return;
       }
-      expect(await methods.releaseSettledScheduleHold(ref, token, createdAt)).toBe(true);
+      expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(true);
       expect(await methods.getScheduleHoldsForRelease(new Date(), 20)).not.toEqual(
         expect.arrayContaining([expect.objectContaining({ scheduleId })]),
       );
-      expect(await methods.releaseSettledScheduleHold(ref, token, createdAt)).toBe(true);
+      expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(true);
       await expect(hold.claim({ user: String(owner), conversationId })).resolves.toBeUndefined();
     });
   },

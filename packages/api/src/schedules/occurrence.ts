@@ -1,6 +1,7 @@
 import {
   fixedOccurrenceToken,
   getTenantId,
+  tenantStorage,
   withFixedScheduleWriter,
 } from '@librechat/data-schemas';
 import type {
@@ -158,6 +159,19 @@ export function fixedOccurrenceDrained(
     job.terminalHostActionPending !== true &&
     (job.status === 'aborted' || job.status === 'error' || job.status === 'complete')
   );
+}
+
+export function createFixedDrainRecorder(
+  record: ScheduleMethods['recordFixedScheduleDrain'],
+): (job: SerializableJobData) => Promise<void> {
+  return async (job) => {
+    const ref = fixedGeneration(job, job.createdAt);
+    if (!ref || !job.providerExecutionId || !fixedOccurrenceDrained(job, ref)) return;
+    const providerExecutionId = job.providerExecutionId;
+    await tenantStorage.run({ tenantId: ref.tenantId, userId: ref.userId }, async () => {
+      await record({ ...ref, providerExecutionId });
+    });
+  };
 }
 
 export function persistFixedOccurrence<T>(

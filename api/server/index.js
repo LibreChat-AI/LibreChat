@@ -32,6 +32,7 @@ const {
   handleJsonParseError,
   excludeRumBodyParser,
   GenerationJobManager,
+  createFixedDrainRecorder,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
   createCompactionRetirement,
@@ -178,6 +179,7 @@ const configureGenerationStreams = () => {
   GenerationJobManager.configure({
     ...streamServices,
     retireCompaction: createCompactionRetirement(agentEventMethods),
+    recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain),
     cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
   });
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);

@@ -1,4 +1,5 @@
 import type {
+  FixedScheduleDrain,
   ScheduleMethods,
   ISchedule,
   AgentTriggerDeliveryStatus,
@@ -309,6 +310,7 @@ export interface ScheduleEngineDeps {
 /** The immutable scheduled identity of a generation job, for reconcile/abort fencing. */
 export interface JobIdentity {
   fixedSchedule?: true;
+  fixedDrain?: FixedScheduleDrain;
   createdAt?: number;
   scheduleId: string;
   scheduledFor: string | Date;

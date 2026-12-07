@@ -20,11 +20,13 @@ import {
 } from './events/project';
 import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { createFixedDrainRecorder, fixedOccurrenceWrites } from '~/schedules/occurrence';
+import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createTriggerExecutionContext } from './authority/context';
 import { ensureEventTurnConversation } from '~/conversations/save';
-import { fixedOccurrenceWrites } from '~/schedules/occurrence';
 import { createSchedulesService } from '~/schedules/service';
+import { buildPendingAction } from '~/agents/hitl/policy';
 import { stopGeneration } from './stop';
 
 const database = new mongoose.Mongoose();
@@ -404,6 +406,7 @@ async function fixedFixture(tenantId: string) {
   const reservation = await methods.reserveStartedRun({
     scheduleId,
     scheduledFor,
+    firedAt: scheduledFor,
     user: owner,
     conversationId,
     capacitySlot: capacitySlot++,
@@ -423,6 +426,7 @@ async function fixedFixture(tenantId: string) {
     eventTransport: new InMemoryEventTransport(),
     isRedis: false,
     cleanupOnComplete: true,
+    recordFixedDrain: createFixedDrainRecorder(methods.recordFixedScheduleDrain),
   });
   jobs.initialize();
   const service = createSchedulesService({
@@ -504,7 +508,21 @@ async function fixedFixture(tenantId: string) {
           .select('+fixedScheduleHold')
           .lean<Pick<IConversation, 'fixedScheduleHold'>>()
       )?.fixedScheduleHold,
-    reconcile: () => service.reconcileRetainedJobs(),
+    reconcile: () => service.engineDeps.reconcileFixedHolds!(new Date(), 100),
+    receipt: async () =>
+      (
+        await database.models.ScheduleRun.findOne({ scheduleId })
+          .select('+fixedDrainExecution')
+          .lean<Pick<IScheduleRun, 'fixedDrainExecution'>>()
+      )?.fixedDrainExecution,
+    restart: async () => {
+      await jobs.destroy({ settlementBudgetMs: 0 });
+      jobs.configure({
+        jobStore: new InMemoryJobStore(),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      jobs.initialize();
+    },
     dispose: async () => {
       await jobs.markProviderExecutionDrained(conversationId, job.createdAt, provider);
       await jobs.destroy({ settlementBudgetMs: 0 });
@@ -547,6 +565,73 @@ it('persists the fixed Stop partial before releasing on a real exact provider dr
     }
   }));
 
+it('recovers the acknowledged Stop after losing both job and provider receipt', () =>
+  inTenant(async (tenantId) => {
+    const f = await fixedFixture(tenantId);
+    try {
+      await expect(f.stop()).resolves.toMatchObject({ ok: true });
+      await expect(
+        f.jobs.markProviderExecutionDrained(f.ref.conversationId, f.job.createdAt, 'stale'),
+      ).resolves.toBe(false);
+      expect(await f.receipt()).toBeUndefined();
+      await f.jobs.markProviderExecutionDrained(f.ref.conversationId, f.job.createdAt, f.provider);
+      expect(await f.receipt()).toBe(f.provider);
+      await f.restart();
+      expect(await f.jobs.getJobStore().getJob(f.ref.conversationId)).toBeNull();
+      expect(
+        await f.jobs.hasProviderDrainReceipt(f.ref.conversationId, f.job.createdAt, f.provider),
+      ).toBe(false);
+      expect(await f.hold()).toBe(f.token);
+      await f.reconcile();
+      expect(await f.hold()).toBeUndefined();
+    } finally {
+      await f.dispose();
+    }
+  }));
+
+it('does not certify a paused or superseded provider in the same generation', () =>
+  inTenant(async (tenantId) => {
+    const f = await fixedFixture(tenantId);
+    const id = f.ref.conversationId;
+    const epoch = f.job.createdAt;
+    const provider = randomUUID();
+    try {
+      const action = buildPendingAction(buildToolApprovalPayload([]), {
+        streamId: id,
+        conversationId: id,
+        runId: 'run',
+        responseMessageId: f.responseMessageId,
+      });
+      await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
+      await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(true);
+      expect(await f.receipt()).toBeUndefined();
+      await expect(
+        f.jobs.approvals.resolve(
+          id,
+          action.actionId,
+          {
+            providerExecutionId: provider,
+            providerDrained: true,
+          },
+          epoch,
+        ),
+      ).resolves.toBe(true);
+      await expect(f.jobs.beginProviderExecution(id, epoch, provider)).resolves.toBe(true);
+      await expect(f.stop()).resolves.toMatchObject({ ok: true });
+      await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(false);
+      await f.reconcile();
+      expect(await f.receipt()).toBeUndefined();
+      expect(await f.hold()).toBe(f.token);
+      await expect(f.jobs.markProviderExecutionDrained(id, epoch, provider)).resolves.toBe(true);
+      expect(await f.receipt()).toBe(provider);
+      await f.restart();
+      await f.reconcile();
+      expect(await f.hold()).toBeUndefined();
+    } finally {
+      await f.dispose();
+    }
+  }));
+
 it.each(['missing job', 'lost abort response'] as const)(
   'keeps the fixed hold after %s',
   (reason) =>
@@ -577,6 +662,8 @@ it.each(['missing job', 'lost abort response'] as const)(
           f.job.createdAt,
           f.provider,
         );
+        if (reason === 'lost abort response') expect(await f.receipt()).toBe(f.provider);
+        await f.restart();
         await f.reconcile();
         expect(await f.hold()).toBe(f.token);
       } finally {

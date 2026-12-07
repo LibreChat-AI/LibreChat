@@ -131,6 +131,7 @@ export interface ScheduleHoldRef {
 
 type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
+export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
 export type FixedScheduleStop = FixedScheduleGeneration & { attempt: string };
 
 export type ScheduleMethods = {
@@ -141,11 +142,13 @@ export type ScheduleMethods = {
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
+  recordFixedScheduleDrain: (ref: FixedScheduleDrain) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
+  /** Live proof is only supplied with an exact terminal job and provider receipt. */
   releaseSettledScheduleHold: (
-    ref: ScheduleHoldRef,
+    ref: FixedScheduleDrain,
     token: string,
-    createdAt: number,
+    liveProof?: true,
   ) => Promise<boolean>;
   /** Resolves live state only for a task's captured schedule identity. */
   /**
@@ -438,6 +441,32 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
+  // Only the terminal execution owner may write this receipt. Unlike a paused
+  // drain, terminal proof cannot be superseded by a resume of the same epoch.
+  async function recordFixedScheduleDrain(ref: FixedScheduleDrain): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: ref.providerExecutionId }],
+      },
+      { $set: { fixedDrainExecution: ref.providerExecutionId } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  function validDrain(ref: FixedScheduleDrain): boolean {
+    return (
+      Number.isSafeInteger(ref.createdAt) &&
+      ref.createdAt > 0 &&
+      ref.providerExecutionId.length > 0 &&
+      ref.providerExecutionId.length <= 128
+    );
+  }
+
   async function getScheduleHoldsForRelease(
     olderThan: Date,
     limit: number,
@@ -448,7 +477,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         bookkept: true,
         firedAt: { $lt: olderThan },
       })
-      .select('+fixedScheduleTarget')
+      .select('+fixedScheduleTarget +fixedDrainExecution')
       .sort({ reconciledAt: 1, firedAt: 1 })
       .limit(limit)
       .read('primary')
@@ -456,16 +485,19 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   async function releaseSettledScheduleHold(
-    ref: ScheduleHoldRef,
+    ref: FixedScheduleDrain,
     token: string,
-    createdAt: number,
+    liveProof?: true,
   ): Promise<boolean> {
-    if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || token !== fixedOccurrenceToken(ref))
-      return false;
+    if (!validDrain(ref) || token !== fixedOccurrenceToken(ref)) return false;
     const { fixedScheduleTarget, ...scope } = fixedRun(ref);
     const proof = {
       ...scope,
-      jobCreatedAt: new Date(createdAt),
+      jobCreatedAt: new Date(ref.createdAt),
+      fixedScheduleAdmission: 'admitted',
+      ...(liveProof
+        ? { $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: ref.providerExecutionId }] }
+        : { fixedDrainExecution: ref.providerExecutionId }),
       bookkept: true,
       status: { $in: TERMINAL_CARD_STATUSES },
     };
@@ -2285,6 +2317,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     bindFixedScheduleGeneration,
     beginFixedScheduleStop,
     acknowledgeFixedScheduleStop,
+    recordFixedScheduleDrain,
     getScheduleHoldsForRelease,
     releaseSettledScheduleHold,
     ensureScheduleIndexes,

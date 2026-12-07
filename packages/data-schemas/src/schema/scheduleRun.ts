@@ -52,6 +52,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       enum: ['pending', 'admitted', 'never_started'],
       select: false,
     },
+    fixedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,

@@ -224,6 +224,7 @@ export type {
   ScheduleHoldRef,
   FixedScheduleGeneration,
   FixedScheduleStop,
+  FixedScheduleDrain,
 } from './methods/schedule';
 export {
   AUDIT_ACTIONS,

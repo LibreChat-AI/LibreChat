@@ -1056,6 +1056,7 @@ class GenerationJobManagerClass {
    * Off (the default) preserves the awaited per-event emitChunk contract exactly. */
   private _deltaCoalescingEnabled = false;
 
+  private recordFixedDrain?: (job: SerializableJobData) => Promise<void>;
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
   /** Whether to cleanup event transport immediately on job completion */
@@ -1163,6 +1164,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
+    recordFixedDrain?: (job: SerializableJobData) => Promise<void>;
   }): void {
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
@@ -1217,6 +1219,7 @@ class GenerationJobManagerClass {
     this.jobStore.setCompactionRetirement?.(undefined);
     this.jobStore = services.jobStore;
     this.setCompactionRetirement(services.retireCompaction);
+    this.recordFixedDrain = services.recordFixedDrain;
     this.bindStaleGenerationHandler();
     this._approvals = this.createApprovalLifecycle(this.jobStore);
     this._steering = new SteeringLifecycle(this.jobStore);
@@ -8935,6 +8938,17 @@ class GenerationJobManagerClass {
       } else {
         await this.runTerminalHostActionHandler(streamId, job);
       }
+    }
+    if (
+      marked &&
+      job?.fixedScheduleToken &&
+      job.createdAt === expectedCreatedAt &&
+      job.providerExecutionId === providerExecutionId &&
+      job.providerExecutionStartedId === providerExecutionId &&
+      this.openProviderExecutions.has(key) &&
+      terminalPersistencePending !== true
+    ) {
+      await this.recordFixedDrain?.(job);
     }
     if (
       marked &&

@@ -2607,7 +2607,11 @@ describe('fixed schedule hold recovery', () => {
     expect(getJob).toHaveBeenCalledTimes(1);
     expect(engineDeps.getTriggerDelivery).not.toHaveBeenCalled();
     if (job === terminal) {
-      expect(release).toHaveBeenCalledWith(ref, fixedScheduleToken, createdAt);
+      expect(release).toHaveBeenCalledWith(
+        { ...ref, createdAt, providerExecutionId: terminal.providerExecutionId },
+        fixedScheduleToken,
+        true,
+      );
       expect(deleteJob).toHaveBeenCalledWith(ref.conversationId, createdAt);
     } else {
       expect(release).not.toHaveBeenCalled();

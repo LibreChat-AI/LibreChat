@@ -104,6 +104,7 @@ export interface IScheduleRun {
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
   fixedScheduleAdmission?: 'pending' | 'admitted' | 'never_started';
+  fixedDrainExecution?: string;
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;

@@ -155,8 +155,19 @@ const revoked: ScheduleMCPOutcome = {
 const refusal = 'MCP unattended authorization unavailable';
 
 /** What mongoose adds to every update of this collection: a column no read returns. */
-const hidden = { projection: { checkpointNamespace: 0 } };
-const after = { ...hidden, returnDocument: 'after', returnOriginal: false };
+const hidden = {
+  projection: {
+    fixedScheduleTarget: 0,
+    fixedScheduleAdmission: 0,
+    fixedDrainExecution: 0,
+    checkpointNamespace: 0,
+  },
+};
+const after = {
+  projection: { fixedScheduleAdmission: 0, fixedDrainExecution: 0, checkpointNamespace: 0 },
+  returnDocument: 'after',
+  returnOriginal: false,
+};
 const prior = { ...hidden, returnDocument: 'before', returnOriginal: true };
 const key = { scheduleId: 'sched_a', scheduledFor: at };
 const live = { ...key, status: { $in: ['started', 'requires_action'] } };
@@ -1356,7 +1367,13 @@ describe("a schedule's own step, between the row write and the mark", () => {
     await replay(outcome);
 
     expect(text(commands()[0])).toBe(
-      text({ method: 'findOne', args: [key, { projection: { configRevision: 1, firedAt: 1 } }] }),
+      text({
+        method: 'findOne',
+        args: [
+          { ...key, kind: null },
+          { projection: { configRevision: 1, firedAt: 1, fixedScheduleTarget: 1 } },
+        ],
+      }),
     );
     expect(text(commands().pop())).toBe(text(mark));
     expect(await card()).toMatchObject(expected);
