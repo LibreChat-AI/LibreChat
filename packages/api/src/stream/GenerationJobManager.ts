@@ -1017,6 +1017,8 @@ class GenerationJobManagerClass {
 
   /** Exact local runtime observed when a claim won; never clean a later runtime. */
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
+  /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
+  private finalizingRuntimes = new WeakSet<RuntimeJobState>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -1488,6 +1490,13 @@ class GenerationJobManagerClass {
         this.releaseJobOwnership(streamId, createdAt);
         return;
       }
+    }
+
+    const current = this.runtimeState.get(streamId);
+    if (current?.createdAt === createdAt && this.finalizingRuntimes.has(current)) {
+      // A reader that observes the terminal status before the claimant finishes
+      // must not stop work the claimant still runs (title, persistence, DONE).
+      return;
     }
 
     if (
@@ -4465,6 +4474,7 @@ class GenerationJobManagerClass {
       drainedSteers: Object.freeze([...drainedSteers]),
     });
     this.terminalClaimRuntimes.set(claim, runtime ?? null);
+    if (runtime) this.finalizingRuntimes.add(runtime);
     if (recovery) this.terminalClaimRecoveries.set(claim, recovery);
 
     // An aborted claim must stop its exact generation immediately. Cleanup is
@@ -4711,7 +4721,10 @@ class GenerationJobManagerClass {
       return Promise.reject(new Error('Terminal claim was not issued by this manager'));
     }
 
-    const finishing = this.finishTerminalJobInternal(claim);
+    const finishing = this.finishTerminalJobInternal(claim).finally(() => {
+      const runtime = this.terminalClaimRuntimes.get(claim);
+      if (runtime) this.finalizingRuntimes.delete(runtime);
+    });
     this.terminalFinishPromises.set(claim, finishing);
     return finishing;
   }
