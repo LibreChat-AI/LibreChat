@@ -67,6 +67,8 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const [pinned, setPinned] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const openingSettings = useRef(false);
+  /** Closing the popover returns focus to the row, which would reopen the preview */
+  const returning = useRef(false);
   const openSettings = useSetAtom(openSettingsAtom);
 
   const refetch = () =>
@@ -90,6 +92,11 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   /** Without the row's label and value, a dot near the limit keeps the state visible */
   const dot = tone !== 'normal' && (mobile || !labels);
   const showLabel = !mobile;
+  const unit = localize(
+    state.status === 'success' && state.summary.display === 'credits'
+      ? 'com_ui_usage_credits_left'
+      : 'com_ui_usage_left',
+  );
 
   const manage = () => {
     openingSettings.current = true;
@@ -122,6 +129,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
       open={pinned}
       onOpenChange={(next) => {
         setPinned(next);
+        returning.current = !next;
         if (next) {
           setHovered(false);
           refetch();
@@ -133,6 +141,9 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
         openDelay={150}
         closeDelay={100}
         onOpenChange={(next) => {
+          if (next && returning.current) {
+            return;
+          }
           setHovered(next);
           if (next) {
             refetch();
@@ -146,7 +157,13 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
               variant="nav"
               size={labels && !mobile ? 'nav-row' : 'icon'}
               className={cn('relative', labels && !mobile ? 'w-full shrink-0' : 'size-9 shrink-0')}
-              aria-label={value != null ? `${label}, ${value}` : label}
+              aria-label={value != null ? `${label}, ${value} ${unit}` : label}
+              onBlur={() => {
+                returning.current = false;
+              }}
+              onPointerEnter={() => {
+                returning.current = false;
+              }}
               data-testid="account-usage-button"
             >
               <SidebarIcon icon={CircleGauge} className="h-5 w-5 shrink-0" />

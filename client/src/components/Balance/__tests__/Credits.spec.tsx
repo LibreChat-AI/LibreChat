@@ -77,6 +77,8 @@ describe('sidebar credits', () => {
     await interaction.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(trigger).toHaveFocus());
+    act(() => jest.advanceTimersByTime(300));
+    expect(screen.queryByTestId('balance-value')).not.toBeInTheDocument();
   });
 
   it('refreshes stale balances on reopen while reusing a fresh balance', async () => {
