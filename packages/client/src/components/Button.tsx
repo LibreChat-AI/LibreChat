@@ -311,9 +311,9 @@ const buttonVariantRecipe = cva(
           'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-[opacity,color,background-color,border-color] motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
         'activity-card': '',
         'fold-header': '',
-        /** A soft filled card that is itself the button, such as the sidebar's usage meter. */
+        /** A soft filled card that is itself the button, with no hover fill: such as the sidebar's usage meter. */
         meter:
-          'justify-start whitespace-normal rounded-2xl bg-surface-secondary text-start font-normal text-text-primary hover:bg-surface-tertiary focus-visible:ring-inset focus-visible:ring-offset-0',
+          'justify-start whitespace-normal rounded-2xl bg-surface-secondary text-start font-normal text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         card: 'justify-start whitespace-normal rounded-2xl text-start font-normal hover:bg-surface-hover focus-visible:ring-inset focus-visible:ring-offset-0',
         /** A small text action in the secondary ink beside a status line, such as a failed
          *  steer's Retry or a pending one's Cancel; it rises to the primary ink under the pointer. */

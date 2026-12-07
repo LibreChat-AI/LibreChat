@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
+import { ArrowUpRight } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, CircleGauge } from 'lucide-react';
+import { ContextGauge as Gauge } from '@librechat/chat/components';
 import { QueryKeys, SettingsTabValues } from 'librechat-data-provider';
 import {
   Button,
@@ -20,7 +21,6 @@ import type { BalanceState } from '~/hooks/useBalanceSummary';
 import type { BalanceSummary, CurrencyConfig } from '~/utils';
 import Meter, { TONE_TEXT, TONE_VARIANT, useRefillText } from './Meter';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
-import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 import useBalanceSummary from '~/hooks/useBalanceSummary';
 import { formatBalanceAmount } from '~/utils/balance';
@@ -149,8 +149,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const tone = state.status === 'success' ? state.summary.tone : 'normal';
   const value = compactValue(state, currency);
   const card = labels && !mobile;
-  /** Without the card, a dot near the limit keeps the state visible */
-  const dot = tone !== 'normal' && !card;
+  const used = state.status === 'success' ? state.summary.usedPercent : null;
   const unit = localize(
     state.status === 'success' && state.summary.display === 'credits'
       ? 'com_ui_usage_credits_left'
@@ -168,6 +167,31 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     });
   };
 
+  if (card) {
+    /** The card already shows everything the details would, so it goes straight to the usage
+     *  settings: no preview to open, and no hover fill that would suggest one. */
+    return (
+      <Button
+        ref={triggerRef}
+        variant="meter"
+        size="stack"
+        className="w-full shrink-0"
+        aria-label={`${label}${value != null ? `, ${value} ${unit}` : ''}, ${localize('com_ui_manage_usage')}`}
+        data-usage-card
+        data-testid="account-usage-button"
+        onClick={manage}
+      >
+        <Face
+          state={state}
+          currency={currency}
+          label={localize('com_ui_current_usage')}
+          value={value}
+          unit={unit}
+        />
+      </Button>
+    );
+  }
+
   const body = (
     <>
       <div className="p-4">
@@ -177,7 +201,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
       <div className="border-border-light border-t p-1.5">
         <Button variant="ghost" size="sm" className="w-full justify-between" onClick={manage}>
           {localize('com_ui_manage_usage')}
-          <ChevronRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
+          <ArrowUpRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
         </Button>
       </div>
     </>
@@ -213,11 +237,10 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
           <PopoverTrigger asChild>
             <Button
               ref={triggerRef}
-              variant={card ? 'meter' : 'nav'}
-              size={card ? 'stack' : 'icon'}
-              className={cn('relative', card ? 'w-full shrink-0' : 'size-9 shrink-0')}
+              variant="nav"
+              size="icon"
+              className="size-9 shrink-0"
               aria-label={value != null ? `${label}, ${value} ${unit}` : label}
-              data-usage-card={card || undefined}
               onBlur={() => {
                 returning.current = false;
               }}
@@ -226,28 +249,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
               }}
               data-testid="account-usage-button"
             >
-              {card ? (
-                <Face
-                  state={state}
-                  currency={currency}
-                  label={localize('com_ui_current_usage')}
-                  value={value}
-                  unit={unit}
-                />
-              ) : (
-                <>
-                  <SidebarIcon icon={CircleGauge} className="h-5 w-5 shrink-0" />
-                  {dot && (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'ring-surface-sidebar absolute end-1.5 top-1.5 size-2 rounded-full ring-2',
-                        tone === 'danger' ? 'bg-status-error' : 'bg-status-warning',
-                      )}
-                    />
-                  )}
-                </>
-              )}
+              <Gauge percent={used ?? 0} indeterminate={used == null} tone={tone} />
             </Button>
           </PopoverTrigger>
         </HoverCardTrigger>

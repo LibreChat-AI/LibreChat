@@ -69,9 +69,11 @@ test.describe('desktop rail', () => {
     await expect(card).toContainText('Current usage');
     await expect(card).toContainText('6% left');
     await expect(card).toContainText(/resets in \d+ days?/i);
+    await card.hover();
+    await expect(page.getByRole('dialog', { name: 'Account usage' })).toHaveCount(0);
     await card.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog', { name: 'Account usage' })).toBeVisible();
+    await expect(page.locator('[id^="headlessui-dialog-panel-"]')).toBeVisible();
     await page.keyboard.press('Escape');
 
     const axe = await new AxeBuilder({ page }).include('aside').analyze();
@@ -88,7 +90,10 @@ test.describe('desktop rail', () => {
     const toggle = rail.getByRole('button', { name: /sidebar$/i }).first();
     await toggle.focus();
     await expect(toggle).toBeFocused();
-    await expect(page.getByTestId('account-usage-button')).not.toContainText('Current usage');
+    const gauge = page.getByTestId('account-usage-button');
+    await expect(gauge).not.toContainText('Current usage');
+    await gauge.hover();
+    await expect(page.getByTestId('balance-value')).toHaveText(/^\d+% left$/);
     const axe = await new AxeBuilder({ page }).include('aside').analyze();
     expect(axe.violations).toEqual([]);
   });
