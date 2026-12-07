@@ -16,7 +16,7 @@ export default function ProjectsNavBar({ onCreate, search, onSearchChange }: Pro
   const isSmallScreen = useDrawerViewport();
   return (
     <header className="border-border-light bg-surface-primary-alt sticky top-0 z-10 border-b">
-      <div className="flex min-h-14 w-full flex-wrap items-center gap-3 px-4 py-2.5 md:flex-nowrap md:px-6">
+      <div className="flex min-h-(--chrome-bar-h) w-full flex-wrap items-center gap-3 px-4 py-2.5 md:flex-nowrap md:px-6">
         {isSmallScreen ? <OpenSidebar className="size-9 shrink-0" /> : null}
         <h1 className="sr-only">{localize('com_ui_projects')}</h1>
         <FilterInput
