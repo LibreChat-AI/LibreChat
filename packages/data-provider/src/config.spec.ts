@@ -3805,10 +3805,10 @@ it.each([{ baseMs: 1 }, { maxMs: 600001 }, { baseMs: 1000, maxMs: 500 }])(
 );
 
 describe('conversation playground', () => {
-  it('requires an explicit deployment opt-in', () => {
-    expect(interfaceSchema.parse(undefined).playground).toBe(false);
-    expect(interfaceSchema.parse({}).playground).toBe(false);
-    expect(interfaceSchema.parse({ playground: true }).playground).toBe(true);
+  it('is on unless the deployment turns it off', () => {
+    expect(interfaceSchema.parse(undefined).playground).toBe(true);
+    expect(interfaceSchema.parse({}).playground).toBe(true);
+    expect(interfaceSchema.parse({ playground: false }).playground).toBe(false);
     expect(interfaceSchema.safeParse({ playground: 'true' }).success).toBe(false);
   });
 });
