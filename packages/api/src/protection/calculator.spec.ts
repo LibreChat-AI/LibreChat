@@ -88,7 +88,7 @@ async function fixture(
       const payload = { event: eventName, data } as Parameters<ContentAggregator>[0];
       event(payload);
       aggregateContent(payload);
-      await manager?.emitChunk(streamId, payload);
+      await manager?.emitChunk(streamId, { event: payload.event, data: { ...payload.data } });
     },
   };
   const run = await createRun({
