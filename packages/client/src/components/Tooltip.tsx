@@ -367,6 +367,12 @@ export const TooltipAnchor: ForwardRefExoticComponent<
       next.hover(hoveredAnchor);
     }
   }, []);
+  /** Switched off while a tooltip is pending or open: drop it rather than let it finish. */
+  useEffect(() => {
+    if (!enabled) {
+      handle.current?.blur(null);
+    }
+  }, [enabled]);
   const onHidden = useCallback(() => {
     entered.current = false;
   }, []);

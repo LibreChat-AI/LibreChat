@@ -217,6 +217,21 @@ describe('TooltipAnchor', () => {
       expect(screen.queryByRole('tooltip')).toBeNull();
     });
 
+    test('drops an open tooltip when the anchor stops being enabled', async () => {
+      const { rerender } = render(<TooltipAnchor description="Labeled" aria-label="Labeled" />);
+      const anchor = screen.getByLabelText('Labeled');
+      act(() => {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+      });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Labeled');
+
+      rerender(<TooltipAnchor description="Labeled" aria-label="Labeled" enabled={false} />);
+      await settle(300);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    });
+
     test('does not show for a pointer that entered, moved once and left at once', async () => {
       render(<TooltipAnchor description="Passing" aria-label="Passing" />);
       const anchor = screen.getByLabelText('Passing');
