@@ -288,9 +288,12 @@ triggerDeliverySchema.index(
 );
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
 /** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads
- *  with the field the whole `$or` ran as a collection scan on every maintenance pass. Sparse:
- *  only capability deliveries carry the field. */
-triggerDeliverySchema.index({ capabilityStatus: 1, updatedAt: 1, _id: 1 }, { sparse: true });
+ *  with the field the whole `$or` ran as a collection scan on every maintenance pass. Partial,
+ *  not sparse: a sparse compound index still holds every row that has `updatedAt` or `_id`. */
+triggerDeliverySchema.index(
+  { capabilityStatus: 1, updatedAt: 1, _id: 1 },
+  { partialFilterExpression: { capabilityStatus: { $exists: true } } },
+);
 /** One user's waiting deliveries, read when that user's generation settles. */
 triggerDeliverySchema.index({ user: 1, status: 1, availableAt: 1 });
 /** Bounded background-result polls by owner, conversation, capability and status. */
