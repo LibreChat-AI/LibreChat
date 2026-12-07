@@ -85,24 +85,6 @@ describe('useHealthCheck', () => {
       );
     });
 
-    it('should set up 10-minute interval', async () => {
-      renderHook(() => useHealthCheck(true));
-
-      await act(async () => {
-        jest.advanceTimersByTime(500); // Initial delay
-      });
-
-      // Clear the initial call
-      mockQueryClient.fetchQuery.mockClear();
-
-      // Advance by 10 minutes
-      await act(async () => {
-        jest.advanceTimersByTime(Time.TEN_MINUTES);
-      });
-
-      expect(mockQueryClient.fetchQuery).toHaveBeenCalledTimes(1);
-    });
-
     it('should run health check continuously every 10 minutes', async () => {
       renderHook(() => useHealthCheck(true));
 

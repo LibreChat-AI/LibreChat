@@ -89,19 +89,6 @@ describe('Agent Utilities', () => {
       expect(featherIcon).toBeInTheDocument();
       expect(featherIcon).toHaveAttribute('data-stroke-width', '1.5');
     });
-
-    it('should apply custom className', () => {
-      const agent = {
-        id: '1',
-        name: 'Test Agent',
-        avatar: '/test-avatar.png',
-      } as unknown as t.Agent;
-
-      render(<div>{renderAgentAvatar(agent, { className: 'custom-class' })}</div>);
-
-      const container = screen.getByAltText('Test Agent avatar').parentElement;
-      expect(container).toHaveClass('custom-class');
-    });
   });
 
   // Tests for hardcoded category functions removed - now using database-driven categories

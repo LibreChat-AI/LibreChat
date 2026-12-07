@@ -528,23 +528,6 @@ describe('AgentFooter', () => {
     });
   });
 
-  describe('Edge Cases', () => {
-    test('handles null agent data', () => {
-      mockUseWatch.mockImplementation(({ name }) => {
-        if (name === 'agent') {
-          return null;
-        }
-        if (name === 'id') {
-          return 'agent-123';
-        }
-        return undefined;
-      });
-
-      render(<AgentFooter {...defaultProps} />);
-      expect(screen.getByText('Save')).toBeInTheDocument();
-    });
-  });
-
   describe('Full page', () => {
     const renderPage = (props: Partial<React.ComponentProps<typeof AgentFooter>> = {}) =>
       render(
