@@ -28,6 +28,13 @@ jest.mock('~/admin/secrets', () => ({
   ),
 }));
 
+/** `loadFeedback` resets the module registry for every test, which re-evaluated these two
+ * packages each time. They hold no state, so one copy serves every load. */
+const mockAgents = jest.requireActual('@librechat/agents');
+const mockDataProvider = jest.requireActual('librechat-data-provider');
+jest.mock('@librechat/agents', () => mockAgents);
+jest.mock('librechat-data-provider', () => mockDataProvider);
+
 const langfuseEnvKeys = [
   'LANGFUSE_PUBLIC_KEY',
   'LANGFUSE_SECRET_KEY',
