@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
-import { ChevronRight, CircleGauge } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { ChevronRight, CircleGauge } from 'lucide-react';
 import { QueryKeys, SettingsTabValues } from 'librechat-data-provider';
 import {
   Button,
@@ -15,8 +15,8 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from '@librechat/client';
-import type { CurrencyConfig } from '~/utils';
 import type { BalanceState } from '~/hooks/useBalanceSummary';
+import type { CurrencyConfig } from '~/utils';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { openSettingsAtom } from '~/components/Nav/Settings';
@@ -99,7 +99,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   );
 
   const manage = () => {
-    openingSettings.current = true;
+    openingSettings.current = pinned;
     setHovered(false);
     setPinned(false);
     openSettings({
