@@ -8,6 +8,9 @@ on:
   repository_dispatch:
     types: [locize/versionPublished]
   workflow_dispatch:
+  # Auto-published Locize versions do not emit versionPublished events.
+  schedule:
+    - cron: '17 * * * *'
 
 concurrency:
   group: locize-i18n-sync
@@ -52,7 +55,7 @@ jobs:
 
   create-pull-request:
     name: Create Translation PR on Version Published
-    if: ${{ github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     needs: sync-translations
     permissions:
