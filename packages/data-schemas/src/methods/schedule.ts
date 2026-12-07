@@ -756,6 +756,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             jobCreatedAt,
             'fixedJob.createdAt': job.createdAt,
             'fixedJob.checkpointNamespace': job.checkpointNamespace,
+            'fixedJob.initialProviderExecutionId': job.initialProviderExecutionId ?? null,
           },
         ],
       },
@@ -763,6 +764,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         $set: {
           'fixedJob.createdAt': job.createdAt,
           'fixedJob.checkpointNamespace': job.checkpointNamespace,
+          ...(job.initialProviderExecutionId && {
+            'fixedJob.initialProviderExecutionId': job.initialProviderExecutionId,
+          }),
           jobCreatedAt,
         },
       },
@@ -836,7 +840,19 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     ref: FixedDelivery,
   ): ReturnType<ScheduleMethods['getFixedScheduleJob']> {
     const row = await ScheduleRun()
-      .findOne(registeredJob(ref))
+      .findOne({
+        ...fixedDelivery(ref),
+        fixedScheduleAdmission: 'admitted',
+        $or: [
+          { fixedScheduleTarget: ref.conversationId },
+          {
+            fixedScheduleTarget: null,
+            conversationId: ref.conversationId,
+            fixedDrainExecution: { $ne: null },
+            'fixedJob.initialProviderExecutionId': { $ne: null },
+          },
+        ],
+      })
       .select('status abortSource abortRequestedAt +fixedJob +fixedPausedDrainExecution')
       .read('primary')
       .readConcern('majority')
@@ -860,6 +876,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       anchorMessageId: job.anchorMessageId,
       createdAt: job.createdAt,
       checkpointNamespace: job.checkpointNamespace,
+      ...(job.initialProviderExecutionId && {
+        initialProviderExecutionId: job.initialProviderExecutionId,
+      }),
       ...(row.status === 'requires_action' &&
         row.abortSource == null &&
         row.abortRequestedAt == null &&
@@ -2428,7 +2447,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       // legitimate long-running generations can hide a newer abandoned run forever.
       ScheduleRun()
         .find({ status: 'started', firedAt: { $lt: olderThan }, kind: null })
-        .select('+fixedScheduleTarget')
+        .select('+fixedScheduleTarget +fixedJob')
         .sort({ reconciledAt: 1, firedAt: 1 })
         .limit(limit)
         .lean<IScheduleRun[]>(),
@@ -2442,6 +2461,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       // row a turn, which makes that starvation impossible for any number of pauses.
       ScheduleRun()
         .find({ status: 'requires_action', firedAt: { $lt: olderThan }, kind: null })
+        .select('+fixedScheduleTarget +fixedJob')
         .sort({ reconciledAt: 1, firedAt: 1 })
         .limit(limit)
         .lean<IScheduleRun[]>(),
@@ -2585,7 +2605,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function getActiveRunsForSchedule(scheduleId: string): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({ scheduleId, status: { $in: ACTIVE_RUN_STATUSES } })
-      .select('+checkpointNamespace +fixedScheduleTarget')
+      .select('+checkpointNamespace +fixedScheduleTarget +fixedJob')
       .lean<IScheduleRun[]>();
   }
 
@@ -2643,7 +2663,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   ): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({ user: userId, status: { $in: statuses }, kind: null })
-      .select(statuses === ACTIVE_RUN_STATUSES ? '+fixedScheduleTarget' : '')
+      .select(statuses === ACTIVE_RUN_STATUSES ? '+fixedScheduleTarget +fixedJob' : '')
       .lean<IScheduleRun[]>();
   }
 

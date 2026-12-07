@@ -23,6 +23,7 @@ export interface FixedScheduleJob {
   createdAt: number;
   checkpointNamespace: string;
   pausedActionId?: string;
+  initialProviderExecutionId?: string;
 }
 
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };

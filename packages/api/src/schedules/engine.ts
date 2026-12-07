@@ -80,6 +80,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           // settles, so it has to make progress on the rest; the examined-at stamp
           // below then rotates failures behind rows this pass did not inspect.
           try {
+            if (run.fixedJob) continue; // Reconciled through the private provider receipt.
             let jobState: Awaited<ReturnType<typeof deps.getJobStatus>> | null = null;
             // Identity-fence the job lookup: a replacement user turn reuses this
             // conversationId but sheds the scheduleId/scheduledFor metadata. Only

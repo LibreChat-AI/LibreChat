@@ -65,6 +65,10 @@ jest.mock('~/models', () => ({
   saveMessage: jest.fn(async (req, message) => message),
   getConvo: jest.fn(async () => null),
   getMessages: jest.fn(async () => []),
+  admitFixedScheduleRun: (...args) => mockMethods.admitFixedScheduleRun(...args),
+  declineFixedScheduleRun: (...args) => mockMethods.declineFixedScheduleRun(...args),
+  claimFixedScheduleJob: (...args) => mockMethods.claimFixedScheduleJob(...args),
+  bindFixedScheduleJob: (...args) => mockMethods.bindFixedScheduleJob(...args),
   getFixedScheduleJob: (...args) => mockMethods.getFixedScheduleJob(...args),
   findFixedSchedulePause: (...args) => mockMethods.findFixedSchedulePause(...args),
   getConvoOwnership: (...args) => mockMethods.getConvoOwnership(...args),
@@ -141,16 +145,29 @@ const {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
   __resetCheckpointerForTests,
 } = require('@librechat/api');
-const { createMethods, createModels, tenantStorage } = require('@librechat/data-schemas');
+const {
+  createMethods,
+  createModels,
+  tenantStorage,
+  runAsSystem,
+} = require('@librechat/data-schemas');
 const {
   createChatResumeContext,
   createFixedApprovalResolver,
   createFixedDrainRecorder,
   createSchedulesService,
   registerFixedOccurrenceJob,
+  authenticateFixedDispatch,
+  createAgentTriggerExecutionHost,
+  generateFixedScheduleToken,
+  getAgentTriggerIdempotencyKey,
+  prepareAgentTriggerDelivery,
+  fireSchedule,
+  DEFAULT_SCHEDULE_LIMITS,
   FIXED_APPROVAL_HEADER,
   FIXED_STREAM_HEADER,
 } = require('@librechat/api');
+const AgentController = require('~/server/controllers/agents/request');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
 const agentsRouter = require('~/server/routes/agents');
 const schedulesRouter = require('~/server/routes/schedules');
@@ -281,7 +298,7 @@ let mongoServer;
 let saver;
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   mockMethods = createMethods(mongoose);
@@ -1093,4 +1110,198 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     await deleteAgentCheckpoint(conversationId, MONGO_CFG);
     expect(await checkpointCounts(conversationId)).toEqual({ checkpoints: 0, writes: 0 });
   });
+});
+
+test('signed fixed fire admits and replays one private controller job without touching the foreground epoch', async () => {
+  const tenantId = 'dispatch-tenant';
+  const owner = { userId: USER_ID, tenantId };
+  const asOwner = (fn) => tenantStorage.run(owner, fn);
+  const conversationId = randomUUID();
+  const anchor = randomUUID();
+  const agentId = 'agent-fixed-dispatch';
+  const scheduleId = randomUUID();
+  const scheduledFor = new Date();
+  const user = new mongoose.Types.ObjectId(USER_ID);
+  const limits = { ...DEFAULT_SCHEDULE_LIMITS, fixed: true, fixedDispatch: true };
+  let prepared;
+  await mockMethods.ensureAgentTriggerDeliveryIndexes();
+  mockSchedule = createSchedulesService({
+    methods: { ...mockMethods, getRoleByName: mockRole },
+    getAppConfig: async () => ({
+      interfaceConfig: { schedules: { fixed: true, fixedDispatch: true } },
+    }),
+    preflightMCP: async () => [],
+    findUserById: async () => ({ _id: user, tenantId, role: 'USER' }),
+    findBalance: async () => null,
+    upsertBalance: async () => null,
+    initializeNullBalance: async () => null,
+    resolveAgentFireAccess: async () => 'ok',
+    getChatProject: async () => null,
+    isUserDeleting: async () => false,
+    enqueueAgentTrigger: async () => {},
+    getTriggerDelivery: async () => null,
+  });
+  let settled;
+  const record = mockSchedule.recordScheduleOutcome;
+  mockSchedule.recordScheduleOutcome = async (input) => {
+    settled = await record(input);
+    return settled;
+  };
+  await asOwner(async () => {
+    await mockMethods.saveConvo(
+      { userId: USER_ID },
+      { conversationId, endpoint: 'agents', agent_id: agentId },
+    );
+    await mockMethods.saveMessage(
+      { userId: USER_ID },
+      { conversationId, messageId: anchor, text: 'Committed reply', isCreatedByUser: false },
+    );
+    const schedule = await mockMethods.createSchedule({
+      id: scheduleId,
+      user,
+      agent_id: agentId,
+      name: 'Fixed',
+      prompt: 'Run the digest',
+      target: 'fixed',
+      targetConversationId: conversationId,
+      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      timezone: 'UTC',
+    });
+    const result = await fireSchedule(
+      {
+        methods: mockMethods,
+        getLimits: async () => limits,
+        getUserContext: async () => ({ id: USER_ID, tenantId, role: 'USER' }),
+        runInTenantContext: (_user, fn) => asOwner(fn),
+        isGloballyDisabled: async () => false,
+        agentAccess: async () => 'ok',
+        hasScheduleAccess: async () => true,
+        isOwnerDeleting: async () => false,
+        isTermsBlocked: async () => false,
+        isOutOfBalance: async () => false,
+        preflightMCP: async () => [],
+        resolveFiles: async () => [],
+        withGlobalCapacitySlot: async (_limit, claim) => claim(3),
+        enqueueTrigger: async (envelope, options) => {
+          prepared = prepareAgentTriggerDelivery(envelope, options);
+          await runAsSystem(() => mockMethods.enqueueAgentTriggerDelivery(prepared));
+        },
+      },
+      schedule,
+      limits,
+      scheduledFor,
+    );
+    expect(result).toEqual({ fired: true, conversationId });
+  });
+  const claim = (workerCapabilities) =>
+    runAsSystem(() =>
+      mockMethods.claimNextAgentTriggerDelivery({
+        workerId: 'dispatch-test',
+        claimToken: randomUUID(),
+        now: new Date(),
+        leaseUntil: new Date(Date.now() + 60_000),
+        workerCapabilities,
+      }),
+    );
+  expect(await claim([])).toBeNull();
+  const delivery = await claim(['fixed_schedule_v1']);
+  expect(delivery).toMatchObject({
+    deliveryKey: prepared.deliveryKey,
+    requiredWorkerCapability: 'fixed_schedule_v1',
+  });
+  const jobs = GenerationJobManager;
+  const foreground = await asOwner(() => jobs.createJob(conversationId, USER_ID, conversationId));
+
+  const release = Promise.withResolvers();
+  const initialized = Promise.withResolvers();
+  const initialize = jest.fn(async (input) => {
+    initialized.resolve(input);
+    await release.promise;
+    throw new Error('Test stops after admission');
+  });
+  const app = express();
+  app.use(express.json());
+  app.post(
+    '/api/agents/chat/fixed/dispatch',
+    (req, _res, next) => {
+      req.user = { id: USER_ID, tenantId, role: 'USER' };
+      req.config = {};
+      asOwner(next);
+    },
+    authenticateFixedDispatch,
+    (req, res, next) => {
+      req.body.endpointOption = { endpoint: 'agents', agent_id: agentId };
+      return AgentController(req, res, next, initialize, null);
+    },
+  );
+  const oldSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'local-fixed-dispatch-test';
+  let posted;
+  const send = (payload, headers) =>
+    request(app).post('/api/agents/chat/fixed/dispatch').set(headers).send(payload);
+  const host = createAgentTriggerExecutionHost({
+    getBaseUrl: (options) => {
+      expect(options).toEqual({ localOnly: true });
+      return 'http://localhost';
+    },
+    mintToken: (principal, _envelope, digest) => generateFixedScheduleToken(principal, digest),
+    fetch: async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/agents/chat/fixed/dispatch');
+      posted = { payload: JSON.parse(init.body), headers: init.headers };
+      const response = await send(posted.payload, posted.headers);
+      return new Response(JSON.stringify(response.body), { status: response.status });
+    },
+  });
+  const dispatch = () =>
+    host.dispatch(delivery.envelope, {
+      requiredWorkerCapability: delivery.requiredWorkerCapability,
+    });
+  try {
+    await expect(dispatch()).rejects.toMatchObject({ status: 409, code: 'PARENT_NOT_READY' });
+    expect(initialize).not.toHaveBeenCalled();
+    expect(await jobs.getJob(conversationId)).toMatchObject({
+      createdAt: foreground.createdAt,
+      status: 'running',
+    });
+    await jobs.completeJob(conversationId, undefined, foreground.createdAt);
+    const receipt = await dispatch();
+    expect(receipt).toEqual({
+      mode: 'fire',
+      status: 'started',
+      conversationId,
+      generationCreatedAt: expect.any(Number),
+    });
+    const ref = {
+      ...owner,
+      scheduleId,
+      scheduledFor,
+      conversationId,
+      deliveryKey: getAgentTriggerIdempotencyKey(delivery.envelope),
+    };
+    const entry = await asOwner(() => mockMethods.getFixedScheduleJob(ref));
+    expect(entry).toMatchObject({
+      anchorMessageId: anchor,
+      createdAt: receipt.generationCreatedAt,
+    });
+    expect(entry.streamId).toMatch(/^fixed-schedule:/);
+    expect((await initialized.promise).req._resumableStreamId).toBe(entry.streamId);
+    expect(await dispatch()).toEqual({ ...receipt, status: 'resumed' });
+    expect(
+      (await send({ ...posted.payload, parentMessageId: randomUUID() }, posted.headers)).status,
+    ).toBe(404);
+    expect((await send(posted.payload, {})).status).toBe(404);
+    expect(await jobs.getJob(conversationId)).toMatchObject({ createdAt: foreground.createdAt });
+    expect(initialize).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await waitFor(() => settled === true);
+    expect(await jobs.getJob(entry.streamId)).toBeUndefined();
+    expect(await dispatch()).toEqual({ ...receipt, status: 'resumed' });
+    expect(await asOwner(() => mockMethods.listScheduleRunHistory(USER_ID, { limit: 10 }))).toEqual(
+      [expect.objectContaining({ scheduleId, status: 'error' })],
+    );
+  } finally {
+    release.resolve();
+    if (oldSecret == null) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = oldSecret;
+  }
 });

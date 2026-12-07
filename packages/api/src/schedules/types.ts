@@ -17,6 +17,7 @@ export interface ScheduleLimits {
   enabled: boolean;
   /** Owner approval and replay of existing fixed pauses. Does not enable dispatch. */
   fixed?: boolean;
+  fixedDispatch?: boolean;
   mcpConsent?: {
     enabled: boolean;
     maxLifetimeHours: number;

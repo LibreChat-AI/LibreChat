@@ -1219,6 +1219,14 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
             $or: [
               {
                 status: 'started',
+                resumeClaimedAt: null,
+                fixedResumeAttempt: null,
+                fixedPausedDrainExecution: null,
+                'fixedJob.pausedActionId': null,
+                'fixedJob.initialProviderExecutionId': privateDrain.providerExecutionId,
+              },
+              {
+                status: 'started',
                 resumeClaimedAt: { $ne: null },
                 fixedResumeAttempt: privateDrain.providerExecutionId,
                 fixedPausedDrainExecution: { $nin: [null, privateDrain.providerExecutionId] },

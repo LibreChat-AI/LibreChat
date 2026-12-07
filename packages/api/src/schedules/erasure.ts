@@ -102,6 +102,7 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
   const runs = await deps.methods.getActiveRunsForSchedule(scheduleId);
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob) continue; // Never use the foreground job as proof for a private occurrence.
     try {
       if (hasAbortInFlight(run, now) || hasResumeHandoffInFlight(run, now)) {
         continue;
@@ -328,6 +329,7 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<number> {
   );
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob) continue; // Never use the foreground job as proof for a private occurrence.
     try {
       // `started` is the capacity-consuming state this pass exists to release. A paused
       // row holds no slot, and its approval-expiry path owns its own durable retry.

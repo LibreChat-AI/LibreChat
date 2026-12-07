@@ -24,3 +24,5 @@ export * from './authorization/runtime';
 export * from './authorization/subject';
 
 export * from './authorization/continuation';
+
+export * from './dispatch';

@@ -21,6 +21,7 @@ const {
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
+  authenticateFixedDispatch,
   exemptTriggerFromUserLimiter,
   detectGenerationRetry,
   isConfirmedGenerationRetry,
@@ -145,6 +146,7 @@ router.use((req, _res, next) => {
   captureScheduleFireContext(req);
   next();
 });
+router.post('/chat/fixed/dispatch', authenticateFixedDispatch);
 // Denials may persist submitted text on chat control routes too. Load policy before
 // any such denial; transformation remains limited to fresh interactive turns.
 const privateTextIngress = createPrivateTextIngress({

@@ -18,8 +18,11 @@ import type {
   IScheduleRun,
 } from '@librechat/data-schemas';
 import type { RetentionMode } from 'librechat-data-provider';
+import type {
+  CreateGenerationJobOptions,
+  GenerationJobManagerClass,
+} from '~/stream/GenerationJobManager';
 import type { IJobStoreV2, SerializableJobData } from '~/stream/interfaces/IJobStore';
-import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJobMetadata } from '~/types/stream';
 import { APPROVAL_EXPIRED_ERROR, isPendingActionExpired } from '~/stream/interfaces/IJobStore';
 import { readScheduleFireContext } from './trigger';
@@ -178,7 +181,10 @@ export async function registerFixedOccurrenceJob(
     'claimFixedScheduleJob' | 'bindFixedScheduleJob' | 'getFixedScheduleJob'
   >,
   jobs: Pick<GenerationJobManagerClass, 'createJob' | 'getJobStore'>,
-): Promise<FixedScheduleJob | null> {
+  options?: CreateGenerationJobOptions,
+): Promise<
+  (FixedScheduleJob & { job?: Awaited<ReturnType<GenerationJobManagerClass['createJob']>> }) | null
+> {
   const streamId = await registry.claimFixedScheduleJob(ref, anchorMessageId);
   if (streamId == null) {
     const job = await getFixedOccurrenceJob(ref, registry, jobs.getJobStore(), anchorMessageId);
@@ -191,8 +197,11 @@ export async function registerFixedOccurrenceJob(
     };
   }
   const job = await jobs.createJob(streamId, ref.userId, ref.conversationId, {
+    ...options,
     expectedPredecessorCreatedAt: 0,
+    rejectActivePredecessor: true,
     initialMetadata: {
+      ...options?.initialMetadata,
       scheduleId: ref.scheduleId,
       scheduledFor: ref.scheduledFor.toISOString(),
       fixedScheduleToken: fixedOccurrenceToken(ref),
@@ -201,11 +210,19 @@ export async function registerFixedOccurrenceJob(
   });
   const checkpointNamespace = job.metadata?.checkpointNamespace;
   if (!checkpointNamespace) throw new Error('Fixed schedule checkpoint identity is unavailable');
-  const entry = { streamId, anchorMessageId, createdAt: job.createdAt, checkpointNamespace };
+  const entry = {
+    streamId,
+    anchorMessageId,
+    createdAt: job.createdAt,
+    checkpointNamespace,
+    ...(options && { initialProviderExecutionId: job.metadata?.providerExecutionId }),
+  };
+  if (options && !entry.initialProviderExecutionId)
+    throw new Error('Fixed schedule provider identity is unavailable');
   if (!(await registry.bindFixedScheduleJob(ref, entry))) {
     throw new Error('Fixed schedule job could not be bound');
   }
-  return entry;
+  return options ? { ...entry, job } : entry;
 }
 
 /** Mongo must prove cancellation; an admitted creator may still be about to create its job. */

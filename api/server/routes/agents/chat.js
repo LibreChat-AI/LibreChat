@@ -111,6 +111,7 @@ router.post('/resume', resumeController);
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
+router.post('/fixed/dispatch', controller);
 router.post('/', controller);
 
 /**

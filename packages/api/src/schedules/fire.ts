@@ -59,6 +59,7 @@ function buildScheduleTriggerEnvelope(
   chatProjectId?: string,
   /** MCP servers that were not ready, which the run is started without, among those checked. */
   skipped: { skip: string[]; servers: string[] } = { skip: [], servers: [] },
+  anchor?: string,
 ): AgentTriggerEnvelope {
   const occurrenceId = buildFireClientRequestId(schedule.id, scheduledFor);
   const triggerFiles: JsonValue[] = files.map((file) => {
@@ -101,6 +102,7 @@ function buildScheduleTriggerEnvelope(
       ...(triggerFiles.length > 0 && { files: triggerFiles }),
       metadata: {
         manual,
+        ...(anchor && { fixedDispatch: { version: 1, anchor } }),
         ...(schedule.codeWorkspaces != null && { workspaceDefaults: true }),
         ...(typeof schedule.configRevision === 'number' && {
           configRevision: schedule.configRevision,
@@ -276,13 +278,6 @@ export async function fireSchedule(
     return { fired: false, skipped: 'workspace_enable_required' };
   }
 
-  // The durable fire host still addresses new chats only. Never let a stored fixed
-  // destination fall through to its generated conversation ID.
-  if (schedule.target === 'fixed') {
-    await advance();
-    return { fired: false, error: 'Fixed schedule dispatch is unavailable' };
-  }
-
   if (nextRunAt == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();
@@ -312,6 +307,20 @@ export async function fireSchedule(
       }
       await advance();
       return { fired: false, skipped: 'disabled' as const };
+    }
+
+    const fixed = schedule.target === 'fixed';
+    const target = fixed ? schedule.targetConversationId : undefined;
+    if (
+      fixed &&
+      (!target ||
+        ownerLimits.fixed !== true ||
+        ownerLimits.fixedDispatch !== true ||
+        deploymentLimits.fixedDispatch !== true ||
+        !deploymentLimits.enabled)
+    ) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule dispatch is unavailable' };
     }
 
     // Enforce a raised interval floor at fire time: create/update reject too-frequent
@@ -414,6 +423,10 @@ export async function fireSchedule(
     // re-validation (notably the resume boundary) check a project the conversation was
     // never filed under. Best-effort: the envelope already carries the right
     // destination, so a failed write costs accuracy on a later recheck, never this run.
+    if (fixed && chatProjectId !== (schedule.chatProjectId ?? undefined)) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule project changed' };
+    }
     if (chatProjectId !== (schedule.chatProjectId ?? undefined)) {
       await methods
         .persistResolvedProject(schedule.id, chatProjectId, claimToken)
@@ -549,14 +562,21 @@ export async function fireSchedule(
       return stepAsideSuperseded();
     }
 
-    // Pre-generate the conversation id and reserve the run row up front. The
-    // loopback POST reuses it (streamId === conversationId), so reconciliation can
-    // ALWAYS locate this occurrence's job — even if the post-accept detail write
-    // fails — instead of mislabeling an accepted (or preserved) run as an orphan.
-    // reserveStartedRun is the atomic overlap guard: the single-active partial index
-    // rejects a second `started` run for the schedule, so a concurrent occurrence
-    // surfaces as 'overlap' with no read-then-insert race.
-    const conversationId = randomUUID();
+    // Reserve the destination up front. New chats use their generated conversation ID;
+    // fixed deliveries carry a committed anchor and bind their own private job later.
+    const conversationId = (!mcpFailure && target) || randomUUID();
+    const anchor =
+      target && mcpFailure == null
+        ? await methods.getFixedScheduleAnchor({
+            userId: user.id,
+            tenantId: user.tenantId,
+            conversationId,
+          })
+        : null;
+    if (target && mcpFailure == null && !anchor) {
+      await advance();
+      return { fired: false, error: 'Fixed schedule append anchor is unavailable' };
+    }
     // Build the durable trigger envelope NOW so the deterministic deliveryKey can be
     // stored on the reservation below — before enqueue. That way schedule reconciliation
     // can read the delivery state (live vs dead) even when the enqueue commits ambiguously,
@@ -574,6 +594,7 @@ export async function fireSchedule(
         options?.manual === true,
         chatProjectId,
         skippedMCPServers(mcp),
+        anchor ?? undefined,
       );
     } catch (envelopeError) {
       logger.error(`[schedules] trigger envelope build failed for ${schedule.id}:`, envelopeError);
@@ -611,6 +632,7 @@ export async function fireSchedule(
             }
           : { ...(mcp.length > 0 ? { mcp } : {}) }),
         deliveryKey,
+        ...(anchor && { fixedScheduleTarget: conversationId }),
         // The destination THIS occurrence used. The schedule-level value can move on
         // (a pin redirects later fires, and a paused run does not block them), so a
         // resume must re-validate what its own conversation was filed under.
@@ -806,6 +828,20 @@ export async function fireSchedule(
       }
       // Definite enqueue rejection: no durable delivery exists and nothing started.
       logger.error(`[schedules] trigger enqueue rejected for ${schedule.id}:`, error);
+      if (
+        anchor &&
+        !(await methods.cancelFixedScheduleRun({
+          scheduleId: schedule.id,
+          scheduledFor,
+          userId: user.id,
+          tenantId: user.tenantId,
+          conversationId,
+          deliveryKey,
+        }))
+      ) {
+        await advance();
+        return { fired: false, error: message };
+      }
       await methods.recordRunOutcome({
         scheduleId: schedule.id,
         scheduledFor,

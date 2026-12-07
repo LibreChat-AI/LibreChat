@@ -4363,6 +4363,7 @@ export const interfaceSchema = z
           minIntervalMinutes: z.number().int().min(1).optional(),
           autoDisableAfterFailures: z.number().int().min(1).optional(),
           fixed: z.boolean().optional(),
+          fixedDispatch: z.boolean().optional(),
           admissionConcurrency: z.number().int().min(1).max(100).optional(),
           fireConcurrency: z.number().int().min(1).optional(),
           mcpConsent: z

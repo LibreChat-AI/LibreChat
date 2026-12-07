@@ -49,6 +49,11 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  readFixedDispatch: jest.requireActual('@librechat/api').readFixedDispatch,
+  replayFixedDispatch: jest.requireActual('@librechat/api').replayFixedDispatch,
+  rejectLegacyFixedDispatch: jest.requireActual('@librechat/api').rejectLegacyFixedDispatch,
+  checkFixedDispatchLive: jest.requireActual('@librechat/api').checkFixedDispatchLive,
+  createFixedDispatchOutcome: jest.requireActual('@librechat/api').createFixedDispatchOutcome,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
   bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
   fixedOccurrenceWrites: jest.requireActual('@librechat/api').fixedOccurrenceWrites,

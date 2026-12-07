@@ -55,6 +55,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
           createdAt: Number,
           checkpointNamespace: String,
           pausedActionId: String,
+          initialProviderExecutionId: String,
         },
         { _id: false },
       ),

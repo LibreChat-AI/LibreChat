@@ -1,0 +1,280 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { fixedOccurrenceToken, getTenantId, getUserId } from '@librechat/data-schemas';
+import { Constants, EModelEndpoint, isAllDataRetention } from 'librechat-data-provider';
+import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { RequestHandler } from 'express';
+import type { CreateGenerationJobOptions } from '../stream/GenerationJobManager';
+import type { GenerationJobManagerClass } from '../stream/GenerationJobManager';
+import type { RecordScheduleOutcomeInput, SchedulesService } from './service';
+import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
+import type { ServerRequest } from '../types/http';
+import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
+import { registerFixedOccurrenceJob } from './occurrence';
+import { verifyFixedScheduleToken } from '../crypto/jwt';
+import { captureScheduleFireContext } from './trigger';
+import { isPrivateScheduleStream } from './private';
+
+type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
+  anchor: string;
+  agentId: string;
+  configRevision?: number;
+};
+const requests = new WeakMap<object, FixedDispatch>();
+
+export function fixedDispatchDigest(body: string): string {
+  return createHash('sha256').update(body).digest('hex');
+}
+
+export function fixedDispatchAnchor(envelope: AgentTriggerEnvelope): string | undefined {
+  if (envelope.mode !== 'fire') return;
+  const data = envelope.run?.metadata;
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !('fixedDispatch' in data))
+    return;
+  const marker = data.fixedDispatch;
+  if (
+    envelope.event.source.type !== 'schedule' ||
+    envelope.event.type !== 'schedule.occurrence' ||
+    !envelope.run?.conversationId ||
+    !marker ||
+    typeof marker !== 'object' ||
+    Array.isArray(marker) ||
+    marker.version !== 1 ||
+    !isValidMessageId(marker.anchor, MAX_RESPONSE_MESSAGE_ID_LENGTH) ||
+    marker.anchor === Constants.NO_PARENT
+  )
+    throw new TypeError('Invalid fixed schedule dispatch');
+  return marker.anchor;
+}
+
+/** Verify before middleware can rewrite the signed submission. The controller only trusts this context. */
+export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) => {
+  const req = incoming as ServerRequest & { _isAgentTrigger?: boolean };
+  const body = incoming.body as Record<string, unknown>;
+  const user = req.user;
+  const scope =
+    user && typeof user.id === 'string' ? { id: user.id, tenantId: user.tenantId } : undefined;
+  if (
+    !scope ||
+    !body ||
+    !verifyFixedScheduleToken(req, scope, fixedDispatchDigest(JSON.stringify(body)))
+  ) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  req._isAgentTrigger = true;
+  const fire = captureScheduleFireContext(incoming);
+  if (
+    !fire ||
+    body.fixedDispatchVersion !== 1 ||
+    body.endpoint !== EModelEndpoint.agents ||
+    typeof body.conversationId !== 'string' ||
+    body.conversationId.length > 128 ||
+    !body.conversationId ||
+    body.conversationId === Constants.NEW_CONVO ||
+    isPrivateScheduleStream(body.conversationId) ||
+    body.isContinued !== false ||
+    body.isRegenerate !== false ||
+    body.newConversationId != null ||
+    body.compact != null ||
+    body.overrideConvoId != null ||
+    body.overrideUserMessageId != null ||
+    body.editedContent != null ||
+    body.responseMessageId != null ||
+    body.overrideParentMessageId != null ||
+    typeof body.agent_id !== 'string' ||
+    !body.agent_id ||
+    body.agent_id.length > 128 ||
+    !isValidMessageId(body.parentMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH) ||
+    body.parentMessageId === Constants.NO_PARENT ||
+    typeof body.clientRequestId !== 'string' ||
+    !/^trigger_[a-f0-9]{64}$/.test(body.clientRequestId) ||
+    scope.id !== getUserId() ||
+    scope.tenantId !== getTenantId()
+  ) {
+    res.status(400).json({ error: 'Invalid fixed schedule dispatch' });
+    return;
+  }
+  requests.set(req, {
+    scheduleId: fire.scheduleId,
+    scheduledFor: new Date(fire.scheduledFor),
+    userId: scope.id,
+    tenantId: scope.tenantId,
+    conversationId: body.conversationId,
+    deliveryKey: body.clientRequestId,
+    agentId: body.agent_id,
+    configRevision: fire.configRevision,
+    anchor: body.parentMessageId,
+  });
+  next();
+};
+
+export function readFixedDispatch(req: object): FixedDispatch | undefined {
+  return requests.get(req);
+}
+
+export function fixedDispatchReceipt(
+  ref: NonNullable<ReturnType<typeof readFixedDispatch>>,
+  status: 'started' | 'resumed',
+  generationCreatedAt: number,
+): {
+  fixedDispatchVersion: 1;
+  status: typeof status;
+  conversationId: string;
+  deliveryKey: string;
+  generationCreatedAt: number;
+} {
+  return {
+    fixedDispatchVersion: 1,
+    status,
+    conversationId: ref.conversationId,
+    deliveryKey: ref.deliveryKey,
+    generationCreatedAt,
+  };
+}
+
+export async function replayFixedDispatch(
+  ref: ReturnType<typeof readFixedDispatch>,
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+): Promise<ReturnType<typeof fixedDispatchReceipt> | null> {
+  if (!ref) return null;
+  const job = await registry.getFixedScheduleJob(ref);
+  if (!job || job.anchorMessageId !== ref.anchor || !job.initialProviderExecutionId) return null;
+  return fixedDispatchReceipt(ref, 'resumed', job.createdAt);
+}
+
+type Registry = Pick<
+  ScheduleMethods,
+  | 'admitFixedScheduleRun'
+  | 'declineFixedScheduleRun'
+  | 'claimFixedScheduleJob'
+  | 'bindFixedScheduleJob'
+  | 'getFixedScheduleJob'
+>;
+
+/** Mongo's one-shot creator claim replaces the public stream's idempotency claim for fixed fires. */
+export async function createFixedDispatchJob(
+  ref: NonNullable<ReturnType<typeof readFixedDispatch>>,
+  options: CreateGenerationJobOptions,
+  input: {
+    agentId?: string;
+    parentMessageId: string;
+    isTemporary: boolean;
+    retentionMode?: Parameters<typeof isAllDataRetention>[0];
+  },
+  registry: Registry,
+  jobs: Pick<GenerationJobManagerClass, 'createJob' | 'getJob' | 'getJobStore'>,
+): ReturnType<GenerationJobManagerClass['createJob']> {
+  const unavailable = () =>
+    Object.assign(new Error('Fixed schedule admission unavailable'), {
+      status: 503,
+      code: 'SERVER_NOT_READY',
+    });
+  if (
+    input.agentId !== ref.agentId ||
+    input.parentMessageId !== ref.anchor ||
+    input.isTemporary ||
+    isAllDataRetention(input.retentionMode)
+  )
+    throw unavailable();
+  const active = async () => {
+    const job = await jobs.getJob(ref.conversationId);
+    return (
+      job &&
+      (job.status === 'running' ||
+        job.status === 'requires_action' ||
+        job.metadata?.terminalPersistencePending === true)
+    );
+  };
+  if (await active()) throw unavailable();
+  const claim = { ...ref, creator: randomUUID() };
+  if (!(await registry.admitFixedScheduleRun(claim))) throw unavailable();
+  if (await active()) {
+    await registry.declineFixedScheduleRun(claim, fixedOccurrenceToken(ref));
+    throw unavailable();
+  }
+  const registered = await registerFixedOccurrenceJob(claim, ref.anchor, registry, jobs, options);
+  if (!registered?.job) {
+    await registry.declineFixedScheduleRun(claim, fixedOccurrenceToken(ref));
+    throw unavailable();
+  }
+  return registered.job;
+}
+
+export function rejectLegacyFixedDispatch(input: {
+  fixedDispatch: ReturnType<typeof readFixedDispatch>;
+  isScheduledFire: boolean;
+  isNewConvo: boolean;
+}): { code: string } | undefined {
+  if (input.isScheduledFire && !input.isNewConvo && !input.fixedDispatch)
+    return { code: 'FIXED_DISPATCH_UNAVAILABLE' };
+}
+
+export async function checkFixedDispatchLive(
+  ref: ReturnType<typeof readFixedDispatch>,
+  req: Parameters<typeof captureScheduleFireContext>[0],
+  isLive: SchedulesService['isScheduleLive'],
+): Promise<void> {
+  if (!ref) return;
+  if (
+    !(await isLive(ref.scheduleId, ref.configRevision, {
+      automatic: req._isManualScheduledFire !== true,
+      scheduledFor: ref.scheduledFor,
+      fixed: { ...ref, dispatch: true },
+      policy: true,
+    }))
+  )
+    throw Object.assign(new Error('Fixed schedule is unavailable'), {
+      status: 409,
+      code: 'SCHEDULE_NO_LONGER_ACTIVE',
+    });
+}
+
+/** Keep the controller's intended outcome in the retained job until its owner has drained. */
+export function createFixedDispatchOutcome(
+  ref: ReturnType<typeof readFixedDispatch>,
+  jobs: Pick<GenerationJobManagerClass, 'updateMetadata'>,
+  record: SchedulesService['recordScheduleOutcome'],
+):
+  | {
+      stage: (
+        outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error'>,
+        streamId: string,
+        createdAt?: number,
+      ) => Promise<boolean>;
+      settle: (
+        owner: Pick<
+          RecordScheduleOutcomeInput,
+          'streamId' | 'jobCreatedAt' | 'providerExecutionId'
+        >,
+      ) => Promise<void>;
+    }
+  | undefined {
+  if (!ref) return;
+  let terminal: Pick<RecordScheduleOutcomeInput, 'status' | 'error'> | undefined;
+  return {
+    async stage(outcome, streamId, createdAt) {
+      if (outcome.status === 'requires_action') return true; // The provider-drain hook records the pause.
+      if (createdAt == null || outcome.status === 'skipped_overlap') return false;
+      terminal = outcome;
+      await jobs.updateMetadata(
+        streamId,
+        {
+          scheduleOutcome: outcome.status,
+          // scheduleOutcomeError may hold durable MCP authorization receipts.
+        },
+        createdAt,
+      );
+      return true;
+    },
+    async settle(owner) {
+      if (terminal)
+        await record({
+          ...terminal,
+          ...owner,
+          scheduleId: ref.scheduleId,
+          scheduledFor: ref.scheduledFor,
+          conversationId: ref.conversationId,
+        });
+    },
+  };
+}

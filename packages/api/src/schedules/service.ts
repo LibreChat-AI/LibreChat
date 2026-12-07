@@ -232,7 +232,13 @@ interface ScheduleLiveOptions {
   automatic?: boolean;
   policy?: boolean;
   scheduledFor?: string | Date;
-  fixed?: { userId: string; tenantId?: string; conversationId: string; agentId: string };
+  fixed?: {
+    userId: string;
+    tenantId?: string;
+    conversationId: string;
+    agentId: string;
+    dispatch?: true;
+  };
 }
 
 export interface SchedulesService {
@@ -587,6 +593,7 @@ export function createScheduleLimitsResolver(
     return {
       enabled: config.use !== false,
       ...(config.fixed === true && { fixed: true }),
+      ...(config.fixedDispatch === true && { fixedDispatch: true }),
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
@@ -2019,16 +2026,21 @@ export function createSchedulesService(
         return false;
       }
       if (fixed && (owner.id !== fixed.userId || owner.tenantId !== fixed.tenantId)) return false;
-      const [limits, hasAccess, deleting, agentAccess] = await Promise.all([
+      const [limits, hasAccess, deleting, agentAccess, deployment] = await Promise.all([
         engineDeps.runInTenantContext(owner, () => getLimits(owner)),
         engineDeps.hasScheduleAccess(owner),
         fixed ? deps.isUserDeleting(owner.id) : false,
         fixed ? engineDeps.agentAccess(fixed.agentId, owner) : 'ok',
+        fixed?.dispatch ? getLimits() : undefined,
       ]);
       if (
         !limits.enabled ||
         !hasAccess ||
         (fixed && limits.fixed !== true) ||
+        (fixed?.dispatch &&
+          (limits.fixedDispatch !== true ||
+            deployment?.fixedDispatch !== true ||
+            !deployment.enabled)) ||
         deleting ||
         agentAccess !== 'ok'
       ) {
@@ -2367,6 +2379,10 @@ export function createSchedulesService(
     let unconfirmed = 0;
     const cleanupPending: typeof active = [];
     for (const run of active) {
+      if (run.fixedJob) {
+        unconfirmed += 1;
+        continue;
+      }
       // UNKNOWN is not ABSENT — the same distinction the quiesce path draws. A lookup
       // that succeeded and returned null is positive evidence no generation holds this
       // conversation; a lookup that THREW is evidence of nothing.
@@ -2574,6 +2590,10 @@ export function createSchedulesService(
     const unconfirmed: string[] = [];
     const cleanupPending: typeof active = [];
     for (const run of active) {
+      if (run.fixedJob) {
+        unconfirmed.push(run.scheduleId);
+        continue;
+      }
       // Current resumes promote the row back to `started` with a capacity slot, but a
       // rolling deploy or crash-era row may still be `requires_action` while its job is
       // already `running`. So the row status alone cannot prove a genuine pause. Read

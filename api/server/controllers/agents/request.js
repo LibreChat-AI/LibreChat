@@ -93,8 +93,13 @@ const {
 
   admitTurnTitle,
   settleStoppedTurn,
-  admitFixedOccurrence,
-  bindFixedOccurrence,
+  readFixedDispatch,
+  replayFixedDispatch,
+  fixedDispatchReceipt,
+  createFixedDispatchJob,
+  createFixedDispatchOutcome,
+  checkFixedDispatchLive,
+  rejectLegacyFixedDispatch,
   fixedOccurrenceWrites,
   canSettleScheduleInitialization,
   persistFixedOccurrence,
@@ -113,7 +118,9 @@ const {
   settleCompactionSnapshot,
   admitFixedScheduleRun,
   declineFixedScheduleRun,
-  bindFixedScheduleGeneration,
+  claimFixedScheduleJob,
+  bindFixedScheduleJob,
+  getFixedScheduleJob,
   saveConvo,
   getMessages,
   getConvo,
@@ -830,6 +837,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let { parentMessageId = null } = req.body;
   const submittedParent = parentMessageId;
 
+  const fixedDispatch = readFixedDispatch(req);
   const isScheduledFire = isScheduleFireRequest(req);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
   const scheduledFor = isScheduledFire ? bodyScheduledFor : null;
@@ -974,6 +982,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     req.body.overrideUserMessageId = `${recoveredSteerId}${Constants.COMMON_DIVIDER}0`;
   }
   const isNewConvo = !reqConversationId || reqConversationId === 'new';
+  const fixedReplay =
+    fixedDispatch && (await replayFixedDispatch(fixedDispatch, { getFixedScheduleJob }));
+  if (fixedReplay) return res.json(fixedReplay);
+  const legacyFixedRejection = rejectLegacyFixedDispatch({
+    fixedDispatch,
+    isScheduledFire,
+    isNewConvo,
+  });
+  if (legacyFixedRejection) return res.status(409).json(legacyFixedRejection);
   const scheduledNewConversationId = getTrustedNewConversationId({
     isScheduledFire,
     isAgentTrigger: req._isAgentTrigger === true,
@@ -1132,7 +1149,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
 
   // Generate conversationId upfront if not provided - streamId === conversationId always
   // Treat "new" as a placeholder that needs a real UUID (frontend may send "new" for new convos)
-  const streamId = conversationId;
+  let streamId = conversationId;
   req.body.conversationId = conversationId;
 
   /** A durable continuation trigger appends below a completed parent response. If
@@ -1187,7 +1204,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   // check so a deduped retry is never counted against the limiter. Once a
   // stable id is present, an ambiguous store outcome must fail closed.
   let ownedIdempotencyClaim = null;
-  if (clientRequestId) {
+  if (clientRequestId && !fixedDispatch) {
     let claim = null;
     try {
       claim = await GenerationJobManager.claimGeneration(
@@ -1649,6 +1666,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let disconnectSnapshots;
   const persistOccurrence = (save) =>
     persistFixedOccurrence(occurrenceJob, userId, conversationId, save);
+  const fixedOutcome = createFixedDispatchOutcome(
+    fixedDispatch,
+    GenerationJobManager,
+    recordScheduleOutcome,
+  );
+  const settleFixed = () => fixedOutcome?.settle({ streamId, jobCreatedAt, providerExecutionId });
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
@@ -1661,6 +1684,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         checkpointNamespace: client?.checkpointNamespace,
       });
     }
+    if (fixedOutcome) return fixedOutcome.stage({ status, error }, streamId, jobCreatedAt);
     if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
       return true;
     }
@@ -1759,30 +1783,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
-    const fixedOccurrence = await admitFixedOccurrence(
-      req,
-      {
-        userId,
-        conversationId,
-        deliveryKey: clientRequestId,
-        isNewConversation: isNewConvo,
-        agentId: endpointOption.agent_id,
-        retentionMode: req.config?.interfaceConfig?.retentionMode,
-        isTemporary: isScheduledFire && !isNewConvo && isTemporaryTurn(req),
-      },
-      admitFixedScheduleRun,
-      declineFixedScheduleRun,
-    );
-    const fixedScheduleToken = fixedOccurrence?.token;
-    const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
+    if (fixedDispatch) await checkFixedDispatchLive(fixedDispatch, req, isScheduleLive);
+    const jobOptions = {
       startupTelemetry,
-      ...(fixedOccurrence && { onPredecessorRefused: fixedOccurrence.decline }),
       ...(recoveredSteerId && { recoveredSteerId }),
       ...(recoveredSteerPayload && { recoveredSteerPayload }),
       ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {
         expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
       }),
-      ...((isTriggerContinuation || fixedScheduleToken != null) && {
+      ...(isTriggerContinuation && {
         rejectActivePredecessor: true,
       }),
       ...(ownedIdempotencyClaim?.claimToken && {
@@ -1840,7 +1849,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           ? {
               scheduleId,
               scheduledFor,
-              ...(fixedScheduleToken && { fixedScheduleToken }),
               preserveForScheduleReconcile: true,
               ...(Number.isSafeInteger(scheduleConfigRevision) && {
                 scheduleConfigRevision,
@@ -1853,19 +1861,34 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         mcpRequestBody,
         userMessage: preliminaryUserMessage,
       },
-    });
+    };
+    const job = await (fixedDispatch
+      ? createFixedDispatchJob(
+          fixedDispatch,
+          jobOptions,
+          {
+            agentId: endpointOption.agent_id,
+            parentMessageId,
+            isTemporary: isTemporaryTurn(req),
+            retentionMode: req.config?.interfaceConfig?.retentionMode,
+          },
+          {
+            admitFixedScheduleRun,
+            declineFixedScheduleRun,
+            claimFixedScheduleJob,
+            bindFixedScheduleJob,
+            getFixedScheduleJob,
+          },
+          GenerationJobManager,
+        )
+      : GenerationJobManager.createJob(streamId, userId, conversationId, jobOptions));
+    if (fixedDispatch) streamId = job.streamId;
     occurrenceJob = job.metadata;
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
     req.turnStartedAt = jobCreatedAt;
     providerExecutionId = job.metadata?.providerExecutionId;
-    const fixedBinding = bindFixedOccurrence(
-      occurrenceJob,
-      jobCreatedAt,
-      bindFixedScheduleGeneration,
-    );
-    if (fixedBinding) await fixedBinding;
     occurrenceWrites = fixedOccurrenceWrites(occurrenceJob);
 
     /** Account-deletion admission is enforced inside `createJob`, after the job is committed, so a
@@ -1925,6 +1948,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     }
     if (
       scheduleId &&
+      !fixedDispatch &&
       !(await isScheduleLive(scheduleId, scheduleConfigRevision, {
         automatic: req._isManualScheduledFire !== true,
         policy: true,
@@ -1967,6 +1991,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       },
     });
     await finalization.begin();
+    if (fixedDispatch) await checkFixedDispatchLive(fixedDispatch, req, isScheduleLive);
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -2000,6 +2025,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         return;
       }
       generationStartResponseSent = true;
+      if (fixedDispatch)
+        return res.json(fixedDispatchReceipt(fixedDispatch, 'started', jobCreatedAt));
       sendGenerationJson(
         res,
         200,
@@ -2280,6 +2307,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           });
         }
       }
+      await settleFixed();
       return;
     }
 
@@ -3571,6 +3599,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         await title?.release();
         await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
         await finalization.drain(releaseEventChildLease);
+        await settleFixed();
       })
       .catch((drainError) => {
         logger.warn(
@@ -3594,7 +3623,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         if (retry != null) {
           res.set('Retry-After', retry.retryAfter);
           sendGenerationJson(res, retry.status, retry.body, generationProtocolVersion);
-        } else if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH') {
+        } else if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH' && !fixedDispatch) {
           const currentJob = error.currentJob;
           const currentStatus = currentJob?.status;
           if (isTriggerContinuation && (currentJob?.active === true || isCompletionTurn(req))) {
@@ -3750,6 +3779,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         );
       });
     }
+    await settleFixed();
     await releaseEventChildLease?.();
   }
 };
