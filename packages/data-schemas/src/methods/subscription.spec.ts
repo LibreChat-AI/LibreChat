@@ -14,6 +14,7 @@ import type { WatchRecord } from '~/models/watch';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptions } from './subscription';
+import { waitForPause } from './test-helpers';
 import { createWatches } from './watch';
 
 jest.mock('~/config/winston', () => ({
@@ -106,17 +107,53 @@ describe('createWithSlot', () => {
     expect(await stored()).toHaveLength(2);
   });
 
-  it('admits exactly one last-slot claimant across store instances with a legacy row', async () => {
-    await made();
+  it('enforces the exact cap across concurrent writers after the legacy writer drains', async () => {
+    await Rows.createIndexes();
+    const legacy = await made();
     const replica = createSubscriptions(mongoose);
-    const results = await Promise.all([
-      admit(2),
-      admit(2, TENANT_A, owner, replica),
-      admit(2),
-      admit(2, TENANT_A, owner, replica),
-    ]);
-    expect(results.filter((result) => result !== 'limit')).toHaveLength(1);
-    expect(await stored()).toHaveLength(2);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const collection = Rows.collection;
+    const insert = collection.insertOne.bind(collection);
+    // Pause after admission has picked a slot, but let both inserts reach MongoDB.
+    let collision: unknown;
+    const paused = jest.spyOn(collection, 'insertOne').mockImplementationOnce(async (...args) => {
+      enter();
+      await gate;
+      try {
+        return await insert(...args);
+      } catch (error) {
+        collision = error;
+        throw error;
+      }
+    });
+    const first = admit(2);
+    const drained = Promise.allSettled([first]);
+    try {
+      await waitForPause(entered, first);
+      const winner = await admit(2, TENANT_A, owner, replica);
+      if (winner === 'limit') throw new Error('expected the last slot to be available');
+      release();
+      await expect(first).resolves.toBe('limit');
+      expect(collision).toMatchObject({
+        code: 11000,
+        keyPattern: { user: 1, tenantId: 1, slot: 1 },
+      });
+      const rows = await stored();
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === legacy.id)).not.toHaveProperty('slot');
+      expect(rows.find((row) => row.id === winner.id)).toHaveProperty('slot', 0);
+    } finally {
+      release();
+      await drained;
+      paused.mockRestore();
+    }
   });
 
   it('retries a slot conflict without keyPattern, but not an unrelated duplicate', async () => {
