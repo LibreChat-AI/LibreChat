@@ -4,8 +4,10 @@ import Redis from 'ioredis';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { emptyCheckpoint, INTERRUPT } from '@langchain/langgraph-checkpoint';
 import {
   createMethods,
+  createMongoCheckpointRepository,
   createModels,
   fixedOccurrenceToken,
   runAsSystem,
@@ -21,11 +23,13 @@ import {
   registerFixedOccurrenceJob,
 } from './occurrence';
 import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { LazyMongoSaver, LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '~/agents/checkpointer';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { buildPendingAction } from '~/agents/hitl/policy';
+import { createFixedPauseReferences } from './reference';
 import { createSchedulesService } from './service';
 
 const db = new mongoose.Mongoose();
@@ -450,6 +454,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
           threadId: ref.conversationId,
           runId: 'run',
           responseMessageId: 'reply',
+          ttlMs: 60_000,
         },
       );
       expect(
@@ -542,6 +547,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       await expect(load()).resolves.toEqual({
         pause: expect.objectContaining({ streamId, createdAt, providerExecutionId: provider }),
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
+        expiresAt: action.expiresAt,
       });
       await expect(jobs.getActiveJobIdsForUser(ref.userId, tenantId)).resolves.toEqual([
         ref.conversationId,
@@ -557,6 +563,97 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       await expect(
         loadFixedResumeTarget(resolved, { ...expected, actionId: 'old' }, methods, store),
       ).resolves.toBeNull();
+      const deps = { key: 'ab'.repeat(32), registry: methods, store };
+      const issuer = createFixedPauseReferences(deps);
+      const reader = createFixedPauseReferences(deps);
+      const approval = await issuer.issue('approval', resolved, expected);
+      const stream = await issuer.issue('stream', resolved, expected);
+      if (!approval || !stream) throw new Error('Missing pause references');
+      const open = () => reader.resolve('approval', ref, approval);
+      const attach = () => reader.resolve('stream', ref, stream);
+      await expect(open()).resolves.toMatchObject({ target: { pause: proof } });
+      await expect(attach()).resolves.toMatchObject({ target: { pause: proof } });
+      expect(approval).not.toContain(streamId);
+      expect(stream).not.toContain(streamId);
+
+      if (outcome === 'success') {
+        await expect(
+          issuer.issue('approval', resolved, { ...expected, createdAt: 1 }),
+        ).resolves.toBeNull();
+        await expect(reader.resolve('stream', ref, approval)).resolves.toBeNull();
+        await expect(reader.resolve('approval', ref, stream)).resolves.toBeNull();
+        const tagOffset = approval.indexOf(':', 3) + 1;
+        const tampered =
+          approval.slice(0, tagOffset) +
+          (approval[tagOffset] === 'A' ? 'B' : 'A') +
+          approval.slice(tagOffset + 1);
+        await expect(reader.resolve('approval', ref, tampered)).resolves.toBeNull();
+        for (const invalid of [undefined, '', streamId, `v0${approval.slice(2)}`, { approval }]) {
+          await expect(reader.resolve('approval', ref, invalid)).resolves.toBeNull();
+        }
+        await expect(
+          reader.resolve('approval', { ...ref, conversationId: randomUUID() }, approval),
+        ).resolves.toBeNull();
+        for (const foreign of [context(), { ...owner, tenantId: 'foreign' }]) {
+          await tenantStorage.run(foreign, async () => {
+            await expect(
+              reader.resolve('approval', { ...ref, ...foreign }, approval),
+            ).resolves.toBeNull();
+            await expect(issuer.issue('approval', resolved, expected)).resolves.toBeNull();
+          });
+        }
+        await runAsSystem(async () => {
+          await expect(open()).resolves.toBeNull();
+        });
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(action.expiresAt!);
+        try {
+          await expect(open()).resolves.toBeNull();
+          await expect(attach()).resolves.toBeNull();
+        } finally {
+          clock.mockRestore();
+        }
+
+        const stop = await methods.beginFixedScheduleStop(proof);
+        expect(stop).toEqual(expect.any(String));
+        await expect(open()).resolves.toBeNull();
+        await expect(attach()).resolves.toBeNull();
+        await expect(issuer.issue('approval', resolved, expected)).resolves.toBeNull();
+        await db.models.ScheduleRun.updateOne(
+          { scheduleId: ref.scheduleId, fixedStopAttempt: stop },
+          { $unset: { abortSource: 1, abortRequestedAt: 1, fixedStopAttempt: 1 } },
+        );
+
+        const saver = new LazyMongoSaver({
+          repository: createMongoCheckpointRepository({ client: db.connection.getClient() }),
+        });
+        const config = (threadId: string, namespace: string) => ({
+          configurable: {
+            thread_id: threadId,
+            checkpoint_ns: '',
+            [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: namespace,
+          },
+        });
+        const checkpoint = emptyCheckpoint();
+        for (const [namespace, interruptId] of [
+          [checkpointNamespace, action.actionId],
+          [foregroundNamespace, 'foreground'],
+        ]) {
+          const options = config(ref.conversationId, namespace);
+          await saver.putWrites(
+            { configurable: { ...options.configurable, checkpoint_id: checkpoint.id } },
+            [[INTERRUPT, { id: interruptId }]],
+            'task',
+          );
+          await saver.put(options, checkpoint, { source: 'loop', step: 0, parents: {} });
+        }
+        const selected = (await open())?.target.checkpoint;
+        if (!selected) throw new Error('Missing checkpoint selection');
+        const replay = await saver.getTuple(config(selected.threadId, selected.namespace));
+        expect(replay?.pendingWrites).toEqual([['task', INTERRUPT, { id: action.actionId }]]);
+        const other = await saver.getTuple(config(ref.conversationId, foregroundNamespace));
+        expect(other?.pendingWrites).toEqual([['task', INTERRUPT, { id: 'foreground' }]]);
+      }
+
       const claim = { ...proof, attempt: randomUUID() };
       const reserve = (fixed?: FixedScheduleResume) =>
         methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, slot, fixed);
@@ -592,6 +689,8 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       expect(await reserve(loser)).toEqual({ capacitySlot: slot });
       expect(await release(winner)).toBe(false);
       await expect(load()).resolves.toBeNull();
+      await expect(open()).resolves.toBeNull();
+      await expect(attach()).resolves.toBeNull();
 
       const next = loser.attempt;
       expect(
@@ -617,6 +716,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         threadId: ref.conversationId,
         runId: 'run',
         responseMessageId: 'reply',
+        ttlMs: 60_000,
       });
       const nextProof = { ...proof, actionId: nextAction.actionId, providerExecutionId: next };
       for (const stale of [
@@ -670,6 +770,8 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       expect(rotated).not.toHaveProperty('fixedResumeAttempt');
       expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
       await expect(load()).resolves.toBeNull();
+      await expect(open()).resolves.toBeNull();
+      await expect(attach()).resolves.toBeNull();
       await expect(
         loadFixedResumeTarget(
           resolved,
@@ -683,6 +785,14 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
           providerExecutionId: next,
         }),
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
+        expiresAt: nextAction.expiresAt,
+      });
+      const nextRef = await issuer.issue('approval', resolved, {
+        ...expected,
+        actionId: nextAction.actionId,
+      });
+      await expect(reader.resolve('approval', ref, nextRef)).resolves.toMatchObject({
+        target: { pause: nextProof },
       });
       expect(await methods.recordFixedSchedulePause(nextProof)).toBe(true);
       expect(await methods.recordFixedSchedulePause(proof)).toBe(false);
@@ -824,6 +934,8 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       await store.deleteJob(streamId, createdAt);
       await store.createJob(streamId, ref.userId, ref.conversationId, ref.tenantId);
       await expect(load()).resolves.toBeNull();
+      await expect(open()).resolves.toBeNull();
+      await expect(attach()).resolves.toBeNull();
       await recorder({ ...live, providerDrained: false }, true);
       expect(record).toHaveBeenCalledTimes(2);
     } finally {

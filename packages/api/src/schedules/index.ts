@@ -11,6 +11,7 @@ export * from './trigger';
 export * from './occurrence';
 export * from './private';
 export * from './resume';
+export * from './reference';
 export * from './types';
 export * from './mcp';
 

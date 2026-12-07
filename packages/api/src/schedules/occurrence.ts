@@ -127,6 +127,7 @@ export async function loadFixedResumeTarget(
 ): Promise<{
   pause: FixedSchedulePause;
   checkpoint: { threadId: string; namespace: string };
+  expiresAt?: number;
 } | null> {
   if (
     ref.userId !== expected.userId ||
@@ -151,6 +152,7 @@ export async function loadFixedResumeTarget(
   return {
     pause,
     checkpoint: { threadId: pause.conversationId, namespace: pause.checkpointNamespace },
+    expiresAt: found.job.pendingAction?.expiresAt,
   };
 }
 

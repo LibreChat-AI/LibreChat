@@ -724,10 +724,15 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   ): ReturnType<ScheduleMethods['getFixedScheduleJob']> {
     const row = await ScheduleRun()
       .findOne(registeredJob(ref))
-      .select('status +fixedJob +fixedPausedDrainExecution')
+      .select('status abortSource abortRequestedAt +fixedJob +fixedPausedDrainExecution')
       .read('primary')
       .readConcern('majority')
-      .lean<Pick<IScheduleRun, 'fixedJob' | 'status' | 'fixedPausedDrainExecution'>>();
+      .lean<
+        Pick<
+          IScheduleRun,
+          'fixedJob' | 'status' | 'fixedPausedDrainExecution' | 'abortSource' | 'abortRequestedAt'
+        >
+      >();
     const job = row?.fixedJob;
     if (
       !row ||
@@ -743,6 +748,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       createdAt: job.createdAt,
       checkpointNamespace: job.checkpointNamespace,
       ...(row.status === 'requires_action' &&
+        row.abortSource == null &&
+        row.abortRequestedAt == null &&
         job.pausedActionId &&
         row.fixedPausedDrainExecution && {
           pausedActionId: job.pausedActionId,
