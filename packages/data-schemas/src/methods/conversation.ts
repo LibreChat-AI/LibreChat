@@ -4170,7 +4170,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and

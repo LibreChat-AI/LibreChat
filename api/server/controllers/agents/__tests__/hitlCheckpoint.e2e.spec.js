@@ -156,6 +156,7 @@ const {
   createFixedApprovalResolver,
   createFixedDrainRecorder,
   createSchedulesService,
+  createSchedulesHandlers,
   registerFixedOccurrenceJob,
   authenticateFixedDispatch,
   createAgentTriggerExecutionHost,
@@ -784,6 +785,14 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     const { approvalRef: token, streamRef: streamToken } = issued.body;
     expect(token).not.toBe(streamToken);
+    const abort = await request(app)
+      .post('/api/agents/chat/abort')
+      .set('Authorization', 'Bearer owner')
+      .set(FIXED_STREAM_HEADER, streamToken)
+      .send({ streamId, conversationId, generationCreatedAt: createdAt });
+    expect(abort.status).toBe(404);
+    expect(abort.text).not.toContain(streamId);
+    expect(await jobs.getJob(streamId)).toMatchObject({ status: 'requires_action', createdAt });
     for (const value of [streamId, ref.deliveryKey, checkpointNamespace, first]) {
       expect(issued.text).not.toContain(value);
       expect(history.text).not.toContain(value);
@@ -1119,7 +1128,9 @@ test('signed fixed fire admits and replays one private controller job without to
   const conversationId = randomUUID();
   const anchor = randomUUID();
   const agentId = 'agent-fixed-dispatch';
-  const scheduleId = randomUUID();
+  let scheduleId;
+  const scheduleApp = express();
+  scheduleApp.use(express.json());
   const scheduledFor = new Date();
   const user = new mongoose.Types.ObjectId(USER_ID);
   const limits = { ...DEFAULT_SCHEDULE_LIMITS, fixed: true, fixedDispatch: true };
@@ -1156,9 +1167,22 @@ test('signed fixed fire admits and replays one private controller job without to
       { userId: USER_ID },
       { conversationId, messageId: anchor, text: 'Committed reply', isCreatedByUser: false },
     );
-    const schedule = await mockMethods.createSchedule({
-      id: scheduleId,
-      user,
+    const handlers = createSchedulesHandlers({
+      methods: mockMethods,
+      getLimits: mockSchedule.getLimits,
+      canViewAgent: async () => true,
+      isUserDeleting: async () => false,
+      preflightMCP: async () => [],
+      deleteSchedule: mockSchedule.deleteScheduleForOwner,
+    });
+    const ownerHandler = (handler) => (req, res) => {
+      req.user = { id: USER_ID, tenantId, role: 'USER' };
+      return asOwner(() => handler(req, res));
+    };
+    scheduleApp.post('/api/schedules', ownerHandler(handlers.createSchedule));
+    scheduleApp.delete('/api/schedules/:id', ownerHandler(handlers.deleteSchedule));
+    const payload = {
+      clientRequestId: randomUUID(),
       agent_id: agentId,
       name: 'Fixed',
       prompt: 'Run the digest',
@@ -1166,7 +1190,24 @@ test('signed fixed fire admits and replays one private controller job without to
       targetConversationId: conversationId,
       cadence: { frequency: 'daily', hour: 8, minute: 0 },
       timezone: 'UTC',
-    });
+    };
+    const unavailable = await request(scheduleApp)
+      .post('/api/schedules')
+      .send({
+        ...payload,
+        targetConversationId: randomUUID(),
+      });
+    expect(unavailable.status).toBe(400);
+    expect(unavailable.body).toEqual({ code: 'fixed_schedule_target_unavailable' });
+    const created = await request(scheduleApp).post('/api/schedules').send(payload);
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ target: 'fixed', targetConversationId: conversationId });
+    scheduleId = created.body.id;
+    const replay = await request(scheduleApp).post('/api/schedules').send(payload);
+    expect(replay.status).toBe(201);
+    expect(replay.body.id).toBe(scheduleId);
+    const schedule = await mockMethods.getScheduleById(scheduleId, USER_ID);
+    expect(schedule.nextRunAt).toBeInstanceOf(Date);
     const result = await fireSchedule(
       {
         methods: mockMethods,
@@ -1299,6 +1340,13 @@ test('signed fixed fire admits and replays one private controller job without to
     expect(await asOwner(() => mockMethods.listScheduleRunHistory(USER_ID, { limit: 10 }))).toEqual(
       [expect.objectContaining({ scheduleId, status: 'error' })],
     );
+    const deleted = await request(scheduleApp).delete(`/api/schedules/${scheduleId}`);
+    expect(deleted.status).toBe(200);
+    expect(await asOwner(() => mockMethods.getScheduleById(scheduleId, USER_ID))).toBeNull();
+    expect(
+      await asOwner(() => mockMethods.getConvoOwnership(USER_ID, conversationId)),
+    ).not.toBeNull();
+    expect(await jobs.getJob(conversationId)).toMatchObject({ createdAt: foreground.createdAt });
   } finally {
     release.resolve();
     if (oldSecret == null) delete process.env.JWT_SECRET;
