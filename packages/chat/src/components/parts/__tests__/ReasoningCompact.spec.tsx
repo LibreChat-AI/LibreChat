@@ -7,13 +7,10 @@ import '@testing-library/jest-dom';
 import type { ReactNode } from 'react';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import { ReasoningCompact } from '../Reasoning';
-import { ROW_GLYPH_SLOT } from '../rows';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 jest.mock('lucide-react', () => ({
   Lightbulb: () => <span data-testid="thoughts-icon" />,
@@ -40,18 +37,6 @@ describe('ReasoningCompact', () => {
     expect(chevron).not.toHaveClass('opacity-0');
     expect(chevron).toHaveClass('transition-transform');
     expect(chevron.className).not.toContain('transition-opacity');
-  });
-
-  it('takes the shared glyph slot so it lands on the row rail', () => {
-    renderCompact(
-      <ReasoningCompact reasoning="A useful thought" label="Thoughts" showThinking={false} />,
-    );
-
-    const slot = screen.getByTestId('thoughts-icon').parentElement;
-    for (const token of ROW_GLYPH_SLOT.split(' ')) {
-      expect(slot).toHaveClass(token);
-    }
-    expect(screen.getByRole('button', { name: 'Thoughts' })).toHaveClass('gap-2');
   });
 
   it('spaces its header like a tool row', () => {

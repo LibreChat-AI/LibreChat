@@ -3,6 +3,7 @@ import { cn } from '@librechat/client';
 import * as Ariakit from '@ariakit/react';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
+import ActionButton from '../../messages/ActionButton';
 
 /** Hover pacing: a brief intent delay so sweeping past the gauge doesn't pop
  *  the card open, and a grace period for the pointer to travel into it. */
@@ -10,12 +11,10 @@ const SHOW_DELAY_MS = 100;
 const HIDE_DELAY_MS = 150;
 
 /** `--usage-card-wide` is the wide card's width, less the popover's padding and
- *  border when the viewport caps it: room for the context legend's two columns.
- *  Each direction borrows the pacing of the collapsible roll it travels with. */
-const CARD =
-  '[--usage-card-wide:min(24rem,calc(100vw_-_2.5rem_-_2px))] max-w-full transition-width motion-reduce:transition-none';
-const CARD_WIDE = 'w-(--usage-card-wide) duration-300 ease-out';
-const CARD_NARROW = 'w-72 duration-200 ease-in';
+ *  border when the viewport caps it: room for the context legend's two columns. */
+const CARD = '[--usage-card-wide:min(24rem,calc(100vw_-_2.5rem_-_2px))] max-w-full';
+const CARD_WIDE = 'w-(--usage-card-wide)';
+const CARD_NARROW = 'w-72';
 
 export interface UsagePopoverProps {
   /** Pending hover work is dropped when this changes (the viewed conversation) */
@@ -120,6 +119,7 @@ export default function UsagePopover({
    *  the popover for a conversation the user has navigated away from. */
   useEffect(() => cancelTimers, [cancelTimers, resetKey]);
 
+  const Trigger = triggerVariant ? ActionButton : Button;
   return (
     <>
       {/* Hover shows the card; the disclosure keeps click / Enter / Space
@@ -131,7 +131,8 @@ export default function UsagePopover({
         store={popover}
         type="button"
         render={
-          <Button
+          <Trigger
+            aria-label={label}
             variant={triggerVariant ?? 'ghost'}
             size={triggerVariant == null ? 'icon-theme' : 'default'}
             shape={triggerVariant == null ? 'round' : undefined}
@@ -176,7 +177,7 @@ export default function UsagePopover({
         }}
         className={cn(
           triggerVariant == null &&
-            'animate-in fade-in zoom-in-95 duration-300 motion-reduce:animate-none',
+            'animate-in fade-in zoom-in-95 duration-150 ease-out motion-reduce:animate-none',
         )}
       >
         {trigger(popoverOpen)}

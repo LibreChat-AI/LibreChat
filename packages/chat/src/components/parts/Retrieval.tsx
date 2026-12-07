@@ -15,6 +15,7 @@ import { useToolCallIntent } from '../../react/parts/intent';
 import useProgress from '../../react/parts/useProgress';
 import { useMessagePartsHost } from '../../react/host';
 import useRowHandoff from '../../react/parts/handoff';
+import { isXmlMime } from '../../core/parts/preview';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
@@ -289,7 +290,7 @@ function getFileIcon(mimeType?: string): (props: { className?: string }) => Reac
     mimeType.includes('javascript') ||
     mimeType.includes('typescript') ||
     mimeType.includes('json') ||
-    mimeType.includes('xml') ||
+    isXmlMime(mimeType) ||
     mimeType.includes('html')
   ) {
     return FileCode;

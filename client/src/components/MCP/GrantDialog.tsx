@@ -1,4 +1,5 @@
 import { useState, useId } from 'react';
+import { Tools } from 'librechat-data-provider';
 import { Button, Input, Label, Spinner, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
@@ -20,6 +21,8 @@ export interface GrantCopy {
   boundary: TranslationKeys;
   /** Replaces the status line for a state, where the default speaks of schedules. */
   status?: Partial<Record<RunGrantView['state'], TranslationKeys>>;
+  /** Replaces the notice that the subject's tools are refused until a grant is made. */
+  required?: TranslationKeys;
   confirmed?: TranslationKeys;
 }
 
@@ -45,6 +48,7 @@ const messageKeys = {
  */
 export default function GrantDialog({
   canConfirm = true,
+  blocked = false,
   longest = false,
   source,
   copy,
@@ -55,6 +59,8 @@ export default function GrantDialog({
   triggerRef,
 }: {
   canConfirm?: boolean;
+  /** The caller is editing settings that invalidate this grant. */
+  blocked?: boolean;
   /**
    * Start the lifetime at the longest the operator allows, for a grant whose subject runs for
    * as long as it exists, like a schedule. Otherwise it starts at one hour.
@@ -82,6 +88,7 @@ export default function GrantDialog({
             <Grant
               key={subjectKey}
               canConfirm={canConfirm}
+              blocked={blocked}
               longest={longest}
               source={source}
               copy={copy}
@@ -96,11 +103,13 @@ export default function GrantDialog({
 /** One subject's grant and the owner's choices for it. */
 function Grant({
   canConfirm,
+  blocked,
   longest,
   source,
   copy,
 }: {
   canConfirm: boolean;
+  blocked: boolean;
   longest: boolean;
   source: GrantSource;
   copy: GrantCopy;
@@ -114,16 +123,19 @@ function Grant({
   const [typed, setHours] = useState<number | null>(null);
   const hours = typed ?? (longest ? query.data?.offer?.maxLifetimeHours : undefined) ?? 1;
   const [message, setMessage] = useState<'success' | 'revoked' | 'error' | null>(null);
-  const busy = confirm.isLoading || revoke.isLoading || query.isFetching;
+  const busy = blocked || confirm.isLoading || revoke.isLoading || query.isFetching;
   const data: RunGrantView | undefined = query.data;
   const choosing = canConfirm && data?.offer != null;
   const state = useGrantChoice(data);
+  const needsCode =
+    data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
   const commit = () => {
-    if (!data?.offer || !state.some) return;
+    if (busy || !data?.offer || !state.some || needsCode) return;
     setMessage(null);
     confirm.mutate(
       {
         offerDigest: data.offer.digest,
+        ...(data.offer.workspaceDigest && { workspaceDigest: data.offer.workspaceDigest }),
         expectedRevision: data.revision,
         lifetimeHours: hours,
         ...state.request,
@@ -138,7 +150,7 @@ function Grant({
     );
   };
   const withdraw = () => {
-    if (!data?.revision) return;
+    if (busy || !data?.revision) return;
     setMessage(null);
     revoke.mutate(data.revision, {
       onSuccess: () => setMessage('revoked'),
@@ -161,7 +173,7 @@ function Grant({
           <p role="status">{localize(copy.status?.[data.state] ?? statusKeys[data.state])}</p>
           {data.required && (
             <p className="text-status-warning text-sm">
-              {localize('com_ui_schedule_consent_required')}
+              {localize(copy.required ?? 'com_ui_schedule_consent_required')}
             </p>
           )}
           {data.requireAfterMs != null && (
@@ -178,6 +190,16 @@ function Grant({
               })}
             </p>
           )}
+          {data.codeWorkspaces?.length ? (
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_events_workspaces')}:{' '}
+              {data.codeWorkspaces
+                .map(({ workspaceId, additionalWorkspaceIds }) =>
+                  [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
+                )
+                .join('; ')}
+            </p>
+          ) : null}
           <GrantTools data={data} choosing={choosing} state={state} busy={busy} />
           {canConfirm && data.offer && (
             <>
@@ -196,6 +218,7 @@ function Grant({
                 disabled={
                   busy ||
                   !state.some ||
+                  needsCode ||
                   !Number.isInteger(hours) ||
                   hours < 1 ||
                   hours > data.offer.maxLifetimeHours
@@ -203,6 +226,11 @@ function Grant({
               >
                 {localize('com_ui_schedule_consent_confirm')}
               </Button>
+              {needsCode && (
+                <p className="text-text-secondary text-xs">
+                  {localize('com_ui_schedule_workspaces_code_required')}
+                </p>
+              )}
               {!state.some && (
                 <p className="text-text-secondary text-xs">
                   {localize('com_ui_schedule_consent_none_selected')}

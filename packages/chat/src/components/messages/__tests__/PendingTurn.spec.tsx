@@ -15,12 +15,10 @@ import { revealedQueuedTurnFamily } from '../../../react/steer/rows';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { ChatContext } from '../../../react/chat/context';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import PendingTurn from '../PendingTurn';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 const CONVO_ID = 'convo-pending';
 const RESPONSE_ID = 'response-1';
@@ -50,6 +48,7 @@ function renderPendingTurn({
     <span data-testid="markdown">{content}</span>
   ),
   renderMessageIcon = jest.fn(() => <span data-testid="message-icon" />),
+  hostIcon = true,
 }: {
   revealed?: RevealedQueuedTurn | null;
   latestMessageId?: string;
@@ -59,6 +58,8 @@ function renderPendingTurn({
   enableUserMsgMarkdown?: boolean;
   renderMarkdown?: (props: { content: string }) => ReactNode;
   renderMessageIcon?: MessagesHost['renderMessageIcon'];
+  /** Whether the host draws its own icon; without one the package draws it. */
+  hostIcon?: boolean;
 } = {}) {
   const store = createStore();
   if (revealed != null) {
@@ -73,7 +74,9 @@ function renderPendingTurn({
     }),
     renderMarkdown,
   });
-  const messagesHost = createMessagesHost({ renderMessageIcon });
+  const messagesHost = createMessagesHost({
+    renderMessageIcon: hostIcon ? renderMessageIcon : undefined,
+  });
   const rendered = render(
     <JotaiProvider store={store}>
       <ChatContext.Provider
@@ -104,7 +107,7 @@ describe('PendingTurn', () => {
     expect(row.querySelector('.message-render')).not.toBeNull();
     expect(row.querySelector('.user-turn')).not.toBeNull();
     expect(row).toHaveTextContent('queued follow-up');
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_queued_turn_starting');
+    expect(screen.getByRole('status')).toHaveTextContent('Starting as the next turn');
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
 
@@ -125,10 +128,17 @@ describe('PendingTurn', () => {
     });
   });
 
+  it('draws the turn when the host names no icon of its own', () => {
+    renderPendingTurn({ revealed: reveal(), hostIcon: false });
+
+    expect(screen.getByTestId('pending-turn')).toHaveTextContent('queued follow-up');
+    expect(screen.queryByTestId('message-icon')).not.toBeInTheDocument();
+  });
+
   it('uses the generic user label when names are hidden', () => {
     renderPendingTurn({ revealed: reveal(), usernameDisplay: false });
 
-    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('com_user_message');
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('You');
   });
 
   it('renders plain text unless the viewer wants user markdown', () => {

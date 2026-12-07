@@ -191,7 +191,14 @@ function Harness({ conversationId }: { conversationId: string }) {
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: true, pending: false, failed: false, retry: () => {} }}
+          value={{
+            ready: true,
+            pending: false,
+            failed: false,
+            denied: false,
+            missing: false,
+            retry: () => {},
+          }}
         >
           <ChatForm
             index={0}
@@ -287,6 +294,27 @@ describe('ChatForm action bar', () => {
       expect(textarea).toHaveValue('hello');
       expect(rendersAfter(rendersBefore)).toEqual([]);
       expect(mockBarBody.runs).toBe(runsBefore);
+    },
+    20000,
+  );
+
+  test.each([
+    { name: 'a new chat', conversationId: 'new', submitting: false },
+    { name: 'a saved chat with a run in flight', conversationId: 'saved-chat', submitting: true },
+  ])(
+    'the form body does not re-run while the draft is typed in $name',
+    async (scenario) => {
+      renderComposer(scenario);
+      const textarea = await screen.findByTestId('text-input');
+      await userEvent.click(textarea);
+      await userEvent.keyboard('h');
+      const runsBefore = mockFormBody.runs;
+      expect(runsBefore).toBeGreaterThan(0);
+
+      await userEvent.keyboard('ello');
+
+      expect(textarea).toHaveValue('hello');
+      expect(mockFormBody.runs).toBe(runsBefore);
     },
     20000,
   );

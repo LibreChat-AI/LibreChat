@@ -13,6 +13,7 @@ import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service'
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { PreflightError } from '~/agents/authority/preflight';
+import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
 
@@ -87,7 +88,12 @@ function buildScheduleTriggerEnvelope(
       occurredAt: scheduledFor.getTime(),
       source: { id: schedule.id, type: 'schedule' },
     },
-    input: schedule.prompt,
+    // Filled for this occurrence, in the schedule's own timezone.
+    input: renderSchedulePrompt(schedule.prompt, {
+      at: scheduledFor,
+      timezone: schedule.timezone,
+      name: schedule.name,
+    }),
     run: {
       conversationId,
       timezone: schedule.timezone,
@@ -95,6 +101,7 @@ function buildScheduleTriggerEnvelope(
       ...(triggerFiles.length > 0 && { files: triggerFiles }),
       metadata: {
         manual,
+        ...(schedule.codeWorkspaces != null && { workspaceDefaults: true }),
         ...(typeof schedule.configRevision === 'number' && {
           configRevision: schedule.configRevision,
         }),
@@ -180,6 +187,7 @@ export async function fireSchedule(
   // worker (lease expired + re-claimed, or the schedule edited/re-enabled/deleted
   // — all of which rotate the token) cannot clobber the newer authoritative state.
   const claimToken = schedule.claimToken;
+  const requiresEnabled = !options?.manual || schedule.codeWorkspaces != null;
 
   /**
    * Rolls back the `started` row this fire reserved. Fenced on the conversation id it
@@ -262,6 +270,11 @@ export async function fireSchedule(
     }
     return { fired: false, skipped: 'superseded' as const };
   };
+
+  if (options?.manual && !schedule.enabled && schedule.codeWorkspaces != null) {
+    await releaseManualLease();
+    return { fired: false, skipped: 'workspace_enable_required' };
+  }
 
   if (nextRunAt == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
@@ -412,7 +425,7 @@ export async function fireSchedule(
       // branch that returns before ever reaching it.
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
@@ -467,7 +480,7 @@ export async function fireSchedule(
     // here, so a superseded fire simply steps aside.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       return stepAsideSuperseded();
     }
@@ -509,7 +522,7 @@ export async function fireSchedule(
       }
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
@@ -741,7 +754,7 @@ export async function fireSchedule(
     // user explicitly triggered it.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       await rollbackReservation(conversationId);
       return stepAsideSuperseded();

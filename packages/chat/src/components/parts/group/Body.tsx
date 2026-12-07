@@ -1,12 +1,12 @@
 import { cn } from '@librechat/client';
 import { ContentTypes, isOpaqueReasoning } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import { getPartKeyIndex } from '../../../core/content';
 import { ReasoningCompact } from '../Reasoning';
 
 export type ToolGroupBodyProps = {
-  parts: { part: TMessageContentParts; idx: number }[];
+  parts: { part: StoredContentPart; idx: number }[];
   isSubmitting: boolean;
   isLast: boolean;
   showThinking: boolean;
@@ -15,7 +15,7 @@ export type ToolGroupBodyProps = {
   thinkingLabel: string;
   thoughtsLabel: string;
   renderPart: (
-    part: TMessageContentParts,
+    part: StoredContentPart,
     idx: number,
     isLastPart: boolean,
     onToolExpand?: () => void,

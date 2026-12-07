@@ -132,6 +132,33 @@ describe('announceStoppedReply', () => {
     );
   });
 
+  it.each(['msg-1', 'newer-reply'])(
+    'only attaches the stopping reply when the write returns %s',
+    async (winner) => {
+      const settled = {
+        lastResponseAt: new Date(),
+        lastResponseMessageId: winner,
+        updatedAt: new Date(),
+      };
+      const finalEvent = { conversation: { conversationId: 'convo-1', title: 'Existing title' } };
+      await announceStoppedReply(
+        { saveConvo: jest.fn().mockResolvedValue({ ...settled, user: 'private' }) },
+        {
+          ctx,
+          conversationId: 'convo-1',
+          reply: { messageId: 'msg-1', content: readable },
+          context: 'spec',
+          finalEvent,
+        },
+      );
+      expect(finalEvent.conversation).toEqual({
+        conversationId: 'convo-1',
+        title: 'Existing title',
+        ...(winner === 'msg-1' && settled),
+      });
+    },
+  );
+
   /* An interrupt before the model's first real token still persists the unfinished assistant
      row; a dot raised for it names a reply the user can never open. */
   it('leaves a stopped turn that produced nothing to read alone', async () => {

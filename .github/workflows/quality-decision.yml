@@ -15,6 +15,16 @@ permissions:
 
 jobs:
   resolve:
+    # Every pull request comment starts a Change Quality run, and each run sends this workflow
+    # several events. Only a `/quality` request's run (titled by Change Quality's run-name), a
+    # merge group's finished run, or a push has anything to publish; skipping the rest here keeps
+    # them off a runner.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'issue_comment' &&
+      startsWith(github.event.workflow_run.display_title, 'Quality PR #')) ||
+      (github.event.workflow_run.event == 'merge_group' &&
+      github.event.workflow_run.status == 'completed')
     runs-on: ubuntu-latest
     permissions: {}
     outputs:

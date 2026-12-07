@@ -18,15 +18,18 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPClientCapabilityProfile } from '~/mcp/capabilities';
+import type { PrimaryAgentRequest } from './authorized';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
   resolveEphemeralTools,
   resolveEphemeralMCPServers,
+  publishEphemeralMCPServers,
   synthesizeToggleToolOptions,
 } from '~/agents/toggles';
 import { requiresEphemeralUserConnection, validateMCPServerConfig } from '~/mcp/utils';
 import { resolveMCPClientCapabilityProfile } from '~/mcp/capabilities';
 import { getLookupConcurrency } from '~/utils/concurrency';
+import { takeAuthorizedPrimaryAgent } from './authorized';
 import { getCustomEndpointConfig } from '~/app/config';
 import { mapWithConcurrency } from '~/utils/promise';
 
@@ -54,8 +57,7 @@ export interface LoadAgentDeps {
 }
 
 export interface LoadAgentParams {
-  req: {
-    user?: { id?: string; role?: string };
+  req: PrimaryAgentRequest & {
     config?: AppConfig;
     body?: {
       promptPrefix?: string;
@@ -106,7 +108,7 @@ export async function loadEphemeralAgent(
    *  it over the agent's tools, so it would otherwise both inject a deselected
    *  or hidden server's `serverInstructions` and omit a spec-pinned server's. */
   if (requestAgent != null && Array.isArray(requestAgent.mcp)) {
-    requestAgent.mcp = [...mcpServers];
+    publishEphemeralMCPServers(requestAgent, [...mcpServers]);
   }
   /** Spec flags are defaults an explicit request toggle overrides. Same
    *  downstream gating as persisted agents still applies: `createRun` only
@@ -224,4 +226,17 @@ export async function loadAgent(
 
   agent.version ??= agent.versions?.length ?? 0;
   return agent;
+}
+
+/** Resolve the primary chat agent after endpoint and model-spec options are applied. */
+export async function loadPrimaryAgent(
+  params: LoadAgentParams,
+  deps: LoadAgentDeps,
+): Promise<Agent | null> {
+  const { req, agent_id, endpoint } = params;
+  const agent = takeAuthorizedPrimaryAgent(req, agent_id);
+  if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
+    return agent;
+  }
+  return loadAgent(params, deps);
 }

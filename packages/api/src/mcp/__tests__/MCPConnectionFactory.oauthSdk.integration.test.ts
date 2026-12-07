@@ -16,6 +16,7 @@ import {
   type OAuthTestServer,
   type OAuthTestServerOptions,
 } from './helpers/oauthTestServer';
+import { resetHardenedOAuthFetchDispatchers } from '~/mcp/oauth/hardenedFetch';
 import { persistMCPAuthorizationTransaction } from '~/mcp/authorization';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createOAuthCallback, getMCPOAuthLeaseId } from '~/mcp/oauth';
@@ -198,6 +199,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
 
   afterEach(async () => {
     await safeDisconnect(connection);
+    resetHardenedOAuthFetchDispatchers();
     if (server) {
       await server.close();
     }
@@ -346,10 +348,10 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
       rotateRefreshTokens: true,
       requireResourceParameter: true,
     });
-    const flowManager = new FlowStateManager<MCPOAuthTokens>(
-      new MockKeyv<MCPOAuthTokens>() as unknown as Keyv,
-      { ttl: 30000, ci: true },
-    );
+    const flowManager = new FlowStateManager<MCPOAuthTokens>(new Keyv(), {
+      ttl: 30000,
+      ci: true,
+    });
     const tokenMethods = {
       findToken: tokenStore.findToken,
       createToken: tokenStore.createToken,
@@ -1382,8 +1384,8 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         isHiddenFromPrincipal: jest.fn().mockResolvedValue(false),
         resolveAllowlists: jest.fn().mockResolvedValue({
           allowedDomains: [new URL(server.url).host],
-          allowedAddresses: null,
-          useSSRFProtection: false,
+          allowedAddresses: [new URL(server.url).host],
+          useSSRFProtection: true,
         }),
       } as unknown as MCPServersRegistry);
       restore.push(() => registrySpy.mockRestore());

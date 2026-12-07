@@ -121,13 +121,20 @@ test.describe('skill file authoring tools', () => {
       page.getByTestId('messages-view').getByText(`${EDIT_FINAL_TEXT}: ${skillName}`),
     ).toBeVisible({ timeout: 30000 });
 
+    /** The skill's route is a deep link: it opens the skill in the editor dialog over a new chat. */
     await page.goto(`/skills/${editedSkill._id}`, { timeout: 10000 });
-    await expect(page.getByRole('heading', { level: 1, name: skillName })).toBeVisible();
-    await expect(page.getByText(EDITED_DESCRIPTION)).toBeVisible();
+    const editor = page.getByRole('dialog', { name: 'Edit skill', exact: true });
+    await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(skillName);
+    await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
+      EDITED_DESCRIPTION,
+    );
 
-    await page.getByTestId('app-pane').getByRole('button', { name: 'Delete', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(page).toHaveURL((url) => url.pathname === '/skills');
+    await editor.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Delete', exact: true })
+      .getByRole('button', { name: 'Delete', exact: true })
+      .click();
+    await expect(editor).toBeHidden();
     const token = await getAccessToken(page);
     await expect.poll(async () => findSkill(page, skillName, token)).toBeNull();
   });

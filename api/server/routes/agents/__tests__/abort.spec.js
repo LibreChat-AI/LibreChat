@@ -494,7 +494,7 @@ describe('Agent Abort Endpoint', () => {
             unfinished: false,
             isCreatedByUser: false,
           }),
-          expect.objectContaining({ context: expect.stringContaining('abort endpoint') }),
+          expect.objectContaining({ requireParent: true }),
         );
       });
 

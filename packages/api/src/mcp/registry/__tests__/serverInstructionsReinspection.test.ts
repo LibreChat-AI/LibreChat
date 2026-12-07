@@ -103,6 +103,28 @@ describe('MCPServersRegistry — YAML servers declaring serverInstructions', () 
     expect(inspectSpy).toHaveBeenCalledTimes(1);
     expect(result).toHaveProperty('instr');
   });
+
+  it('should detect an admin override of toolFilter on a YAML server', async () => {
+    await registry.addServer('instr', yamlConfig, 'CACHE');
+    inspectSpy.mockClear();
+
+    const overridden: t.MCPOptions = { ...yamlConfig, toolFilter: { include: ['search'] } };
+    const result = await registry.ensureConfigServers({ instr: overridden });
+
+    expect(inspectSpy).toHaveBeenCalledTimes(1);
+    expect(result.instr?.toolFilter).toEqual({ include: ['search'] });
+  });
+
+  it('should detect an admin override of omitEmptyOptionalArgs on a YAML server', async () => {
+    await registry.addServer('instr', yamlConfig, 'CACHE');
+    inspectSpy.mockClear();
+
+    const overridden: t.MCPOptions = { ...yamlConfig, omitEmptyOptionalArgs: true };
+    const result = await registry.ensureConfigServers({ instr: overridden });
+
+    expect(inspectSpy).toHaveBeenCalledTimes(1);
+    expect(result.instr?.omitEmptyOptionalArgs).toBe(true);
+  });
 });
 
 describe('resolveServerInstructions', () => {

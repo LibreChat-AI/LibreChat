@@ -7,6 +7,7 @@ import type {
   PartMetadata,
   TConversation,
   EventSubmission,
+  CodeApprovalMode,
 } from 'librechat-data-provider';
 import type { AnnounceOptions, ConvoTitleState } from '../../core';
 import type { ChatContract } from '../chat/contract';
@@ -63,6 +64,19 @@ export type TitleServices = {
 
 /** The composer's stored drafts and the launch that ties a send to its conversation. */
 export type DraftServices = {
+  /** Promotes this draft launch’s approval pick, or returns false once the pane leaves it. */
+  recoverApproval?: (
+    submission: EventSubmission,
+    conversationId: string,
+  ) => CodeApprovalMode | false | undefined;
+  /** Captures the saved approval baseline before the final frame is merged with local state. */
+  settleApproval?: (
+    submission: EventSubmission,
+    conversation: Pick<
+      TConversation,
+      'conversationId' | 'codeApprovalMode' | 'lastResponseMessageId'
+    >,
+  ) => void;
   /** Stores (or clears, when empty) the composer text for a draft id. */
   save: (draft: { id: string; value?: string }) => void;
   /** The draft id a pane uses for a conversation, the pane's new-chat id when it has none. */
@@ -85,6 +99,11 @@ export type NavigationServices = {
   /** The conversation id in the route, `new` on a new chat. */
   conversationId?: string;
   navigate: (path: string, options?: { replace?: boolean }) => void;
+  /**
+   * Whether the pane shows this conversation now. It reads the latest state, not the render a
+   * handler was made in, so a request that settles after the pane moved on can tell.
+   */
+  shows: (conversationId: string) => boolean;
 };
 
 /** Where attention goes as a turn opens and settles. */
@@ -154,6 +173,8 @@ export type LegacyStreamServices = {
     conversationId?: string | null,
     options?: { includeNewChatDraft?: boolean },
   ) => void;
+  /** As `ResumableCache.releaseNewConversation`, for a first turn this stream was closed on. */
+  releaseNewConversation: (conversationId: string) => void;
 };
 
 /** The pane a set of event services writes for. */

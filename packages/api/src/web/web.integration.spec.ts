@@ -32,10 +32,15 @@ const ENV_NAMES = [
   'KEENABLE_FETCH_URL',
   'SEARXNG_API_KEY',
   'SEARXNG_INSTANCE_URL',
+  'FIRECRAWL_API_KEY',
+  'FIRECRAWL_API_URL',
+  'FIRECRAWL_BASE_URL',
+  'FIRECRAWL_VERSION',
 ] as const;
 
 interface CapturedRequest {
   path: string;
+  /** The key sent as `X-API-Key` or, by Firecrawl, as a bearer token. */
   apiKey: string | null;
 }
 
@@ -50,7 +55,11 @@ describe('web search credentials reach the search library', () => {
   let results: Array<{ title: string; url: string; snippet: string }> = [];
   const server = http.createServer((req, res) => {
     const apiKey = req.headers['x-api-key'];
-    requests.push({ path: req.url ?? '', apiKey: typeof apiKey === 'string' ? apiKey : null });
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    requests.push({
+      path: req.url ?? '',
+      apiKey: typeof apiKey === 'string' ? apiKey : (bearer ?? null),
+    });
     req.resume();
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
@@ -138,7 +147,7 @@ describe('web search credentials reach the search library', () => {
     });
     expect(authenticated).toBe(true);
 
-    /** Firecrawl's option block is typed looser than the library's and no case here scrapes with it. */
+    /** Firecrawl's option block is typed looser than the library's and no case here sets it. */
     const { firecrawlOptions: _firecrawlOptions, ...searchConfig } = authResult;
     const agents = resolveWebSearchSSRFAgents(authResult, webSearchConfig?.allowedAddresses);
     const tool = createSearchTool({ ...searchConfig, ...agents, logger });
@@ -295,6 +304,94 @@ describe('web search credentials reach the search library', () => {
     ]);
   });
 
+  describe('Firecrawl at a URL of its own', () => {
+    /** Searches SearXNG at a URL stored in config, then scrapes its one hit with Firecrawl. */
+    async function scrape(
+      config: TWebSearchConfigInput,
+      userValues?: Record<string, string>,
+    ): Promise<Array<[string, string | null]>> {
+      results = [{ title: 'LibreChat', url: 'https://www.librechat.ai/', snippet: 'Open source' }];
+      const sent = await search(
+        {
+          searchProvider: SearchProviders.SEARXNG,
+          searxngInstanceUrl: `http://${allowedAddress}/search`,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          ...config,
+        },
+        userValues,
+      );
+      return sent.map(({ path, apiKey }) => [path.split('?')[0], apiKey]);
+    }
+
+    it('scrapes an environment Firecrawl URL without a key while FIRECRAWL_API_KEY is unset', async () => {
+      process.env.FIRECRAWL_API_URL = `http://${allowedAddress}/own`;
+
+      expect(await scrape({})).toEqual([
+        ['/search', null],
+        ['/own/v2/scrape', null],
+      ]);
+    });
+
+    it('never lets the search library send FIRECRAWL_API_KEY when the configured key references an unset variable', async () => {
+      process.env.FIRECRAWL_API_KEY = PLATFORM_KEY;
+      process.env.FIRECRAWL_API_URL = `http://${allowedAddress}/own`;
+
+      expect(await scrape({ firecrawlApiKey: '${LC_UNSET_FIRECRAWL_KEY}' })).toEqual([
+        ['/search', null],
+        ['/own/v2/scrape', null],
+      ]);
+    });
+
+    it.each([
+      { state: 'unset', value: undefined },
+      { state: 'user_provided', value: AuthType.USER_PROVIDED },
+    ])(
+      "scrapes a user's own Firecrawl URL without a key while FIRECRAWL_API_KEY is $state",
+      async ({ value }) => {
+        if (value != null) {
+          process.env.FIRECRAWL_API_KEY = value;
+        }
+
+        expect(await scrape({}, { FIRECRAWL_API_URL: `http://${allowedAddress}/user` })).toEqual([
+          ['/search', null],
+          ['/user/v2/scrape', null],
+        ]);
+      },
+    );
+
+    it.each([
+      {
+        origin: 'the environment key',
+        env: PLATFORM_KEY,
+        userValues: {} as Record<string, string>,
+        key: PLATFORM_KEY,
+      },
+      {
+        origin: "a user's saved key",
+        env: AuthType.USER_PROVIDED,
+        userValues: { FIRECRAWL_API_KEY: 'user-own-firecrawl-key-0001' },
+        key: 'user-own-firecrawl-key-0001',
+      },
+    ])(
+      "sends $origin to Firecrawl's default URL, never to one stored in config",
+      async ({ env, userValues, key }) => {
+        process.env.FIRECRAWL_API_KEY = env;
+        /** Stands in for Firecrawl's hosted API, which the library calls when it gets no URL. */
+        process.env.FIRECRAWL_BASE_URL = `http://${allowedAddress}/hosted`;
+
+        const sent = await scrape(
+          { firecrawlApiUrl: `http://${allowedAddress}/stored-in-config` },
+          userValues,
+        );
+
+        expect(sent).toEqual([
+          ['/search', null],
+          ['/hosted/v2/scrape', key],
+        ]);
+      },
+    );
+  });
+
   describe('keys and URLs set by different config layers', () => {
     const SEARXNG_BASE_KEY = 'sx-base-secret-0001';
 
@@ -323,6 +420,35 @@ describe('web search credentials reach the search library', () => {
       const base = { config: { webSearch: config }, webSearch: loadWebSearchConfig(config) };
       return mergeConfigOverrides(base as AppConfig, configs).webSearch;
     }
+
+    it('scrapes at the Firecrawl URL an admin override set beside a blank key, sending no key', async () => {
+      /** The search library falls back to this variable when it receives no key. */
+      process.env.FIRECRAWL_API_KEY = PLATFORM_KEY;
+      results = [{ title: 'LibreChat', url: 'https://www.librechat.ai/', snippet: 'Open source' }];
+
+      /** The admin panel override reported in LibreChat-AI/LibreChat#17215, pointed at this endpoint. */
+      const sent = await searchWith(
+        mergedWebSearch(
+          {},
+          profile(BASE_CONFIG_PRINCIPAL_ID, 0, {
+            searchProvider: SearchProviders.SEARXNG,
+            searxngInstanceUrl: `http://${allowedAddress}/search`,
+            searxngApiKey: '',
+            scraperProvider: ScraperProviders.FIRECRAWL,
+            firecrawlApiUrl: `http://${allowedAddress}`,
+            firecrawlApiKey: '',
+            firecrawlVersion: 'v1',
+            rerankerType: RerankerTypes.NONE,
+            scraperTimeout: 7500,
+          }),
+        ),
+      );
+
+      expect(sent.map(({ path, apiKey }) => [path.split('?')[0], apiKey])).toEqual([
+        ['/search', null],
+        ['/v1/scrape', null],
+      ]);
+    });
 
     it('never sends a base-profile key to a URL only a role profile set', async () => {
       const sent = await searchWith(
@@ -446,5 +572,210 @@ describe('web search credentials reach the search library', () => {
       ['/v1/search', PLATFORM_KEY],
       ['/v1/fetch', PLATFORM_KEY],
     ]);
+  });
+});
+
+describe('web search rerankerTimeout reaches the reranker', () => {
+  let rerankDelayMs = 0;
+  let rerankCalls = 0;
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const server = http.createServer((req, res) => {
+    const pathname = (req.url ?? '').split('?')[0];
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (pathname === '/v1/search') {
+        res.end(
+          JSON.stringify({
+            results: [
+              { title: 'LibreChat', url: 'https://www.librechat.ai/', snippet: 'Open source' },
+            ],
+          }),
+        );
+        return;
+      }
+      if (pathname === '/v1/fetch') {
+        res.end(JSON.stringify({ content: 'Scraped page content for reranking.' }));
+        return;
+      }
+      if (pathname === '/v1/rerank') {
+        rerankCalls += 1;
+        const respond = () => {
+          if (res.writableEnded || res.destroyed) {
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              results: [
+                {
+                  index: 0,
+                  relevance_score: 0.99,
+                  document: { text: 'RERANKED_HIGHLIGHT_MARKER' },
+                },
+              ],
+            }),
+          );
+        };
+        if (rerankDelayMs <= 0) {
+          respond();
+          return;
+        }
+        const timer = setTimeout(() => {
+          pendingTimers.delete(timer);
+          respond();
+        }, rerankDelayMs);
+        pendingTimers.add(timer);
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            clearTimeout(timer);
+            pendingTimers.delete(timer);
+          }
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+  });
+
+  let allowedAddress = '';
+  let originalEnv: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    allowedAddress = `127.0.0.1:${port}`;
+  });
+
+  afterAll(async () => {
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    originalEnv = process.env;
+    process.env = { ...originalEnv };
+    process.env.KEENABLE_API_KEY = PLATFORM_KEY;
+    process.env.KEENABLE_API_URL = `http://${allowedAddress}/v1/search`;
+    process.env.KEENABLE_FETCH_URL = `http://${allowedAddress}/v1/fetch`;
+    process.env.JINA_API_KEY = 'jina-test-key';
+    process.env.JINA_API_URL = `http://${allowedAddress}/v1/rerank`;
+    rerankDelayMs = 0;
+    rerankCalls = 0;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  async function runRerankedSearch(webSearchConfig: TCustomConfig['webSearch']): Promise<string> {
+    const { authenticated, authResult } = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig,
+      loadAuthValues: async ({ authFields }) => {
+        const values: Record<string, string> = {};
+        for (const field of authFields) {
+          if (process.env[field]) {
+            values[field] = process.env[field] as string;
+          }
+        }
+        return values;
+      },
+    });
+    expect(authenticated).toBe(true);
+
+    const { firecrawlOptions: _firecrawlOptions, ...searchConfig } = authResult;
+    const agents = resolveWebSearchSSRFAgents(authResult, webSearchConfig?.allowedAddresses);
+    const tool = createSearchTool({
+      ...searchConfig,
+      ...agents,
+      logger,
+    });
+    const output = await tool.invoke({ query: 'librechat' });
+    return typeof output === 'string' ? output : String(output);
+  }
+
+  function makeConfig(rerankerTimeout?: number): TCustomConfig['webSearch'] {
+    return loadWebSearchConfig({
+      searchProvider: SearchProviders.KEENABLE,
+      scraperProvider: ScraperProviders.KEENABLE,
+      rerankerType: RerankerTypes.JINA,
+      allowedAddresses: [allowedAddress],
+      ...(rerankerTimeout != null && { rerankerTimeout }),
+    });
+  }
+
+  it('aborts a slow reranker when rerankerTimeout is exceeded and falls back to default ranking', async () => {
+    rerankDelayMs = 300;
+
+    const output = await runRerankedSearch(makeConfig(50));
+
+    expect(rerankCalls).toBe(1);
+    expect(output).toContain('Scraped page content for reranking.');
+    expect(output).not.toContain('RERANKED_HIGHLIGHT_MARKER');
+  });
+
+  it('completes reranking when rerankerTimeout exceeds the reranker latency', async () => {
+    rerankDelayMs = 150;
+
+    const output = await runRerankedSearch(makeConfig(2000));
+
+    expect(rerankCalls).toBe(1);
+    expect(output).toContain('RERANKED_HIGHLIGHT_MARKER');
+  });
+
+  it('preserves rerankerTimeout through admin config overrides and restores default when tombstoned', async () => {
+    const baseInput: TWebSearchConfigInput = {
+      searchProvider: SearchProviders.KEENABLE,
+      scraperProvider: ScraperProviders.KEENABLE,
+      rerankerType: RerankerTypes.JINA,
+      allowedAddresses: [allowedAddress],
+    };
+    const base = { config: { webSearch: baseInput }, webSearch: loadWebSearchConfig(baseInput) };
+    const setProfile = {
+      principalType: 'role',
+      principalId: BASE_CONFIG_PRINCIPAL_ID,
+      principalModel: 'Role',
+      priority: 0,
+      overrides: { webSearch: { rerankerTimeout: 45000 } },
+      isActive: true,
+      configVersion: 1,
+    } as unknown as IConfig;
+    const tombstoneProfile = {
+      principalType: 'role',
+      principalId: 'ADMIN',
+      principalModel: 'Role',
+      priority: 10,
+      overrides: {},
+      tombstones: ['webSearch.rerankerTimeout'],
+      isActive: true,
+      configVersion: 1,
+    } as unknown as IConfig;
+
+    const merged = mergeConfigOverrides(base as AppConfig, [setProfile]).webSearch;
+    const setAuth = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig: merged,
+      loadAuthValues: async ({ authFields }) =>
+        Object.fromEntries(authFields.map((f) => [f, process.env[f] ?? 'test'])),
+    });
+    expect(setAuth.authResult.rerankerTimeout).toBe(45000);
+
+    const cleared = mergeConfigOverrides(base as AppConfig, [
+      setProfile,
+      tombstoneProfile,
+    ]).webSearch;
+    const clearedAuth = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig: cleared,
+      loadAuthValues: async ({ authFields }) =>
+        Object.fromEntries(authFields.map((f) => [f, process.env[f] ?? 'test'])),
+    });
+    expect(clearedAuth.authResult.rerankerTimeout).toBeUndefined();
+    expect('rerankerTimeout' in clearedAuth.authResult).toBe(false);
   });
 });

@@ -175,28 +175,28 @@ export type ReasoningContent = ReasoningTextContent;
 
 /** System message input item */
 export interface SystemMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'system';
   content: string | InputContent[];
 }
 
 /** Developer message input item */
 export interface DeveloperMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'developer';
   content: string | InputContent[];
 }
 
 /** User message input item */
 export interface UserMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'user';
   content: string | InputContent[];
 }
 
 /** Assistant message input item */
 export interface AssistantMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'assistant';
   content: string | ModelContent[];
 }
@@ -204,7 +204,7 @@ export interface AssistantMessageItemParam {
 /** Function call input item (for providing context) */
 export interface FunctionCallItemParam {
   type: 'function_call';
-  id: string;
+  id?: string;
   call_id: string;
   name: string;
   arguments: string;

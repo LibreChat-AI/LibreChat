@@ -85,6 +85,8 @@ module.exports = {
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    createModelsService: jest.fn(() => ({ getEndpointModelsConfig: jest.fn() })),
+    createSavedSpecTargetResolver: jest.fn(() => jest.fn()),
     createGetConversationHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/load.ts',
     ).createGetConversationHandler,
@@ -155,7 +157,7 @@ module.exports = {
     restoreTenantContextFromReq: jest.fn((req, res, next) => next()),
     createArchiveAllHandler: jest.fn(({ archiveAllConvos }) => {
       archiveAllHandler.mockImplementation(async (req, res) => {
-        const result = await archiveAllConvos(req.user.id);
+        const result = await archiveAllConvos(req.user.id, req.config?.interfaceConfig);
         return res.status(200).json(result);
       });
       return archiveAllHandler;

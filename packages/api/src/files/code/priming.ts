@@ -346,7 +346,7 @@ export interface CodeContextEntry {
   source?: { storage_session_id: string; file_id: string };
 }
 
-const CODE_FILE_CONTEXT_ROOTS: Record<CodeFileLocation, string> = {
+export const CODE_FILE_CONTEXT_ROOTS: Record<CodeFileLocation, string> = {
   sandbox: '/mnt/data',
   programmatic: '$LIBRECHAT_CODE_DATA_DIR',
 };

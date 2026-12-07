@@ -53,10 +53,14 @@ jest.mock('recoil', () => {
     ...recoil,
     useRecoilValue: (atom: RecoilValue<unknown>) => {
       const value = recoil.useRecoilValue(atom);
-      const conversationAtom = jest
-        .requireActual<typeof import('~/store')>('~/store')
-        .default.conversationByIndex(0);
-      return atom === conversationAtom ? mockState.conversation : value;
+      const { default: store } = jest.requireActual<typeof import('~/store')>('~/store');
+      if (atom === store.conversationByIndex(0)) {
+        return mockState.conversation;
+      }
+      if (atom === store.conversationIdByIndex(0)) {
+        return mockState.conversation?.conversationId ?? null;
+      }
+      return value;
     },
   };
 });
@@ -70,7 +74,9 @@ jest.mock('@librechat/client', () => ({
   Spinner: () => null,
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
+const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: jest.requireActual('~/hooks/useLocalize').default,
   useCopyToClipboard: jest.requireActual('~/hooks/Messages/useCopyToClipboard').default,
   useNewConvo: () => ({ newConversation: mockNewConversation }),
@@ -505,6 +511,19 @@ describe('useChatOptions', () => {
     expect(find(subItems, 'Remove from project').disabled).toBe(true);
   });
 
+  it('offers no project change and fetches no projects without PROJECTS.USE', () => {
+    mockProjectsAccess.current = { loaded: true, canUse: false, canCreate: false };
+    try {
+      const { result } = setup(false, true);
+
+      expect(labels(result.current.items)).not.toContain('Change project');
+      expect(labels(result.current.items)).toContain('Pin');
+      expect(mockProjectsConfig.current?.enabled).toBe(false);
+    } finally {
+      mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
+    }
+  });
+
   it('does not fetch projects for a chat whose options group is not shown', () => {
     mockState.exportShow = false;
     setup(false, true);
@@ -698,6 +717,34 @@ describe('useChatOptions', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
+  /** A new chat has no id of its own, so it is never the chat that was archived: replacing it
+   *  would clear what its composer holds. */
+  it('leaves a new chat opened while the archive request was in flight', () => {
+    const { result, rerender } = setup();
+
+    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
+    mockState.route = Constants.NEW_CONVO;
+    mockState.conversation = { conversationId: Constants.NEW_CONVO };
+    rerender();
+    act(() => mockArchive.mock.calls[0][1].onSuccess());
+
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  /** A first reply renames the address past the router, so the route still reads `new` while
+   *  the chat on screen already carries its id. */
+  it('leaves a chat whose first reply is still streaming for a new one once its archive lands', () => {
+    mockState.route = Constants.NEW_CONVO;
+    const { result } = setup();
+
+    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
+    act(() => mockArchive.mock.calls[0][1].onSuccess());
+
+    expect(mockNewConversation).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
+  });
+
   it('hides history-only actions for a temporary chat', () => {
     mockState.conversation = {
       conversationId: 'convo-1',
@@ -767,6 +814,12 @@ describe('useChatOptions', () => {
     rerender();
 
     expect(props?.getCurrentConversationId()).toBe('convo-2');
+
+    mockState.route = Constants.NEW_CONVO;
+    mockState.conversation = { conversationId: Constants.NEW_CONVO };
+    rerender();
+
+    expect(props?.getCurrentConversationId()).toBe(Constants.NEW_CONVO);
   });
 
   it('keeps a newer chat dialog open when an earlier delete settles', () => {

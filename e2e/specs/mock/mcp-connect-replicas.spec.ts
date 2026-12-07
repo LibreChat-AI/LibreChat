@@ -37,7 +37,10 @@ test('Connect survives cold-replica status; tools survive the connecting replica
   try {
     await page.request.post(control, { data: { mode: 'success' } });
     await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
-    const card = page.getByLabel(/^E2E Connection State(?: - |$)/);
+    /* The composer's active-server pill is also a listitem with this title once connected. */
+    const card = page
+      .locator('[role="listitem"]:not([data-testid="composer-active-mcp"])')
+      .filter({ hasText: 'E2E Connection State' });
     await expect(card).toBeVisible();
     const response = page.waitForResponse((r) =>
       r.url().endsWith('/api/mcp/e2e-status/reinitialize'),
@@ -45,7 +48,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Connect', exact: true }).click();
     expect(await (await response).json()).toMatchObject({ success: true });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Connected');
+    await expect(card).toContainText(/\bConnected\b/);
     await expect(
       page.getByText("MCP server 'e2e-status' initialized successfully", { exact: true }),
     ).toBeVisible();
@@ -82,7 +85,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
       connectionStateSource: 'unobserved',
     });
     evidence.push({ stage: 'cold-B-status', status: coldStatus, fixture: await state() });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State');
+    await expect(card).not.toContainText(/Connected|Disconnected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
     await expect(card.getByRole('status')).toHaveCount(0);
@@ -94,7 +97,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     const settings = page.getByRole('button', { name: 'MCP Settings', exact: true });
     await expect(settings).toBeVisible();
     if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State');
+    await expect(card).not.toContainText(/Connected|Disconnected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     expect((await state()).initializations).toBe(1);
@@ -124,7 +127,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Reconnect', exact: true }).click();
     expect(await (await failed).json()).toMatchObject({ success: false });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Error');
+    await expect(card).toContainText(/\bError\b/);
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('failed-reconnect-retry.png') });
     evidence.push({ stage: 'failed-reconnect', fixture: await state() });
@@ -134,7 +137,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     );
     await card.getByRole('button', { name: 'Connect', exact: true }).click();
     expect(await (await retried).json()).toMatchObject({ success: true });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Connected');
+    await expect(card).toContainText(/\bConnected\b/);
     evidence.push({ stage: 'retry-recovered', fixture: await state() });
   } finally {
     fs.writeFileSync(

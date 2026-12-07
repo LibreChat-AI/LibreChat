@@ -1,7 +1,8 @@
 import { Tokenizer as AiTokenizer } from 'ai-tokenizer';
-import { Providers, StandardGraph } from '@librechat/agents';
-import { HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
+import { Providers, TitleMethod, StandardGraph } from '@librechat/agents';
+import { AIMessage, HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
 import { ContentTypes, DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TMessage } from 'librechat-data-provider';
 import type { LCTool } from '@librechat/agents';
 import type { FormattedMessageWithContent } from './client';
@@ -13,6 +14,7 @@ import {
   createCachedTokenCounter,
   countFormattedMessageTokens,
   payloadParser,
+  prepareTitleClientOptions,
   prependQuotes,
   prependFileContext,
   applyAttachmentOnlyText,
@@ -56,6 +58,175 @@ describe('countFormattedMessageTokens media blocks', () => {
   it('counts inline images and unknown media types', () => {
     expect(added({ type: 'media', mimeType: 'image/png', data: 'AAAA' })).toBeGreaterThan(0);
     expect(added({ type: 'media', mimeType: 'text/csv', data: 'AAAA' })).toBeGreaterThan(0);
+  });
+
+  /** The parts the audio and video encoders build for OpenRouter and custom endpoints. */
+  const base64 = (megabytes: number) => Buffer.alloc(megabytes * 1024 * 1024, 7).toString('base64');
+  const inputAudio = (data?: string) => ({
+    type: 'input_audio',
+    input_audio: { data, format: 'mp3' },
+  });
+  const videoUrl = (url: string) => ({ type: 'video_url', video_url: { url } });
+  const encodings: EncodingName[] = ['o200k_base', 'claude'];
+
+  it.each(encodings)('counts OpenAI-compatible audio like Gemini media with %s', (encoding) => {
+    const data = base64(2);
+    const audio = added(inputAudio(data), encoding);
+
+    expect(audio).toBe(added({ type: 'media', mimeType: 'audio/mpeg', data }, encoding));
+    expect(audio).toBeGreaterThan(4000);
+  });
+
+  it.each(encodings)('counts an OpenAI-compatible video like Gemini media with %s', (encoding) => {
+    const data = base64(10);
+    const video = added(videoUrl(`data:video/mp4;base64,${data}`), encoding);
+
+    expect(video).toBe(added({ type: 'media', mimeType: 'video/mp4', data }, encoding));
+    expect(video).toBeGreaterThan(10_000);
+  });
+
+  it('counts a remote video link and audio without data at the duration fallback', () => {
+    const remote = 'https://cdn.example.com/clip.mp4';
+
+    expect(added(videoUrl(remote))).toBe(
+      added({ type: 'media', mimeType: 'video/mp4', fileUri: remote }),
+    );
+    expect(added(inputAudio())).toBe(
+      added({ type: 'media', mimeType: 'audio/mpeg', fileUri: 'gs://bucket/call.mp3' }),
+    );
+    expect(added({ type: 'input_audio', input_audio: null })).toBe(added(inputAudio()));
+    expect(added({ type: 'video_url', video_url: {} })).toBe(added(videoUrl(remote)));
+  });
+
+  it.each(encodings)(
+    'adds what the run token counter adds for the same part with %s',
+    async (encoding) => {
+      const counter = await createCachedTokenCounter(encoding);
+      const runAdded = (block: { type: string }) =>
+        counter(new HumanMessage({ content: [text, block] })) -
+        counter(new HumanMessage({ content: [text] }));
+      const video = `data:video/mp4;base64,${base64(10)}`;
+      const blocks = [
+        inputAudio(base64(2)),
+        videoUrl(video),
+        { type: 'video_url', video_url: video },
+        videoUrl('https://cdn.example.com/clip.mp4'),
+      ];
+
+      for (const block of blocks) {
+        expect(added(block, encoding)).toBe(runAdded(block));
+      }
+    },
+  );
+
+  it('prunes an earlier OpenRouter recording that no longer fits the context window', async () => {
+    const recording = [{ type: 'text', text: 'Transcribe this call.' }, inputAudio(base64(2))];
+    const reply = 'The caller asks about an unpaid invoice.';
+    const question = 'Which invoice was it?';
+    const history = [
+      { role: 'user', content: recording },
+      { role: 'assistant', content: reply },
+      { role: 'user', content: question },
+    ];
+    const graph = new StandardGraph({
+      runId: 'pruned-openrouter-audio',
+      agents: [
+        {
+          agentId: 'primary',
+          provider: Providers.OPENROUTER,
+          maxContextTokens: 3000,
+          summarizationEnabled: false,
+        },
+      ],
+      tokenCounter: await createCachedTokenCounter('o200k_base'),
+      indexTokenCountMap: Object.fromEntries(
+        history.map((message, index) => [
+          index,
+          countFormattedMessageTokens(message, 'o200k_base'),
+        ]),
+      ),
+    });
+    graph.overrideTestModel(['Invoice 42.']);
+    const sent: BaseMessage[] = [];
+    await graph.createAgentNode('primary').invoke(
+      {
+        messages: [
+          new HumanMessage({ content: recording }),
+          new AIMessage(reply),
+          new HumanMessage(question),
+        ],
+      },
+      {
+        configurable: { thread_id: graph.runId },
+        recursionLimit: 12,
+        callbacks: [{ handleChatModelStart: (_llm, batches) => sent.push(...batches.flat()) }],
+      },
+    );
+
+    const sentAudio = sent.some(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.some((part) => part.type === 'input_audio'),
+    );
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sentAudio).toBe(false);
+    expect(sent[sent.length - 1]?.content).toBe(question);
+  });
+
+  it('rejects an OpenRouter recording larger than the context window before invoking the model', async () => {
+    const content = [text, videoUrl(`data:video/mp4;base64,${base64(10)}`)];
+    const graph = new StandardGraph({
+      runId: 'oversized-openrouter-video',
+      agents: [
+        {
+          agentId: 'primary',
+          provider: Providers.OPENROUTER,
+          maxContextTokens: 8000,
+          summarizationEnabled: false,
+        },
+      ],
+      tokenCounter: await createCachedTokenCounter('o200k_base'),
+      indexTokenCountMap: {
+        0: countFormattedMessageTokens({ role: 'user', content }, 'o200k_base'),
+      },
+    });
+    graph.overrideTestModel(['should not be called']);
+    await expect(
+      graph
+        .createAgentNode('primary')
+        .invoke(
+          { messages: [new HumanMessage({ content })] },
+          { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
+        ),
+    ).rejects.toThrow('empty_messages');
+  });
+
+  it('counts a base64 text document by its decoded text, not its base64', () => {
+    const csv = 'id,name,amount\n'.concat('7,Zoë,12.50\n'.repeat(4000));
+    const block = {
+      type: 'file',
+      source_type: 'base64',
+      mime_type: 'text/csv',
+      data: Buffer.from(csv).toString('base64'),
+      metadata: { name: 'ledger_csv' },
+    };
+    const decoded = added({ type: 'text', text: csv });
+
+    expect(added(block)).toBe(decoded);
+  });
+
+  it('counts a base64 binary document by its decoded size', () => {
+    const bytes = 400_000;
+    const block = {
+      type: 'file',
+      source_type: 'base64',
+      mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      data: Buffer.alloc(bytes, 7).toString('base64'),
+      metadata: { name: 'report_docx' },
+    };
+
+    expect(added(block)).toBe(Math.ceil((block.data.length * 3) / 4 / 4));
+    expect(added(block)).toBeGreaterThanOrEqual(bytes / 4);
   });
 
   it('rejects an oversized Google PDF before invoking the model', async () => {
@@ -210,8 +381,47 @@ describe('createCachedTokenCounter', () => {
     ).rejects.toThrow('empty_messages');
   });
 
+  it('reuses text when a provider projection rebuilds structured messages', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const count = jest.spyOn(AiTokenizer.prototype, 'encode');
+    const text = 'structured context '.repeat(1024);
+    try {
+      const expected = tokenCounter(new HumanMessage([{ type: 'text', text }]));
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+      count.mockClear();
+      expect(tokenCounter(new HumanMessage([{ type: 'text', text }]))).toBe(expected);
+      expect(count).not.toHaveBeenCalled();
+      expect(
+        tokenCounter(new HumanMessage([{ type: 'text', text: `${text} changed` }])),
+      ).toBeGreaterThan(expected);
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      count.mockRestore();
+    }
+  });
+
+  it('retries tokenization after estimating a failed count', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const encode = jest.spyOn(AiTokenizer.prototype, 'encode').mockImplementationOnce(() => {
+      throw new Error('encoder failed');
+    });
+    const text = 'structured context '.repeat(1024);
+    const message = () => new HumanMessage([{ type: 'text', text }]);
+    try {
+      const estimated = tokenCounter(message());
+      await Tokenizer.initEncoding('o200k_base');
+      const measured = tokenCounter(message());
+      expect(measured).toBeLessThan(estimated);
+      encode.mockClear();
+      expect(tokenCounter(message())).toBe(measured);
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it('enables stable-message reuse in the agents runtime', async () => {
-    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'count');
+    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'encode');
     try {
       const tokenCounter = await createCachedTokenCounter('o200k_base');
       const graph = new StandardGraph({
@@ -693,5 +903,79 @@ describe('applyAttachmentOnlyText', () => {
     applyAttachmentOnlyText(message, withFiles);
 
     expect(message.content).toBe('');
+  });
+});
+
+describe('prepareTitleClientOptions', () => {
+  it('strips Responses modelKwargs.text for structured titles without mutating the source config', () => {
+    const sourceKwargs = {
+      max_output_tokens: 1024,
+      text: { format: { type: 'text' } },
+      store: false,
+    };
+    const llmConfig = {
+      model: 'gpt-5.6',
+      streaming: true,
+      maxTokens: 512,
+      useResponsesApi: true,
+      modelKwargs: sourceKwargs,
+    };
+
+    const prepared = prepareTitleClientOptions({
+      llmConfig,
+      configOptions: { baseURL: 'https://api.openai.com/v1' },
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+
+    expect(prepared).toEqual({
+      model: 'gpt-5.6',
+      useResponsesApi: true,
+      modelKwargs: { store: false },
+      configuration: { baseURL: 'https://api.openai.com/v1' },
+    });
+    expect(sourceKwargs).toEqual({
+      max_output_tokens: 1024,
+      text: { format: { type: 'text' } },
+      store: false,
+    });
+  });
+
+  it('keeps Responses modelKwargs.text for completion titles (e.g. LM Studio)', () => {
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'qwen2.5-7b',
+        useResponsesApi: true,
+        modelKwargs: { text: { format: { type: 'text' } } },
+      },
+      titleMethod: TitleMethod.COMPLETION,
+    });
+
+    expect(prepared.modelKwargs).toEqual({ text: { format: { type: 'text' } } });
+  });
+
+  it('drops empty modelKwargs when only Responses text and output caps were present', () => {
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'gpt-5.6',
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: 512, text: { format: { type: 'text' } } },
+      },
+    });
+
+    expect(prepared.modelKwargs).toBeUndefined();
+  });
+
+  it('preserves the original Anthropic clientOptions reference when it carries defaultHeaders', () => {
+    const anthropicCarrier = { defaultHeaders: { 'X-Custom': '1' } };
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'claude-sonnet-4-5',
+        streaming: true,
+        clientOptions: anthropicCarrier,
+      },
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+
+    expect(prepared.clientOptions).toBe(anthropicCarrier);
   });
 });

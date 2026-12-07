@@ -222,6 +222,7 @@ function ConvoOptions({
     <>
       {controller}
       <DropdownPopup
+        data-icon-motion="off"
         /**
          * Must portal: the row sits inside the nav's `overflow-hidden` and a
          * virtualized list, and on mobile inside a transformed drawer that

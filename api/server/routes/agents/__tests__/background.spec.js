@@ -23,6 +23,10 @@ jest.mock('~/server/services/Responses', () => ({
 }));
 jest.mock('~/server/middleware', () => {
   const middleware = {
+    checkBan: (req, res, next) => {
+      mockOrder.push('ban');
+      return req.get('x-test-ban') ? res.sendStatus(403) : next();
+    },
     requireTermsAcceptance: (_req, _res, next) => {
       mockOrder.push('terms');
       next();
@@ -75,7 +79,16 @@ it.each([false, true])('retains ordinary create routing and SSE=%s', async (stre
     .auth('fixture', { type: 'bearer' })
     .send({ model: 'agent', input: 'hello', stream });
   expect(result.status).toBe(200);
-  expect(mockOrder).toEqual(['tenant', 'auth', 'terms', 'config', 'feature', 'agent', 'create']);
+  expect(mockOrder).toEqual([
+    'tenant',
+    'auth',
+    'ban',
+    'terms',
+    'config',
+    'feature',
+    'agent',
+    'create',
+  ]);
   if (stream) expect(result.headers['content-type']).toContain('text/event-stream');
   else expect(result.body.status).toBe('completed');
 });
@@ -100,4 +113,14 @@ it.each(['get', 'post'])('rejects unauthenticated %s before response dispatch', 
   const path = method === 'get' ? '/responses/resp_exact' : '/responses/resp_exact/cancel';
   await request(app)[method](path).expect(401);
   expect(mockOrder).toEqual(['tenant', 'auth']);
+});
+
+it('rejects a banned caller before creating a response', async () => {
+  await request(app)
+    .post('/responses')
+    .auth('fixture', { type: 'bearer' })
+    .set('x-test-ban', '1')
+    .send({ model: 'agent', input: 'hello' })
+    .expect(403);
+  expect(mockOrder).toEqual(['tenant', 'auth', 'ban']);
 });

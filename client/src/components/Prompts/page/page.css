@@ -1,0 +1,90 @@
+/* What the prompt editor adds to the shared page layout in Workspace/Page/page.css: the
+ * version history in its own pane beside the form, where the page is wide enough for it,
+ * and the bar's reach over that pane. The page marks its root `data-prompt-page` and sets
+ * `data-history` to `beside` when the pane is shown, `inline` when the history is a section
+ * of the form instead, and `none` when the prompt has no history to show. */
+
+[data-prompt-page],
+[data-workspace]:has([data-prompt-page]) {
+  --prompt-history-width: 18rem;
+}
+
+@media (min-width: 80rem) {
+  [data-prompt-page],
+  [data-workspace]:has([data-prompt-page]) {
+    --prompt-history-width: 20rem;
+  }
+}
+
+@media (min-width: 99.75rem) {
+  [data-prompt-page],
+  [data-workspace]:has([data-prompt-page]) {
+    --prompt-history-width: 22rem;
+  }
+}
+
+/* What the pane takes: its width while shown, nothing once it is put away. */
+[data-prompt-page],
+[data-workspace]:has([data-prompt-page]) {
+  --prompt-history: var(--prompt-history-width);
+}
+
+[data-prompt-page][data-history-state='closed'],
+[data-workspace]:has([data-prompt-page][data-history-state='closed']) {
+  --prompt-history: 0rem;
+}
+
+[data-prompt-history] {
+  min-width: 0;
+  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
+  overflow: hidden;
+}
+
+[data-prompt-history] > * {
+  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
+     The form's columns already end in a gutter, so the pane adds none at its start: the
+     gap before it matches the gap between the form's own columns. */
+  width: var(--prompt-history-width);
+  box-sizing: border-box;
+  padding-block: 1.5rem;
+  padding-inline: 0 var(--page-gutter);
+  transition:
+    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-prompt-page][data-history-state='closed'] [data-prompt-history] > * {
+  opacity: 0;
+  transform: translateX(2rem);
+  /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
+  transition: none;
+}
+
+[dir='rtl'] [data-prompt-page][data-history-state='closed'] [data-prompt-history] > * {
+  transform: translateX(-2rem);
+}
+
+[data-prompt-page][data-history='beside'] [data-page-panes] {
+  grid-template-columns: minmax(0, 1fr) var(--prompt-history);
+}
+
+/* The bar spans the form, with the history pane's width as padding on its header, so the
+   actions reach back over that width to end where the pane ends. */
+[data-workspace]:has([data-prompt-page][data-history='beside']) {
+  --workspace-aside: var(--prompt-history);
+}
+
+[data-workspace]:has([data-prompt-page][data-history='beside']) [data-workspace-actions] {
+  margin-inline-end: calc(-1 * var(--prompt-history));
+}
+
+/* A read-only prompt with nothing beside its text is one column at every width. */
+[data-prompt-page] [data-page-columns][data-single] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-prompt-history] > * {
+    transition: none;
+  }
+}

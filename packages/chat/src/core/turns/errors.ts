@@ -1,6 +1,6 @@
 import { v4 } from 'uuid';
 import { ContentTypes, tMessageSchema } from 'librechat-data-provider';
-import type { TMessage, EventSubmission, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, EventSubmission, StoredContentPart } from 'librechat-data-provider';
 import type { TResData } from './types';
 import { getPartKeyIndex, isEmptyContentPart, preserveStreamedContentIdentity } from '../content';
 import { responseParentMessageId } from '../resumable/messages';
@@ -31,12 +31,12 @@ const isUnsavedSettledError = (data: TResData): boolean => {
  * when only the other lane produced output. The parts carry the render identity they streamed
  * under, as the final path stamps it, so the settled row does not remount.
  */
-const getStreamedContent = (message?: TMessage): TMessageContentParts[] => {
+const getStreamedContent = (message?: TMessage): StoredContentPart[] => {
   if (message == null || message.isCreatedByUser === true) {
     return [];
   }
   const streamed = message.content ?? [];
-  const parts = streamed.filter((part): part is TMessageContentParts => part != null);
+  const parts = streamed.filter((part): part is StoredContentPart => part != null);
   if (!parts.some((part) => !isEmptyContentPart(part))) {
     return [];
   }
@@ -44,15 +44,12 @@ const getStreamedContent = (message?: TMessage): TMessageContentParts[] => {
 };
 
 /** Keys the appended failure past every key the kept parts render under, physical or stamped. */
-const appendErrorPart = (
-  content: TMessageContentParts[],
-  errorText: string,
-): TMessageContentParts[] => {
+const appendErrorPart = (content: StoredContentPart[], errorText: string): StoredContentPart[] => {
   const keyIndex = content.reduce(
     (next, part, idx) => Math.max(next, getPartKeyIndex(part, idx) + 1),
     0,
   );
-  const errorPart: TMessageContentParts = { type: ContentTypes.ERROR, error: errorText };
+  const errorPart: StoredContentPart = { type: ContentTypes.ERROR, error: errorText };
   return [
     ...content,
     keyIndex === content.length ? errorPart : { ...errorPart, streamedIndex: keyIndex },

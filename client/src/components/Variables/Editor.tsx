@@ -201,7 +201,11 @@ export default function VariableEditor({
                     id={`${id}-variables-menu-button-dialog`}
                     render={
                       <Button type="button" variant="outline" className="gap-1.5">
-                        <PlusCircle className="h-4 w-4" strokeWidth={1.75} aria-hidden={true} />
+                        <PlusCircle
+                          className="size-theme-icon"
+                          strokeWidth={1.75}
+                          aria-hidden={true}
+                        />
                         {localize('com_ui_variables')}
                       </Button>
                     }

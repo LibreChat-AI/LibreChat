@@ -2,7 +2,7 @@ import path from 'path';
 import { applyRuntimeEnv } from './runtimeEnv';
 
 type TUser = { email: string; password: string };
-type DatabaseConnection = { connection: { close: () => Promise<void> } };
+type DatabaseConnection = { close: () => Promise<void> };
 
 /**
  * Registers the backend's `~` alias in this process. Playwright's require hook only
@@ -90,7 +90,7 @@ export default async function cleanupUser(user: TUser) {
     console.error('Error:', error);
   } finally {
     try {
-      await db?.connection.close();
+      await db?.close();
     } catch (error) {
       console.error('Error closing database connection:', error);
     }

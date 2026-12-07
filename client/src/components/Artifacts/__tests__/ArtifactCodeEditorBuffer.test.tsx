@@ -19,8 +19,14 @@ const mockEditArtifact = jest.fn(
   (vars: unknown) =>
     new Promise((resolve, reject) => {
       inFlight = {
-        resolve: () =>
-          resolve({ ...(vars as object), content: '', text: '', conversationId: null }),
+        resolve: (response) =>
+          resolve({
+            ...(vars as object),
+            content: '',
+            text: '',
+            conversationId: null,
+            ...(response as object),
+          }),
         reject,
       };
     }),
@@ -675,6 +681,104 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
   /* Two saves land before the registry shows either. Once it shows the first
    * one, the value before it is history: the registry going back there later
    * is a change made elsewhere, not lag. */
+  it('keeps the newest draft through a conflict and retries only after typing @scenario:retry', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('FIRST');
+    settleDebounce();
+    await flush();
+    type('MY NEWEST DRAFT');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.reject({ status: 409 }));
+    await flush();
+    view.select({ ...artifactA, revision: 2, content: 'THEIR EDIT' });
+    expect(session.buffer.code).toBe('MY NEWEST DRAFT');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    type('MY REVISED DRAFT');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'THEIR EDIT',
+        updated: 'MY REVISED DRAFT',
+      }),
+    );
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 3 } }));
+    await flush();
+    expect(session.buffer.code).toBe('MY REVISED DRAFT');
+  });
+
+  it('does not block a reopened editor when the previous session receives a conflict', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('OLD SESSION');
+    settleDebounce();
+    await flush();
+    act(() => session.endCodeSession());
+    view.closePane();
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    view.reopenPane();
+    type('NEW SESSION');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.reject({ status: 409 }));
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'REMOTE',
+        updated: 'NEW SESSION',
+      }),
+    );
+  });
+
+  it('keeps the original revision if a refetch lands during the debounce', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('MY DRAFT');
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 1,
+        original: 'CONTENT-A',
+        updated: 'MY DRAFT',
+      }),
+    );
+  });
+
+  it('recognizes a restore before the registry displayed our save @scenario:restore', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 0 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('B');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 1 } }));
+    await flush();
+    view.select({ ...artifactA, revision: 2 });
+    type('C');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'CONTENT-A',
+        updated: 'C',
+      }),
+    );
+  });
+
   it('retires lag values the registry has already passed', async () => {
     const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
     const view = renderEditor(artifactA, monacoRef);

@@ -3,13 +3,14 @@ import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import * as mockDataProvider from 'librechat-data-provider/react-query';
 import type { TStartupConfig } from 'librechat-data-provider';
+import { render, fireEvent, waitFor, screen } from 'test/layout-test-utils';
 import * as endpointQueries from '~/data-provider/Endpoints/queries';
-import { render, waitFor, screen } from 'test/layout-test-utils';
 import * as miscDataProvider from '~/data-provider/Misc/queries';
 import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import Registration from '~/components/Auth/Registration';
 import AuthLayout from '~/components/Auth/AuthLayout';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils';
 import i18n from '~/locales/i18n';
 
 jest.mock('librechat-data-provider/react-query');
@@ -187,16 +188,62 @@ test('shows validation error messages', async () => {
 
 test('shows error message when registration fails', async () => {
   const mutate = jest.fn();
-  const { getByTestId, getByRole } = setup({
-    useRegisterUserMutationReturnValue: {
+  const spy = jest.spyOn(mockDataProvider, 'useRegisterUserMutation').mockImplementation(
+    (options) =>
+      ({
+        isLoading: false,
+        isError: true,
+        mutate: jest.fn((...args: unknown[]) => {
+          mutate(...args);
+          options?.onError?.(
+            { response: { data: { message: 'Registration failed' } } } as never,
+            {} as never,
+            undefined,
+          );
+        }),
+        error: new Error('Registration failed'),
+        data: {},
+        isSuccess: false,
+      }) as never,
+  );
+
+  const mockUseGetUserQuery = jest
+    .spyOn(authQueries, 'useGetUserQuery')
+    .mockReturnValue({ isLoading: false, isError: false, data: {} } as never);
+  const mockUseGetStartupConfig = jest
+    .spyOn(endpointQueries, 'useGetStartupConfig')
+    .mockReturnValue(mockStartupConfig as never);
+  const mockUseRefreshTokenMutation = jest
+    .spyOn(authMutations, 'useRefreshTokenMutation')
+    .mockReturnValue({
       isLoading: false,
-      isError: true,
-      mutate,
-      error: new Error('Registration failed'),
-      data: {},
-      isSuccess: false,
-    },
-  });
+      isError: false,
+      mutate: jest.fn(),
+      data: { token: 'mock-token', user: {} },
+    } as never);
+  jest
+    .spyOn(reactRouter, 'useOutletContext')
+    .mockReturnValue({ startupConfig: mockStartupConfig.data });
+  jest
+    .spyOn(miscDataProvider, 'useGetBannerQuery')
+    .mockReturnValue({ isLoading: false, isError: false, data: {} } as never);
+
+  const { getByTestId, getByRole } = render(
+    <I18nextProvider i18n={i18n}>
+      <AuthLayout
+        startupConfig={mockStartupConfig.data as unknown as TStartupConfig}
+        isFetching={false}
+        error={null}
+        startupConfigError={null}
+        header={'Create your account'}
+        pathname="register"
+      >
+        <Registration />
+      </AuthLayout>
+    </I18nextProvider>,
+  );
+
+  const form = getByRole('form', { name: /Registration form/i });
 
   await userEvent.type(getByRole('textbox', { name: /Full name/i }), 'John Doe');
   await userEvent.type(getByRole('textbox', { name: /Username/i }), 'johndoe');
@@ -205,12 +252,40 @@ test('shows error message when registration fails', async () => {
   await userEvent.type(getByTestId('confirm_password'), 'password');
   await userEvent.click(getByRole('button', { name: /Submit registration/i }));
 
-  waitFor(() => {
-    expect(screen.getByTestId('registration-error')).toBeInTheDocument();
-    expect(screen.getByTestId('registration-error')).toHaveTextContent(
-      /There was an error attempting to register your account. Please try again. Registration failed/i,
+  await waitFor(() => {
+    const errorAlert = screen.getByTestId('registration-error');
+    expect(errorAlert).toBeInTheDocument();
+    expect(errorAlert).toHaveTextContent(
+      /There was an error attempting to register your account\. Please try again\. Registration failed/i,
     );
+    expect(
+      form.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
+
+  spy.mockRestore();
+  mockUseGetUserQuery.mockRestore();
+  mockUseGetStartupConfig.mockRestore();
+  mockUseRefreshTokenMutation.mockRestore();
+});
+
+test('keeps registration form and consent mounted during a background config refetch', () => {
+  const { getByRole, getByText } = setup({
+    useGetStartupConfigReturnValue: {
+      ...mockStartupConfig,
+      isFetching: true,
+      data: {
+        ...mockStartupConfig.data,
+        interface: {
+          privacyPolicy: { externalUrl: 'https://example.com/privacy' },
+          termsOfService: { externalUrl: 'https://example.com/terms' },
+        },
+      },
+    } as typeof mockStartupConfig,
+  });
+
+  expect(getByRole('form', { name: /Registration form/i })).toBeVisible();
+  expect(getByText(/By continuing, you agree to the/i)).toBeInTheDocument();
 });
 
 const withInterface = (interfaceConfig: Partial<NonNullable<TStartupConfig['interface']>>) => ({
@@ -305,4 +380,84 @@ test('says nothing when every configured policy url is blank', () => {
   });
 
   expect(queryByText(/By continuing/i)).not.toBeInTheDocument();
+});
+
+function buildRegistrationEmail(totalLength: number): string {
+  const local = 'a'.repeat(Math.min(60, totalLength - 12));
+  let remaining = totalLength - local.length - 1 - 4;
+  const labels: string[] = [];
+  while (remaining > 60) {
+    labels.push('b'.repeat(59));
+    remaining -= 60;
+  }
+  labels.push('c'.repeat(remaining));
+  return `${local}@${labels.join('.')}.com`;
+}
+
+test.each([120, 121, AUTH_EMAIL_MAX_LENGTH])(
+  'accepts and submits registration for valid %i-character emails',
+  async (length) => {
+    const email = buildRegistrationEmail(length);
+    const mutate = jest.fn();
+    const { getByRole, getByTestId } = setup({
+      useRegisterUserMutationReturnValue: {
+        isLoading: false,
+        isError: false,
+        mutate,
+        data: {},
+        isSuccess: false,
+        error: null,
+      },
+    });
+
+    fireEvent.change(getByRole('textbox', { name: /Full name/i }), {
+      target: { value: 'John Doe' },
+    });
+    fireEvent.change(getByRole('textbox', { name: /Username/i }), {
+      target: { value: 'johndoe' },
+    });
+    fireEvent.change(getByRole('textbox', { name: /Email/i }), { target: { value: email } });
+    fireEvent.change(getByTestId('password'), { target: { value: 'Password123!' } });
+    fireEvent.change(getByTestId('confirm_password'), { target: { value: 'Password123!' } });
+    await userEvent.click(getByRole('button', { name: /Submit registration/i }));
+
+    await waitFor(() => {
+      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ email }));
+    });
+  },
+);
+
+test('rejects registration emails above the supported upper bound and invalid addresses', async () => {
+  const overLimitEmail = buildRegistrationEmail(AUTH_EMAIL_MAX_LENGTH + 1);
+  const mutate = jest.fn();
+  const { getByRole, getByTestId, findByText } = setup({
+    useRegisterUserMutationReturnValue: {
+      isLoading: false,
+      isError: false,
+      mutate,
+      data: {},
+      isSuccess: false,
+      error: null,
+    },
+  });
+
+  fireEvent.change(getByRole('textbox', { name: /Full name/i }), { target: { value: 'John Doe' } });
+  fireEvent.change(getByRole('textbox', { name: /Username/i }), { target: { value: 'johndoe' } });
+  fireEvent.change(getByTestId('password'), { target: { value: 'Password123!' } });
+  fireEvent.change(getByTestId('confirm_password'), { target: { value: 'Password123!' } });
+
+  const emailInput = getByRole('textbox', { name: /Email/i });
+  const submitButton = getByRole('button', { name: /Submit registration/i });
+
+  fireEvent.change(emailInput, { target: { value: overLimitEmail } });
+  expect(
+    await findByText(`Email should not be longer than ${AUTH_EMAIL_MAX_LENGTH} characters`),
+  ).toBeInTheDocument();
+  expect(submitButton).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  fireEvent.change(emailInput, { target: { value: 'invalid@domain' } });
+  expect(await findByText('You must enter a valid email address')).toBeInTheDocument();
+  expect(submitButton).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
 });

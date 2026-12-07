@@ -103,11 +103,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "A referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }
@@ -511,11 +518,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "The agent changed during the write, a referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }
@@ -2783,6 +2797,9 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
@@ -2893,6 +2910,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -3046,6 +3071,9 @@
             "type": "object",
             "properties": {
               "enabled": {
+                "type": "boolean"
+              },
+              "graphsEnabled": {
                 "type": "boolean"
               },
               "allowSelf": {
@@ -3270,6 +3298,9 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
@@ -3387,6 +3418,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -3547,6 +3586,9 @@
             "type": "object",
             "properties": {
               "enabled": {
+                "type": "boolean"
+              },
+              "graphsEnabled": {
                 "type": "boolean"
               },
               "allowSelf": {
@@ -3795,6 +3837,9 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
@@ -3912,6 +3957,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -4074,7 +4127,13 @@
               "enabled": {
                 "type": "boolean"
               },
+              "graphsEnabled": {
+                "type": "boolean"
+              },
               "allowSelf": {
+                "type": "boolean"
+              },
+              "shareFiles": {
                 "type": "boolean"
               },
               "agent_ids": {

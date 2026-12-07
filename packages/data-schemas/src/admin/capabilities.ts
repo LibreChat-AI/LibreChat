@@ -46,6 +46,14 @@ export const SystemCapabilities = {
    * would defeat the forensic guarantee.
    */
   READ_AUDIT_LOG: 'read:audit_log',
+  /**
+   * Setting agent events up: the provider installs connected to a tenant, and the dead letters
+   * of the agent trigger queue. Connecting or removing an install decides which accounts can
+   * start runs, and a delivery carries its owner's identity, so requeueing one runs an agent
+   * as that user: reading and acting are granted separately.
+   */
+  READ_EVENTS: 'read:events',
+  MANAGE_EVENTS: 'manage:events',
 } as const;
 
 /** Base capabilities derived from the SystemCapabilities constant. */
@@ -96,6 +104,7 @@ export const CapabilityImplications: Partial<Record<BaseSystemCapability, BaseSy
     [SystemCapabilities.MANAGE_SKILLS]: [SystemCapabilities.READ_SKILLS],
     [SystemCapabilities.MANAGE_SHARED_LINKS]: [SystemCapabilities.READ_SHARED_LINKS],
     [SystemCapabilities.MANAGE_ASSISTANTS]: [SystemCapabilities.READ_ASSISTANTS],
+    [SystemCapabilities.MANAGE_EVENTS]: [SystemCapabilities.READ_EVENTS],
   };
 
 // ---------------------------------------------------------------------------
@@ -186,6 +195,7 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.SKILL]: SystemCapabilities.MANAGE_SKILLS,
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
+  [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
 };
 
 /**
@@ -269,6 +279,8 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.READ_USAGE,
       SystemCapabilities.READ_INSIGHTS,
       SystemCapabilities.READ_AUDIT_LOG,
+      SystemCapabilities.MANAGE_EVENTS,
+      SystemCapabilities.READ_EVENTS,
     ],
   },
 ];

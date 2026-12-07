@@ -4,6 +4,7 @@ import { replaceSpecialVars } from 'librechat-data-provider';
 import type { TMessage, TReasoningOverride } from 'librechat-data-provider';
 import { useChatContext, useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useGetLatestMessage } from '~/hooks/Messages/useLatestMessage';
+import { notifyDraftSubmission } from '~/utils/drafts';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { composerTextareaId } from '~/common';
 import store from '~/store';
@@ -66,9 +67,12 @@ export default function useSubmitMessage() {
       if (submitted === false) {
         return false;
       }
+      if (data.overrideFiles == null && data.overrideQueuedMessageOrigin == null) {
+        notifyDraftSubmission(index);
+      }
       methods.reset();
     },
-    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage],
+    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage, index],
   );
 
   const submitPrompt = useCallback(

@@ -78,10 +78,18 @@ describe('Create', () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
-  it('disables actions while creating', () => {
+  it('disables actions while creating and preserves label width with a 16px spinner', () => {
     mockCreate.mockReturnValue({ mutateAsync, isLoading: true });
-    const { getByRole } = render(<Create onCreated={jest.fn()} onCancel={jest.fn()} />);
-    expect(getByRole('button', { name: 'Create' })).toBeDisabled();
+    const { getByRole, getByText } = render(<Create onCreated={jest.fn()} onCancel={jest.fn()} />);
+    const submit = getByRole('button', { name: 'Create' });
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAttribute('aria-busy', 'true');
+    const hiddenLabel = getByText('Create');
+    expect(hiddenLabel).toHaveClass('opacity-0');
+    expect(hiddenLabel).toHaveAttribute('aria-hidden', 'true');
+    const spinner = submit.querySelector('svg.spinner');
+    expect(spinner).toHaveAttribute('width', '16');
+    expect(spinner).toHaveAttribute('height', '16');
     expect(getByRole('button', { name: 'Cancel' })).toBeDisabled();
   });
 });

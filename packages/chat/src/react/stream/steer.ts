@@ -28,6 +28,7 @@ import {
 import { queuedMessagesByConvoId, settledQueuedTurnReceiptsByConvoId } from '../steer/queue';
 import useSteerConvert from '../steering/useSteerConvert';
 import { pendingQuotesByConvoId } from '../composer';
+import { compactionByConvoId } from './compaction';
 import { useSteerHost } from '../steer/host';
 
 /** The steer writers the stream handlers and the resume path call. */
@@ -303,6 +304,9 @@ export function useSteerState(): SteerState {
       const state = activeGenerationCreatedAtByConvoId(conversationId);
       if (expected != null && jotaiStore.get(state) !== expected) {
         return false;
+      }
+      if (jotaiStore.get(state) !== next) {
+        jotaiStore.set(compactionByConvoId(conversationId), null);
       }
       jotaiStore.set(state, next);
       jotaiStore.set(

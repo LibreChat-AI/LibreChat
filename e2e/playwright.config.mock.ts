@@ -1,9 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 import { execFileSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getLocalE2EEnv, getE2EBaseURL } from './setup/env';
 import { managementAuth } from './setup/agent-management';
+import { specs as tooling } from './setup/tooling';
+import { storageStatePath } from './setup/user';
+import { serialProjects } from './setup/serial';
 
 const rootPath = path.resolve(__dirname, '..');
 const replicaCount = Number(process.env.E2E_REPLICAS || '1');
@@ -45,6 +49,28 @@ const gitHostServerPath = path.resolve(rootPath, 'e2e/setup/fake-git-host-server
 const GIT_HOST_PORT = process.env.E2E_GIT_HOST_PORT || '8793';
 const gitHostKeyPath = path.resolve(rootPath, 'e2e/.generated/git-host.key');
 const gitHostCertPath = path.resolve(rootPath, 'e2e/.generated/git-host.crt');
+/**
+ * The GitHub App of the agent events scenarios, which the fake git host also plays. Events stay
+ * off in the lane's config: those scenarios turn them on for themselves and off again
+ * (`setRuntimeEvents` in `specs/mock/events.helpers.ts`), and the config they write may only
+ * name environment variables, so the app's throwaway credentials are in every run's
+ * environment. Each worker evaluates this file again and inherits the main process's values, so
+ * the key and the secrets are made once a run.
+ */
+const eventsAppEnv = {
+  E2E_EVENTS_APP_ID: '1',
+  E2E_EVENTS_APP_KEY:
+    process.env.E2E_EVENTS_APP_KEY ??
+    crypto
+      .generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString(),
+  E2E_EVENTS_WEBHOOK_SECRET:
+    process.env.E2E_EVENTS_WEBHOOK_SECRET ?? crypto.randomBytes(32).toString('hex'),
+  E2E_EVENTS_CLIENT_ID: 'e2e-events-client',
+  E2E_EVENTS_CLIENT_SECRET:
+    process.env.E2E_EVENTS_CLIENT_SECRET ?? crypto.randomBytes(32).toString('hex'),
+};
 const fakeModelHookPath = path.resolve(rootPath, 'e2e/setup/fake-model.js');
 /** Model-fixture record mode: the run hook taps the REAL provider stream into a
  *  replayable fixture instead of overriding the model (e2e/setup/model-replay.js). */
@@ -213,7 +239,7 @@ const baseEnv = {
     ? {
         E2E_MCP_APPS: 'true',
         MCP_SANDBOX_FRAME_ANCESTORS:
-          process.env.MCP_SANDBOX_FRAME_ANCESTORS ?? 'http://127.0.0.1:3080',
+          process.env.MCP_SANDBOX_FRAME_ANCESTORS ?? 'http://127.0.0.1:3180',
       }
     : {}),
   /** The Assistants runtime uses the OpenAI SDK directly, outside the agents run hook. */
@@ -225,7 +251,13 @@ const baseEnv = {
   FLUX_API_BASE_URL: `http://127.0.0.1:${FLUX_PORT}`,
   /** Enables the native Google provider for agents. The run hook replaces the model, so the
    *  key never reaches Google; it only lets attachments take the Google encoding path. */
-  GOOGLE_KEY: 'e2e-mock-google-key',
+  ...(process.env.E2E_GOOGLE_VERTEX === 'true'
+    ? {
+        GOOGLE_SERVICE_KEY_FILE: JSON.stringify({ project_id: 'e2e-neon' }),
+        GOOGLE_LOC: 'eu',
+        GOOGLE_KEY: '',
+      }
+    : { GOOGLE_KEY: 'e2e-mock-google-key' }),
   ...(process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN
     ? { E2E_CODE_BRIDGE_ADMIN_TOKEN: process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN }
     : {}),
@@ -239,6 +271,7 @@ const baseEnv = {
   /** Resolved into the `e2e-memory` MCP server's env reference. */
   E2E_MCP_DEPLOYMENT: 'e2e-deployment',
   NODE_EXTRA_CA_CERTS: gitHostCertPath,
+  ...eventsAppEnv,
   ...vanillaOverrides,
 };
 
@@ -266,6 +299,12 @@ function writeRuntimeMockConfig() {
     process.env.E2E_MODEL_SPECS_ENFORCE === 'true'
       ? template.replace('\n  enforce: false\n', '\n  enforce: true\n')
       : template;
+  if (process.env.E2E_GRAPH_SUBAGENTS === 'true') {
+    config = config.replace(
+      '    toolApproval:\n      enabled: true',
+      '    toolApproval:\n      enabled: false',
+    );
+  }
   config = config.replace('http://127.0.0.1:8765/mcp', httpMcpPlaceholder);
   if (process.env.E2E_MCP_CONNECTION_STATUS === 'true') {
     config = config.replace(
@@ -383,6 +422,16 @@ function writeRuntimeMockConfig() {
     .replace('# __E2E_MCP_APPS_SETTING__', mcpAppsConfig.setting)
     .replace('# __E2E_MCP_APPS_ALLOWED_DOMAIN__', mcpAppsConfig.allowedDomain)
     .replace('# __E2E_MCP_APPS_SERVER__', mcpAppsConfig.server)
+    .replace(
+      '# __E2E_MCP_ALLOWED_ADDRESSES__',
+      [
+        ...(enableDynamicMcp ? ['127.0.0.1:8766'] : []),
+        ...(enableMcpApps ? [`127.0.0.1:${MCP_APP_PORT}`] : []),
+        ...(process.env.E2E_MCP_CONNECTION_STATUS === 'true' ? ['127.0.0.1:28769'] : []),
+      ]
+        .map((address) => `- ${address}`)
+        .join('\n    '),
+    )
     .replace('# __E2E_MCP_APP_RATE_LIMITS__', mcpAppsRateLimits);
   const codeBridgeURL = process.env.E2E_CODE_BRIDGE_URL;
   const codeBridgePairing = process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN
@@ -538,7 +587,7 @@ Object.assign(process.env, baseEnv);
 neutralizeDotenvSecrets(path.resolve(rootPath, '.env'), preservedCredentialEnvKeys);
 
 export default defineConfig({
-  globalSetup: require.resolve('./setup/global-setup'),
+  globalSetup: require.resolve('./setup/global-setup.mock'),
   globalTeardown: require.resolve('./setup/global-teardown.mock'),
   testDir: 'specs/mock/',
   /** Record mode swaps the fake model for a real provider, so it must never
@@ -548,13 +597,18 @@ export default defineConfig({
    * unfiltered entry point (`npm run e2e:mock`) does exactly that. */
   ...(modelFixtureRecording ? { testMatch: /model-replay[a-z-]*\.spec\.ts$/ } : {}),
   outputDir: 'specs/.test-results',
-  fullyParallel: true,
+  /** A spec file is the unit of parallelism: its tests run in order on one worker, sharing what
+   *  its hooks and module scope set up. With one worker this runs exactly as `true` would. */
+  fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   /** In CI a test that fails and then passes on a retry fails the run. The retries stay for
    *  what they show: a trace of each failed attempt, video of the first retry, and whether the
    *  failure is deterministic. Derived profiles inherit this with the rest of the config. */
   failOnFlakyTests: !!process.env.CI,
+  /** Raise with `--workers`: global setup signs in one user per worker. Specs that change state
+   *  every worker sees belong to the `-serial` project; see `e2e/setup/serial.ts` for how a
+   *  run with more workers takes it. */
   workers: 1,
   /** In CI the JSON results land beside the HTML report (reporters end in order, after the HTML
    *  reporter has replaced its folder), so the report artifact also carries the per-file
@@ -574,7 +628,9 @@ export default defineConfig({
     trace: 'retain-on-failure',
     ignoreHTTPSErrors: true,
     headless: true,
-    storageState: path.resolve(process.cwd(), 'e2e/storageState.json'),
+    /** Playwright evaluates this config again in each worker, with `TEST_PARALLEL_INDEX` set,
+     *  so every worker loads the signed-in state of its own user. */
+    storageState: storageStatePath(),
     screenshot: 'only-on-failure',
     /** Each test opens a fresh context, so the PWA service worker installs and claims the page
      *  during that test's first load. A `page.route` installed within a few milliseconds of the
@@ -587,7 +643,9 @@ export default defineConfig({
   expect: {
     timeout: 10000,
   },
-  projects: [
+  /** The tooling specs open no page and need no server: `playwright.config.tooling.ts` runs
+   *  them in a path-filtered job of their own, so every lane here leaves them out. */
+  projects: serialProjects(
     {
       name: chromiumChannel ?? 'chromium',
       use: {
@@ -595,7 +653,9 @@ export default defineConfig({
         ...(chromiumChannel ? { channel: chromiumChannel } : {}),
       },
     },
-  ],
+    path.resolve(__dirname, 'specs/mock'),
+    tooling,
+  ),
   webServer: [
     {
       // URL-based MCP fixture for the allowlist-override spec (its health route is GET /).
@@ -721,8 +781,10 @@ export default defineConfig({
       cwd: rootPath,
       // Only the one-replica harness may assert the scheduler's single-process topology.
       // The two-replica MCP suite must leave scheduled writes disabled.
+      // The replica proxy reads the address itself, so it gets the resolved one.
       env: {
         ...process.env,
+        E2E_BASE_URL: baseURL,
         ...(replicaCount === 1 ? { SCHEDULES_SINGLE_PROCESS: 'true' } : {}),
       },
       url: new URL('/readyz', baseURL).href,

@@ -71,6 +71,34 @@ afterEach(() => {
   restoreAuthUserCacheEnv();
 });
 
+describe('provider name sync', () => {
+  it('syncs legacy names and preserves a later choice across concurrent identity writes', async () => {
+    const user = await User.create({ email: 'name@example.com', provider: 'saml' });
+    const id = String(user._id);
+    const profile = { username: 'login', name: 'Directory' };
+    expect((await methods.claimSamlIdentity(id, 'subject', profile))?.name).toBe('Directory');
+    await Promise.all([
+      methods.updateUser(id, { name: 'Chosen', nameUserSet: true }),
+      methods.updateProviderUser(id, { name: 'Old snapshot' }),
+    ]);
+    expect(
+      await methods.claimSamlIdentity(id, 'subject', { ...profile, username: 'new' }),
+    ).toMatchObject({ name: 'Chosen', username: 'new' });
+    const snapshot = await methods.findUser({ _id: id });
+    expect(snapshot?.nameUserSet).toBe(true);
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      expect(
+        await methods.updateProviderUser(id, { ...snapshot, name: 'Directory' }),
+      ).toMatchObject({ name: 'Chosen' });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+    expect(await methods.claimSamlIdentity(id, 'different', profile)).toBeNull();
+  });
+});
+
 describe('consumeBackupCode', () => {
   async function createRecoveryUser() {
     return User.create({
@@ -218,6 +246,34 @@ describe('User Methods - Database Tests', () => {
 
       expect(rows).toEqual([{ _id: owner._id, name: 'Ada Owner', username: 'ada' }]);
       expect(rows[0]).not.toHaveProperty('email');
+    });
+  });
+  describe('getUserNames', () => {
+    test('names users by name, else username, and leaves out ids that are not users', async () => {
+      const named = await User.create({
+        name: 'Ada Owner',
+        email: 'ada-names@example.com',
+        provider: 'local',
+      });
+      const bare = await User.create({
+        name: '',
+        username: 'bare',
+        email: 'bare@example.com',
+        provider: 'local',
+      });
+      const names = await methods.getUserNames([
+        named._id.toString(),
+        bare._id.toString(),
+        new mongoose.Types.ObjectId().toString(),
+        'not-an-id',
+      ]);
+      expect(names).toEqual(
+        new Map([
+          [named._id.toString(), 'Ada Owner'],
+          [bare._id.toString(), 'bare'],
+        ]),
+      );
+      expect(await methods.getUserNames([])).toEqual(new Map());
     });
   });
   describe('findUser', () => {
@@ -1577,14 +1633,17 @@ describe('User Methods - Database Tests', () => {
         const pendingWrite = new Promise<void>((resolve) => {
           entered = resolve;
         });
-        const original = User.collection.deleteOne.bind(User.collection);
+        const original = User.collection.findOneAndDelete.bind(User.collection) as unknown as (
+          filter: unknown,
+          options: unknown,
+        ) => Promise<never>;
         const write = jest
-          .spyOn(User.collection, 'deleteOne')
-          .mockImplementationOnce(async (filter, options) => {
+          .spyOn(User.collection, 'findOneAndDelete')
+          .mockImplementationOnce((async (filter: unknown, options: unknown) => {
             entered();
             await gate;
             return original(filter, options);
-          });
+          }) as never);
         const pendingDelete = methods.deleteUserById(id, { startedAt, attemptId });
         try {
           await pendingWrite;
@@ -1650,7 +1709,7 @@ describe('User Methods - Database Tests', () => {
 
     test('rejects invalid commit fences before any cleanup or delete', async () => {
       const id = new mongoose.Types.ObjectId().toString();
-      const write = jest.spyOn(User, 'deleteOne');
+      const write = jest.spyOn(User, 'findOneAndDelete');
       const grants = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
       await expect(
         methods.deleteUserById(id, { startedAt: new Date(Number.NaN), attemptId: randomUUID() }),
@@ -2073,6 +2132,63 @@ describe('User Methods - Database Tests', () => {
 
       expect(results).toHaveLength(1);
       expect((results[0] as unknown as t.IUser).name).toBe('Zoë');
+    });
+
+    test('should keep an exact match that sits past the window of prefix matches', async () => {
+      await User.create(
+        Array.from({ length: 3 }, (_, i) => ({
+          name: `Zoe Prefix${i}`,
+          email: `zoe${i}@window.test`,
+          username: `zoeprefix${i}`,
+          provider: 'local',
+        })),
+      );
+      await User.create({
+        name: 'Zoë',
+        email: 'zoe-exact@window.test',
+        username: 'zexact',
+        provider: 'local',
+      });
+
+      const results = await methods.searchUsers({ searchPattern: 'zoe', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Zoë');
+    });
+
+    test('should score a name that repeats the query words as an exact match', async () => {
+      await User.create([
+        { name: 'Zoe Adams', email: 'zadams@repeat.test', provider: 'local' },
+        { name: 'Zoe Zoe', email: 'zoezoe@repeat.test', provider: 'local' },
+      ]);
+
+      const results = await methods.searchUsers({ searchPattern: 'zoe', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Zoe Zoe');
+    });
+
+    test('should keep an exact email match that sits past the window of prefix matches', async () => {
+      await User.create(
+        Array.from({ length: 3 }, (_, i) => ({
+          name: `Window ${i}`,
+          email: `pat@window.test.example${i}`,
+          provider: 'local',
+        })),
+      );
+      await User.create({ name: 'Pat Exact', email: 'pat@window.test', provider: 'local' });
+
+      const results = await methods.searchUsers({ searchPattern: 'pat@window.test', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Pat Exact');
+    });
+
+    test('should return each user once when it matches both the exact and the prefix query', async () => {
+      const results = await methods.searchUsers({ searchPattern: 'alice', limit: 5 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).username).toBe('alice');
     });
 
     test('should rank a reordered full-name match above a longer prefix match', async () => {
@@ -2513,7 +2629,7 @@ describe('personal grant cleanup before account deletion', () => {
     const cleanup = jest
       .spyOn(mongoose.models.ToolApprovalGrant.collection, 'deleteMany')
       .mockRejectedValueOnce(new Error('synthetic grant-store failure'));
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).rejects.toThrow('synthetic grant-store failure');
       expect(deletion).not.toHaveBeenCalled();
@@ -2538,7 +2654,7 @@ describe('personal grant cleanup before account deletion', () => {
       binding: 'other-consent',
     });
     const cleanup = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).resolves.toMatchObject({ deletedCount: 1 });
       expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2583,7 +2699,7 @@ describe('private response cleanup before account deletion', () => {
   it('removes private payloads before committing deletion and preserves other owners and tenants', async () => {
     const { userId, model } = await createResponses();
     const cleanup = jest.spyOn(model, 'deleteMany');
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
     expect(cleanup).toHaveBeenCalledWith({ userId, tenantId: { $in: [null, ''] } });
     expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(deletion.mock.invocationCallOrder[0]);
@@ -2615,7 +2731,7 @@ describe('private response cleanup before account deletion', () => {
     jest
       .spyOn(model.collection, 'deleteMany')
       .mockRejectedValueOnce(new Error('response-store down'));
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     await expect(methods.deleteUserById(userId)).rejects.toThrow('response-store down');
     expect(deletion).not.toHaveBeenCalled();
     expect(await User.exists({ _id: userId })).not.toBeNull();

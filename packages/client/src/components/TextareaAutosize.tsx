@@ -14,11 +14,15 @@ import { cn } from '~/utils';
 import './Field.css';
 
 /** A rounded editor box of its own, such as a prompt or message editor. */
-const framed = `${FIELD_OWN_FOCUS} rounded-xl border border-border-medium bg-transparent text-text-primary placeholder:text-text-secondary focus-visible:ring-2 focus-visible:ring-focus-control`;
+const framed = `${FIELD_OWN_FOCUS} rounded-xl border border-border-medium bg-transparent px-3 py-theme-field-y text-text-primary placeholder:text-text-secondary focus-visible:ring-2 focus-visible:ring-focus-control`;
 
 /** A compact filled field inside a card: light border, chat surface, small type. */
 const filled =
   'rounded-lg border border-border-light bg-surface-chat px-3 py-2 text-sm text-text-primary placeholder:text-text-secondary focus-visible:ring-2 focus-visible:ring-text-primary';
+
+/** The form field on the secondary surface, which is the fill `Textarea` draws by default and the
+ *  one a settings panel's inputs take, so a textarea set among them reads as one of the set. */
+const fieldFilled = `${fieldBase} bg-surface-secondary`;
 
 /** The chat composer's draft: no frame of its own (the composer surface draws it), the composer
  *  type scale, and a max height that eases as the draft collapses. `data-listening` hides the
@@ -27,15 +31,17 @@ const composer =
   'composer-text m-0 w-full resize-none overflow-y-auto bg-transparent px-5 py-3.25 md:py-3.5 placeholder:text-text-tertiary scrollbar-hover focus:outline-hidden focus:ring-0 focus:ring-offset-0 transition-[max-height] duration-200 motion-reduce:transition-none disabled:cursor-not-allowed data-listening:caret-transparent data-listening:placeholder:text-transparent data-locked:select-none';
 
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
- *  with its outline and focus ring, that grows with its text. `framed` is the bordered, rounded
+ *  with its outline and focus ring, that grows with its text, and `field-filled` is that field on
+ *  the secondary surface, as `Textarea` draws it by default. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
  *  `embedded` fills a list or popover row edge to edge, and `composer` is the chat draft. */
 const AUTOSIZE_VARIANTS: Record<
-  'default' | 'field' | 'framed' | 'filled' | 'flush' | 'embedded' | 'composer',
+  'default' | 'field' | 'field-filled' | 'framed' | 'filled' | 'flush' | 'embedded' | 'composer',
   string
 > = {
   default: '',
   field: fieldBase,
+  'field-filled': fieldFilled,
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,

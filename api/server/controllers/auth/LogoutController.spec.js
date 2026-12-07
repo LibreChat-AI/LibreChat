@@ -253,7 +253,7 @@ describe('LogoutController', () => {
   });
 
   describe('error handling', () => {
-    it('returns 500 on logoutUser error', async () => {
+    it('returns 500 with a fixed message on logoutUser error', async () => {
       mockLogoutUser.mockRejectedValue(new Error('session error'));
       const req = buildReq();
       const res = buildRes();
@@ -261,7 +261,7 @@ describe('LogoutController', () => {
       await logoutController(req, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ message: 'session error' });
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
   });
 
@@ -334,6 +334,7 @@ describe('LogoutController', () => {
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
 
     it('fails closed before deleting auth state when the refresh-flight fence fails', async () => {
@@ -347,6 +348,7 @@ describe('LogoutController', () => {
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Logout failed' });
     });
   });
 

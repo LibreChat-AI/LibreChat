@@ -238,8 +238,32 @@ describe('userGroup methods', () => {
         memberIds: ['other-user'],
       });
 
-      const { group: updatedGroup } = await methods.removeUserFromGroup(user._id, group._id);
+      const { group: updatedGroup, changed } = await methods.removeUserFromGroup(
+        user._id,
+        group._id,
+      );
+      expect(changed).toBe(false);
       expect(updatedGroup!.memberIds).toEqual(['other-user']);
+    });
+
+    it('removes all mixed identifiers and reports changed accurately', async () => {
+      const user = await createTestUser({
+        email: 'mixed@example.com',
+        idOnTheSource: 'mixed-ext-1',
+      });
+      const group = await Group.create({
+        name: 'Mixed Team',
+        source: 'local',
+        memberIds: [user._id.toString(), 'mixed-ext-1', 'mixed@example.com', 'other-user'],
+      });
+
+      const first = await methods.removeUserFromGroup(user._id, group._id);
+      expect(first.changed).toBe(true);
+      expect(first.group!.memberIds).toEqual(['other-user']);
+
+      const second = await methods.removeUserFromGroup(user._id, group._id);
+      expect(second.changed).toBe(false);
+      expect(second.group!.memberIds).toEqual(['other-user']);
     });
   });
 
@@ -261,11 +285,49 @@ describe('userGroup methods', () => {
       expect(groupC!.memberIds).toContain('other');
     });
 
+    it('removes all matched identifiers across groups', async () => {
+      const user = await createTestUser({
+        email: 'member@example.com',
+        idOnTheSource: 'user-ext-1',
+      });
+      const userId = user._id.toString();
+
+      await Group.create([
+        { name: 'Group A', source: 'local', memberIds: ['user-ext-1', 'other'] },
+        { name: 'Group B', source: 'local', memberIds: ['member@example.com'] },
+        { name: 'Group C', source: 'local', memberIds: [userId, 'other'] },
+      ]);
+
+      await methods.removeUserFromAllGroups(user._id);
+
+      const remaining = await Group.find({
+        memberIds: { $in: ['user-ext-1', 'member@example.com', userId] },
+      });
+      expect(remaining).toHaveLength(0);
+
+      const groupA = await Group.findOne({ name: 'Group A' });
+      expect(groupA!.memberIds).toEqual(['other']);
+    });
+
     it('is a no-op when user is not in any groups', async () => {
       await Group.create({ name: 'Group A', source: 'local', memberIds: ['other'] });
       await expect(
         methods.removeUserFromAllGroups(new Types.ObjectId().toString()),
       ).resolves.not.toThrow();
+    });
+
+    it('removes a raw non-ObjectId member string without throwing CastError', async () => {
+      await Group.create({
+        name: 'External Group',
+        source: 'entra',
+        idOnTheSource: 'entra-grp-1',
+        memberIds: ['raw-external-id', 'other'],
+      });
+
+      await expect(methods.removeUserFromAllGroups('raw-external-id')).resolves.toBeUndefined();
+
+      const group = await Group.findOne({ name: 'External Group' });
+      expect(group!.memberIds).toEqual(['other']);
     });
   });
 
@@ -1081,12 +1143,13 @@ describe('userGroup methods', () => {
       });
 
       await cachedMethods.removeUserFromAllGroups(user._id.toString());
-      expect(cache.delete).toHaveBeenCalledTimes(1);
+      expect(cache.delete).toHaveBeenCalledWith('nolock-ext-1');
+      expect(cache.delete).toHaveBeenCalledWith(user._id.toString());
 
-      cache.store.set(user._id.toString(), []);
+      cache.store.set('nolock-ext-1', []);
       await new Promise((resolve) => setTimeout(resolve, 700));
 
-      expect(cache.store.has(user._id.toString())).toBe(false);
+      expect(cache.store.has('nolock-ext-1')).toBe(false);
     });
 
     it('takes over the build when the lock frees without a cache fill', async () => {

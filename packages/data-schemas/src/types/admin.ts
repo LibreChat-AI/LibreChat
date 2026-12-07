@@ -943,13 +943,16 @@ export type AdminConfigEnvStatusResponse = {
  *   write. It is for an admin without a tenant who holds broad `manage:configs` (otherwise 403
  *   `FORBIDDEN`), since it reaches every tenant. The answering instance drops its cached
  *   librechat.yaml, every merged config and its MCP config-source servers, then loads the file
- *   again before it answers. When the file loaded, it tells every other instance (with Redis) to
- *   do the same; each of them loads the file on its next read, keeping its last good config if
- *   that fails. It answers 200 `{ success: true, broadcast }` (`AdminConfigReloadResponse`), with
- *   `broadcast: false` when there is no Redis to publish on. When the loader refuses the file it
- *   answers 422 `CONFIG_RELOAD_INVALID` with `issues` by location, keeps the last good config and
- *   broadcasts nothing; a failed clear, or a failure to build the config from a file that loaded,
- *   answers 500 `CONFIG_RELOAD_FAILED`; a failed publish after this instance reloaded answers 503
+ *   again before it answers. When the file loaded, it applies the file's `interface` permissions
+ *   to the base roles as startup does (types the file sets explicitly are written, other stored
+ *   values are kept) and tells every other instance (with Redis) to reload; each of them loads the
+ *   file on its next read, keeping its last good config if that fails. It answers 200
+ *   `{ success: true, broadcast }` (`AdminConfigReloadResponse`), with `broadcast: false` when
+ *   there is no Redis to publish on. When the loader refuses the file it answers 422
+ *   `CONFIG_RELOAD_INVALID` with `issues` by location, keeps the last good config and broadcasts
+ *   nothing; a failed clear, a failure to build the config from a file that loaded, or a failure to
+ *   apply its permissions answers 500 `CONFIG_RELOAD_FAILED`; a failed publish after this instance
+ *   reloaded answers 503
  *   `CONFIG_RELOAD_BROADCAST_FAILED` (`AdminConfigReloadErrorResponse`). An instance that misses
  *   the broadcast (the publish failed, or its subscription was down) keeps its old
  *   librechat.yaml, which never expires, until a later reload or config write reaches it or it
@@ -1314,6 +1317,30 @@ export const AUDIT_ACTIONS = [
   'skill_credential.deleted',
   'passkey.registered',
   'passkey.removed',
+  /**
+   * Admin action on a dead agent trigger delivery; target `{ type: 'dead_letter', id }`.
+   * Written `pending` before the action and again with its outcome.
+   */
+  'dead_letter.requeued',
+  'dead_letter.dismissed',
+  /**
+   * Admin action on an install of the agent events GitHub App bound to the tenant; target
+   * `{ type: 'event_connection', id, name }`. Written `pending` before the action and again
+   * with its outcome.
+   */
+  'event_connection.bound',
+  'event_connection.suspended',
+  'event_connection.resumed',
+  'event_connection.removed',
+  /**
+   * A webhook source added to the tenant, its secret rotated or its older secret retired, or
+   * the source removed; target `{ type: 'event_connection', id, name }`. No entry holds a
+   * secret. Written `pending` before the action and again with its outcome.
+   */
+  'event_source.created',
+  'event_source.rotated',
+  'event_source.retired',
+  'event_source.removed',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1359,6 +1386,16 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'skill_credential.deleted': 'credential',
   'passkey.registered': 'auth',
   'passkey.removed': 'auth',
+  'dead_letter.requeued': 'agent_run',
+  'dead_letter.dismissed': 'agent_run',
+  'event_connection.bound': 'credential',
+  'event_connection.suspended': 'credential',
+  'event_connection.resumed': 'credential',
+  'event_connection.removed': 'credential',
+  'event_source.created': 'credential',
+  'event_source.rotated': 'credential',
+  'event_source.retired': 'credential',
+  'event_source.removed': 'credential',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

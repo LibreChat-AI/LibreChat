@@ -15,9 +15,11 @@ function setup(
   model: string,
   startupConfig: Partial<TStartupConfig> = {},
   restored?: TConversation,
+  config: TEndpointsConfig = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const endpoints: TEndpointsConfig = {
+    ...config,
     'custom-anthropic': {
       order: 0,
       type: EModelEndpoint.custom,
@@ -124,4 +126,44 @@ describe.each([
       topK: 40,
     });
   });
+});
+
+it('recomputes Responses routing when the conversation web-search switch changes', () => {
+  const endpoint = EModelEndpoint.openAI;
+  const model = 'gpt-6-sol';
+  setup(
+    endpoint,
+    model,
+    {},
+    {
+      conversationId: 'saved-conversation',
+      endpoint,
+      model,
+      useResponsesApi: true,
+    } as TConversation,
+    {
+      [endpoint]: {
+        order: 0,
+        responsesApiRouting: {
+          [model]: {
+            default: true,
+            on: true,
+            off: false,
+            withWebSearch: { default: false, on: false, off: false },
+          },
+        },
+      },
+    },
+  );
+  const responses = screen.getByRole('switch', { name: 'Use Responses API' });
+  const search = screen.getByRole('switch', { name: 'Web Search' });
+  expect(responses).toBeChecked();
+  expect(responses).toBeEnabled();
+  fireEvent.click(search);
+  expect(responses).not.toBeChecked();
+  expect(responses).toBeDisabled();
+  expect(readConversation()).toMatchObject({ web_search: true, useResponsesApi: true });
+  fireEvent.click(search);
+  expect(responses).toBeChecked();
+  expect(responses).toBeEnabled();
 });

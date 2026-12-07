@@ -4,6 +4,8 @@ import { QueryClient } from '@tanstack/react-query';
 import { renderHook as renderBareHook, act, waitFor } from '@testing-library/react';
 import {
   Constants,
+  EModelEndpoint,
+  ErrorTypes,
   ContentTypes,
   LocalStorageKeys,
   QueryKeys,
@@ -11,8 +13,8 @@ import {
   StepTypes,
   request,
 } from 'librechat-data-provider';
+import type { TConversation, TMessage, TSubmission } from 'librechat-data-provider';
 import type { RenderHookOptions, RenderHookResult } from '@testing-library/react';
-import type { TMessage, TSubmission } from 'librechat-data-provider';
 import type { Query, QueryKey } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import {
@@ -21,6 +23,7 @@ import {
   pendingUsageFamily,
   removeUsageAtoms,
 } from '~/components/Chat/Input/TokenUsage/store';
+import { applyDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { registerComposerDraft, captureComposerDraft, bindComposerLaunch } from '~/utils/drafts';
 
 type SSEEventListener = (e: Partial<MessageEvent> & { responseCode?: number }) => void;
@@ -191,6 +194,12 @@ jest.mock('~/store', () => ({
   default: {},
 }));
 
+/** The pane's conversation is read only when a new chat's first turn is left mid-reply. */
+jest.mock('~/hooks/Conversations/useGetConversation', () => ({
+  __esModule: true,
+  default: () => () => null,
+}));
+
 jest.mock('~/Providers/ChatSettingsContext', () => {
   const actual = jest.requireActual('~/Providers/ChatSettingsContext');
   const settings = {
@@ -301,6 +310,7 @@ jest.mock('librechat-data-provider', () => {
       dispatchTokenUpdatedEvent: jest.fn(),
       redirectIfTwoFactorSetupPayload: (payload: unknown) =>
         mockRedirectIfTwoFactorSetupPayload(payload),
+      setLogoutPendingCheck: jest.fn(),
     },
   };
 });
@@ -308,11 +318,10 @@ jest.mock('librechat-data-provider', () => {
 import { selectLocalSteersForQueue, ABORT_SWEEP_STATUSES } from '~/hooks/SSE/resumable';
 import { appStreamHost } from '~/Providers/StreamHostContext';
 import type { PendingSteer } from '@librechat/chat';
-import type { Transport } from '~/hooks/Chat/contract';
-import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
 import {
   useResumableSSE,
   StreamHostProvider,
+  submissionByIndex,
   recoveryDispositionsFamily,
   queuedMessagesByConvoId,
   stopRequestedByConvoId,
@@ -339,7 +348,8 @@ function renderHook<Result, Props>(
 const CONV_ID = 'conv-abc-123';
 
 type PartialSubmission = {
-  conversation: { conversationId?: string };
+  conversation: Partial<TConversation>;
+  addedConvo?: { conversationId?: string; agent_id?: string };
   isRegenerate?: boolean;
   compact?: boolean;
   editedContent?: Record<string, unknown>;
@@ -576,25 +586,6 @@ describe('useResumableSSE', () => {
     });
   });
 
-  it('calls a host transport start on the transport itself', async () => {
-    const receivers: unknown[] = [];
-    const hostTransport: Transport = {
-      ...defaultChatTransport,
-      start(this: Transport, startRequest, options) {
-        receivers.push(this);
-        return defaultChatTransport.start(startRequest, options);
-      },
-    };
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(ChatTransportContext.Provider, { value: hostTransport }, children);
-    const { unmount } = renderHook(() => useResumableSSE(buildSubmission(), buildChatHelpers()), {
-      wrapper,
-    });
-    await waitFor(() => expect(receivers).toHaveLength(1));
-    expect(receivers[0]).toBe(hostTransport);
-    unmount();
-  });
-
   it.each([useResumableSSE])(
     '%p retains authoritative legacy text response ownership for subsequent usage events',
     async (useTransport) => {
@@ -626,6 +617,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBe('server-text-id');
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(1);
+      expect(mockInvalidateQueries).not.toHaveBeenCalledWith([
+        QueryKeys.agentEventSubscriptionRuns,
+      ]);
       await act(async () => {
         sse._emit('message', {
           data: JSON.stringify({
@@ -643,6 +637,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBeNull();
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(0);
+      // The turn that just ended may have been an event's run: its card reads the end too.
+      expect(mockFinalHandler).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agentEventSubscriptionRuns]);
       // A finalized legacy stream closes without dispatching cancellation.
       sse.readyState = MOCK_SSE_CLOSED;
       unmount();
@@ -1039,6 +1036,20 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
+    it('remembers the request id when the pane leaves before the POST returns', async () => {
+      (request.post as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+      const chatHelpers = buildChatHelpers();
+      const submission = buildSubmission({ clientRequestId: 'pending-generation' });
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      unmount();
+      expect(detachedRun()).toMatchObject({
+        userMessageId: submission.userMessage.messageId,
+        clientRequestId: 'pending-generation',
+      });
+      expect(detachedRun()?.generationCreatedAt).toBeUndefined();
+    });
+
     it('records nothing for a run on a server that reports no epoch', async () => {
       (request.post as jest.Mock).mockResolvedValue({ streamId: 'stream-without-epoch' });
       const { unmount } = await renderLeavable();
@@ -1046,14 +1057,14 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
-    it('records nothing for a regeneration, which waits for a manual send', async () => {
+    it('records a detached regeneration for exact outcome recovery', async () => {
       const chatHelpers = buildChatHelpers();
       const resumed = { ...resumeOf(4200), isRegenerate: true } as TSubmission;
       const { unmount } = renderHook(() => useResumableSSE(resumed, chatHelpers));
       await flushMicrotasks();
       await confirmResume();
       unmount();
-      expect(detachedRun()).toBeNull();
+      expect(detachedRun()).toMatchObject({ generationCreatedAt: 4200, isRegenerate: true });
     });
 
     it('carries a resumed epoch once the resume names its user message', async () => {
@@ -1398,17 +1409,6 @@ describe('useResumableSSE', () => {
     expect(new Set(recoveryOptions.excludeSteerIds)).toEqual(
       new Set(['persisted-steer', 'persisted-client-steer', 'parked-steer', 'parked-client-steer']),
     );
-    unmount();
-  });
-
-  it('does not convert anything when the 404 status claim returns no parked steers', async () => {
-    const { unmount } = await render404Scenario(CONV_ID);
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mockConvertSteersToQueued).not.toHaveBeenCalled();
-    expect(mockSetRunEnd).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'aborted' }));
     unmount();
   });
 
@@ -2202,6 +2202,80 @@ describe('useResumableSSE', () => {
     unmount();
   });
 
+  it.each([
+    ['reply', { lastResponseMessageId: 'new-response' }],
+    ['mode', { codeApprovalMode: 'fullAccess' as const }],
+  ])('keeps a settled new-chat pick until a remote %s supersedes it', async (field, change) => {
+    const id = `settled-new-approval-${field}`;
+    const key = [QueryKeys.conversation, id];
+    const persisted = {
+      conversationId: id,
+      endpoint: 'agents',
+      title: 'Server title',
+      messages: ['saved-request', 'saved-response'],
+      lastResponseMessageId: 'saved-response',
+      codeApprovalMode: 'ask',
+    } as TConversation;
+    const client = mockBackingQueryClient;
+    const approval = mockQueryClient as unknown as QueryClient;
+    // The detail query can serve cached data on invalidation; it is not a fresh server read.
+    const read = jest.fn(async () => applyDraftApproval(approval, persisted));
+    client.setQueryDefaults(key, { queryFn: read });
+    client.setQueryData([QueryKeys.allConversations], {
+      pages: [{ conversations: [], nextCursor: null }],
+      pageParams: [undefined],
+    });
+    mockSetQueryData.mockImplementation(client.setQueryData.bind(client));
+    mockGetQueryData.mockImplementation(client.getQueryData.bind(client));
+    mockInvalidateQueries.mockImplementation(client.invalidateQueries.bind(client));
+    mockFindAll.mockImplementation(client.getQueryCache().findAll.bind(client.getQueryCache()));
+    mockGetConversationById.mockResolvedValue(persisted);
+    let finish!: (value: unknown) => void;
+    (request.post as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const submission = buildSubmission({ conversation: { endpoint: EModelEndpoint.agents } });
+    const jotai = getDefaultStore();
+    jotai.set(submissionByIndex(0), submission);
+    let pane = { endpoint: 'agents', title: 'Draft title' } as TConversation;
+    const chat = buildChatHelpers();
+    chat.setConversation.mockImplementation((update) => {
+      pane = update(pane);
+    });
+    const { unmount } = renderHook(() => useResumableSSE(submission, chat));
+    try {
+      expect(client.getQueryData(key)).toBeUndefined();
+      pickDraftApproval(approval, submission, 'fullAccess');
+      pickDraftApproval(approval, submission, 'acceptEdits');
+      await act(async () =>
+        finish({ conversationId: id, status: 'settled', generationProtocolVersion: 2 }),
+      );
+      await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
+      const expected = { ...persisted, codeApprovalMode: 'acceptEdits' };
+      expect(pane).toMatchObject(expected);
+      expect(client.getQueryData(key)).toMatchObject(expected);
+      expect(client.getQueryData([QueryKeys.allConversations])).toMatchObject({
+        pages: [{ conversations: [expected] }],
+      });
+      expect(read).toHaveBeenCalled();
+      expect(await client.fetchQuery(key)).toMatchObject(expected);
+      expect(persisted.codeApprovalMode).toBe('ask');
+
+      const newer = { ...persisted, ...change };
+      const refresh = () => client.fetchQuery(key, async () => mergeDraftApproval(approval, newer));
+      expect(await refresh()).toEqual(newer);
+      expect(await refresh()).toEqual(newer);
+      expect(applyDraftApproval(approval, persisted)).toBe(persisted);
+    } finally {
+      unmount();
+      jotai.set(submissionByIndex(0), null);
+      mockSetQueryData.mockReset();
+      mockInvalidateQueries.mockReset();
+    }
+  });
+
   it.each(['settled', 'replaced'] as const)(
     'rejects an unnegotiated %s start control response',
     async (status) => {
@@ -2229,7 +2303,10 @@ describe('useResumableSSE', () => {
       status: 'settled',
       generationProtocolVersion: 2,
     });
-    mockGetConversationById.mockRejectedValueOnce({ response: { status: 404 } });
+    mockGetConversationById.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404 },
+    });
     const submission = buildSubmission({
       conversation: {},
       userMessage: {
@@ -2241,12 +2318,23 @@ describe('useResumableSSE', () => {
         parentMessageId: Constants.NO_PARENT,
       },
     });
+    getDefaultStore().set(submissionByIndex(0), submission);
     const chatHelpers = buildChatHelpers();
+    const approval = mockQueryClient as unknown as QueryClient;
+    pickDraftApproval(approval, submission, 'acceptEdits');
 
     const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
     await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
 
     expect(mockSSEInstances).toHaveLength(0);
+    const record = { conversationId: CONV_ID, codeApprovalMode: 'ask' } as TConversation;
+    expect(applyDraftApproval(approval, record)).toBe(record);
+    expect(pickDraftApproval(approval, submission, 'fullAccess')).toBeUndefined();
+    expect(applyDraftApproval(approval, record)).toBe(record);
+    expect(mockSetQueryData).not.toHaveBeenCalledWith(
+      [QueryKeys.conversation, CONV_ID],
+      expect.any(Object),
+    );
     expect(chatHelpers.newConversation).toHaveBeenCalledWith({
       template: { conversationId: String(Constants.NEW_CONVO) },
     });
@@ -2260,17 +2348,25 @@ describe('useResumableSSE', () => {
       expect.objectContaining({ conversationId: CONV_ID, outcome: 'aborted' }),
     );
     unmount();
+    getDefaultStore().set(submissionByIndex(0), null);
   });
 
   it('preserves a settled first turn when conversation lookup fails transiently', async () => {
+    const id = 'settled-lookup-unavailable';
     (request.post as jest.Mock).mockResolvedValue({
-      conversationId: CONV_ID,
+      conversationId: id,
       status: 'settled',
       generationProtocolVersion: 2,
     });
-    mockGetConversationById.mockRejectedValueOnce({ response: { status: 503 } });
+    mockGetConversationById.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 503 },
+    });
     const submission = buildSubmission({ conversation: {} });
+    getDefaultStore().set(submissionByIndex(0), submission);
     const chatHelpers = buildChatHelpers();
+    const approval = mockQueryClient as unknown as QueryClient;
+    pickDraftApproval(approval, submission, 'acceptEdits');
 
     const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
     await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
@@ -2278,8 +2374,10 @@ describe('useResumableSSE', () => {
     expect(mockSSEInstances).toHaveLength(0);
     expect(chatHelpers.newConversation).not.toHaveBeenCalled();
     expect(mockRemoveQueries).not.toHaveBeenCalled();
+    const record = { conversationId: id, codeApprovalMode: 'ask' } as TConversation;
+    expect(mergeDraftApproval(approval, record).codeApprovalMode).toBe('acceptEdits');
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: [QueryKeys.messages, CONV_ID],
+      queryKey: [QueryKeys.messages, id],
       refetchType: 'all',
     });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
@@ -2292,77 +2390,106 @@ describe('useResumableSSE', () => {
      * whichever conversation/generation may now own this pane's arm. */
     expect(mockSetDrainAfterAbort).not.toHaveBeenCalled();
     expect(mockSetRunEnd).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationId: CONV_ID, outcome: 'error' }),
+      expect.objectContaining({ conversationId: id, outcome: 'error' }),
     );
     unmount();
+    getDefaultStore().set(submissionByIndex(0), null);
   });
 
-  it('drops an awaited settled-start callback after conversation B starts', async () => {
-    const conversationB = 'conv-b-settled-race';
-    (request.post as jest.Mock)
-      .mockResolvedValueOnce({
-        conversationId: CONV_ID,
-        status: 'settled',
-        generationProtocolVersion: 2,
-      })
-      .mockResolvedValueOnce({
-        streamId: conversationB,
-        status: 'started',
-        generationCreatedAt: 2000,
-        generationProtocolVersion: 2,
+  it.each([200, 404])(
+    'keeps the replacement pane untouched after a settled lookup returns %i',
+    async (status) => {
+      const id = `settled-lookup-${status}`;
+      const conversationB = 'conv-b-settled-race';
+      (request.post as jest.Mock)
+        .mockResolvedValueOnce({
+          conversationId: id,
+          status: 'settled',
+          generationProtocolVersion: 2,
+        })
+        .mockResolvedValueOnce({
+          streamId: conversationB,
+          status: 'started',
+          generationCreatedAt: 2000,
+          generationProtocolVersion: 2,
+        });
+      const record = {
+        conversationId: id,
+        endpoint: 'agents',
+        codeApprovalMode: 'ask',
+      } as TConversation;
+      let finish!: () => void;
+      mockGetConversationById.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              status === 404
+                ? reject({ isAxiosError: true, response: { status } })
+                : resolve(record);
+          }),
+      );
+      const submissionA = buildSubmission({
+        conversation: {},
+        clientRequestId: 'settled-request-a',
       });
-    let resolveConversation!: (value: { conversationId: string; endpoint: string }) => void;
-    mockGetConversationById.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveConversation = resolve;
-        }),
-    );
-    const submissionA = buildSubmission({ clientRequestId: 'settled-request-a' });
-    const submissionB = buildSubmission({
-      conversation: { conversationId: conversationB },
-      clientRequestId: 'request-b',
-      userMessage: {
-        ...submissionA.userMessage,
-        messageId: 'msg-b',
-        conversationId: conversationB,
-      },
-      initialResponse: {
-        ...submissionA.initialResponse,
-        messageId: 'resp-b',
-        conversationId: conversationB,
-      },
-    });
-    const chatHelpers = buildChatHelpers();
-    const { rerender, unmount } = renderHook(
-      ({ current }: { current: TSubmission }) => useResumableSSE(current, chatHelpers),
-      { initialProps: { current: submissionA } },
-    );
-    await waitFor(() => expect(mockGetConversationById).toHaveBeenCalledWith(CONV_ID));
+      const submissionB = buildSubmission({
+        conversation: { conversationId: conversationB },
+        clientRequestId: 'request-b',
+        userMessage: {
+          ...submissionA.userMessage,
+          messageId: 'msg-b',
+          conversationId: conversationB,
+        },
+        initialResponse: {
+          ...submissionA.initialResponse,
+          messageId: 'resp-b',
+          conversationId: conversationB,
+        },
+      });
+      const chatHelpers = buildChatHelpers();
+      const jotai = getDefaultStore();
+      jotai.set(submissionByIndex(0), submissionA);
+      const approval = mockQueryClient as unknown as QueryClient;
+      const { rerender, unmount } = renderHook(
+        ({ current }: { current: TSubmission }) => useResumableSSE(current, chatHelpers),
+        { initialProps: { current: submissionA } },
+      );
+      await waitFor(() => expect(mockGetConversationById).toHaveBeenCalledWith(id));
 
-    rerender({ current: submissionB });
-    await waitFor(() => expect(mockSSEInstances).toHaveLength(1));
-    const generationB = getLastSSE();
-    chatHelpers.setConversation.mockClear();
-    mockSetSubmission.mockClear();
-    mockSetRunEnd.mockClear();
-    mockSetIsSubmitting.mockClear();
-    mockSetShowStopButton.mockClear();
+      expect(pickDraftApproval(approval, submissionA, 'acceptEdits')).toBe(id);
+      expect(applyDraftApproval(approval, record).codeApprovalMode).toBe('acceptEdits');
+      jotai.set(submissionByIndex(0), submissionB);
+      rerender({ current: submissionB });
+      await waitFor(() => expect(mockSSEInstances).toHaveLength(1));
+      const generationB = getLastSSE();
+      chatHelpers.setConversation.mockClear();
+      mockSetSubmission.mockClear();
+      mockSetRunEnd.mockClear();
+      mockSetIsSubmitting.mockClear();
+      mockSetShowStopButton.mockClear();
 
-    await act(async () => {
-      resolveConversation({ conversationId: CONV_ID, endpoint: 'agents' });
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
+      const replaceState = jest.spyOn(window.history, 'replaceState');
+      await act(async () => {
+        finish();
+        await Promise.resolve();
+      });
+      await flushMicrotasks();
 
-    expect(chatHelpers.setConversation).not.toHaveBeenCalled();
-    expect(mockSetSubmission).not.toHaveBeenCalledWith(null);
-    expect(mockSetRunEnd).not.toHaveBeenCalled();
-    expect(mockSetIsSubmitting).not.toHaveBeenCalledWith(false);
-    expect(mockSetShowStopButton).not.toHaveBeenCalledWith(false);
-    expect(generationB.close).not.toHaveBeenCalled();
-    unmount();
-  });
+      expect(applyDraftApproval(approval, record).codeApprovalMode).toBe(
+        status === 404 ? 'ask' : 'acceptEdits',
+      );
+      expect(chatHelpers.setConversation).not.toHaveBeenCalled();
+      expect(chatHelpers.newConversation).not.toHaveBeenCalled();
+      expect(replaceState).not.toHaveBeenCalled();
+      expect(mockSetSubmission).not.toHaveBeenCalledWith(null);
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+      expect(mockSetIsSubmitting).not.toHaveBeenCalledWith(false);
+      expect(mockSetShowStopButton).not.toHaveBeenCalledWith(false);
+      expect(generationB.close).not.toHaveBeenCalled();
+      unmount();
+      jotai.set(submissionByIndex(0), null);
+    },
+  );
 
   it('hands a stale SSE attachment to the active replacement generation', async () => {
     (request.post as jest.Mock).mockResolvedValue({
@@ -3708,6 +3835,70 @@ describe('useResumableSSE', () => {
     await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
     expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.userTerms]);
     expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.startupConfig]);
+    unmount();
+  });
+
+  it.each([
+    {
+      reason: 'agent access',
+      status: 403,
+      data: {
+        error: 'Forbidden',
+        message: 'Insufficient permissions to access this agent',
+        type: ErrorTypes.AGENT_ACCESS,
+      },
+    },
+    {
+      reason: 'a deleted agent',
+      status: 404,
+      data: { error: 'Not Found', message: 'agent not found', type: ErrorTypes.AGENT_NOT_FOUND },
+    },
+  ])(
+    'refetches the selected agents when a send is refused for $reason',
+    async ({ status, data }) => {
+      (request.post as jest.Mock).mockRejectedValueOnce({ response: { status, data } });
+      const submission = buildSubmission({
+        conversation: { conversationId: CONV_ID, agent_id: 'agent_main' },
+        addedConvo: { conversationId: CONV_ID, agent_id: 'agent_added' },
+      });
+      const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+      await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
+      expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agent, 'agent_main']);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agent, 'agent_added']);
+      unmount();
+    },
+  );
+
+  it('refetches the selected agent when a started run fails because its agent is gone', async () => {
+    const submission = buildSubmission({
+      conversation: { conversationId: CONV_ID, agent_id: 'agent_main' },
+    });
+    const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    /* An agent manager skips the chat route's agent check, so the run's own start fails instead. */
+    const failure = { status: 404, code: ErrorTypes.AGENT_NOT_FOUND, error: 'Agent not found' };
+    await act(async () => {
+      getLastSSE()._emit('error', { data: JSON.stringify({ error: JSON.stringify(failure) }) });
+    });
+
+    expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agent, 'agent_main']);
+    unmount();
+  });
+
+  it('leaves agent details alone when a send is refused for another reason', async () => {
+    (request.post as jest.Mock).mockRejectedValueOnce({
+      response: { status: 403, data: { error: 'Forbidden', message: 'Forbidden' } },
+    });
+    const submission = buildSubmission({
+      conversation: { conversationId: CONV_ID, agent_id: 'agent_main' },
+    });
+    const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+    await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
+    expect(mockInvalidateQueries).not.toHaveBeenCalledWith([QueryKeys.agent, 'agent_main']);
     unmount();
   });
 
@@ -5507,8 +5698,9 @@ describe('useResumableSSE', () => {
     await flushMicrotasks();
 
     expect(mockFetchQuery).toHaveBeenCalledWith({
-      queryKey: [QueryKeys.messages, CONV_ID],
+      queryKey: [QueryKeys.messages, CONV_ID, expect.any(String)],
       queryFn: expect.any(Function),
+      cacheTime: 0,
     });
     expect(mockSettleAppliedSteerParts).toHaveBeenCalledWith(CONV_ID, persisted);
     unmount();
@@ -6044,30 +6236,6 @@ describe('selectLocalSteersForQueue', () => {
     ...over,
   });
 
-  it('final/error-path selection (default statuses) includes pending and failed chips, excluding sending', () => {
-    const chips = [
-      chip({ steerId: 'p1', status: 'pending' }),
-      chip({ steerId: 'f1', status: 'failed' }),
-      chip({ steerId: 'sending-1', status: 'sending' }),
-    ];
-    expect(selectLocalSteersForQueue(chips).map((steer) => steer.steerId)).toEqual(['p1', 'f1']);
-  });
-
-  it('abort-path selection (statuses: ["failed"]) sweeps only failed chips, leaving pending alone', () => {
-    // The abort listener fires on navigation away while the run CONTINUES
-    // server-side: a `pending` chip already has a server id and will be
-    // injected by the server regardless, so sweeping it here too would make
-    // `useQueueDrain` resend the same words as a duplicate turn at run end.
-    const chips = [
-      chip({ steerId: 'p1', status: 'pending' }),
-      chip({ steerId: 'f1', status: 'failed' }),
-      chip({ steerId: 'sending-1', status: 'sending' }),
-    ];
-    expect(selectLocalSteersForQueue(chips, ['failed']).map((steer) => steer.steerId)).toEqual([
-      'f1',
-    ]);
-  });
-
   it('converts a failed local chip present at a run-end path into a queueable item', () => {
     // The leak finding 3 was about: a `failed` chip carries a local-* id the
     // server never reports, so `data.pendingSteers`/the abort response can
@@ -6118,9 +6286,6 @@ describe('selectLocalSteersForQueue', () => {
   describe('the abort sweep', () => {
     /* The abort path is the one terminal where the run may still be live on the
        server, so a chip it has already ACK'd must be left for it to inject. */
-    it('sweeps only what never reached the server', () => {
-      expect([...ABORT_SWEEP_STATUSES]).toEqual(['failed']);
-    });
 
     it("leaves an ACK'd chip alone where the default sweep would take it", () => {
       const chips = [

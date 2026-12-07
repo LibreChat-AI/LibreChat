@@ -7,6 +7,8 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   defaultModels,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TEndpoint } from 'librechat-data-provider';
@@ -58,7 +60,12 @@ function shareInFlight<T>(
   return request;
 }
 
-export interface FetchModelsParams {
+export interface CatalogDiscoveryOptions {
+  /** Fail when provider discovery cannot establish the model list. */
+  strictDiscovery?: boolean;
+}
+
+export interface FetchModelsParams extends CatalogDiscoveryOptions {
   /** User ID for API requests */
   user?: string;
   /** API key for authentication */
@@ -89,6 +96,25 @@ export interface FetchModelsParams {
   userObject?: Partial<IUser>;
   /** Skip MODEL_QUERIES cache (e.g., for user-provided keys) */
   skipCache?: boolean;
+  /** Optional request timeout in milliseconds (defaults to 5000, max 300000) */
+  timeout?: number;
+}
+
+/**
+ * Resolves a model discovery request timeout in milliseconds.
+ * Falls back to `DEFAULT_MODEL_FETCH_TIMEOUT_MS` for missing or non-positive values
+ * so axios never receives `timeout: 0` (which disables timeouts), and caps at
+ * `MAX_MODEL_FETCH_TIMEOUT_MS`.
+ */
+export function resolveModelFetchTimeout(timeout?: number): number {
+  if (typeof timeout !== 'number' || !Number.isFinite(timeout)) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  const ms = Math.trunc(timeout);
+  if (ms < 1) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  return Math.min(ms, MAX_MODEL_FETCH_TIMEOUT_MS);
 }
 
 function applyUserProvidedBaseURLProtection(
@@ -120,6 +146,7 @@ async function fetchOllamaModels(
     headers?: Record<string, string> | null;
     ssrfAgents?: SSRFSafeAgents;
     user?: Partial<IUser>;
+    timeout?: number;
   } = {},
 ): Promise<string[]> {
   if (!baseURL) {
@@ -139,7 +166,7 @@ async function fetchOllamaModels(
     timeout: number;
   } = {
     headers: resolvedHeaders,
-    timeout: 5000,
+    timeout: resolveModelFetchTimeout(options.timeout),
   };
   applyUserProvidedBaseURLProtection(requestOptions, options.ssrfAgents);
 
@@ -194,6 +221,12 @@ export function splitAndTrim(input: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
+function isModelList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((model) => typeof model === 'string' && model.length > 0)
+  );
+}
+
 /**
  * Fetches models from the specified base API path or Azure, based on the provided configuration.
  *
@@ -216,6 +249,8 @@ export async function fetchModels({
   headers,
   userObject,
   skipCache = false,
+  strictDiscovery = false,
+  timeout,
 }: FetchModelsParams): Promise<string[]> {
   let models: string[] = [];
   const isCustomAnthropic = provider === EModelEndpoint.anthropic;
@@ -228,11 +263,10 @@ export async function fetchModels({
     baseURL = extractBaseURL(baseURL ?? '') ?? undefined;
   }
 
-  if (!baseURL && !azure) {
-    return models;
-  }
-
-  if (!apiKey) {
+  if ((!baseURL && !azure) || !apiKey) {
+    if (strictDiscovery) {
+      throw new Error('Model discovery credentials or base URL unavailable');
+    }
     return models;
   }
 
@@ -252,11 +286,17 @@ export async function fetchModels({
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
   const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
+  const requestTimeout = resolveModelFetchTimeout(timeout);
+  /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
+  const inFlightKey = cacheKey ? `${cacheKey}:${requestTimeout}` : '';
   const modelsCache = shouldCache ? standardCache(CacheKeys.MODEL_QUERIES) : null;
   if (modelsCache && cacheKey) {
     try {
       const cachedModels = await modelsCache.get(cacheKey);
-      if (cachedModels) {
+      if (
+        cachedModels &&
+        (!strictDiscovery || (isModelList(cachedModels) && cachedModels.length > 0))
+      ) {
         if (createTokenConfig && tokenKey) {
           const tokenConfigBackfilled = await backfillTokenConfigFromModelCache(cacheKey, tokenKey);
           if (!tokenConfigBackfilled && isScopedTokenConfigKey(tokenKey)) {
@@ -276,11 +316,12 @@ export async function fetchModels({
   if (!isCustomAnthropic && name && name.toLowerCase().startsWith(KnownEndpoints.ollama)) {
     let ollamaModels: string[] | null = null;
     try {
-      ollamaModels = await shareInFlight(ollamaRequests, cacheKey, () =>
+      ollamaModels = await shareInFlight(ollamaRequests, inFlightKey, () =>
         fetchOllamaModels(baseURL ?? '', {
           headers,
           ssrfAgents,
           user: userObject,
+          timeout: requestTimeout,
         }),
       );
     } catch (ollamaError) {
@@ -290,7 +331,7 @@ export async function fetchModels({
         error: ollamaError as Error,
       });
     }
-    if (ollamaModels !== null) {
+    if (ollamaModels !== null && (!strictDiscovery || isModelList(ollamaModels))) {
       await cacheModelList(modelsCache, cacheKey, ollamaModels);
       return ollamaModels;
     }
@@ -313,7 +354,7 @@ export async function fetchModels({
       headers: {
         ...resolvedHeaders,
       },
-      timeout: 5000,
+      timeout: requestTimeout,
     };
 
     if (isCustomAnthropic || name === EModelEndpoint.anthropic) {
@@ -337,18 +378,22 @@ export async function fetchModels({
       }
     }
 
-    if (process.env.OPENAI_ORGANIZATION && baseURL?.includes('openai')) {
+    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
+    if (
+      !baseURLIsUserProvided &&
+      process.env.OPENAI_ORGANIZATION &&
+      url.hostname.toLowerCase().includes('openai')
+    ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }
 
-    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
     if (user && userIdQuery) {
       url.searchParams.append('user', user);
     }
     applyAxiosProxyConfig(options, url);
     applyUserProvidedBaseURLProtection(options, ssrfAgents);
     /** Only the request is shared: each caller still derives and stores its own token config. */
-    const res = await shareInFlight(modelsRequests, cacheKey, async () =>
+    const res = await shareInFlight(modelsRequests, inFlightKey, async () =>
       axios.get(url.toString(), options),
     );
 
@@ -368,7 +413,13 @@ export async function fetchModels({
       }
     }
     models = input.data.map((item: { id: string }) => item.id);
+    if (strictDiscovery && !isModelList(models)) {
+      throw new Error('Invalid model discovery response');
+    }
   } catch (error) {
+    if (strictDiscovery) {
+      throw error;
+    }
     const logMessage = `Failed to fetch models from ${azure ? 'Azure ' : ''}${name} API`;
     logAxiosError({ message: logMessage, error: error as Error });
   }
@@ -384,7 +435,7 @@ function modelsCacheKey(baseURL: string, apiKey: string, provider?: TEndpoint['p
 }
 
 /** Options for fetching OpenAI models */
-export interface GetOpenAIModelsOptions {
+export interface GetOpenAIModelsOptions extends CatalogDiscoveryOptions {
   /** User ID for API requests */
   user?: string;
   /** Whether to fetch from Azure */
@@ -393,6 +444,10 @@ export interface GetOpenAIModelsOptions {
   assistants?: boolean;
   /** OpenAI API key (if not using environment variable) */
   openAIApiKey?: string;
+  getUserConnection?: () => Promise<{ apiKey?: string; baseURL?: string }>;
+  userBaseURL?: string;
+  allowedAddresses?: string[] | null;
+  createTokenConfig?: boolean;
   /** Skip MODEL_QUERIES cache (e.g., for user-provided keys) */
   skipCache?: boolean;
   /** Configured custom headers forwarded to the (gateway-fronted) provider */
@@ -421,16 +476,23 @@ export async function fetchOpenAIModels(
   const apiKey = resolveOpenAIApiKey(opts);
   const openaiBaseURL = 'https://api.openai.com/v1';
   let baseURL = openaiBaseURL;
-  let reverseProxyUrl = process.env.OPENAI_REVERSE_PROXY;
+  let reverseProxyUrl = opts.userBaseURL ?? process.env.OPENAI_REVERSE_PROXY;
 
   if (opts.assistants && process.env.ASSISTANTS_BASE_URL) {
     reverseProxyUrl = process.env.ASSISTANTS_BASE_URL;
   } else if (opts.azure) {
+    if (opts.strictDiscovery) {
+      throw new Error('Azure model catalog unavailable');
+    }
     return models;
   }
 
   if (reverseProxyUrl) {
-    baseURL = extractBaseURL(reverseProxyUrl) ?? openaiBaseURL;
+    const normalized = extractBaseURL(reverseProxyUrl);
+    if (opts.userBaseURL && !normalized) {
+      throw new Error('OpenAI model catalog unavailable');
+    }
+    baseURL = normalized ?? openaiBaseURL;
   }
 
   if (baseURL || opts.azure) {
@@ -441,12 +503,17 @@ export async function fetchOpenAIModels(
       user: opts.user,
       name: EModelEndpoint.openAI,
       skipCache: opts.skipCache,
-      headers: opts.headers,
+      ...(opts.createTokenConfig === false ? { createTokenConfig: false } : {}),
+      headers: opts.userBaseURL ? undefined : opts.headers,
       userObject: opts.userObject,
+      ...(opts.userBaseURL
+        ? { baseURLIsUserProvided: true, allowedAddresses: opts.allowedAddresses }
+        : {}),
+      ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
     });
   }
 
-  if (models.length === 0) {
+  if (models.length === 0 && !opts.strictDiscovery) {
     return _models;
   }
 
@@ -492,8 +559,18 @@ export async function getOpenAIModels(opts: GetOpenAIModelsOptions = {}): Promis
     return splitAndTrim(process.env[key]);
   }
 
-  if (isUserProvided(resolveOpenAIApiKey(opts))) {
-    return models;
+  const userProvidesKey = isUserProvided(resolveOpenAIApiKey(opts));
+  if (!opts.strictDiscovery && userProvidesKey) return models;
+  const userProvidesURL =
+    !opts.assistants && !opts.azure && isUserProvided(process.env.OPENAI_REVERSE_PROXY);
+  if (opts.strictDiscovery && (userProvidesKey || userProvidesURL)) {
+    const connection = await opts.getUserConnection?.();
+    const openAIApiKey = connection?.apiKey;
+    const userBaseURL = userProvidesURL ? connection?.baseURL : undefined;
+    if (!openAIApiKey || isUserProvided(openAIApiKey) || (userProvidesURL && !userBaseURL)) {
+      throw new Error('OpenAI model catalog unavailable');
+    }
+    opts = { ...opts, openAIApiKey, userBaseURL, skipCache: true, createTokenConfig: false };
   }
 
   return await fetchOpenAIModels(opts, models);
@@ -509,13 +586,14 @@ export async function fetchAnthropicModels(
   opts: {
     user?: string;
     skipCache?: boolean;
+    apiKey?: string;
     headers?: Record<string, string> | null;
     userObject?: Partial<IUser>;
-  } = {},
+  } & CatalogDiscoveryOptions = {},
   _models: string[] = [],
 ): Promise<string[]> {
   let models = _models.slice() ?? [];
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = opts.apiKey ?? process.env.ANTHROPIC_API_KEY;
   const anthropicBaseURL = 'https://api.anthropic.com/v1';
   let baseURL = anthropicBaseURL;
   const reverseProxyUrl = process.env.ANTHROPIC_REVERSE_PROXY;
@@ -525,6 +603,9 @@ export async function fetchAnthropicModels(
   }
 
   if (!apiKey) {
+    if (opts.strictDiscovery) {
+      throw new Error('Anthropic model catalog unavailable');
+    }
     return models;
   }
 
@@ -536,12 +617,14 @@ export async function fetchAnthropicModels(
       name: EModelEndpoint.anthropic,
       tokenKey: EModelEndpoint.anthropic,
       skipCache: opts.skipCache,
+      ...(opts.apiKey ? { createTokenConfig: false } : {}),
       headers: opts.headers,
       userObject: opts.userObject,
+      ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
     });
   }
 
-  if (models.length === 0) {
+  if (models.length === 0 && !opts.strictDiscovery) {
     return _models;
   }
 
@@ -557,11 +640,12 @@ export async function getAnthropicModels(
   opts: {
     user?: string;
     vertexModels?: string[];
+    getUserApiKey?: () => Promise<string | undefined>;
     headers?: Record<string, string> | null;
     userObject?: Partial<IUser>;
     /** A model list configured for the endpoint; when set, it is returned without discovery. */
     configuredModels?: string[];
-  } = {},
+  } & CatalogDiscoveryOptions = {},
 ): Promise<string[]> {
   if (opts.configuredModels) {
     return opts.configuredModels;
@@ -577,28 +661,90 @@ export async function getAnthropicModels(
     return splitAndTrim(process.env.ANTHROPIC_MODELS);
   }
 
+  let apiKey: string | undefined;
   if (isUserProvided(process.env.ANTHROPIC_API_KEY)) {
-    return models;
+    if (!opts.strictDiscovery) return models;
+    apiKey = await opts.getUserApiKey?.();
+    if (!apiKey || isUserProvided(apiKey)) {
+      throw new Error('Anthropic model catalog unavailable');
+    }
   }
 
   try {
-    return await fetchAnthropicModels(opts, models);
+    return await fetchAnthropicModels(apiKey ? { ...opts, apiKey, skipCache: true } : opts, models);
   } catch (error) {
+    if (opts.strictDiscovery) {
+      throw error;
+    }
     logger.error('Error fetching Anthropic models:', error);
     return models;
   }
 }
 
+/** Gemini API's OpenAI-compatible base URL, whose `/models` lists what the key can access. */
+const GOOGLE_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+/** Versioned Gemini IDs; aliases such as `gemini-flash-latest` miss the version-based request rules. */
+const GOOGLE_CHAT_MODEL = /^gemini-\d/;
+const GOOGLE_NON_CHAT_MODEL =
+  /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
+
+export interface GetGoogleModelsOptions extends CatalogDiscoveryOptions {
+  /** A model list configured for the endpoint; when set, it is returned without discovery. */
+  configuredModels?: string[];
+  /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
+  fetch?: boolean;
+  /** Server Google API key (defaults to `process.env.GOOGLE_KEY` when omitted). */
+  apiKey?: string;
+  /** Reverse proxy URL that disables direct Gemini discovery (defaults to `process.env.GOOGLE_REVERSE_PROXY` when omitted). */
+  reverseProxyUrl?: string;
+  /** Comma-separated Google model list override (defaults to `process.env.GOOGLE_MODELS` when omitted). */
+  envModels?: string;
+  /** Provider model-fetching client (defaults to `fetchModels` when omitted). */
+  fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
+}
+
 /**
- * Gets Google models from environment or defaults.
- * @returns Array of model IDs
+ * Gets Google models from config, environment, or defaults. With `fetch`, Gemini API models the
+ * defaults lack are appended; defaults are never removed, since Vertex validates against them too.
+ * @param opts - Options for getting models
+ * @returns Promise resolving to array of model IDs
  */
-export function getGoogleModels(): string[] {
-  let models = defaultModels[EModelEndpoint.google];
-  if (process.env.GOOGLE_MODELS) {
-    models = splitAndTrim(process.env.GOOGLE_MODELS);
+export async function getGoogleModels(opts: GetGoogleModelsOptions = {}): Promise<string[]> {
+  if (opts.configuredModels) {
+    return opts.configuredModels;
   }
-  return models;
+  const models = defaultModels[EModelEndpoint.google];
+  const envModels = Object.prototype.hasOwnProperty.call(opts, 'envModels')
+    ? opts.envModels
+    : process.env.GOOGLE_MODELS;
+  if (envModels) {
+    return splitAndTrim(envModels);
+  }
+
+  const rawApiKey = Object.prototype.hasOwnProperty.call(opts, 'apiKey')
+    ? opts.apiKey
+    : process.env.GOOGLE_KEY;
+  const apiKey = rawApiKey?.trim();
+  const rawReverseProxy = Object.prototype.hasOwnProperty.call(opts, 'reverseProxyUrl')
+    ? opts.reverseProxyUrl
+    : process.env.GOOGLE_REVERSE_PROXY;
+  if (!opts.fetch || !apiKey || isUserProvided(apiKey) || rawReverseProxy?.trim()) {
+    return models;
+  }
+
+  const listModels = opts.fetchModels ?? fetchModels;
+  const listed = await listModels({
+    apiKey,
+    baseURL: GOOGLE_OPENAI_BASE_URL,
+    name: EModelEndpoint.google,
+    createTokenConfig: false,
+    ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
+  });
+  const chat = listed
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.replace(/^models\//, ''))
+    .filter((id) => GOOGLE_CHAT_MODEL.test(id) && !GOOGLE_NON_CHAT_MODEL.test(id));
+  return [...new Set([...models, ...chat])];
 }
 
 /**

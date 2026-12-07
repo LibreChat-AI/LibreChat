@@ -98,6 +98,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     chatProjectId: {
       type: String,
     },
+    codeWorkspaces: { type: Schema.Types.Mixed, default: undefined },
     file_ids: {
       type: [String],
       default: undefined,

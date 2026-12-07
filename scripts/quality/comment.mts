@@ -67,7 +67,7 @@ interface Pull {
   number: number;
   state: string;
   head: { sha: string };
-  base: { sha: string };
+  base: { ref: string; sha: string };
 }
 interface Run {
   id: number;
@@ -414,14 +414,23 @@ export async function acceptRequest(api: API, context: Context, pr: number, comm
     });
     return;
   }
-  // Re-running Actions preserves the original request's commit and options.
+  // A PR's base SHA can predate merges from its target branch. Freeze that branch's
+  // current tip for new checks; a rerun keeps the original snapshot.
+  let base = previous?.base ?? pull.base.sha;
+  if (!previous && command.check !== 'ignore') {
+    const branch = await api.request<{ commit?: { sha?: string } }>(
+      'GET',
+      `branches/${encodeURIComponent(pull.base.ref)}`,
+    );
+    base = branch.commit?.sha ?? '';
+  }
   const request: Request = {
     ...(previous ?? {
       ...command,
       request: comment.id,
       pr,
       head: pull.head.sha,
-      base: pull.base.sha,
+      base,
       actor: comment.user.login,
     }),
     run: context.run,
