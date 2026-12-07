@@ -298,6 +298,65 @@ describe('assistant history inspection', () => {
   });
 });
 
+it('streams an approved prefix, then aborts a blocked batch without committing the reply', async () => {
+  const prefix = 'A safe reply. '.repeat(12);
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const provider = await fixture([prefix, 'private phrase ', 'example'], hold);
+  const manager = jobManager();
+  try {
+    const appConfig = {
+      config: {
+        outputProtection: {
+          ...config.outputProtection,
+          assistantText: {
+            ...config.outputProtection.assistantText,
+            batching: { batchBytes: 128, flushMs: 25 },
+          },
+        },
+      },
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png' as const,
+    };
+    const { delta, resume, stream } = await setup(provider.agent, { appConfig }, manager);
+    const result = stream().catch((error: unknown) => error);
+    for (let attempts = 0; delta.mock.calls.length === 0 && attempts < 100; attempts++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(delta.mock.calls.length).toBeGreaterThan(0);
+    release();
+    expect(await result).toMatchObject({ code: 'blocked' });
+    const replay = JSON.stringify(await resume());
+    expect(replay).toContain('A safe reply.');
+    expect(replay).not.toContain('private phrase');
+    expect(provider.outbound).toHaveLength(1);
+  } finally {
+    release();
+    await Promise.all([provider.close(), manager.destroy()]);
+  }
+});
+
+it('falls back to whole-reply inspection for defaults, regex features and mixed rules', () => {
+  const base = {
+    ...config.outputProtection.assistantText,
+    batching: { batchBytes: 128, flushMs: 25 },
+  };
+  expect(createAssistantProtection(base).batching).toMatchObject({ maxMatchChars: marker.length });
+  expect(
+    createAssistantProtection({ ...base, starterPatterns: undefined }).batching,
+  ).toBeUndefined();
+  for (const regex of ['^secret', 'secret[0-9]{2}', 'secret.*end', 'secret\\b', 'secret$']) {
+    expect(
+      createAssistantProtection({
+        ...base,
+        customPatterns: [...base.customPatterns, { id: 'other', label: 'Other', regex }],
+      }).batching,
+    ).toBeUndefined();
+  }
+});
+
 it('withholds a match spanning provider chunks from deltas and run content', async () => {
   const provider = await fixture(['Here is the private ', 'phrase example.']);
   const manager = jobManager();

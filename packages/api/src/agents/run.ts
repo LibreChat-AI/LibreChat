@@ -2721,6 +2721,7 @@ export async function createRun({
   const protection = output == null ? undefined : createAssistantProtection(output.assistantText!);
   if (protection != null) {
     hitlCapable = false;
+    if (protection.batching != null) steering = undefined;
     if (messages != null) inspectAssistantHistory(protection, messages, signal);
   }
   const runFilesActive =
@@ -3535,7 +3536,11 @@ export async function createRun({
   const assistantModel =
     protection == null
       ? undefined
-      : createAssistantModel(agentInputs, graphConfig.type !== 'standard');
+      : createAssistantModel(
+          agentInputs,
+          graphConfig.type !== 'standard',
+          protection.batching == null ? undefined : protection.maxCharacters,
+        );
   const compactionControl =
     registration == null &&
     graphConfig.type === 'standard' &&

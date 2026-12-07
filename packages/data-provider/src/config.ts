@@ -6712,6 +6712,7 @@ export enum ViolationTypes {
 export enum ErrorTypes {
   ASSISTANT_OUTPUT_UNSUPPORTED = 'assistant_output_unsupported',
   ASSISTANT_OUTPUT_WITHHELD = 'assistant_output_withheld',
+  ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
   /**
    * No User-provided Key.
    */
@@ -7063,6 +7064,8 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
+  ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',
 }
 
 /**

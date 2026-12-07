@@ -32,6 +32,7 @@ function errorCopy(): Record<string, string> {
   copyKeys ??= {
     [ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED]: 'com_error_assistant_output_unsupported',
     [ErrorTypes.ASSISTANT_OUTPUT_WITHHELD]: 'com_error_assistant_output_withheld',
+    [ErrorTypes.ASSISTANT_OUTPUT_BLOCKED]: 'com_error_assistant_output_blocked',
     [ErrorTypes.AGENT_ACCESS]: 'com_error_agent_access',
     [ErrorTypes.AGENT_NOT_FOUND]: 'com_error_agent_not_found',
     [ErrorTypes.MODERATION]: 'com_error_moderation',
