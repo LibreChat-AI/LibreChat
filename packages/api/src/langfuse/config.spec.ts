@@ -226,6 +226,20 @@ describe('buildLangfuseConfig', () => {
       expect(ordinary).not.toHaveProperty('ignoreSuppression');
     });
 
+    it('applies langfuse.trace.scope before masking', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const input = { tenantId: 'tenant-1', runId: 'run-1' };
+      const appConfig = protect({ trace: { scope: 'agents' } });
+
+      const plain = buildLangfuseConfig({ ...input, agentId: 'ephemeral_abc', appConfig });
+      expect(plain.enabled).toBe(false);
+      expect(plain).not.toHaveProperty('baseUrl');
+
+      const saved = buildLangfuseConfig({ ...input, agentId: 'agent_abc123', appConfig });
+      expect(saved).toMatchObject({ ...MASKED, baseUrl: 'http://collector-from-env:4318' });
+      expect(saved).not.toHaveProperty('enabled');
+    });
+
     it('masks an output-protected run the same way', async () => {
       const { buildLangfuseConfig } = await import('./config');
       const assistantText = { action: 'block', customPatterns: [] };
@@ -1460,5 +1474,66 @@ describe('buildLangfuseConfig', () => {
         tags: ['tenant:tenant-7'],
       }),
     );
+  });
+
+  describe('langfuse.trace.scope', () => {
+    const scoped = (scope?: 'all' | 'agents') =>
+      ({ langfuse: { trace: scope ? { scope } : {} } }) as unknown as AppConfig;
+
+    beforeEach(() => {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+      process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+      process.env.LANGFUSE_BASE_URL = 'https://central.langfuse.example';
+    });
+
+    it('traces a plain model chat when scope is unset or "all"', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      for (const scope of [undefined, 'all' as const]) {
+        const built = buildLangfuseConfig({
+          runId: 'run-1',
+          agentId: 'ephemeral_abc',
+          appConfig: scoped(scope),
+        });
+        expect(built.enabled).not.toBe(false);
+        expect(built.publicKey).toBe('pk-env');
+      }
+    });
+
+    it('does not trace an ephemeral agent when scope is "agents"', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      const built = buildLangfuseConfig({
+        runId: 'run-1',
+        agentId: 'ephemeral_abc',
+        appConfig: scoped('agents'),
+      });
+
+      expect(built.enabled).toBe(false);
+      expect(built).not.toHaveProperty('publicKey');
+    });
+
+    it('fails closed when scope is "agents" and the agent id is unknown', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      expect(buildLangfuseConfig({ runId: 'run-1', appConfig: scoped('agents') }).enabled).toBe(
+        false,
+      );
+    });
+
+    it('still traces a saved agent when scope is "agents"', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      const built = buildLangfuseConfig({
+        runId: 'run-1',
+        agentId: 'agent_abc123',
+        appConfig: scoped('agents'),
+      });
+
+      expect(built.enabled).not.toBe(false);
+      expect(built.publicKey).toBe('pk-env');
+      expect(built.baseUrl).toBe('https://central.langfuse.example');
+    });
   });
 });

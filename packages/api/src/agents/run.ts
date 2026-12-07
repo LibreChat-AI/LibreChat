@@ -4132,6 +4132,7 @@ export async function createRun({
     langfuse: buildLangfuseConfig({
       appConfig,
       runId: resolvedRunId,
+      agentId: agents[0]?.id,
       tenantId: tenantId ?? user?.tenantId,
       centralTraceExportEnabled,
       isTemporary,

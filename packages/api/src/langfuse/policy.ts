@@ -1,5 +1,5 @@
 import * as agentsRuntime from '@librechat/agents';
-import { isForcedTemporaryRetention } from 'librechat-data-provider';
+import { isEphemeralAgentId, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { TStartupConfig, TLangfuseUnavailableReason } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { protectsChatTelemetry } from '~/protection/telemetry';
@@ -286,4 +286,16 @@ export function getLangfuseSettingsAccess(
     langfuseConnectionAccess: canManage && isLangfuseConnectionAvailable(),
     langfusePromptSyncAccess: canManage && isLangfusePromptSyncAvailable(),
   };
+}
+
+/**
+ * Under `langfuse.trace.scope: agents`, a run of an ephemeral agent (a plain
+ * model chat) is not traced. An unknown agent id counts as ephemeral, so a
+ * caller that forgets to pass one fails closed rather than leaking the chat.
+ */
+export function isLangfuseScopeExcluded(
+  scope: string | undefined,
+  agentId: string | null | undefined,
+): boolean {
+  return scope === 'agents' && isEphemeralAgentId(agentId);
 }

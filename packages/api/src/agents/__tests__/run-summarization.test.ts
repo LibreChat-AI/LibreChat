@@ -5365,6 +5365,45 @@ describe('Langfuse run config', () => {
     });
   });
 
+  describe('langfuse.trace.scope', () => {
+    const scopedConfig = (scope: 'all' | 'agents') =>
+      ({ langfuse: { trace: { scope } } }) as unknown as AppConfig;
+
+    beforeEach(() => {
+      process.env.LANGFUSE_PUBLIC_KEY = 'pk-central';
+      process.env.LANGFUSE_SECRET_KEY = 'sk-central';
+      process.env.LANGFUSE_BASE_URL = 'https://central.langfuse.example';
+    });
+
+    it('disables the trace of a plain model chat (ephemeral agent) under scope "agents"', async () => {
+      const callArgs = await callAndCaptureRunConfig({
+        overrides: { id: 'ephemeral_abc' },
+        appConfig: scopedConfig('agents'),
+      });
+      expect(callArgs.langfuse).toMatchObject({ enabled: false });
+    });
+
+    it('keeps the trace of a saved agent under scope "agents"', async () => {
+      const callArgs = await callAndCaptureRunConfig({
+        overrides: { id: 'agent_abc123' },
+        appConfig: scopedConfig('agents'),
+      });
+      expect(callArgs.langfuse).toMatchObject({
+        publicKey: 'pk-central',
+        baseUrl: 'https://central.langfuse.example',
+      });
+      expect(callArgs.langfuse).not.toHaveProperty('enabled', false);
+    });
+
+    it('keeps tracing a plain model chat under scope "all"', async () => {
+      const callArgs = await callAndCaptureRunConfig({
+        overrides: { id: 'ephemeral_abc' },
+        appConfig: scopedConfig('all'),
+      });
+      expect(callArgs.langfuse).not.toHaveProperty('enabled', false);
+    });
+  });
+
   it('adds tenant Langfuse credentials from tenant-scoped app config', async () => {
     process.env.LANGFUSE_FANOUT_ENABLED = 'true';
     process.env.LANGFUSE_FANOUT_COLLECTOR_URL = 'http://langfuse-fanout-collector:4318';

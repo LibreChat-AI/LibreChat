@@ -737,6 +737,7 @@ export function createResponsePersistence(
         initialAgentId: agent.id === agentId ? agentId : null,
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId,
         }),
         visibleOutputTokens,
       };
@@ -782,6 +783,7 @@ export function createResponsePersistence(
     async saveOutput(result: Response): Promise<StoredReply> {
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(
