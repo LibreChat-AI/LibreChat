@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Constants, RetentionMode } from 'librechat-data-provider';
 import type { IConversation } from '~/types';
 import {
   createFixedScheduleHold,
@@ -539,6 +539,85 @@ async function reserve(fixed = true) {
   });
   return ref;
 }
+
+it('selects a committed fixed append anchor only from the requested history', () =>
+  inTenant(async () => {
+    const ref = { ...(await reserve()), creator: randomUUID() };
+    const lookup = () => schedules.getFixedScheduleAnchor(ref);
+    await expect(lookup()).resolves.toBeNull();
+    const Message = mongoose.models.Message;
+    const replies = await Message.create([
+      { ...message(ref.conversationId), user: ref.userId, createdAt: new Date(10) },
+      { ...message(ref.conversationId), user: ref.userId, createdAt: new Date(10) },
+    ]);
+    for (const patch of [
+      { isCreatedByUser: true },
+      { unfinished: true },
+      { error: true },
+      { isTemporary: true },
+      { expiredAt: new Date('2099-01-01') },
+      { checkpointReservation: { token: randomUUID() } },
+      { messageId: Constants.NO_PARENT },
+      { user: new mongoose.Types.ObjectId().toString() },
+      { conversationId: randomUUID() },
+    ]) {
+      await Message.create({
+        ...message(ref.conversationId),
+        user: ref.userId,
+        createdAt: new Date(20),
+        ...patch,
+      });
+    }
+    await expect(lookup()).resolves.toBe(replies[1].messageId);
+    await expect(inTenant(lookup, 'tenant-b')).resolves.toBeNull();
+    await expect(runAsSystem(lookup)).resolves.toBeNull();
+    await Message.deleteOne({
+      user: ref.userId,
+      conversationId: ref.conversationId,
+      expiredAt: { $ne: null },
+    });
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(true);
+    await expect(schedules.claimFixedScheduleJob(ref, Constants.NO_PARENT)).resolves.toBeNull();
+    await expect(schedules.claimFixedScheduleJob(ref, replies[1].messageId)).resolves.toBe(
+      `fixed-schedule:${fixedOccurrenceToken(ref)}`,
+    );
+    await expect(schedules.claimFixedScheduleJob(ref, replies[1].messageId)).resolves.toBeNull();
+    await expect(schedules.claimFixedScheduleJob(ref, replies[0].messageId)).resolves.toBeNull();
+  }));
+
+it.each(['deleted', 'unfinished'] as const)(
+  'declines rather than replacing the exact anchor when it becomes %s before the hold',
+  (change) =>
+    inTenant(async () => {
+      const ref = { ...(await reserve()), creator: randomUUID() };
+      const scope = { user: ref.userId, conversationId: ref.conversationId };
+      const token = fixedOccurrenceToken(ref);
+      const Message = mongoose.models.Message;
+      const older = await Message.create({
+        ...message(ref.conversationId),
+        ...scope,
+        createdAt: new Date(10),
+      });
+      const selected = await Message.create({
+        ...message(ref.conversationId),
+        ...scope,
+        createdAt: new Date(20),
+      });
+      const anchor = await schedules.getFixedScheduleAnchor(ref);
+      expect(anchor).toBe(selected.messageId);
+      await expect(schedules.claimFixedScheduleJob(ref, selected.messageId)).resolves.toBeNull();
+      if (change === 'deleted') await Message.deleteOne({ _id: selected._id });
+      else await Message.updateOne({ _id: selected._id }, { $set: { unfinished: true } });
+      await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(true);
+      await expect(hold.held(scope, token)).resolves.toBe(true);
+      await expect(schedules.getFixedScheduleAnchor(ref)).resolves.toBe(older.messageId);
+      await expect(schedules.claimFixedScheduleJob(ref, selected.messageId)).resolves.toBeNull();
+      await expect(schedules.getFixedScheduleJob(ref)).resolves.toBeNull();
+      await schedules.declineFixedScheduleRun(ref, token);
+      await expect(hold.held(scope, token)).resolves.toBe(false);
+      await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    }),
+);
 
 it('lets only one of concurrent fixed creators proceed and never cancels their admission', () =>
   inTenant(async () => {

@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { getScheduleMCPDisabledReason, projectScheduleMCPReceipt } from 'librechat-data-provider';
+import {
+  Constants,
+  getScheduleMCPDisabledReason,
+  projectScheduleMCPReceipt,
+} from 'librechat-data-provider';
 import type { ScheduleRunStatus, ScheduleDisabledReason } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
-import type { Model, Types, AnyBulkWriteOperation } from 'mongoose';
+import type { Model, Types, AnyBulkWriteOperation, FilterQuery } from 'mongoose';
 import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
@@ -153,6 +157,10 @@ export type ScheduleMethods = {
   /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
+  /** Selects an anchor candidate; dispatch must carry its ID and recheck it under the hold. */
+  getFixedScheduleAnchor: (
+    scope: Pick<ScheduleHoldRef, 'userId' | 'tenantId' | 'conversationId'>,
+  ) => Promise<string | null>;
   claimFixedScheduleJob: (ref: FixedDecline, anchorMessageId: string) => Promise<string | null>;
   bindFixedScheduleJob: (ref: FixedDecline, job: FixedScheduleJob) => Promise<boolean>;
   getFixedScheduleJob: (
@@ -650,22 +658,60 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   });
   const fixedStream = (ref: ScheduleHoldRef) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
 
+  type AnchorScope = Parameters<ScheduleMethods['getFixedScheduleAnchor']>[0];
+
+  function fixedAnchor(scope: AnchorScope): FilterQuery<IMessage> {
+    return {
+      user: scope.userId,
+      tenantId: scope.tenantId ?? null,
+      conversationId: scope.conversationId,
+      isCreatedByUser: false,
+      expiredAt: null,
+      isTemporary: { $ne: true },
+      unfinished: { $ne: true },
+      error: { $ne: true },
+      checkpointReservation: null,
+    };
+  }
+
+  async function getFixedScheduleAnchor(scope: AnchorScope): Promise<string | null> {
+    if (
+      !scope.userId ||
+      !scope.conversationId ||
+      getTenantId() === SYSTEM_TENANT_ID ||
+      scope.tenantId !== getTenantId()
+    )
+      return null;
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const anchor = await Message.findOne({
+      ...fixedAnchor(scope),
+      messageId: { $type: 'string', $nin: ['', Constants.NO_PARENT] },
+    })
+      .sort({ createdAt: -1, _id: -1 })
+      .select('messageId -_id')
+      .read('primary')
+      .readConcern('majority')
+      .lean<Pick<IMessage, 'messageId'>>();
+    return anchor?.messageId ?? null;
+  }
+
   async function claimFixedScheduleJob(
     ref: FixedDecline,
     anchorMessageId: string,
   ): Promise<string | null> {
-    if (!ref.creator || !anchorMessageId || !ref.deliveryKey || ref.tenantId !== getTenantId())
+    if (
+      !ref.creator ||
+      !anchorMessageId ||
+      anchorMessageId === Constants.NO_PARENT ||
+      !ref.deliveryKey ||
+      getTenantId() === SYSTEM_TENANT_ID ||
+      ref.tenantId !== getTenantId()
+    )
       return null;
     const parent = { user: ref.userId, conversationId: ref.conversationId };
     if (!(await fixed.held(parent, fixedOccurrenceToken(ref)))) return null;
     const Message = mongoose.models.Message as Model<IMessage>;
-    const anchor = await Message.exists({
-      ...parent,
-      tenantId: ref.tenantId ?? null,
-      messageId: anchorMessageId,
-      expiredAt: null,
-      unfinished: { $ne: true },
-    })
+    const anchor = await Message.exists({ ...fixedAnchor(ref), messageId: anchorMessageId })
       .read('primary')
       .readConcern('majority');
     if (!anchor) return null;
@@ -2938,6 +2984,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     releaseDeclinedScheduleHold,
     cancelFixedScheduleRun,
     bindFixedScheduleGeneration,
+    getFixedScheduleAnchor,
     claimFixedScheduleJob,
     bindFixedScheduleJob,
     getFixedScheduleJob,
