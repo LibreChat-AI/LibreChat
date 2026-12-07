@@ -52,6 +52,7 @@ const restoreResumeContext = createChatResumeContext({
   resolveFixed: createFixedApprovalResolver({
     getKey: () => process.env.CREDS_KEY,
     registry: { getFixedScheduleJob },
+    canAccess: require('~/server/services/Schedules/pause'),
     jobs: GenerationJobManager,
   }),
   onError: (error) =>

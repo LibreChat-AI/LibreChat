@@ -9,15 +9,25 @@ import { loadFixedResumeTarget } from './occurrence';
 type Purpose = 'approval' | 'stream';
 type Scope = { userId: string; tenantId?: string; conversationId: string };
 type Expected = Parameters<typeof loadFixedResumeTarget>[1];
-type Target = NonNullable<Awaited<ReturnType<typeof loadFixedResumeTarget>>>;
+export type FixedPauseTarget = NonNullable<Awaited<ReturnType<typeof loadFixedResumeTarget>>>;
 
 interface FixedPauseReferences {
   issue(purpose: Purpose, ref: ResolvedFixedResume, expected: Expected): Promise<string | null>;
+  issuePair(
+    ref: ResolvedFixedResume,
+    expected: Expected,
+    canAccess: (target: FixedPauseTarget) => Promise<boolean>,
+  ): Promise<{
+    approvalRef: string;
+    streamRef: string;
+    target: FixedPauseTarget;
+    expiresAt: number;
+  } | null>;
   resolve(
     purpose: Purpose,
     scope: Scope,
     reference: unknown,
-  ): Promise<{ ref: ResolvedFixedResume; target: Target } | null>;
+  ): Promise<{ ref: ResolvedFixedResume; target: FixedPauseTarget } | null>;
 }
 
 const MAX_REFERENCE_LENGTH = 4096;
@@ -62,26 +72,62 @@ export function createFixedPauseReferences(deps: {
   const cipher = createPrivateTextCipher(deps.key);
   const load = (ref: ResolvedFixedResume, expected: Expected) =>
     loadFixedResumeTarget(ref, expected, deps.registry, deps.store);
+  function seal(
+    purpose: Purpose,
+    ref: ResolvedFixedResume,
+    target: FixedPauseTarget,
+  ): string | null {
+    const aad = binding(purpose, ref);
+    if (!aad || target.expiresAt == null || target.expiresAt <= Date.now()) return null;
+    const data = claims.safeParse({
+      scheduleId: ref.scheduleId,
+      scheduledFor: ref.scheduledFor.getTime(),
+      deliveryKey: ref.deliveryKey,
+      anchorMessageId: ref.anchorMessageId,
+      actionId: target.pause.actionId,
+      createdAt: target.pause.createdAt,
+      checkpointNamespace: target.pause.checkpointNamespace,
+      providerExecutionId: target.pause.providerExecutionId,
+      expiresAt: target.expiresAt,
+    });
+    if (!data.success) return null;
+    const reference = cipher.seal(JSON.stringify(data.data), aad);
+    return reference.length <= MAX_REFERENCE_LENGTH ? reference : null;
+  }
   return {
     async issue(purpose, ref, expected) {
-      const aad = binding(purpose, ref);
-      if (!aad) return null;
+      if (!binding(purpose, ref)) return null;
       const target = await load(ref, expected);
-      if (!target || target.expiresAt == null || target.expiresAt <= Date.now()) return null;
-      const data = claims.safeParse({
-        scheduleId: ref.scheduleId,
-        scheduledFor: ref.scheduledFor.getTime(),
-        deliveryKey: ref.deliveryKey,
-        anchorMessageId: ref.anchorMessageId,
-        actionId: target.pause.actionId,
-        createdAt: target.pause.createdAt,
-        checkpointNamespace: target.pause.checkpointNamespace,
-        providerExecutionId: target.pause.providerExecutionId,
-        expiresAt: target.expiresAt,
-      });
-      if (!data.success) return null;
-      const reference = cipher.seal(JSON.stringify(data.data), aad);
-      return reference.length <= MAX_REFERENCE_LENGTH ? reference : null;
+      return target && seal(purpose, ref, target);
+    },
+    async issuePair(ref, expected, canAccess) {
+      if (!binding('approval', ref)) return null;
+      const target = await load(ref, expected);
+      if (
+        !target ||
+        target.expiresAt == null ||
+        target.expiresAt <= Date.now() ||
+        !(await canAccess(target))
+      )
+        return null;
+      // Authorization can take several reads. Re-probe the exact pause before sealing both purposes.
+      const fresh = await load(ref, expected);
+      if (
+        !fresh ||
+        fresh.pause.providerExecutionId !== target.pause.providerExecutionId ||
+        fresh.pause.checkpointNamespace !== target.pause.checkpointNamespace ||
+        fresh.configRevision !== target.configRevision ||
+        fresh.agentId !== target.agentId ||
+        fresh.automatic !== target.automatic ||
+        fresh.expiresAt == null ||
+        fresh.expiresAt !== target.expiresAt
+      )
+        return null;
+      const approvalRef = seal('approval', ref, fresh);
+      const streamRef = seal('stream', ref, fresh);
+      return approvalRef && streamRef
+        ? { approvalRef, streamRef, target: fresh, expiresAt: fresh.expiresAt }
+        : null;
     },
     async resolve(purpose, scope, reference) {
       const aad = binding(purpose, scope);

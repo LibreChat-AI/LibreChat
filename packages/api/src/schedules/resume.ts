@@ -18,7 +18,8 @@ export function readFixedApproval(req: Request): Target | undefined {
 }
 
 export function createFixedApprovalResolver(deps: {
-  getKey: () => string;
+  getKey: () => string | undefined;
+  canAccess: (target: Target) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;
 }): (req: Request, res: Response) => Promise<GenerationJob | null> {
@@ -47,7 +48,8 @@ export function createFixedApprovalResolver(deps: {
       );
       if (
         resolved?.target.pause.actionId === actionId &&
-        resolved.target.pause.createdAt === generationCreatedAt
+        resolved.target.pause.createdAt === generationCreatedAt &&
+        (await deps.canAccess(resolved.target))
       ) {
         const job = await deps.jobs.getJob(resolved.target.pause.streamId);
         if (matchesFixedApproval(job, resolved.target)) {

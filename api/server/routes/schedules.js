@@ -5,6 +5,8 @@ const {
   SCHEDULE_FILE_HOLD,
   generateCheckAccess,
   createSchedulesHandlers,
+  createFixedPauseHandler,
+  GenerationJobManager,
   rejectClusteredScheduleWrites,
 } = require('@librechat/api');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
@@ -15,6 +17,7 @@ const {
   isUserDeleting,
 } = require('~/server/services/Schedules');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
+const canAccessFixedPause = require('~/server/services/Schedules/pause');
 const methods = require('~/models');
 
 const { getRoleByName } = methods;
@@ -107,6 +110,16 @@ router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.rev
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
 router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);
+router.get(
+  '/runs/:runId/pause',
+  checkSchedulesAccess,
+  createFixedPauseHandler({
+    getKey: () => process.env.CREDS_KEY,
+    canAccess: canAccessFixedPause,
+    registry: methods,
+    jobs: GenerationJobManager,
+  }),
+);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

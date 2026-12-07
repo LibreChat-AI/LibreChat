@@ -347,6 +347,8 @@ it.each([
   '/api/admin/skills/sync/credentials/github',
   '/api/admin/events/connections',
   '/api/admin/events/connections/install',
+  '/api/schedules/runs/run-123/pause',
+  '/librechat/api/schedules/runs/run-123/pause/',
   '/api/agents/chat/fixed/stream/chat-123',
   '/librechat/api/agents/chat/fixed/stream/chat-123/',
   '/api/agents/events/setup/connections',

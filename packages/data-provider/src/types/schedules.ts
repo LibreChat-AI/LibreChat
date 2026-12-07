@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CodeWorkspaceSelection } from '../code/workspace';
+import type { Agents } from './agents';
 import {
   scheduleAuthorizationSchema,
   runGrantFailureReasonSchema,
@@ -197,6 +198,17 @@ export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'e
 
 /** A page of run history, newest first; `next` asks for the page after it. */
 export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };
+
+export type TFixedSchedulePause = {
+  conversationId: string;
+  agentId: string;
+  generationCreatedAt: number;
+  actionId: string;
+  expiresAt: number;
+  payload: Agents.HumanInterruptPayload;
+  approvalRef: string;
+  streamRef: string;
+};
 
 export type TScheduleRun = {
   mcp?: ScheduleMCPOutcome[];

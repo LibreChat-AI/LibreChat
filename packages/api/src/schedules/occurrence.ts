@@ -127,6 +127,10 @@ export async function loadFixedResumeTarget(
 ): Promise<{
   pause: FixedSchedulePause;
   checkpoint: { threadId: string; namespace: string };
+  action: NonNullable<SerializableJobData['pendingAction']>;
+  agentId: string;
+  configRevision?: number;
+  automatic: boolean;
   expiresAt?: number;
   generationProtocolVersion?: 1 | 2;
 } | null> {
@@ -143,6 +147,9 @@ export async function loadFixedResumeTarget(
   const found = await readFixedOccurrenceJob(ref, registry, store, ref.anchorMessageId);
   if (
     !found ||
+    found.job.endpoint !== 'agents' ||
+    !found.job.agent_id ||
+    !found.job.pendingAction ||
     found.job.createdAt !== expected.createdAt ||
     found.entry.pausedActionId !== expected.actionId ||
     found.entry.pausedProviderExecutionId !== found.job.providerExecutionId
@@ -153,7 +160,11 @@ export async function loadFixedResumeTarget(
   return {
     pause,
     checkpoint: { threadId: pause.conversationId, namespace: pause.checkpointNamespace },
-    expiresAt: found.job.pendingAction?.expiresAt,
+    action: found.job.pendingAction,
+    agentId: found.job.agent_id,
+    configRevision: found.job.scheduleConfigRevision,
+    automatic: found.job.scheduleManual !== true,
+    expiresAt: found.job.pendingAction.expiresAt,
     generationProtocolVersion: found.job.generationProtocolVersion,
   };
 }

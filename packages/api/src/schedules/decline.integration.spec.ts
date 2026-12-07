@@ -442,6 +442,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs);
       if (!entry) throw new Error('Missing registered job');
       const { streamId, createdAt, checkpointNamespace } = entry;
+      await jobs.updateMetadata(streamId, { endpoint: 'agents', agent_id: ref.agentId }, createdAt);
       const job = await store.getJob(streamId);
       const provider = job?.providerExecutionId;
       if (!provider) throw new Error('Missing provider identity');
@@ -546,6 +547,9 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       const load = () => loadFixedResumeTarget(resolved, expected, methods, store);
       await expect(load()).resolves.toEqual({
         pause: expect.objectContaining({ streamId, createdAt, providerExecutionId: provider }),
+        action,
+        agentId: ref.agentId,
+        automatic: true,
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
         expiresAt: action.expiresAt,
         generationProtocolVersion: 2,
@@ -786,6 +790,9 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
           providerExecutionId: next,
         }),
         checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
+        action: nextAction,
+        agentId: ref.agentId,
+        automatic: true,
         expiresAt: nextAction.expiresAt,
         generationProtocolVersion: 2,
       });

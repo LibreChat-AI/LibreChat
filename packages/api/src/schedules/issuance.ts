@@ -1,0 +1,82 @@
+import type { TFixedSchedulePause } from 'librechat-data-provider';
+import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { RequestHandler } from 'express';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { FixedPauseTarget } from './reference';
+import type { ServerRequest } from '~/types/http';
+import type { SchedulesService } from './service';
+import { createFixedPauseReferences } from './reference';
+
+export function createFixedPauseAccess(deps: {
+  isScheduleLive: SchedulesService['isScheduleLive'];
+  getConvoOwnership: (
+    userId: string,
+    conversationId: string,
+    tenantId: string | null,
+  ) => Promise<{ subagentThread?: object } | null>;
+}): (target: FixedPauseTarget) => Promise<boolean> {
+  return async ({ pause, agentId, configRevision, automatic }) => {
+    const { userId, tenantId, conversationId, scheduleId, scheduledFor } = pause;
+    const [conversation, live] = await Promise.all([
+      deps.getConvoOwnership(userId, conversationId, tenantId ?? null),
+      deps.isScheduleLive(scheduleId, configRevision, {
+        automatic,
+        scheduledFor,
+        fixed: { userId, tenantId, conversationId, agentId },
+      }),
+    ]);
+    return live && conversation != null && conversation.subagentThread == null;
+  };
+}
+
+export function createFixedPauseHandler(deps: {
+  getKey: () => string | undefined;
+  registry: Pick<ScheduleMethods, 'findFixedSchedulePause' | 'getFixedScheduleJob'>;
+  jobs: Pick<GenerationJobManagerClass, 'getJobStore'>;
+  canAccess: (target: FixedPauseTarget) => Promise<boolean>;
+}): RequestHandler {
+  return async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const user = (req as ServerRequest).user;
+    if (!user?.id) {
+      res.sendStatus(401);
+      return;
+    }
+    const key = deps.getKey();
+    const { runId } = req.params;
+    try {
+      if (key && typeof runId === 'string') {
+        const ref = await deps.registry.findFixedSchedulePause(runId, {
+          userId: user.id,
+          tenantId: user.tenantId,
+        });
+        if (ref) {
+          const refs = createFixedPauseReferences({
+            key,
+            registry: deps.registry,
+            store: deps.jobs.getJobStore(),
+          });
+          const issued = await refs.issuePair(ref, ref, deps.canAccess);
+          if (issued) {
+            const { approvalRef, streamRef, target, expiresAt } = issued;
+            const result: TFixedSchedulePause = {
+              conversationId: target.pause.conversationId,
+              agentId: target.agentId,
+              generationCreatedAt: target.pause.createdAt,
+              actionId: target.pause.actionId,
+              expiresAt,
+              payload: target.action.payload,
+              approvalRef,
+              streamRef,
+            };
+            res.json(result);
+            return;
+          }
+        }
+      }
+      res.status(404).json({ code: 'FIXED_PAUSE_NOT_FOUND' });
+    } catch {
+      res.status(503).json({ code: 'FIXED_PAUSE_UNAVAILABLE' });
+    }
+  };
+}

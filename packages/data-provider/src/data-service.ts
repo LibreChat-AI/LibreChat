@@ -1928,6 +1928,10 @@ export function getScheduleRunHistory(
   return request.get(endpoints.scheduleRuns(params));
 }
 
+export function getFixedSchedulePause(runId: string): Promise<sch.TFixedSchedulePause> {
+  return request.get(endpoints.fixedSchedulePause(runId));
+}
+
 export function queueLiveCompaction(payload: {
   conversationId: string;
   generationCreatedAt: number;

@@ -158,6 +158,12 @@ export type ScheduleMethods = {
   getFixedScheduleJob: (
     ref: FixedDelivery,
   ) => Promise<(FixedScheduleJob & { pausedProviderExecutionId?: string }) | null>;
+  findFixedSchedulePause: (
+    id: string,
+    scope: { userId: string; tenantId?: string },
+  ) => Promise<
+    (FixedDelivery & { anchorMessageId: string; actionId: string; createdAt: number }) | null
+  >;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
@@ -717,6 +723,67 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function findFixedSchedulePause(
+    id: string,
+    scope: { userId: string; tenantId?: string },
+  ): ReturnType<ScheduleMethods['findFixedSchedulePause']> {
+    const { userId, tenantId } = scope;
+    if (
+      !/^[a-f0-9]{24}$/.test(id) ||
+      userId !== getUserId() ||
+      tenantId === SYSTEM_TENANT_ID ||
+      tenantId !== getTenantId()
+    )
+      return null;
+    const row = await ScheduleRun()
+      .findOne({
+        _id: id,
+        user: userId,
+        $and: [{ tenantId: tenantId ?? null }],
+        kind: null,
+        status: 'requires_action',
+        firedAt: { $ne: null },
+        fixedScheduleAdmission: 'admitted',
+        abortSource: null,
+        abortRequestedAt: null,
+      })
+      .select('scheduleId scheduledFor conversationId deliveryKey +fixedScheduleTarget +fixedJob')
+      .read('primary')
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          | 'scheduleId'
+          | 'scheduledFor'
+          | 'conversationId'
+          | 'deliveryKey'
+          | 'fixedScheduleTarget'
+          | 'fixedJob'
+        >
+      >();
+    const job = row?.fixedJob;
+    if (
+      !row?.conversationId ||
+      row.conversationId !== row.fixedScheduleTarget ||
+      !row.deliveryKey ||
+      !job?.anchorMessageId ||
+      !job.pausedActionId ||
+      !job.createdAt
+    )
+      return null;
+    return {
+      userId,
+      tenantId,
+      scheduleId: row.scheduleId,
+      scheduledFor: row.scheduledFor,
+      conversationId: row.conversationId,
+      deliveryKey: row.deliveryKey,
+      anchorMessageId: job.anchorMessageId,
+      actionId: job.pausedActionId,
+      createdAt: job.createdAt,
+    };
   }
 
   async function getFixedScheduleJob(
@@ -2874,6 +2941,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     claimFixedScheduleJob,
     bindFixedScheduleJob,
     getFixedScheduleJob,
+    findFixedSchedulePause,
     beginFixedScheduleStop,
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,

@@ -594,6 +594,8 @@ export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)
 /** One page of the caller's runs across their schedules, newest first. */
 export const scheduleRuns = (params: { before?: string; limit?: number } = {}) =>
   `${schedules()}/runs${buildQuery(params)}`;
+export const fixedSchedulePause = (runId: string) =>
+  `${schedules()}/runs/${encodeURIComponent(runId)}/pause`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;

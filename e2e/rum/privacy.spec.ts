@@ -189,6 +189,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/schedules/runs/run-123/pause',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ approvalRef: secret, streamRef: secret }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat/fixed/stream/chat-123',
           method: 'GET',
           requestBody: undefined,

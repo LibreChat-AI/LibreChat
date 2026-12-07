@@ -13,6 +13,7 @@ export * from './private';
 export * from './stream';
 export * from './resume';
 export * from './reference';
+export * from './issuance';
 export * from './types';
 export * from './mcp';
 

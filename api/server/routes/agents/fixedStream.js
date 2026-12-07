@@ -6,6 +6,7 @@ const { getFixedScheduleJob } = require('~/models');
 module.exports = createFixedStreamHandler({
   getKey: () => process.env.CREDS_KEY,
   registry: { getFixedScheduleJob },
+  canAccess: require('~/server/services/Schedules/pause'),
   jobs: GenerationJobManager,
   loadKeepalive: loadStreamKeepaliveMs,
   getProtocol: negotiateExistingGenerationProtocol,

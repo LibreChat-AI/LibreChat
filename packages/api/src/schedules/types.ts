@@ -15,6 +15,8 @@ import type { SlotClaimResult } from './capacity';
 export interface ScheduleLimits {
   /** Feature-level switch: when false the engine claims/fires nothing. */
   enabled: boolean;
+  /** Owner approval and replay of existing fixed pauses. Does not enable dispatch. */
+  fixed?: boolean;
   mcpConsent?: {
     enabled: boolean;
     maxLifetimeHours: number;

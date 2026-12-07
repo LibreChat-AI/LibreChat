@@ -22,7 +22,12 @@ const { PermissionTypes, Permissions } = require('librechat-data-provider');
 
 let mockSchedule;
 let mockMethods;
+let mockSchedulesAccess = true;
+const mockRole = async () => ({
+  permissions: { [PermissionTypes.SCHEDULES]: { [Permissions.USE]: mockSchedulesAccess } },
+});
 jest.mock('~/server/services/Schedules', () => ({
+  getLimits: (...args) => mockSchedule.getLimits(...args),
   claimScheduleResume: (...args) => mockSchedule.claimScheduleResume(...args),
   releaseScheduleResumeClaim: (...args) => mockSchedule.releaseScheduleResumeClaim(...args),
   finalizeScheduleResumeClaim: (...args) => mockSchedule.finalizeScheduleResumeClaim(...args),
@@ -51,6 +56,10 @@ jest.mock('~/models', () => ({
   getConvo: jest.fn(async () => null),
   getMessages: jest.fn(async () => []),
   getFixedScheduleJob: (...args) => mockMethods.getFixedScheduleJob(...args),
+  findFixedSchedulePause: (...args) => mockMethods.findFixedSchedulePause(...args),
+  getConvoOwnership: (...args) => mockMethods.getConvoOwnership(...args),
+  listScheduleRunHistory: (...args) => mockMethods.listScheduleRunHistory(...args),
+  getRoleByName: (...args) => mockRole(...args),
 }));
 
 jest.mock('~/server/cleanup', () => ({
@@ -66,6 +75,7 @@ jest.mock('~/server/middleware', () => {
   const pass = (_req, _res, next) => next();
   return {
     requireJwtAuth: (req, res, next) => (req.user ? next() : res.sendStatus(401)),
+    configMiddleware: pass,
     uaParser: pass,
     checkBan: pass,
     moderateText: pass,
@@ -83,6 +93,12 @@ jest.mock('~/server/routes/agents/management', () => require('express').Router()
 jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
 jest.mock('~/server/routes/agents/chat', () => require('express').Router());
+jest.mock('~/server/services/Schedules/mcp', () => jest.fn());
+jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
+jest.mock('~/server/services/Schedules/consent', () => {
+  const unused = jest.fn();
+  return { consent: { handlers: { draft: unused, get: unused, confirm: unused, revoke: unused } } };
+});
 jest.mock('~/server/services/Responses', () => ({
   reviewBackgroundResponse: jest.fn(),
   submitBackgroundResponseReview: jest.fn(),
@@ -119,7 +135,6 @@ const { createMethods, createModels, tenantStorage } = require('@librechat/data-
 const {
   createChatResumeContext,
   createFixedApprovalResolver,
-  createFixedPauseReferences,
   createFixedDrainRecorder,
   createSchedulesService,
   registerFixedOccurrenceJob,
@@ -128,6 +143,8 @@ const {
 } = require('@librechat/api');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
 const agentsRouter = require('~/server/routes/agents');
+const schedulesRouter = require('~/server/routes/schedules');
+const canAccess = require('~/server/services/Schedules/pause');
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const MONGO_CFG = { type: 'mongo', ttl: 3600 };
@@ -458,20 +475,20 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       creator: randomUUID(),
       configRevision: 0,
     };
+    let fixed;
+    let agentAccess = 'ok';
     mockSchedule = createSchedulesService({
       methods: {
         ...mockMethods,
-        getRoleByName: async () => ({
-          permissions: { [PermissionTypes.SCHEDULES]: { [Permissions.USE]: true } },
-        }),
+        getRoleByName: mockRole,
       },
-      getAppConfig: async () => ({ interfaceConfig: { schedules: true } }),
+      getAppConfig: async () => ({ interfaceConfig: { schedules: { fixed } } }),
       preflightMCP: async () => [],
       findUserById: async () => ({ _id: user, tenantId, role: 'USER' }),
       findBalance: async () => null,
       upsertBalance: async () => null,
       initializeNullBalance: async () => null,
-      resolveAgentFireAccess: async () => 'ok',
+      resolveAgentFireAccess: async () => agentAccess,
       getChatProject: async () => null,
       isUserDeleting: async () => false,
       enqueueAgentTrigger: async () => undefined,
@@ -568,7 +585,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     await GenerationJobManager.updateMetadata(
       streamId,
-      { endpoint: 'agents', agent_id: agentId, responseMessageId },
+      { endpoint: 'agents', agent_id: agentId, responseMessageId, scheduleConfigRevision: 0 },
       createdAt,
     );
     const first = (await GenerationJobManager.getJob(streamId)).metadata.providerExecutionId;
@@ -595,25 +612,8 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     ).toBe(true);
 
     const getKey = () => process.env.CREDS_KEY;
-    const refs = createFixedPauseReferences({
-      key: getKey(),
-      registry: mockMethods,
-      store: GenerationJobManager.getJobStore(),
-    });
-    const issue = (purpose = 'approval') =>
-      refs.issue(purpose, ref, {
-        ...owner,
-        conversationId,
-        createdAt,
-        actionId: pendingAction.actionId,
-      });
     const foreign = { userId: '507f1f77bcf86cd799439012', tenantId };
     const otherTenant = { ...owner, tenantId: 'other-tenant' };
-    expect(await tenantStorage.run(foreign, issue)).toBeNull();
-    const token = await asOwner(issue);
-    expect(token).toEqual(expect.any(String));
-    const streamToken = await asOwner(() => issue('stream'));
-    expect(streamToken).toEqual(expect.any(String));
     const privateText = 'Private replay text.';
     const hidden = 'private-provider-metadata';
     GenerationJobManager.setContentParts(
@@ -706,7 +706,12 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     router.use(
       createChatResumeContext({
         jobs,
-        resolveFixed: createFixedApprovalResolver({ getKey, registry: mockMethods, jobs }),
+        resolveFixed: createFixedApprovalResolver({
+          getKey,
+          canAccess,
+          registry: mockMethods,
+          jobs,
+        }),
         onError: mockLogger.error,
       }),
     );
@@ -716,6 +721,53 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     app.use('/api/agents/chat', router);
     app.use('/api/agents', agentsRouter);
+    app.use('/api/schedules', schedulesRouter);
+    const history = await request(app)
+      .get('/api/schedules/runs')
+      .set('Authorization', 'Bearer owner');
+    expect(history.status).toBe(200);
+    expect(history.body.runs).toEqual([
+      expect.objectContaining({
+        id: expect.any(String),
+        status: 'requires_action',
+        conversationId,
+      }),
+    ]);
+    const issue = (auth = 'owner', id = history.body.runs[0].id) =>
+      request(app).get(`/api/schedules/runs/${id}/pause`).set('Authorization', `Bearer ${auth}`);
+    expect((await issue()).status).toBe(404);
+    fixed = true;
+    expect((await issue('anonymous')).status).toBe(401);
+    expect((await issue('foreign')).status).toBe(404);
+    expect((await issue('other-tenant')).status).toBe(404);
+    expect((await issue('owner', new mongoose.Types.ObjectId().toString())).status).toBe(404);
+    const issued = await issue();
+    expect(issued.status).toBe(200);
+    expect(issued.headers['cache-control']).toBe('no-store');
+    expect(issued.body).toEqual({
+      conversationId,
+      agentId,
+      generationCreatedAt: createdAt,
+      actionId: pendingAction.actionId,
+      expiresAt: pendingAction.expiresAt,
+      payload: pendingAction.payload,
+      approvalRef: expect.any(String),
+      streamRef: expect.any(String),
+    });
+    const { approvalRef: token, streamRef: streamToken } = issued.body;
+    expect(token).not.toBe(streamToken);
+    for (const value of [streamId, ref.deliveryKey, checkpointNamespace, first]) {
+      expect(issued.text).not.toContain(value);
+      expect(history.text).not.toContain(value);
+    }
+    const reloaded = await issue();
+    expect(reloaded.body).toEqual({
+      ...issued.body,
+      approvalRef: expect.any(String),
+      streamRef: expect.any(String),
+    });
+    expect(reloaded.body.approvalRef).not.toBe(token);
+
     const body = {
       conversationId,
       actionId: pendingAction.actionId,
@@ -724,14 +776,20 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       endpoint: 'agents',
       decisions: [{ tool_call_id: 'tc_fixed', decision: 'approve' }],
     };
-    const post = (data = body, auth = 'owner') =>
+    const post = (data = body, auth = 'owner', reference = token) =>
       request(app)
         .post('/api/agents/chat/resume')
         .set('Authorization', `Bearer ${auth}`)
-        .set(FIXED_APPROVAL_HEADER, token)
+        .set(FIXED_APPROVAL_HEADER, reference)
         .send(data);
     for (const denied of [
       await post({ ...body, generationCreatedAt: createdAt - 1 }),
+      await post(body, 'owner', streamToken),
+      await request(app)
+        .post('/api/agents/chat/resume')
+        .set('Authorization', 'Bearer owner')
+        .set(FIXED_STREAM_HEADER, streamToken)
+        .send({ ...body, actionId: fgAction.actionId, generationCreatedAt: foreground.createdAt }),
       await post({ ...body, actionId: fgAction.actionId }),
       await post({ ...body, userId: USER_ID, tenantId }, 'foreign'),
     ]) {
@@ -762,11 +820,50 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       await get(privatePath, streamToken, 'other-tenant'),
       await get(privatePath.replace(conversationId, randomUUID()), streamToken),
       await get(foregroundPath, streamToken),
+      await get(foregroundPath).set(FIXED_APPROVAL_HEADER, token),
     ]) {
       expect(denied.status).toBe(404);
       expect(denied.body).toEqual({ code: 'FIXED_STREAM_NOT_FOUND' });
     }
     expect((await get(privatePath, streamToken, 'anonymous')).status).toBe(401);
+    for (const revoke of [
+      () => {
+        fixed = false;
+        return () => {
+          fixed = true;
+        };
+      },
+      () => {
+        mockSchedulesAccess = false;
+        return () => {
+          mockSchedulesAccess = true;
+        };
+      },
+      () => {
+        agentAccess = 'forbidden';
+        return () => {
+          agentAccess = 'ok';
+        };
+      },
+    ]) {
+      const restore = revoke();
+      try {
+        expect([403, 404]).toContain((await issue()).status);
+        expect((await post()).status).toBe(409);
+        expect((await get(privatePath, streamToken)).status).toBe(404);
+      } finally {
+        restore();
+      }
+    }
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(pendingAction.expiresAt);
+    try {
+      expect((await issue()).status).toBe(404);
+      expect((await post()).status).toBe(409);
+      expect((await get(privatePath, streamToken)).status).toBe(404);
+    } finally {
+      clock.mockRestore();
+    }
+
     for (const route of ['stream', 'fixed/stream']) {
       const denied = await get(
         `/api/agents/chat/${route}/${encodeURIComponent(streamId)}`,
@@ -838,6 +935,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       });
       // The old pause token no longer attaches even while the same generation is running.
       expect((await get(privatePath, streamToken)).status).toBe(404);
+      expect((await issue()).status).toBe(404);
       releaseResume();
       const sse = await privateStream.done;
       expect(sse.headers['content-type']).toContain('text/event-stream');

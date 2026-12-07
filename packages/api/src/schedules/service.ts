@@ -228,6 +228,13 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
 }
 
+interface ScheduleLiveOptions {
+  automatic?: boolean;
+  policy?: boolean;
+  scheduledFor?: string | Date;
+  fixed?: { userId: string; tenantId?: string; conversationId: string; agentId: string };
+}
+
 export interface SchedulesService {
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
   engineDeps: ScheduleEngineDeps;
@@ -306,7 +313,7 @@ export interface SchedulesService {
   isScheduleLive: (
     scheduleId: string,
     expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
+    options?: ScheduleLiveOptions,
   ) => Promise<boolean>;
   /** Soft-deletes an owner's schedule: stop claims, abort active runs, drain, erase. */
   deleteScheduleForOwner: (scheduleId: string, userId: string) => Promise<ScheduleDeleteResult>;
@@ -579,6 +586,7 @@ export function createScheduleLimitsResolver(
     const projectId = config.projectId?.trim() || undefined;
     return {
       enabled: config.use !== false,
+      ...(config.fixed === true && { fixed: true }),
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
@@ -1952,15 +1960,27 @@ export function createSchedulesService(
   async function isScheduleLive(
     scheduleId: string,
     expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
+    options?: ScheduleLiveOptions,
   ): Promise<boolean> {
     if (!scheduleId) {
       return false;
     }
-    const schedule = await methods.getScheduleById(scheduleId);
+    const fixed = options?.fixed;
+    const schedule = await methods.getScheduleById(scheduleId, ...(fixed ? [fixed.userId] : []));
     if (schedule == null) {
       return false;
     }
+    if (
+      fixed &&
+      (schedule.tenantId !== fixed.tenantId ||
+        schedule.target !== 'fixed' ||
+        schedule.targetConversationId !== fixed.conversationId ||
+        schedule.agent_id !== fixed.agentId ||
+        schedule.erased === true ||
+        schedule.deletionSuspension != null ||
+        schedule.configRevision !== expectedConfigRevision)
+    )
+      return false;
     // An AUTOMATIC fire must still be wanted. A policy auto-disable (too many failures,
     // insufficient balance) flips `enabled` WITHOUT touching configRevision, so the
     // revision fence below cannot see it — an occurrence already in the claim-to-
@@ -1990,7 +2010,7 @@ export function createSchedulesService(
     // checks above can see it, and approving the pause would start a fresh billed
     // continuation the operator believes is stopped. Applies to manual runs too: an
     // emergency stop must stop those approvals as well.
-    if (options?.policy === true) {
+    if (options?.policy === true || fixed) {
       if (await engineDeps.isGloballyDisabled()) {
         return false;
       }
@@ -1998,11 +2018,20 @@ export function createSchedulesService(
       if (owner == null) {
         return false;
       }
-      const limits = await engineDeps.runInTenantContext(owner, () => getLimits(owner));
-      if (!limits.enabled) {
-        return false;
-      }
-      if (!(await engineDeps.hasScheduleAccess(owner))) {
+      if (fixed && (owner.id !== fixed.userId || owner.tenantId !== fixed.tenantId)) return false;
+      const [limits, hasAccess, deleting, agentAccess] = await Promise.all([
+        engineDeps.runInTenantContext(owner, () => getLimits(owner)),
+        engineDeps.hasScheduleAccess(owner),
+        fixed ? deps.isUserDeleting(owner.id) : false,
+        fixed ? engineDeps.agentAccess(fixed.agentId, owner) : 'ok',
+      ]);
+      if (
+        !limits.enabled ||
+        !hasAccess ||
+        (fixed && limits.fixed !== true) ||
+        deleting ||
+        agentAccess !== 'ok'
+      ) {
         return false;
       }
       // Project policy belongs HERE rather than in the resume claim: this branch's
