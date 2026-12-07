@@ -38,11 +38,15 @@ means a mutated program timed out; Stryker counts that mutation as detected.
    tests still run with per-test coverage. The exact-plan check includes ignored
    results; it never treats a missing result as an ignored mutant. Each shard plan
    records the static option. Shards with different options cannot be combined.
-   Four GitHub jobs run separate mutation ranges, with two Stryker workers per job.
-   The planner counts mutants before testing and assigns the largest ranges first
-   to the shard with the fewest mutants. Each original range stays intact: splitting
-   a block containing nested functions could remove its block-replacement mutation.
-   A large indivisible range can therefore make one shard slower than the others.
+   Four GitHub jobs share the planned mutants, with two Stryker workers per job.
+   The planner counts mutants before testing and cuts each changed range at the gaps
+   between mutants, so a new file's top-level functions become separate groups. A
+   group one mutant spans (a factory function's emptied body spans every method it
+   defines) cannot be cut by position, so a group larger than an even share is planned
+   across several shards: each generates the whole group, and the `quality-shard`
+   checker (`checker.mts`) skips the mutants another shard tests. Those skipped mutants
+   leave the shard's results, progress, and JSON report. Groups are assigned largest
+   first to the shard with the fewest mutants, so each shard ends near an even share.
    Sharding reduces waiting time but repeats setup and baseline tests on each runner.
    It does not split or exclude the tests available to a mutation.
    Each shard artifact includes an HTML report and a JSON report with mutation locations.
