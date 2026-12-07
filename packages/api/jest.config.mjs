@@ -8,6 +8,8 @@ const esModules = [
   '@langchain/langgraph-sdk',
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
+  // The real OTLP HTTP transport lazily imports node:http and node:https.
+  '@opentelemetry/otlp-exporter-base',
   'domelementtype',
   'domhandler',
   'dom-serializer',
