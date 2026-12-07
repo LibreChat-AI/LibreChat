@@ -246,8 +246,14 @@ export default function ChannelLinkRoute() {
   const onResult = useCallback(
     (result: ChannelIdentityResult<ChannelConsentView>) => {
       if (!pending) return;
+      // An approved code ticket is still needed after a reload, to show its code again.
+      const coded =
+        result.ok &&
+        'authMode' in result.value &&
+        result.value.authMode === 'modal_pin' &&
+        result.value.state === 'accepted';
       const terminal = result.ok
-        ? result.value.state !== 'pending' || result.value.expiresAtMs <= Date.now()
+        ? (result.value.state !== 'pending' && !coded) || result.value.expiresAtMs <= Date.now()
         : ['invalid_ticket', 'revoked', 'expired'].includes(result.error.code);
       const expiry = result.ok ? result.value.expiresAtMs : undefined;
       const next =
