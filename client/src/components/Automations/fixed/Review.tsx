@@ -257,6 +257,8 @@ function Decision({
         onEnd: (next) => {
           setState(next);
           refreshStop();
+          void client.invalidateQueries([QueryKeys.messages, pause.conversationId]);
+          void client.invalidateQueries([QueryKeys.conversation, pause.conversationId]);
           void client.invalidateQueries([QueryKeys.scheduleRuns]);
           void client.invalidateQueries([QueryKeys.schedules]);
         },

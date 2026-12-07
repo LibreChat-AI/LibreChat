@@ -22,6 +22,7 @@ import type {
 import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
+  FixedResumeOutcome,
   SerializableJobData,
   GenerationSettlementState,
   CreatedJobData,
@@ -8965,6 +8966,7 @@ class GenerationJobManagerClass {
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
     try {
       return await this.recordProviderExecutionDrain(
@@ -8972,6 +8974,7 @@ class GenerationJobManagerClass {
         expectedCreatedAt,
         providerExecutionId,
         terminalPersistencePending,
+        outcome,
       );
     } finally {
       /** Settles the shutdown wait whether or not the record succeeded: a drain that failed
@@ -8986,6 +8989,7 @@ class GenerationJobManagerClass {
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
     if (providerExecutionId.length === 0 || providerExecutionId.length > 128) {
       return false;
@@ -9022,11 +9026,11 @@ class GenerationJobManagerClass {
         expectedCreatedAt,
         providerExecutionId,
         terminalPersistencePending,
+        ...(outcome ? [outcome] : []),
       ) ?? Promise.resolve(false);
     const recovery = terminalPersistencePending !== true ? owner?.redisRecovery : undefined;
     await retryRedisFinalization(recovery, recover);
-    const [marked, recorded] = await Promise.all([
-      retryRedisFinalization(recovery, mark),
+    const record = () =>
       (recovery
         ? this.eventTransport.recordProviderDrain?.(
             streamId,
@@ -9038,8 +9042,18 @@ class GenerationJobManagerClass {
             streamId,
             expectedCreatedAt,
             providerExecutionId,
-          )) ?? Promise.resolve(false),
-    ]);
+          )) ?? Promise.resolve(false);
+    let marked: boolean;
+    let recorded: boolean;
+    if (outcome) {
+      // Both the retained classification and its exact drain must be committed before
+      // notifying peers. A failed or stale write cannot publish the drain receipt.
+      marked = await retryRedisFinalization(recovery, mark);
+      if (!marked) return false;
+      recorded = await record();
+    } else {
+      [marked, recorded] = await Promise.all([retryRedisFinalization(recovery, mark), record()]);
+    }
     const job = await retryRedisFinalization(recovery, () => this.jobStore.getJob(streamId));
     if (
       marked &&

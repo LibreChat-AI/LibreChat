@@ -59,7 +59,7 @@ const loadBaseConfig = async (mode) => {
 
 const appConfigService = createAppConfigService({
   loadBaseConfig,
-  onBaseConfigPublished: applyLoadedConfig,
+  onBaseConfigPublished: (config) => applyLoadedConfig(config, db.configureFixedScheduleStorage),
   setCachedTools,
   getCache: getLogStores,
   cacheKeys: CacheKeys,

@@ -34,7 +34,7 @@ import type {
   IUser,
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
-import type { FixedScheduleClaim } from './fixedSchedule';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import type { MessageMethods } from './message';
 import {
   MAX_EXCLUDED_FILES,
@@ -73,6 +73,7 @@ import { runAfterTransaction } from '~/utils/postCommit';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
+import { fixedScheduleClaim } from './fixedSchedule';
 import logger from '~/config/winston';
 
 const ACTOR_CHECKPOINT_FIELDS = [
@@ -796,8 +797,8 @@ export interface ConversationMethods {
 }
 
 export interface ConversationMethodDeps
-  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'> {
-  claimFixedScheduleWrite?: FixedScheduleClaim;
+  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'>,
+    FixedScheduleWrites {
   /** Private data-schemas transaction for canonical response turn saves. */
   saveSession?: ClientSession;
   searchMessages?: MessageMethods['searchMessages'];
@@ -821,12 +822,11 @@ export function createConversationMethods(
   mongoose: typeof import('mongoose'),
   deps?: ConversationMethodDeps,
 ): ConversationMethods {
-  const claim = deps?.claimFixedScheduleWrite;
   const retainResponses = createResponseRetention(mongoose, deps?.saveSession);
   const { convertToTemporary, stampForcedRetention } = createConversationRetention(
     mongoose,
     deps?.saveSession,
-    claim,
+    deps,
   );
   const allowSharedLinks = deps?.allowSharedLinks !== false;
   const prepareResponseReplacement = createResponseConversationReplacement(mongoose);
@@ -2542,6 +2542,7 @@ export function createConversationMethods(
     },
     metadata?: Parameters<ConversationMethods['saveConvo']>[2],
   ) {
+    const claim = fixedScheduleClaim(deps);
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
       metadata?.noUpsert !== true
@@ -4710,6 +4711,7 @@ export function createConversationMethods(
     ids: Types.ObjectId[],
   ): Promise<number> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const claim = fixedScheduleClaim(deps);
     const retain = async (conversation: ArchiveCandidate, expiredAt: Date) => {
       try {
         if (claim)

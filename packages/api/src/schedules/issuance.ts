@@ -17,8 +17,12 @@ export function createFixedPauseAccess(deps: {
 }): (target: FixedPauseTarget | FixedStopTarget) => Promise<boolean> {
   return async (target) => {
     const { agentId, configRevision, automatic } = target;
-    const { userId, tenantId, conversationId, scheduleId, scheduledFor } =
-      'pause' in target ? target.pause : target.identity;
+    if ('identity' in target) {
+      const { userId, tenantId, conversationId } = target.identity;
+      const conversation = await deps.getConvoOwnership(userId, conversationId, tenantId ?? null);
+      return conversation != null && conversation.subagentThread == null;
+    }
+    const { userId, tenantId, conversationId, scheduleId, scheduledFor } = target.pause;
     const [conversation, live] = await Promise.all([
       deps.getConvoOwnership(userId, conversationId, tenantId ?? null),
       deps.isScheduleLive(scheduleId, configRevision, {

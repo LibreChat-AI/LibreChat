@@ -32,6 +32,7 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
   createSubscriptionGrantStorage,

@@ -19,7 +19,7 @@ import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
-import type { FixedScheduleClaim } from './fixedSchedule';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
@@ -38,6 +38,7 @@ import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
+import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
 import { historyLeaseKey } from '~/utils/lease';
@@ -1196,8 +1197,7 @@ type SteplessToolCallFallback = {
   hasResultClaim: boolean;
 };
 
-export interface MessageDependencies {
-  claimFixedScheduleWrite?: FixedScheduleClaim;
+export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundHistory?: PlaygroundHistory['read'];
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
   /** Private data-schemas port: only canonical turn saves participate in this transaction. */
@@ -1219,8 +1219,7 @@ export function createMessageMethods(
       .join(' ');
   }
 
-  const claim = deps.claimFixedScheduleWrite;
-  const { stampForcedRetention } = createConversationRetention(mongoose, deps.saveSession, claim);
+  const { stampForcedRetention } = createConversationRetention(mongoose, deps.saveSession, deps);
 
   async function prepareAppUpdate(
     update: Record<string, unknown>,
@@ -1384,6 +1383,7 @@ export function createMessageMethods(
     metadata?: MessageSaveMetadata,
     reservation?: CheckpointReservation,
   ) {
+    const claim = fixedScheduleClaim(deps);
     if (!userId) {
       throw new Error('User not authenticated');
     }
@@ -1755,6 +1755,7 @@ export function createMessageMethods(
     overrideTimestamp = false,
     provenance?: { privateTextTokens: ReadonlyMap<string, readonly string[]> },
   ) {
+    const claim = fixedScheduleClaim(deps);
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const scopes = claim
@@ -2056,6 +2057,7 @@ export function createMessageMethods(
     stepMatch: string | null | undefined,
     fallback?: SteplessToolCallFallback,
   ): Promise<{ matched: boolean; unfinished: boolean }> {
+    const claim = fixedScheduleClaim(deps);
     /** One source of truth for which content part this settle may touch:
      * `prefix: ''` yields the `$elemMatch` document filter, `prefix: 'part.'`
      * the arrayFilters element filter — the same predicate in one dialect,
@@ -2959,6 +2961,7 @@ export function createMessageMethods(
     message: { messageId: string; [key: string]: unknown },
     metadata?: { context?: string; editPublishedTurn?: boolean },
   ) {
+    const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
       delete update.checkpointReservation;
@@ -2970,7 +2973,16 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
-      const protectedFields = ['text', 'content', 'isCreatedByUser', 'sender', 'parentMessageId'];
+      const protectedFields = [
+        'text',
+        'content',
+        'isCreatedByUser',
+        'sender',
+        'parentMessageId',
+        'isUserSubmitted',
+        'userSubmittedPaths',
+        'userSubmittedMessageFieldPaths',
+      ];
       const changesHistory = protectedFields.some((field) =>
         Object.prototype.hasOwnProperty.call(update, field),
       );

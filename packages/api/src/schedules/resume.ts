@@ -7,8 +7,8 @@ import type {
   ScheduleExecutionMethods,
   ScheduleResumeOptions,
 } from './contracts';
+import type { FixedResumeOutcome, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import { logGenerationResumeFailure } from '~/stream/admission';
@@ -118,7 +118,7 @@ export function matchesFixedApproval(
   );
 }
 
-type ResumeOutcome = Pick<RecordScheduleOutcomeInput, 'status' | 'error'>;
+type ResumeOutcome = FixedResumeOutcome;
 const targetChanged = { code: 'FIXED_RESUME_TARGET_CHANGED' } as const;
 export const GENERIC_RESUME_ERROR = 'Resume failed';
 
@@ -271,9 +271,17 @@ function createResumeExecution(
       else if (legacy) return legacy();
     },
     async drain() {
-      const drained = await jobs
-        .markProviderExecutionDrained?.(streamId, job.createdAt, provider)
-        .catch(onDrainError);
+      const drained = await (
+        fixed && started && terminal
+          ? jobs.markProviderExecutionDrained?.(
+              streamId,
+              job.createdAt,
+              provider,
+              undefined,
+              terminal,
+            )
+          : jobs.markProviderExecutionDrained?.(streamId, job.createdAt, provider)
+      )?.catch(onDrainError);
       if (!fixed || !started || !drained || !terminal) return;
       await record({
         scheduleId: job.metadata.scheduleId,

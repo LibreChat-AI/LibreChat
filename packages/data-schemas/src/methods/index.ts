@@ -1,4 +1,5 @@
-import type { FixedScheduleClaim } from './fixedSchedule';
+import type { FixedScheduleWrites } from './fixedSchedule';
+
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
 import { createPlaygroundMethods } from './playground';
 import { settleWrites } from '~/utils/writes';
@@ -403,8 +404,7 @@ export type AllMethods = {
   SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
-export interface CreateMethodsDeps {
-  claimFixedScheduleWrite?: FixedScheduleClaim;
+export interface CreateMethodsDeps extends FixedScheduleWrites {
   toolFavorites?: ToolFavoriteMethods;
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
   /** Matches a model name to a canonical key. From @librechat/api. */
@@ -454,10 +454,11 @@ export function createMethods(
     createStructuredTransaction: transactionMethods.createStructuredTransaction,
   });
 
-  const claimFixedScheduleWrite = deps.claimFixedScheduleWrite;
-  const playground = createPlaygroundMethods(mongoose, claimFixedScheduleWrite != null);
+  const { claimFixedScheduleWrite, fixedScheduleWritesEnabled } = deps;
+  const playground = createPlaygroundMethods(mongoose, deps);
   const messageMethods = createMessageMethods(mongoose, {
     claimFixedScheduleWrite,
+    fixedScheduleWritesEnabled,
     readPlaygroundHistory: playground.readPlaygroundHistory,
     readPlaygroundMessage: playground.readPlaygroundMessage,
     getMCPAppMessageBudget: deps.getMCPAppMessageBudget,
@@ -475,6 +476,7 @@ export function createMethods(
   const conversationMethods = createConversationMethods(mongoose, {
     allowSharedLinks: deps.allowSharedLinks,
     claimFixedScheduleWrite,
+    fixedScheduleWritesEnabled,
     getMessages: messageMethods.getMessages,
     deleteMessages: messageMethods.deleteMessages,
     searchMessages: messageMethods.searchMessages,

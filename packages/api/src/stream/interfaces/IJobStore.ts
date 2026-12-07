@@ -809,6 +809,11 @@ export class JobStatusTransitionDeadlineError extends Error {
 /**
  * Arguments for an atomic {@link IJobStore.transitionStatus} compare-and-set.
  */
+export interface FixedResumeOutcome {
+  status: 'success' | 'interrupted' | 'error';
+  error?: string;
+}
+
 export interface JobStatusTransition {
   /** Only fire the transition if the job is currently in this status. */
   from: JobStatus;
@@ -1314,12 +1319,13 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt?: number,
   ): Promise<void>;
 
-  /** Atomically marks only the exact provider segment as fully unwound. */
+  /** Atomically marks only the exact provider segment drained, with its fixed-resume outcome. */
   markProviderExecutionDrained(
     streamId: string,
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean>;
 
   /** Activates the provider only while its exact generation is still running. */

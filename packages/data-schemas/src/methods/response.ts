@@ -7,7 +7,7 @@ import type {
   ResponseResumeIntent,
   ResponseTerminalReceipt,
 } from '~/models/response';
-import type { FixedScheduleClaim } from './fixedSchedule';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import type { ResponseTurnWrites } from './responseTurn';
 import {
   responseScopeKeys,
@@ -22,6 +22,7 @@ import { getTransactionSupport } from '~/utils/transactions';
 import { activeExpirationFilter } from '~/utils/retention';
 import { materializeResponseTurn } from './responseTurn';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { fixedScheduleClaim } from './fixedSchedule';
 
 export type {
   ResponseOwner,
@@ -307,10 +308,7 @@ function terminalProviderFilter(receipt: ResponseTerminalReceipt) {
 /** Authorization precedes this storage boundary; every read/write remains owner- and tenant-scoped. */
 export function createResponseStorage(
   mongoose: typeof import('mongoose'),
-  options?: {
-    getMCPAppMessageBudget?: () => Promise<number | undefined>;
-    claimFixedScheduleWrite?: FixedScheduleClaim;
-  },
+  options?: FixedScheduleWrites & { getMCPAppMessageBudget?: () => Promise<number | undefined> },
 ): ResponseStorage {
   const model = createStoredResponseModel(mongoose);
   let indexPromise: Promise<void> | undefined;
@@ -543,7 +541,7 @@ export function createResponseStorage(
                 },
               },
               async () => budget,
-              options?.claimFixedScheduleWrite,
+              fixedScheduleClaim(options),
             );
           }
           const record = await model

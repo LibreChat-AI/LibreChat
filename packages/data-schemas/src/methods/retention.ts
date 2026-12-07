@@ -2,7 +2,7 @@ import { isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ClientSession, FilterQuery, Model, Types } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
-import type { FixedScheduleClaim } from './fixedSchedule';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createFallbackRetentionDate } from '~/utils/retention';
@@ -12,6 +12,7 @@ import { createResponseRetention } from './responseScope';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { releaseRetentionTags } from './retentionTags';
 import { decrementTagCounts } from './conversationTag';
+import { fixedScheduleClaim } from './fixedSchedule';
 import { deletionJournal } from './deletionJournal';
 import logger from '~/config/winston';
 
@@ -26,7 +27,7 @@ type Conversion = {
 export function createConversationRetention(
   mongoose: typeof import('mongoose'),
   session?: ClientSession,
-  claim?: FixedScheduleClaim,
+  deps?: FixedScheduleWrites,
 ): {
   stampForcedRetention: (
     ctx: Context,
@@ -125,6 +126,7 @@ export function createConversationRetention(
       }
     }
 
+    const claim = fixedScheduleClaim(deps);
     if (claim) await claim({ user: userId, conversationId }, { retention: true, session });
     if (stored.expiredAt == null && stored.retentionDeadline == null) {
       // Reserve the deadline before touching children, but leave a legacy parent

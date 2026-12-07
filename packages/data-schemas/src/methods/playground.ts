@@ -7,9 +7,11 @@ import type {
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import { activeExpirationFilter } from '~/utils/retention';
 import { startPlaygroundRepair } from './playgroundRepair';
 import { playgroundHistory } from './playgroundHistory';
+import { fixedScheduleClaim } from './fixedSchedule';
 import { writePlayground } from './playgroundChange';
 import logger from '~/config/winston';
 
@@ -33,14 +35,14 @@ export interface PlaygroundMethods {
 
 export function createPlaygroundMethods(
   mongoose: typeof import('mongoose'),
-  guardFixedSchedule = false,
+  deps?: FixedScheduleWrites,
 ): PlaygroundMethods {
   let enabled = false;
   function storage() {
     return playgroundHistory(
       mongoose.models.Conversation,
       mongoose.models.Message,
-      guardFixedSchedule,
+      fixedScheduleClaim(deps) != null,
     );
   }
   async function getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null> {
@@ -109,7 +111,7 @@ export function createPlaygroundMethods(
         retain,
         author,
         config,
-        guardFixedSchedule,
+        fixedScheduleClaim(deps) != null,
       ),
   };
 }

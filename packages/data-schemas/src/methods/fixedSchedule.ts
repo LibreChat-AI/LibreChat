@@ -78,6 +78,15 @@ export type FixedScheduleClaim = (
   options?: { retention?: boolean; session?: ClientSession },
 ) => Promise<void>;
 
+export interface FixedScheduleWrites {
+  claimFixedScheduleWrite?: FixedScheduleClaim;
+  fixedScheduleWritesEnabled?: () => boolean;
+}
+
+export function fixedScheduleClaim(deps?: FixedScheduleWrites): FixedScheduleClaim | undefined {
+  return deps?.fixedScheduleWritesEnabled?.() === false ? undefined : deps?.claimFixedScheduleWrite;
+}
+
 export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
   available: (target: Target) => Promise<boolean>;
   acquire: (

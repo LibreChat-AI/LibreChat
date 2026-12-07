@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type {
+  FixedResumeOutcome,
   SerializableJobData,
   QueuedCompactionAction,
   CreatedJobData,
@@ -862,10 +863,24 @@ export class InMemoryJobStore implements IJobStoreV2 {
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (job?.createdAt !== expectedCreatedAt || job.providerExecutionId !== providerExecutionId) {
       return false;
+    }
+    if (outcome) {
+      if (
+        !job.fixedScheduleToken ||
+        job.providerExecutionStartedId !== providerExecutionId ||
+        !['complete', 'error', 'aborted'].includes(job.status)
+      )
+        return false;
+      if (job.providerDrained === true) return true;
+      if (job.status !== 'aborted') {
+        const patch = { scheduleOutcome: outcome.status, scheduleOutcomeError: outcome.error };
+        Object.assign(job, patch, retainedScheduleReceipt(job, patch));
+      }
     }
     if (terminalPersistencePending) {
       if (!['complete', 'error', 'aborted'].includes(job.status)) return false;

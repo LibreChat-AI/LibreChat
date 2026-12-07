@@ -1582,8 +1582,11 @@ export function createSchedulesService(
               !(await methods.recordPrivateFixedOutcome({
                 scheduleId,
                 scheduledFor: proof.scheduledFor,
-                status,
-                error: input.error,
+                status: job.status === 'aborted' && !expiry ? 'interrupted' : status,
+                error:
+                  job.status === 'aborted' && !expiry && status !== 'interrupted'
+                    ? undefined
+                    : input.error,
                 mcp,
                 fixedTerminal: proof,
                 autoDisableAfterFailures: limits.autoDisableAfterFailures,

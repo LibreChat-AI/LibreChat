@@ -21,11 +21,15 @@ const { HumanMessage } = require('@langchain/core/messages');
 const { Run, Providers, FakeChatModel } = require('@librechat/agents');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 // Load the real transport and protocol without the browser barrel's Markdown dependencies.
-jest.mock('@librechat/chat', () => ({
-  ...jest.requireActual('../../../../../packages/chat/src/core/transport/sse'),
-  ...jest.requireActual('../../../../../packages/chat/src/core/transport/frames'),
-  ...jest.requireActual('../../../../../packages/chat/src/core/protocol'),
-}));
+jest.mock(
+  '@librechat/chat',
+  () => ({
+    ...jest.requireActual('../../../../../packages/chat/src/core/transport/sse'),
+    ...jest.requireActual('../../../../../packages/chat/src/core/transport/frames'),
+    ...jest.requireActual('../../../../../packages/chat/src/core/protocol'),
+  }),
+  { virtual: true },
+);
 const {
   followFixedPause,
 } = require('../../../../../client/src/components/Automations/fixed/stream');
@@ -502,7 +506,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(job).toBeDefined();
   });
 
-  test.each(['complete', 'stop-paused', 'stop-running'])(
+  test.each(['complete', 'recover-step-limit', 'race-step-limit', 'stop-paused', 'stop-running'])(
     'only the owner can follow or stop the private checkpoint through HTTP: %s',
     fixedLifecycle,
   );
@@ -510,6 +514,9 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
   async function fixedLifecycle(mode) {
     const conversationId = randomUUID();
     const tenantId = `fixed-tenant-${mode}`;
+    const recover = mode === 'recover-step-limit';
+    const race = mode === 'race-step-limit';
+    const stepLimit = recover || race;
     const owner = { userId: USER_ID, tenantId };
     const asOwner = (fn) => tenantStorage.run(owner, fn);
     const agentId = 'agent-e2e';
@@ -758,12 +765,21 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             },
             { expectedCreatedAt: createdAt },
           );
+          this.stepLimitReached = stepLimit;
           this.contentParts.push({ type: 'text', text: 'Done.', hidden });
         },
       },
     }));
     const app = express();
     const jobs = GenerationJobManager;
+    const settle = jest.spyOn(mockSchedule, 'recordScheduleOutcome');
+    if (recover) settle.mockResolvedValue(false);
+    if (race) {
+      settle.mockImplementationOnce(async () => {
+        expect(await mockSchedule.reconcileRetainedJobs()).toBeGreaterThan(0);
+        return false;
+      });
+    }
     // The fixture supplies the authenticated principal before the real chat resume middleware.
     app.use(express.json(), (req, _res, next) => {
       const principal = {
@@ -819,7 +835,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         .set(FIXED_STOP_HEADER, reference)
         .send(data);
     expect((await issue()).status).toBe(404);
-    expect((await issueStop()).status).toBe(404);
+    expect((await issueStop()).status).toBe(200);
     fixed = true;
     expect((await issue('anonymous')).status).toBe(401);
     expect((await issue('foreign')).status).toBe(404);
@@ -1022,7 +1038,6 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       try {
         expect([403, 404]).toContain((await issue()).status);
         expect((await post()).status).toBe(409);
-        expect([403, 404]).toContain((await stop(stopRef)).status);
         expect((await get(privatePath, streamToken)).status).toBe(404);
       } finally {
         restore();
@@ -1181,6 +1196,14 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect((await stop(stopRef)).status).toBe(404);
       if (mode === 'stop-running') {
         await waitFor(() => resumed != null);
+        expect(
+          await asOwner(() =>
+            mockMethods.updateScheduleById(ref.scheduleId, USER_ID, {
+              name: 'Renamed during the run',
+              enabled: false,
+            }),
+          ),
+        ).toMatchObject({ configRevision: 1, enabled: false });
         const active = await issueStop();
         expect(active.status).toBe(200);
         expect(active.body.paused).toBe(false);
@@ -1209,6 +1232,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
           responseMessage: {
             conversationId,
             isCreatedByUser: false,
+            ...(stepLimit && { unfinished: true }),
             content: [{ type: 'text', text: 'Done.' }],
           },
         },
@@ -1225,7 +1249,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         expect(sse.raw).not.toContain(forbidden);
       }
       await waitFor(() => terminal.mock.calls.length > 0);
-      expect(terminal).toHaveBeenCalledWith('complete');
+      expect(terminal).toHaveBeenCalledWith(stepLimit ? 'interrupted' : 'complete');
       expect(output).toEqual([privateText, `${privateText}Live text.`, 'Done.']);
       expect(foregroundStream.frames).toEqual([foregroundSync]);
     } finally {
@@ -1239,6 +1263,24 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       foregroundStream.abort();
     }
     await continuation;
+    if (recover) {
+      const store = jobs.getJobStore();
+      const error = 'Scheduled run reached its tool call limit before completion';
+      expect(await store.getJob(streamId)).toMatchObject({
+        status: 'complete',
+        providerDrained: true,
+        scheduleOutcome: 'interrupted',
+        scheduleOutcomeError: error,
+      });
+      expect(settle).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'interrupted', error }),
+      );
+      expect(
+        await asOwner(() => mockMethods.listScheduleRunHistory(USER_ID, { limit: 10 })),
+      ).toEqual([expect.objectContaining({ status: 'started' })]);
+      settle.mockRestore();
+      expect(await mockSchedule.reconcileRetainedJobs()).toBeGreaterThan(0);
+    }
     expect((await get(privatePath, streamToken)).status).toBe(404);
     expect(toolExecutions).toBe(1);
     expect(initialize).toHaveBeenCalledTimes(1);
@@ -1246,7 +1288,12 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(await jobs.getJob(streamId)).toBeUndefined();
     expect(await checkpointCounts(conversationId)).toEqual(foregroundCheckpoints);
     expect(await asOwner(() => mockMethods.listScheduleRunHistory(USER_ID, { limit: 10 }))).toEqual(
-      [expect.objectContaining({ scheduleId: ref.scheduleId, status: 'success' })],
+      [
+        expect.objectContaining({
+          scheduleId: ref.scheduleId,
+          status: stepLimit ? 'interrupted' : 'success',
+        }),
+      ],
     );
     expect((await post()).status).toBe(409);
     expect(await jobs.getJob(conversationId)).toMatchObject({

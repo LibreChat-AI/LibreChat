@@ -13,6 +13,7 @@ import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type {
+  FixedResumeOutcome,
   SerializableJobData,
   QueuedCompactionAction,
   CreatedJobData,
@@ -826,8 +827,17 @@ const HAS_ACTIVE_SUBSCRIBER_LUA =
 /** Exact provider-segment completion fence. A paused segment finishing after a
  * resume cannot mark the resumed provider drained because its opaque id differs. */
 const PROVIDER_DRAIN_LUA =
+  SCHEDULE_MCP_RECEIPT_LUA +
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[2] then return 0 end ' +
+  'if ARGV[5] and ARGV[5] ~= "" then ' +
+  'local status = redis.call("HGET", KEYS[1], "status") ' +
+  'if redis.call("HEXISTS", KEYS[1], "fixedScheduleToken") ~= 1 or redis.call("HGET", KEYS[1], "providerExecutionStartedId") ~= ARGV[2] then return 0 end ' +
+  'if status ~= "complete" and status ~= "error" and status ~= "aborted" then return 0 end ' +
+  'if redis.call("HGET", KEYS[1], "providerDrained") == "1" then return 1 end ' +
+  'if status ~= "aborted" then ' +
+  'local patch = retainScheduleReceipt({"scheduleOutcome", ARGV[5], "scheduleOutcomeError", ARGV[6]}, redis.call("HGET", KEYS[1], "scheduleOutcomeError"), false, nil) ' +
+  'redis.call("HSET", KEYS[1], unpack(patch)) end end ' +
   'if ARGV[3] == "1" then ' +
   'local status = redis.call("HGET", KEYS[1], "status") ' +
   'if status ~= "complete" and status ~= "error" and status ~= "aborted" then return 0 end ' +
@@ -2934,6 +2944,7 @@ export class RedisJobStore implements IJobStoreV2 {
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
     return (
       Number(
@@ -2945,6 +2956,7 @@ export class RedisJobStore implements IJobStoreV2 {
           providerExecutionId,
           terminalPersistencePending ? '1' : '',
           String(Date.now()),
+          ...(outcome ? [outcome.status, outcome.error ?? ''] : []),
         ),
       ) === 1
     );
