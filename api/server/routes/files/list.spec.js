@@ -8,10 +8,13 @@ jest.mock('@librechat/data-schemas', () => ({
   SystemCapabilities: {},
 }));
 
-const mockHandleFileListRequest = jest.fn();
+const mockSendFileList = jest.fn();
 const mockRefreshS3FileUrls = jest.fn();
 jest.mock('@librechat/api', () => ({
-  handleFileListRequest: (...args) => mockHandleFileListRequest(...args),
+  sendFileCatalog: jest.requireActual('@librechat/api').sendFileCatalog,
+  createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
+  checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
+  sendFileList: (...args) => mockSendFileList(...args),
   refreshS3FileUrls: (...args) => mockRefreshS3FileUrls(...args),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
@@ -20,6 +23,8 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/models', () => ({
   findFileById: jest.fn(),
   getFiles: jest.fn(),
+  listCatalogFiles: jest.fn(),
+  listFilesPage: jest.fn(),
   updateFile: jest.fn(),
   getAgents: jest.fn().mockResolvedValue([]),
   batchUpdateFiles: jest.fn(),
@@ -73,30 +78,29 @@ function buildApp(config = { fileStrategy: FileSources.local, fileListLimit: 100
 
 describe('GET /files wiring', () => {
   beforeEach(() => {
-    mockHandleFileListRequest.mockReset();
+    mockSendFileList.mockReset();
     mockGetLogStores.mockReset();
   });
 
-  it('sends the list returned by the shared policy and threads request configuration', async () => {
+  it('delegates GET /files directly to sendFileList with storage dependencies', async () => {
     const files = [{ file_id: 'f1' }];
-    mockHandleFileListRequest.mockResolvedValue(files);
+    mockSendFileList.mockImplementation((_req, res) => res.status(200).send(files));
     const config = { fileStrategy: FileSources.s3, fileListLimit: 250 };
 
     const res = await request(buildApp(config)).get('/files?limit=12');
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual(files);
-    expect(mockHandleFileListRequest).toHaveBeenCalledWith(
+    expect(mockSendFileList).toHaveBeenCalledWith(
       expect.objectContaining({
-        userId: 'user-123',
-        rawLimit: '12',
-        fileStrategy: FileSources.s3,
-        maxLimit: 250,
+        user: expect.objectContaining({ id: 'user-123' }),
+        config,
+        query: expect.objectContaining({ limit: '12' }),
       }),
-    );
-    expect(mockHandleFileListRequest.mock.calls[0][0].dependencies).toEqual(
+      expect.any(Object),
       expect.objectContaining({
         getFiles: expect.any(Function),
+        listFilesPage: expect.any(Function),
         batchUpdateFiles: expect.any(Function),
         refreshS3FileUrls: expect.any(Function),
         getLogStores: expect.any(Function),
@@ -104,16 +108,46 @@ describe('GET /files wiring', () => {
       }),
     );
   });
+});
 
-  it('keeps the route error response when the shared policy rejects', async () => {
-    mockHandleFileListRequest.mockRejectedValue(new Error('database unavailable'));
+describe('GET /files/catalog', () => {
+  const { listCatalogFiles } = require('~/models');
 
-    const res = await request(buildApp()).get('/files');
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({
-      message: 'Error in request',
-      error: 'database unavailable',
+  it('accepts filters and resumes the bounded page (@scenario:catalog)', async () => {
+    const id = '123456789012345678901234';
+    const page = { files: [{ file_id: 'older' }], nextCursor: null };
+    listCatalogFiles.mockResolvedValue(page);
+    const res = await request(buildApp())
+      .get('/files/catalog')
+      .query({
+        search: 'report+',
+        view: 'documents',
+        cursor: '42.' + id,
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(page);
+    expect(listCatalogFiles).toHaveBeenCalledWith({
+      userId: 'user-123',
+      tenantId: undefined,
+      search: 'report+',
+      view: 'documents',
+      limit: 100,
+      before: { time: 42, id },
     });
+  });
+
+  it.each([{ cursor: 'bad' }, { view: 'invalid' }])(
+    'rejects invalid catalog input',
+    async (query) => {
+      const res = await request(buildApp()).get('/files/catalog').query(query);
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it('returns a safe error when a page cannot be loaded', async () => {
+    listCatalogFiles.mockRejectedValueOnce(new Error('private diagnostic'));
+    const res = await request(buildApp()).get('/files/catalog');
+    expect(res.status).toBe(500);
+    expect(res.text).not.toContain('private diagnostic');
   });
 });

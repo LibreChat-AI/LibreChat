@@ -1398,6 +1398,33 @@ describe('unattended MCP admission', () => {
   });
 });
 
+describe('Run Now admission', () => {
+  it.each([false, true])(
+    'returns enable-first from the loaded schedule or fresh lease (%s)',
+    async (lease) => {
+      const fireNow = jest.fn(async () => ({
+        fired: false,
+        skipped: 'workspace_enable_required' as const,
+      }));
+      const deps = makeCreateDeps({ fireNow });
+      jest.mocked(deps.methods.getScheduleById).mockResolvedValue(
+        fullScheduleDoc({
+          enabled: lease,
+          codeWorkspaces: [{ environmentId: 'worker', workspaceId: 'notes' }],
+        }),
+      );
+      const req = makeCreateReq();
+      req.params = { id: 'sched-1' };
+      const { res, captured } = makeRes();
+      await createSchedulesHandlers(deps).runScheduleNow(req, res);
+      expect(captured.status).toBe(409);
+      expect(captured.body).toEqual({ code: 'workspace_enable_required' });
+      expect(deps.methods.getScheduleById).toHaveBeenCalledTimes(1);
+      expect(fireNow).toHaveBeenCalledTimes(lease ? 1 : 0);
+    },
+  );
+});
+
 describe('Run Now MCP failures', () => {
   it.each([
     ['mcp_unavailable', 503],

@@ -49,7 +49,7 @@ import type {
   TMessage,
   ParentSubagentIndex,
   TConversation,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { ChatState, ChatStream, ChatTransport } from '@librechat/chat';
 import type { PartRenderers } from '@librechat/chat/components';
@@ -258,6 +258,7 @@ const messagesHost: MessagesHost = {
   useMaximizeChatSpace: () => false,
   useFlatThread: () => true,
   useHideSelectedAuthor: () => false,
+  useSelectedSender: () => undefined,
   useAgentsMap: () => undefined,
   renderMessageBody: () => null,
   renderWakeup: () => null,
@@ -280,7 +281,7 @@ const renderers: PartRenderers = {
   defaultTool: () => null,
 };
 
-const partsOf = (message: TMessage): TMessageContentParts[] =>
+const partsOf = (message: TMessage): StoredContentPart[] =>
   message.content?.length
     ? message.content
     : [{ type: ContentTypes.TEXT, text: message.text ?? '' }];

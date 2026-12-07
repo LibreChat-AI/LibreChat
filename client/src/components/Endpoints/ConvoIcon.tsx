@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
 import { Feather } from 'lucide-react';
-import { Sparkles, AssistantIcon, ProviderIcon } from '@librechat/client';
+import { Sparkles, AssistantIcon, ProviderIcon, useImageLoad } from '@librechat/client';
 import type * as t from 'librechat-data-provider';
+import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { useProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
 import { cn, getEntity, getIconEndpoint } from '~/utils';
-import { useProviderIcon } from '~/hooks/Endpoint';
 import { isImageURL } from '~/utils/icons';
 
 /** Callers frame the mark at two thirds of the round container around it. */
@@ -23,13 +24,37 @@ function AgentAvatar({
   className: string;
   size?: number;
 }) {
-  if (agentName && avatar) {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(agentName ? avatar : null);
+
+  if (agentName && showImage && src != null) {
     return (
-      <img src={avatar} className={entityAvatarClassName} alt={agentName} width="80" height="80" />
+      <img
+        key={src}
+        ref={imgRef}
+        src={src}
+        className={entityAvatarClassName}
+        alt={agentName}
+        width="80"
+        height="80"
+        onLoad={onLoad}
+        onError={onError}
+      />
     );
   }
 
-  return <Feather className={cn(agentName === '' ? 'icon-2xl' : '', className)} size={size} />;
+  if (agentName) {
+    return (
+      <span
+        role="img"
+        aria-label={agentName}
+        className="inline-flex h-full w-full items-center justify-center"
+      >
+        <Feather className={className} size={size} aria-hidden="true" />
+      </span>
+    );
+  }
+
+  return <Feather className={cn('icon-2xl', className)} size={size} aria-hidden="true" />;
 }
 
 function AssistantAvatar({
@@ -45,23 +70,42 @@ function AssistantAvatar({
   context?: 'message' | 'nav' | 'landing' | 'menu-item';
   size?: number;
 }) {
-  if (assistantName && avatar) {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(assistantName ? avatar : null);
+
+  if (assistantName && showImage && src != null) {
     return (
       <img
-        src={avatar}
+        key={src}
+        ref={imgRef}
+        src={src}
         className={entityAvatarClassName}
         alt={assistantName}
         width="80"
         height="80"
+        onLoad={onLoad}
+        onError={onError}
       />
     );
   }
 
   if (assistantName) {
-    return <AssistantIcon className={cn('text-text-secondary', className)} size={size} />;
+    return (
+      <span
+        role="img"
+        aria-label={assistantName}
+        className="inline-flex h-full w-full items-center justify-center"
+      >
+        <AssistantIcon className={cn('text-text-secondary', className)} size={size} />
+      </span>
+    );
   }
 
-  return <Sparkles className={cn(context === 'landing' ? 'icon-2xl' : '', className)} />;
+  return (
+    <Sparkles
+      className={cn(context === 'landing' ? 'icon-2xl' : '', className)}
+      aria-hidden="true"
+    />
+  );
 }
 
 export default function ConvoIcon({
@@ -105,13 +149,19 @@ export default function ConvoIcon({
     : ((entity as t.Assistant | undefined)?.metadata?.avatar as string);
 
   const { provider, imageURL } = useProviderIcon({ endpoint, endpointsConfig, iconURL });
+  const fallbackProvider = useMemo(
+    () =>
+      provider ??
+      (imageURL != null ? resolveFallbackProvider({ endpoint, endpointsConfig, iconURL }) : null),
+    [provider, imageURL, endpoint, endpointsConfig, iconURL],
+  );
 
   if (isImageURL(iconURL)) {
     return (
       <ConvoIconURL
         iconURL={iconURL}
         modelLabel={conversation?.chatGptLabel ?? conversation?.modelLabel ?? ''}
-        provider={provider}
+        provider={fallbackProvider}
         assistantAvatar={avatar}
         assistantName={name}
         agentAvatar={avatar}
@@ -120,6 +170,8 @@ export default function ConvoIcon({
       />
     );
   }
+
+  const artSize = size != null ? Math.round(size * artScale) : undefined;
 
   const renderArt = () => {
     if (isAgent) {
@@ -141,14 +193,24 @@ export default function ConvoIcon({
     }
 
     if (imageURL != null) {
-      return <img src={imageURL} alt={`${endpoint} Icon`} className={className} />;
+      return (
+        <ResolvedProviderIcon
+          provider={provider}
+          fallbackProvider={fallbackProvider}
+          imageURL={imageURL}
+          model={conversation?.model}
+          size={artSize}
+          className={className}
+          alt={endpoint ? `${endpoint} Icon` : ''}
+        />
+      );
     }
 
     return (
       <ProviderIcon
         provider={provider}
         model={conversation?.model}
-        size={size != null ? Math.round(size * artScale) : undefined}
+        size={artSize}
         className={className}
       />
     );

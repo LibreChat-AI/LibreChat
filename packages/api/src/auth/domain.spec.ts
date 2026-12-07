@@ -407,6 +407,32 @@ describe('isPrivateIP - IPv4-mapped IPv6 hex-normalized form (CVE-style SSRF byp
     expect(isPrivateIP('2001::f7f7:f7f7')).toBe(false);
   });
 
+  it.each([
+    '2002:808:808:0:0:5efe:a00:1',
+    '2001:0:0:0:200:5efe:c0a8:1',
+    '64:ff9b:1::',
+    '0064:ff9b:0001:abcd:0:5431::',
+    '2001:0:102:304:0:beef:f5ff:fffe',
+    '[2001:db8:0:0:0:5efe:10.0.0.1]',
+    '2001:db8::200:5efe:a00:1',
+    '2002::1',
+    '64:ff9b::',
+  ])('classifies non-public IPv6 transition address %s', (address) => {
+    expect(isPrivateIP(address)).toBe(true);
+  });
+
+  it.each([
+    '64:ff9b::808:808',
+    '2002:808:808:0:0:5efe:808:808',
+    '64:ff9b:2::1',
+    '2001:0:102:304:0:beef:f7f7:f7f7',
+    '2001:db8::5efe:808:808',
+    '2001:db8::5eff:a00:1',
+    '2001:db8::1',
+  ])('leaves IPv6 address %s outside the private transition classifications', (address) => {
+    expect(isPrivateIP(address)).toBe(false);
+  });
+
   it('should confirm URL parser produces the hex form that bypasses dotted regex', () => {
     // This test documents the exact normalization gap
     const hostname = new URL('http://[::ffff:169.254.169.254]/').hostname.replace(/^\[|\]$/g, '');
@@ -650,9 +676,10 @@ describe('isActionDomainAllowed - DNS resolution SSRF protection', () => {
     expect(await isActionDomainAllowed('example.com', null)).toBe(true);
   });
 
-  it('should not perform DNS check when allowedDomains is configured', async () => {
-    expect(await isActionDomainAllowed('example.com', ['example.com'])).toBe(true);
-    expect(mockedLookup).not.toHaveBeenCalled();
+  it('checks DNS even when the hostname matches the domain allowlist', async () => {
+    mockedLookup.mockResolvedValueOnce([{ address: '10.0.0.5', family: 4 }] as never);
+    expect(await isActionDomainAllowed('example.com', ['example.com'])).toBe(false);
+    expect(mockedLookup).toHaveBeenCalledWith('example.com', { all: true });
   });
 });
 
@@ -682,12 +709,15 @@ describe('isActionDomainAllowed', () => {
       expect(await isActionDomainAllowed('https://openai.com', null)).toBe(true);
     });
 
-    it('should allow SSRF targets when explicitly in allowedDomains (admin override)', async () => {
-      // Admins can explicitly allow internal targets if needed
+    it('requires an address exemption even when a domain rule matches', async () => {
       const allowedDomains = ['localhost', '127.0.0.1', 'rag_api'];
-      expect(await isActionDomainAllowed('localhost', allowedDomains)).toBe(true);
-      expect(await isActionDomainAllowed('127.0.0.1', allowedDomains)).toBe(true);
-      expect(await isActionDomainAllowed('rag_api', allowedDomains)).toBe(true);
+      expect(await isActionDomainAllowed('http://localhost:8080', allowedDomains)).toBe(false);
+      expect(
+        await isActionDomainAllowed('http://localhost:8080', allowedDomains, ['localhost:8080']),
+      ).toBe(true);
+      expect(
+        await isActionDomainAllowed('http://127.0.0.1:8080', ['localhost'], ['127.0.0.1:8080']),
+      ).toBe(false);
     });
 
     it('should still block SSRF targets not in allowedDomains even when list is configured', async () => {
@@ -860,9 +890,11 @@ describe('isActionDomainAllowed', () => {
         expect(
           await isActionDomainAllowed('https://api.example.com:443', portRestrictedDomains),
         ).toBe(true);
-        expect(await isActionDomainAllowed('http://internal:8080', portRestrictedDomains)).toBe(
-          true,
-        );
+        expect(
+          await isActionDomainAllowed('http://internal:8080', portRestrictedDomains, [
+            'internal:8080',
+          ]),
+        ).toBe(true);
       });
 
       it('should deny different port', async () => {
@@ -915,7 +947,9 @@ describe('isActionDomainAllowed', () => {
       });
 
       it('should allow internal targets with explicit protocol/port (admin override)', async () => {
-        expect(await isActionDomainAllowed('http://localhost:3000', mixedDomains)).toBe(true);
+        expect(
+          await isActionDomainAllowed('http://localhost:3000', mixedDomains, ['localhost:3000']),
+        ).toBe(true);
         // Different port should fail
         expect(await isActionDomainAllowed('http://localhost:8080', mixedDomains)).toBe(false);
         // Different protocol should fail
@@ -1057,10 +1091,10 @@ describe('isMCPDomainAllowed', () => {
       expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(true);
     });
 
-    it('should allow localhost when explicitly in allowedDomains (admin override)', async () => {
-      // Admins can explicitly allow localhost for local MCP servers
+    it('requires an address exemption for an allowlisted localhost server', async () => {
       const config = { url: 'http://localhost:3001/sse' };
-      expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(true);
+      expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(false);
+      expect(await isMCPDomainAllowed(config, allowedDomains, ['localhost:3001'])).toBe(true);
     });
 
     it('should reject non-allowed domain', async () => {
@@ -1178,12 +1212,20 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow host.docker.internal when explicitly in allowedDomains', async () => {
       const config = { url: 'http://host.docker.internal:8044/mcp' };
-      expect(await isMCPDomainAllowed(config, ['host.docker.internal'])).toBe(true);
+      expect(
+        await isMCPDomainAllowed(config, ['host.docker.internal'], ['host.docker.internal:8044']),
+      ).toBe(true);
     });
 
     it('should allow host.docker.internal with protocol/port restriction', async () => {
       const config = { url: 'http://host.docker.internal:8044/mcp' };
-      expect(await isMCPDomainAllowed(config, ['http://host.docker.internal:8044'])).toBe(true);
+      expect(
+        await isMCPDomainAllowed(
+          config,
+          ['http://host.docker.internal:8044'],
+          ['host.docker.internal:8044'],
+        ),
+      ).toBe(true);
     });
 
     it('should reject host.docker.internal with wrong protocol restriction', async () => {
@@ -1203,7 +1245,9 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow .local TLD when explicitly in allowedDomains', async () => {
       const config = { url: 'http://myserver.local/mcp' };
-      expect(await isMCPDomainAllowed(config, ['myserver.local'])).toBe(true);
+      expect(await isMCPDomainAllowed(config, ['myserver.local'], ['myserver.local:80'])).toBe(
+        true,
+      );
     });
   });
 
@@ -1245,7 +1289,7 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow ws:// URL when hostname is in allowedDomains', async () => {
       const config = { url: 'ws://localhost:8080/mcp' };
-      expect(await isMCPDomainAllowed(config, ['localhost'])).toBe(true);
+      expect(await isMCPDomainAllowed(config, ['localhost'], ['localhost:8080'])).toBe(true);
     });
 
     it('should allow all MCP protocols (http, https, ws, wss)', async () => {
@@ -1765,5 +1809,33 @@ describe('SSRF allowedAddresses exemption', () => {
       expect(isOAuthUrlAllowed('127.0.0.1', null, ['127.0.0.1:443'])).toBe(false);
       expect(isOAuthUrlAllowed('//10.0.0.5/oauth', null, ['10.0.0.5:443'])).toBe(false);
     });
+  });
+});
+
+describe('destination hostname and port validation', () => {
+  it('checks the actual hostname against address exemptions', async () => {
+    const url = 'https://www.service.local/mcp';
+    const domains = ['www.service.local'];
+    const addresses = ['www.service.local:443'];
+    await expect(isActionDomainAllowed(url, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, ['service.local:443'])).resolves.toBe(false);
+    expect(isOAuthUrlAllowed(url, [], addresses)).toBe(true);
+    expect(isOAuthUrlAllowed(url, [], ['service.local:443'])).toBe(false);
+  });
+
+  it('reads an explicit default port from the authority only', async () => {
+    const domains = ['https://localhost:443'];
+    const addresses = ['localhost:443'];
+    const url = 'https://localhost:443/mcp';
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    for (const wrong of [
+      'https://localhost/mcp:443/foo',
+      'https://localhost/mcp?value=:443',
+      'https://localhost/mcp#value:443',
+    ]) {
+      expect(isOAuthUrlAllowed(wrong, domains)).toBe(false);
+      await expect(isMCPDomainAllowed({ url: wrong }, domains, addresses)).resolves.toBe(false);
+    }
   });
 });

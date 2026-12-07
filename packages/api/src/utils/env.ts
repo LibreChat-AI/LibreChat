@@ -38,6 +38,7 @@ export function isPluginSourced(config?: { source?: string } | null): boolean {
  */
 const ALLOWED_USER_FIELDS = [
   'id',
+  'idOnTheSource',
   'name',
   'username',
   'email',
@@ -228,6 +229,18 @@ const OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN =
   /\{\{LIBRECHAT_OPENID_(?:ACCESS_TOKEN|TOKEN)\}\}/;
 
 /**
+ * Whether resolving these header templates needs the user's OpenID access token. Environment
+ * variables expand first, as in `processSingleValue`, so a `${VAR}` that holds the placeholder counts.
+ */
+export function needsOpenIDAccessToken(headers?: Record<string, string>): boolean {
+  return Object.values(headers ?? {}).some(
+    (value) =>
+      typeof value === 'string' &&
+      OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN.test(extractEnvVariable(value)),
+  );
+}
+
+/**
  * Replaces resolvable-but-unresolved placeholders with an empty string so
  * LibreChat's internal template syntax is never sent upstream as if it were
  * real user data (e.g. a gateway trusting a literal
@@ -290,7 +303,7 @@ function processUserPlaceholders(
       }
     }
 
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -319,7 +332,7 @@ function processBodyPlaceholders(value: string, body: RequestBody): string {
 
     const fieldValue = body[field];
     const replacementValue = fieldValue == null ? '' : String(fieldValue);
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -347,7 +360,7 @@ export function processAgentPlaceholders(value: string, agent: Partial<Agent>): 
 
     const fieldValue = agent[field];
     const replacementValue = fieldValue == null ? '' : stripAgentIdSuffix(fieldValue);
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -406,9 +419,11 @@ function processSingleValue({
   /** Runs for both dbSourced and non-dbSourced — it is the only resolution DB-stored servers get */
   if (customUserVars) {
     for (const [varName, varVal] of Object.entries(customUserVars)) {
+      // Custom names may match one token only. Authenticated user fields own their namespace.
+      if (varName.startsWith('LIBRECHAT_USER_') || /[{}]/.test(varName)) continue;
       const escapedVarName = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const placeholderRegex = new RegExp(`\\{\\{${escapedVarName}\\}\\}`, 'g');
-      value = value.replace(placeholderRegex, varVal);
+      value = value.replace(placeholderRegex, () => varVal);
     }
   }
 

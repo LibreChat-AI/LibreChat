@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   FullToolCall,
+  StoredContentPart,
   TMessageContentParts,
   ToolCallPartResponse,
 } from 'librechat-data-provider';
@@ -32,7 +33,7 @@ const useNoToolContent: ToolContentQuery = (_params, config) =>
 export type ToolCallPart = Extract<TMessageContentParts, { type: ContentTypes.TOOL_CALL }>;
 
 /** A tool-call part whose content the server sent as a preview. */
-export function isPreviewedToolCallPart(part: TMessageContentParts): part is ToolCallPart {
+export function isPreviewedToolCallPart(part: StoredContentPart): part is ToolCallPart {
   return (
     part.type === ContentTypes.TOOL_CALL &&
     part.tool_call != null &&
@@ -80,7 +81,7 @@ export function PreviewedToolCallPart({
   children,
 }: {
   part: ToolCallPart;
-  children: (part: TMessageContentParts) => ReactNode;
+  children: (part: ToolCallPart) => ReactNode;
 }): ReactNode {
   const localize = useLocalize();
   const { useMessage, useToolCallPart } = useMessagePartsHost();

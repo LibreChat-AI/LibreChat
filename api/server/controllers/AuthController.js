@@ -1,3 +1,4 @@
+const { getAppConfig } = require('~/server/services/Config');
 const cookies = require('cookie');
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -5,8 +6,10 @@ const {
   isEnabled,
   createResetPasswordController,
   createAuthIdentityContext,
-  createOpenIDRefreshOwnershipError,
+  confirmOpenIdEmailBinding,
   createOpenIDResponseDelivery,
+  createSharePointHandlers,
+  getProxyDispatcherForUrl,
   isOpenIDRefreshOwnershipError,
   isOpenIDSessionMissingError,
   isOpenIDSessionIdentityMatch,
@@ -40,8 +43,10 @@ const {
   findSession,
   updateUser,
   deleteTokens,
+  generateToken,
+  generateRefreshToken,
 } = require('~/models');
-const { getGraphApiToken } = require('~/server/services/GraphTokenService');
+const { exchangeOboToken } = require('~/server/services/OboTokenService');
 const { getRefreshTokenBridge } = require('~/server/services/RefreshTokenBridge');
 const {
   recoverOpenIDRefreshBridge,
@@ -208,10 +213,14 @@ const resetPasswordController = createResetPasswordController({
 });
 
 const refreshLocalSession = createLocalRefreshHandler({
+  getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
   findSession,
+  generateToken,
+  generateRefreshToken,
   setAuthTokens,
+  setCloudFrontAuthCookies,
   deleteAllUserSessions,
   deleteSession,
   generateTwoFactorSetupToken,
@@ -360,6 +369,13 @@ const refreshController = async (req, res) => {
               resolvedUserId: user._id.toString(),
             },
           );
+          clearSessionHintCookie(res);
+          return res.status(401).redirect('/login');
+        }
+
+        if (
+          !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
+        ) {
           clearSessionHintCookie(res);
           return res.status(401).redirect('/login');
         }
@@ -514,71 +530,27 @@ const refreshController = async (req, res) => {
   return refreshLocalSession(req, res, parsedCookies.refreshToken);
 };
 
-const graphTokenController = async (req, res) => {
-  try {
-    // Validate user is authenticated via Entra ID
-    if (!req.user.openidId || req.user.provider !== 'openid') {
-      return res.status(403).json({
-        message: 'Microsoft Graph access requires Entra ID authentication',
-      });
-    }
-
-    // Check if OpenID token reuse is active (required for on-behalf-of flow)
-    if (!isEnabled(process.env.OPENID_REUSE_TOKENS)) {
-      return res.status(403).json({
-        message: 'SharePoint integration requires OpenID token reuse to be enabled',
-      });
-    }
-
-    const scopes = req.query.scopes;
-    if (!scopes) {
-      return res.status(400).json({
-        message: 'Graph API scopes are required as query parameter',
-      });
-    }
-
-    const accessToken = req.user.federatedTokens?.access_token;
-    if (!accessToken) {
-      return res.status(401).json({
-        message: 'No federated access token available for token exchange',
-      });
-    }
-
-    const sessionTokens = req.session?.openidTokens;
-    const usesSessionToken = Boolean(
-      sessionTokens?.accessToken && sessionTokens.accessToken === accessToken,
-    );
-    const requestBearer = req.headers?.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-    if (req.session && !usesSessionToken && requestBearer !== accessToken) {
-      throw createOpenIDRefreshOwnershipError('OpenID session tokens are no longer available');
-    }
-    const exchangeAndSend = async (sendAuthorized) => {
-      const tokenResponse = await getGraphApiToken(req.user, accessToken, scopes);
-      return sendAuthorized(() => res.json(tokenResponse));
-    };
-    if (usesSessionToken) {
-      return await withOpenIDResponseDelivery(
-        {
-          res,
-          openidTokens: sessionTokens,
-          context: 'graphTokenController',
-        },
-        exchangeAndSend,
-      );
-    }
-    return await exchangeAndSend((send) => send());
-  } catch (error) {
-    if (isOpenIDRefreshOwnershipError(error)) {
-      const userId = req.user?.id ?? req.user?._id?.toString?.();
-      clearOpenIDAuthTokens(req, res, userId, req.session?.openidTokens?.tenantId);
-      return res.status(401).json({ message: 'OpenID session is no longer authorized' });
-    }
-    logger.error('[graphTokenController] Failed to obtain Graph API token:', error);
-    return res.status(500).json({
-      message: 'Failed to obtain Microsoft Graph token',
-    });
-  }
-};
+const { picker: graphTokenController, download: sharePointDownloadController } =
+  createSharePointHandlers({
+    options: () => ({
+      enabled: isEnabled(process.env.ENABLE_SHAREPOINT_FILEPICKER),
+      reuse: isEnabled(process.env.OPENID_REUSE_TOKENS),
+      base: process.env.SHAREPOINT_BASE_URL,
+      pickerScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
+      graphScope: process.env.SHAREPOINT_PICKER_GRAPH_SCOPE,
+    }),
+    exchange: exchangeOboToken,
+    deliver: withOpenIDResponseDelivery,
+    assertGeneration: (tokens) =>
+      OpenIDRefreshFlight.assertOpenIDRefreshSessionGenerationAvailable({
+        key: tokens?.publicationFlightKey,
+        ownerId: tokens?.publicationFlightOwnerId,
+      }),
+    clear: clearOpenIDAuthTokens,
+    getConfig: getAppConfig,
+    proxy: getProxyDispatcherForUrl,
+    log: (metadata) => logger.error('[sharePoint] Integration request failed', metadata),
+  });
 
 module.exports = {
   refreshController,
@@ -586,4 +558,5 @@ module.exports = {
   resetPasswordController,
   resetPasswordRequestController,
   graphTokenController,
+  sharePointDownloadController,
 };

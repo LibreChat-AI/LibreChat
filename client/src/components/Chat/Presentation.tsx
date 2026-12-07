@@ -9,15 +9,21 @@ import {
   sideChatBesideAtom,
   sideChatRequestAtom,
   useIsSubmitting,
+  activeRunFamily,
   activeSubagentPanel,
   SideChatHostProvider,
+  PlaygroundGapProvider,
   ParentSubagentsProvider,
+  PlaygroundEditingContext,
 } from '@librechat/chat/react';
-import type { SideChat } from '@librechat/chat/react';
+import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
+import { useSessionSubagentSelection } from '~/components/Chat/Session/foreground';
 import { MessageSurfaceContext } from '~/components/Chat/Messages/ui/surface';
+import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
+import { useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { appSideChatHost } from '~/Providers/SideChatHostContext';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { EditorProvider, ArtifactsProvider } from '~/Providers';
@@ -45,6 +51,19 @@ const SideChatPanel = lazyWithRecovery(() =>
   ]).then(([panel]) => panel),
 );
 
+function SessionSubagentPanel({
+  selection,
+  latestMessageId,
+  isSubmitting,
+}: {
+  selection: ActiveSubagentPanel;
+  latestMessageId: string | null;
+  isSubmitting: boolean;
+}) {
+  const resolved = useSessionSubagentSelection(selection, latestMessageId, isSubmitting);
+  return resolved == null ? null : <SubagentThreadPanel selection={resolved} />;
+}
+
 export default function Presentation({
   children,
   routePending = false,
@@ -59,8 +78,9 @@ export default function Presentation({
   // when *something* is actively focused. Conversation navigation
   // resets `currentArtifactId` to null, so the panel stays closed when
   // a user revisits an old conversation full of artifacts. New artifacts
-  // arriving via SSE auto-focus through `ToolArtifactCard`'s mount effect
-  // (gated on `isSubmitting`), restoring the legacy streaming UX.
+  // arriving via SSE auto-focus through `ToolArtifactCard` (gated on its
+  // response generating) and, for an authored `:::artifact`, `ArtifactButton`
+  // (gated on the live reply recorded below), restoring the legacy streaming UX.
   const currentArtifactId = useRecoilValue(store.currentArtifactId);
   const conversationId = useRecoilValue(store.conversationIdByIndex(0));
   const conversationEndpoint = useRecoilValue(store.effectiveEndpointByIndex(0));
@@ -87,7 +107,10 @@ export default function Presentation({
   );
   const previousConversationIdRef = useRef<string | null>(null);
 
+  const latestMessageId = useLatestMessageId(0);
+  const runId = useAtomValue(activeRunFamily(0));
   useArtifactsRegistryLifetime(conversationId);
+  useArtifactsLiveReply(conversationId, isSubmitting, latestMessageId, runId);
 
   useEffect(
     () => () =>
@@ -212,11 +235,19 @@ export default function Presentation({
     return (
       <ParentSubagentsProvider conversationId={selectedSubagent.parentConversationId} enabled>
         <Suspense fallback={null}>
-          <SubagentThreadPanel selection={selectedSubagent} />
+          {selectedSubagent.sessionPart == null ? (
+            <SubagentThreadPanel selection={selectedSubagent} />
+          ) : (
+            <SessionSubagentPanel
+              selection={selectedSubagent}
+              latestMessageId={latestMessageId}
+              isSubmitting={isSubmitting}
+            />
+          )}
         </Suspense>
       </ParentSubagentsProvider>
     );
-  }, [conversationId, selectedSubagent]);
+  }, [conversationId, selectedSubagent, latestMessageId, isSubmitting]);
 
   const sideChatElement = useMemo(() => {
     if (sideChat == null) {
@@ -225,22 +256,27 @@ export default function Presentation({
     const { conversationId: sideConversationId, endpoint, agent_id } = sideChat.conversation;
     return (
       <SideChatHostProvider host={appSideChatHost}>
-        {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
-        <ParentSubagentsProvider
-          conversationId={sideConversationId ?? ''}
-          enabled={endpoint === EModelEndpoint.agents && agent_id != null}
-          isSubmitting={isSideChatSubmitting}
-        >
-          <Suspense fallback={null}>
-            <SideChatPanel
-              key={sideConversationId}
-              chat={sideChat}
-              onClose={closeSideChat}
-              onHandedTextTaken={takeSideChatText}
-              onDraftTaken={takeSideChatDraft}
-            />
-          </Suspense>
-        </ParentSubagentsProvider>
+        {/* Playground mode belongs to the main conversation, not to the one beside it. */}
+        <PlaygroundGapProvider value={undefined}>
+          <PlaygroundEditingContext.Provider value={false}>
+            {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
+            <ParentSubagentsProvider
+              conversationId={sideConversationId ?? ''}
+              enabled={endpoint === EModelEndpoint.agents && agent_id != null}
+              isSubmitting={isSideChatSubmitting}
+            >
+              <Suspense fallback={null}>
+                <SideChatPanel
+                  key={sideConversationId}
+                  chat={sideChat}
+                  onClose={closeSideChat}
+                  onHandedTextTaken={takeSideChatText}
+                  onDraftTaken={takeSideChatDraft}
+                />
+              </Suspense>
+            </ParentSubagentsProvider>
+          </PlaygroundEditingContext.Provider>
+        </PlaygroundGapProvider>
       </SideChatHostProvider>
     );
   }, [closeSideChat, isSideChatSubmitting, sideChat, takeSideChatDraft, takeSideChatText]);

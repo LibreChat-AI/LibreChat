@@ -43,6 +43,7 @@ const {
   createFileExclusionHandler,
   createFileExclusionReadHandler,
   createGetConversationHandler,
+  createSavedSpecTargetResolver,
   resolveImportMaxFileSize,
   restoreTenantContextFromReq,
   deleteAllSharedLinksWithCleanup,
@@ -71,8 +72,10 @@ const { forkConversation, duplicateConversation } = require('~/server/utils/impo
 const { storage, importFileFilter } = require('~/server/routes/files/multer');
 const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 const { importConversations } = require('~/server/utils/import');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
+const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
+const { titleTasks, titleStreamHandler } = require('~/server/services/Endpoints/agents/titles');
 const {
   pendingBackgroundToolCompletions,
 } = require('~/server/services/Endpoints/agents/backgroundCompletion');
@@ -345,8 +348,19 @@ router.get('/:parentConversationId/subagents/:threadId', subagentThreadViewHandl
 
 router.get(
   '/:conversationId',
-  createGetConversationHandler({ getConvo: db.getConvo, jobs: GenerationJobManager, logger }),
+  createGetConversationHandler({
+    getConvo: db.getConvoForDisplay,
+    jobs: GenerationJobManager,
+    logger,
+    resolveTarget: createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig,
+      getEndpointModelsConfig,
+    }),
+  }),
 );
+
+router.get('/:conversationId/title/stream', titleStreamHandler);
 
 router.get(
   '/gen_title/:conversationId',
@@ -601,6 +615,10 @@ router.delete('/', configMiddleware, async (req, res) => {
           await checkpointDeletion.remember(conversationIds);
         },
       });
+      /** A late title can never recreate the row; this stops the attempt and its listeners. */
+      await titleTasks
+        .cancel({ userId: req.user.id, tenantId, conversationId: filter.conversationId })
+        .catch((error) => logger.warn('[DELETE /convos] Failed to cancel pending title', error));
     } else {
       /** An empty filter deletes every conversation this owner has, so it runs behind
        * the same admission fence as `DELETE /all` rather than a bare drain. */
@@ -710,10 +728,12 @@ router.post('/archive', configMiddleware, validateConvoAccess, archiveHandler);
 
 /**
  * Archives every conversation currently visible to the user.
+ * The config loads first because the sweep applies the request's retention mode to each
+ * chat it archives, as `/archive` does for one.
  * @route POST /archive/all
  * @returns {object} 200 - The number of conversations archived.
  */
-router.post('/archive/all', archiveAllHandler);
+router.post('/archive/all', configMiddleware, archiveAllHandler);
 
 router.post('/pin', validateConvoAccess, async (req, res) => {
   const { conversationId, pinned } = req.body?.arg ?? {};

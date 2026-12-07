@@ -37,9 +37,10 @@ jest.mock('@librechat/api', () => ({
   isTokenRetired: jest.requireActual('@librechat/api').isTokenRetired,
   continueAfterBearerRetirement: jest.requireActual('@librechat/api').continueAfterBearerRetirement,
   findOpenIDUser: jest.fn(),
-  getOpenIdEmail: jest.requireActual('@librechat/api').getOpenIdEmail,
+  getOpenIdEmailEvidence: jest.requireActual('@librechat/api').getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding: jest.requireActual('@librechat/api').confirmOpenIdEmailBinding,
   getOpenIdIssuer: jest.fn(() => 'https://issuer.example.com'),
-  normalizeOpenIdIssuer: jest.requireActual('@librechat/api').normalizeOpenIdIssuer,
+  isOpenIdIssuerMatch: jest.requireActual('@librechat/api').isOpenIdIssuerMatch,
   buildAuthUserDocCacheKey: jest.fn(() => 'auth-user-doc-key'),
   getAuthUserDocCacheMode: jest.fn(() => 'off'),
   getCurrentCachedAuthUserDoc: jest.fn(),
@@ -980,6 +981,7 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
   const payload = {
     sub: 'oidc-123',
     email: 'test@example.com',
+    email_verified: true,
     preferred_username: 'testuser',
     upn: 'test@corp.example.com',
     iss: 'https://issuer.example.com',
@@ -1029,20 +1031,15 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     });
   });
 
-  it('should use OPENID_EMAIL_CLAIM when set for email lookup', async () => {
+  it('does not transfer email verification to a custom claim', async () => {
     process.env.OPENID_EMAIL_CLAIM = 'upn';
-    findUser.mockResolvedValue(null);
-
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     const { user } = await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledTimes(2);
-    expect(findUser.mock.calls[0][0]).toEqual({
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(findUser).toHaveBeenCalledWith({
       openidId: payload.sub,
       openidIssuer: 'https://issuer.example.com',
-    });
-    expect(findUser.mock.calls[1][0]).toEqual({
-      email: 'test@corp.example.com',
     });
     expect(user).toBe(false);
   });
@@ -1084,14 +1081,14 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     expect(info).toEqual({ message: 'auth_failed' });
   });
 
-  it('should trim whitespace from OPENID_EMAIL_CLAIM', async () => {
+  it('trimmed custom claims still need address verification', async () => {
     process.env.OPENID_EMAIL_CLAIM = '  upn  ';
     findUser.mockResolvedValue(null);
 
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({ email: 'test@corp.example.com' });
+    expect(findUser).toHaveBeenCalledTimes(1);
   });
 
   it('should ignore empty string OPENID_EMAIL_CLAIM and use default fallback', async () => {
@@ -1121,45 +1118,12 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     expect(user).toBe(false);
   });
 
-  it('should attempt email lookup via preferred_username fallback when email claim is absent', async () => {
-    const payloadNoEmail = {
-      sub: 'oidc-new-sub',
-      preferred_username: 'legacy@corp.com',
-      upn: 'legacy@corp.com',
-      iss: 'https://issuer.example.com',
-      exp: 9999999999,
-    };
-
-    const legacyUser = {
-      _id: 'legacy-db-id',
-      email: 'legacy@corp.com',
-      openidId: null,
-      role: SystemRoles.USER,
-    };
-
-    findUser.mockImplementation(async (query) => {
-      if (query.$or) {
-        return null;
-      }
-      if (query.email === 'legacy@corp.com') {
-        return legacyUser;
-      }
-      return null;
-    });
-
+  it('does not use preferred_username to bind a legacy account without verified email', async () => {
+    const payloadNoEmail = { ...payload, email: undefined };
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     const { user } = await invokeVerify(req, payloadNoEmail);
-
-    expect(findUser).toHaveBeenCalledTimes(2);
-    expect(findUser.mock.calls[1][0]).toEqual({ email: 'legacy@corp.com' });
-    expect(user).toBeTruthy();
-    expect(updateUser).toHaveBeenCalledWith(
-      'legacy-db-id',
-      expect.objectContaining({
-        provider: 'openid',
-        openidId: payloadNoEmail.sub,
-        openidIssuer: 'https://issuer.example.com',
-      }),
-    );
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(user).toBe(false);
+    expect(updateUser).not.toHaveBeenCalled();
   });
 });

@@ -154,7 +154,13 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         expect(result.tools).toEqual([]);
       });
 
-      it.each(['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-argon'])(
+      it.each([
+        'gemini-3.6-flash',
+        'gemini-3.7-flash',
+        'gemini-3.8-flash',
+        'gemini-4-argon',
+        'gemini-4-neon',
+      ])(
         'should strip Flash-blocked addParams so the transform cannot re-add them (%s)',
         (model) => {
           const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
@@ -191,6 +197,7 @@ describe('getOpenAIConfig - Google Compatibility', () => {
 
       it.each([
         ['gemini-4-argon', false],
+        ['gemini-4-neon', true],
         ['gemini-3.8-flash', true],
       ])(
         'should strip candidate-count addParams only where the model rejects them (%s)',
@@ -269,6 +276,41 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         expect((result.llmConfig as Record<string, unknown>).topK).toBeUndefined();
         // Verify topK is not in modelKwargs either
         expect(result.llmConfig.modelKwargs?.topK).toBeUndefined();
+      });
+
+      it('should keep maxOutputTokens capped when addParams exceeds the model limit', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-pro' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { maxOutputTokens: 128000 },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 65535,
+        });
+      });
+
+      it('should cap explicit modelOptions maxOutputTokens on a Google custom endpoint', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash-image', maxOutputTokens: 65535 },
+            customParams: { defaultParamsEndpoint: 'google' },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 32768,
+        });
       });
     });
 
@@ -631,6 +673,7 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         'gemini-3.8-flash',
         'gemini-4-argon',
         'gemini-4-argon-cyber-permissive',
+        'gemini-4-neon',
       ])('does not forward the default level a Flash model fills in (%s)', (model) => {
         const result = getGeminiConfig({ model });
 
@@ -641,6 +684,8 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         ['gemini-4-argon', 'minimal', 'low'],
         ['gemini-4-argon', 'high', 'high'],
         ['gemini-4-argon-cyber-permissive', 'low', 'low'],
+        ['gemini-4-neon', 'minimal', 'low'],
+        ['gemini-4-neon', 'medium', 'medium'],
         ['gemini-3.8-flash', 'minimal', 'low'],
         ['gemini-3.7-flash', 'minimal', 'low'],
         ['gemini-3.6-flash', 'minimal', 'minimal'],

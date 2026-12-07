@@ -48,6 +48,7 @@ import {
 } from './running';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { facetFilterCountAtom, resetFacetsAtom } from './facets';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { groupConversations, cn } from '~/utils';
@@ -93,6 +94,9 @@ interface ConversationsProps {
    *  chats that belong to no project, so its emptiness then means "everything is filed"
    *  rather than "the account has nothing". */
   accountHasProjects?: boolean;
+  /** The initial projects list is still loading, so an empty unassigned list cannot yet
+   *  distinguish an empty account from an account whose chats all live in projects. */
+  isProjectsPending?: boolean;
 }
 
 interface MeasuredRowProps {
@@ -118,7 +122,9 @@ const MeasuredRow: FC<MeasuredRowProps> = memo(
           data-testid="convo-list-row"
           role="row"
         >
-          <div role="gridcell">{children}</div>
+          <div role="gridcell" className="flow-root">
+            {children}
+          </div>
         </div>
       )}
     </CellMeasurer>
@@ -143,7 +149,7 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
   return (
     <div
       className={cn(
-        'flex h-8 w-full items-center pr-1',
+        'flex h-8 w-full items-center pe-1',
         highlight && 'bg-surface-nav-selected rounded-lg',
       )}
     >
@@ -154,13 +160,16 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         aria-expanded={isExpanded}
       >
         <span className="truncate select-none">{localize('com_ui_chats')}</span>
-        <ChevronDown
-          className={cn(
-            'h-3 w-3 shrink-0 transition-transform duration-200',
-            isExpanded ? '' : '-rotate-90',
-          )}
+        {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+        <span
           aria-hidden="true"
-        />
+          className={cn(
+            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+            isExpanded ? '' : '-rotate-90 rtl:rotate-90',
+          )}
+        >
+          <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+        </span>
       </button>
       {trailing}
     </div>
@@ -180,6 +189,7 @@ type DateLabelProps = {
 const statusSectionLabels: Record<string, TranslationKeys> = {
   [RUNNING_CHATS_GROUP]: 'com_a11y_chats_running_section',
   [FINISHED_CHATS_GROUP]: 'com_a11y_chats_finished_section',
+  com_ui_pinned: 'com_a11y_chats_pinned_section',
 };
 
 const DateLabel: FC<DateLabelProps> = memo(
@@ -199,7 +209,7 @@ const DateLabel: FC<DateLabelProps> = memo(
       <h2
         aria-label={ariaLabel}
         className={cn(
-          'text-text-secondary pt-0.5 pl-1 text-xs',
+          'text-text-secondary ps-1 pt-0.5 text-xs',
           isFirst === true ? 'mt-0' : 'mt-1.5',
         )}
       >
@@ -216,6 +226,30 @@ type FlattenedItem =
   | { type: 'header'; groupName: string; count?: number }
   | { type: 'convo'; convo: TConversation }
   | { type: 'loading' };
+
+/** Baseline heights (px at 1rem = 16px) matching `Convo` (`h-12 md:h-9`),
+ *  `DateLabel` (`pt-0.5 text-xs` + `mt-1.5` after first), and `ListLoading` (`mt-2 text-sm`). */
+const MOBILE_CONVO_HEIGHT = 48;
+const DESKTOP_CONVO_HEIGHT = 36;
+const FIRST_HEADER_HEIGHT = 18;
+const SUBSEQUENT_HEADER_HEIGHT = 24;
+const LOADING_ROW_HEIGHT = 28;
+
+export function estimateConversationRowHeight(
+  item: FlattenedItem | undefined,
+  index: number,
+  convoHeight: number,
+  remScale: number,
+): number {
+  if (item?.type === 'header') {
+    const base = index === 0 ? FIRST_HEADER_HEIGHT : SUBSEQUENT_HEADER_HEIGHT;
+    return Math.round(base * remScale);
+  }
+  if (item?.type === 'loading') {
+    return Math.round(LOADING_ROW_HEIGHT * remScale);
+  }
+  return Math.round(convoHeight * remScale);
+}
 
 const Conversations: FC<ConversationsProps> = ({
   conversations: rawConversations,
@@ -234,6 +268,7 @@ const Conversations: FC<ConversationsProps> = ({
   scrollViewport,
   scrollContent,
   accountHasProjects = false,
+  isProjectsPending = false,
 }) => {
   const localize = useLocalize();
   const search = useRecoilValue(store.search);
@@ -290,7 +325,7 @@ const Conversations: FC<ConversationsProps> = ({
     collect: (monitor) => ({ isDropOver: monitor.isOver(), canDrop: monitor.canDrop() }),
   });
   dropRef(chatsRegionRef);
-  const convoHeight = isSmallScreen ? 44 : 34;
+  const convoHeight = isSmallScreen ? MOBILE_CONVO_HEIGHT : DESKTOP_CONVO_HEIGHT;
   const remScale = useRemScale();
   const { ref: listContainerRef, width: listWidth } = useElementSize<HTMLDivElement>();
   /** The list does not scroll: the sidebar's one scroll container does, and the
@@ -514,16 +549,18 @@ const Conversations: FC<ConversationsProps> = ({
       const rowProps = { cache, rowKey: key, parent, index, style };
 
       if (item.type === 'loading') {
+        const loadingKey = 'loading';
         return (
-          <MeasuredRow key={key} {...rowProps}>
+          <MeasuredRow key={loadingKey} {...rowProps} rowKey={loadingKey}>
             <ListLoading />
           </MeasuredRow>
         );
       }
 
       if (item.type === 'header') {
+        const headerKey = `header-${item.groupName}-${index === 0 ? 'first' : 'sub'}`;
         return (
-          <MeasuredRow key={key} {...rowProps}>
+          <MeasuredRow key={headerKey} {...rowProps} rowKey={headerKey}>
             <DateLabel
               groupName={item.groupName}
               isFirst={index === 0}
@@ -560,8 +597,18 @@ const Conversations: FC<ConversationsProps> = ({
   );
 
   const getRowHeight = useCallback(
-    ({ index }: { index: number }) => cache.getHeight(index, 0),
-    [cache],
+    ({ index }: { index: number }) => {
+      if (cache.has(index, 0)) {
+        return cache.getHeight(index, 0);
+      }
+      return estimateConversationRowHeight(
+        flattenedItemsRef.current[index],
+        index,
+        convoHeight,
+        remScale,
+      );
+    },
+    [cache, convoHeight, remScale],
   );
 
   const throttledLoadMore = useMemo(
@@ -639,6 +686,8 @@ const Conversations: FC<ConversationsProps> = ({
   /** Nothing has been narrowed: the list is empty because the account is. That reads
    *  as a heading, where the narrowed states are a single line under the glyph. */
   const isUntouched = emptyLabel === 'com_ui_no_chats';
+  const isEmptyWordingPending =
+    isEmpty && !search.query && narrowedCount === 0 && !isArchivedView && isProjectsPending;
 
   let body: ReactNode = (
     <div ref={setListNode} className="flex-1">
@@ -662,11 +711,15 @@ const Conversations: FC<ConversationsProps> = ({
       />
     </div>
   );
-  if (isSearchLoading) {
+  if (isSearchLoading || isEmptyWordingPending) {
     body = (
-      <div className="text-text-primary flex flex-1 items-center justify-center">
+      <div
+        className="text-text-primary flex flex-1 items-center justify-center"
+        role="status"
+        aria-busy="true"
+      >
         <Spinner className="m-0" />
-        <Shimmer className="ml-2">{localize('com_ui_loading')}</Shimmer>
+        <Shimmer className="ms-2">{localize('com_ui_loading')}</Shimmer>
       </div>
     );
   } else if (isListError) {
@@ -677,6 +730,7 @@ const Conversations: FC<ConversationsProps> = ({
         role="alert"
       >
         <EmptyState
+          className="w-full"
           icon={TriangleAlert}
           title={localize('com_ui_chats_load_error')}
           action={
@@ -693,6 +747,7 @@ const Conversations: FC<ConversationsProps> = ({
     body = (
       <div className="flex flex-1 items-center justify-center" data-testid="convo-list-empty">
         <EmptyState
+          className="w-full"
           icon={emptyIcon}
           title={isUntouched ? localize(emptyLabel) : undefined}
           description={isUntouched ? undefined : localize(emptyLabel)}
@@ -711,7 +766,7 @@ const Conversations: FC<ConversationsProps> = ({
   return (
     <div
       ref={chatsRegionRef}
-      className="text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
+      className="group/section text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
     >
       <div className="px-3">
         <ChatsHeader

@@ -9,6 +9,7 @@ import {
   redactServerSecrets,
   requiresUserScopedConnection,
   canUseAppConnection,
+  canDeferOAuthSignIn,
   canBackfillSharedServerInstructions,
   isInvalidClientMessage,
   isClientRejectionMessage,
@@ -21,6 +22,7 @@ import {
   hasRuntimeContextPlaceholders,
   getMissingRuntimeBodyPlaceholderFields,
   isUserSourced,
+  isToolAllowed,
   validateMCPServerConfig,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
@@ -1667,3 +1669,91 @@ describe.each(['MCP_API_KEY', `MCP_API_KEY_${'a'.repeat(64)}`])(
     });
   },
 );
+
+describe('isToolAllowed', () => {
+  it('allows every tool when no filter is provided', () => {
+    expect(isToolAllowed('anyTool')).toBe(true);
+    expect(isToolAllowed('anyTool', undefined)).toBe(true);
+  });
+
+  it('allows every tool when include and exclude are empty', () => {
+    expect(isToolAllowed('anyTool', { include: [], exclude: [] })).toBe(true);
+  });
+
+  it('keeps only tools matching an exact-name include entry', () => {
+    const filter = { include: ['search'] };
+    expect(isToolAllowed('search', filter)).toBe(true);
+    expect(isToolAllowed('searchJira', filter)).toBe(false);
+  });
+
+  it('keeps tools matching a regex include entry', () => {
+    const filter = { include: [{ regex: '.*Jira.*' }] };
+    expect(isToolAllowed('searchJira', filter)).toBe(true);
+    expect(isToolAllowed('createJiraIssue', filter)).toBe(true);
+    expect(isToolAllowed('searchConfluence', filter)).toBe(false);
+  });
+
+  it('combines string and regex include entries', () => {
+    const filter = { include: ['search', { regex: '.*Jira.*' }] };
+    expect(isToolAllowed('search', filter)).toBe(true);
+    expect(isToolAllowed('createJiraIssue', filter)).toBe(true);
+    expect(isToolAllowed('deleteConfluencePage', filter)).toBe(false);
+  });
+
+  it('matches regexes anywhere in the server tool name', () => {
+    expect(isToolAllowed('searchJiraIssues', { include: [{ regex: 'Jira' }] })).toBe(true);
+  });
+
+  it('fails closed for regex features unsupported by the linear-time engine', () => {
+    const pattern = { regex: 'search(?=Jira)' };
+    expect(isToolAllowed('searchJira', { include: [pattern] })).toBe(false);
+    expect(isToolAllowed('searchConfluence', { exclude: [pattern] })).toBe(false);
+  });
+
+  it('removes tools matching an exclude entry', () => {
+    const filter = { exclude: ['lookupJiraAccountId'] };
+    expect(isToolAllowed('lookupJiraAccountId', filter)).toBe(false);
+    expect(isToolAllowed('searchJira', filter)).toBe(true);
+  });
+
+  it('applies include before exclude', () => {
+    const filter = { include: [{ regex: '.*Jira.*' }], exclude: ['lookupJiraAccountId'] };
+    expect(isToolAllowed('searchJira', filter)).toBe(true);
+    expect(isToolAllowed('lookupJiraAccountId', filter)).toBe(false);
+    expect(isToolAllowed('searchConfluence', filter)).toBe(false);
+  });
+
+  it('treats an invalid regex as a non-match rather than throwing', () => {
+    const filter = { include: [{ regex: '[' }] };
+    expect(() => isToolAllowed('search', filter)).not.toThrow();
+    expect(isToolAllowed('search', filter)).toBe(false);
+  });
+
+  it('fails closed when an exclude pattern has an invalid regex', () => {
+    const filter = { exclude: [{ regex: '[' }] };
+    expect(() => isToolAllowed('search', filter)).not.toThrow();
+    expect(isToolAllowed('search', filter)).toBe(false);
+  });
+
+  it('does not allow OAuth deferral when toolFilter excludes every declared catalog tool', () => {
+    const baseConfig: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+      oauthPrompt: 'on_use',
+      oauthToolCatalog: [{ name: 'read_sheet' }, { name: 'delete_sheet' }],
+    };
+
+    expect(
+      canDeferOAuthSignIn({
+        ...baseConfig,
+        toolFilter: { exclude: ['read_sheet', 'delete_sheet'] },
+      }),
+    ).toBe(false);
+    expect(
+      canDeferOAuthSignIn({
+        ...baseConfig,
+        toolFilter: { include: ['read_sheet'] },
+      }),
+    ).toBe(true);
+  });
+});

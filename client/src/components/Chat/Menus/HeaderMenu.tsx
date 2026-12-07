@@ -150,6 +150,7 @@ export default function HeaderMenu({
   return (
     <BookmarkContext.Provider value={{ bookmarks: bookmarks.bookmarks }}>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         menuId={menuId}
         focusLoop={true}

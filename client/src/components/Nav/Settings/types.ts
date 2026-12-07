@@ -50,8 +50,10 @@ export interface SettingsContextValue {
   hasPrompts: boolean;
   isLocalProvider: boolean;
   emailEnabled: boolean;
+  allowNameChange: boolean;
   allowEmailChange: boolean;
   passkeyLoginEnabled: boolean;
+  hasEventConnections: boolean;
   hasPullRequestConnect: boolean;
   isTwoFactorPolicyProvider: boolean;
   twoFactorEnabled: boolean;

@@ -32,7 +32,11 @@ import {
   requiresScheduledMCPBearerConnection,
   isScheduledMCPBearer,
 } from '~/schedules/bearer';
-import { MCPAuthenticationRejectedError, createScheduledMCPTransportError } from '~/mcp/errors';
+import {
+  MCPAuthenticationRejectedError,
+  createScheduledMCPTransportError,
+  isAuthorizationRequired,
+} from '~/mcp/errors';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
@@ -54,6 +58,12 @@ type PendingConnection = {
   directBearerRecoveryState: t.DirectBearerRecoveryState;
   configGeneration: string;
   signal?: AbortSignal;
+};
+
+type CatalogRefresh = {
+  count: number;
+  done: Promise<void>;
+  resolve: () => void;
 };
 
 type ResolvedUserMCPConnectionOptions = Omit<
@@ -158,6 +168,8 @@ export abstract class UserConnectionManager {
   private readonly activeConnectionCreations: Map<string, Set<ConnectionCreationGuard>> = new Map();
   /** Serializes explicit durable replacements without coalescing their callers. */
   private readonly forceNewConnectionQueues: Map<string, Promise<void>> = new Map();
+  /** Explicit reconnects, keyed by user and server, that will republish the tool catalog. */
+  private readonly catalogRefreshes: Map<string, CatalogRefresh> = new Map();
   /** Fences durable connections whose credentials were invalidated on another replica. */
   protected readonly toolPublicationGenerations: WeakMap<MCPConnection, string> = new WeakMap();
   /** Binds a durable connection to the stored config that created it, independently of Redis. */
@@ -179,6 +191,11 @@ export abstract class UserConnectionManager {
   /** Returns the config identity captured when a durable connection was created. */
   public getToolConfigGeneration(connection: MCPConnection): string | undefined {
     return this.toolConfigGenerations.get(connection);
+  }
+
+  /** Whether distributed lease renewal marked this durable connection as superseded. */
+  protected hasLostToolPublicationLease(connection: MCPConnection): boolean {
+    return this.lostToolPublicationLeases.has(connection);
   }
 
   protected getSuppliedConnectionTarget({
@@ -234,6 +251,46 @@ export abstract class UserConnectionManager {
       serverConfig: config,
       connectionOwner: 'principal',
     };
+  }
+
+  /**
+   * Marks an explicit reconnect that drops this server's connection and catalog, then
+   * republishes both. A catalog read that finds no connection meanwhile waits for it rather
+   * than opening a second connection of its own. Returns an idempotent release.
+   */
+  public beginCatalogRefresh(userId: string, serverName: string): () => void {
+    const key = `${userId}:${serverName}`;
+    let refresh = this.catalogRefreshes.get(key);
+    if (!refresh) {
+      let resolve: () => void = () => undefined;
+      const done = new Promise<void>((settle) => {
+        resolve = settle;
+      });
+      refresh = { count: 0, done, resolve };
+      this.catalogRefreshes.set(key, refresh);
+    }
+    const entry = refresh;
+    entry.count += 1;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      entry.count -= 1;
+      if (entry.count > 0) {
+        return;
+      }
+      if (this.catalogRefreshes.get(key) === entry) {
+        this.catalogRefreshes.delete(key);
+      }
+      entry.resolve();
+    };
+  }
+
+  /** Settles when every reconnect running for this server has released, or undefined if none. */
+  protected getCatalogRefresh(userId: string, serverName: string): Promise<void> | undefined {
+    return this.catalogRefreshes.get(`${userId}:${serverName}`)?.done;
   }
 
   private runWithForceNewConnectionQueue<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -1185,7 +1242,9 @@ export abstract class UserConnectionManager {
       signal?.throwIfAborted();
       return connection;
     } catch (error) {
-      logger.error(`[MCP][User: ${userId}] Failed to establish connection`);
+      logger[isAuthorizationRequired(error) ? 'warn' : 'error'](
+        `[MCP][User: ${userId}] Failed to establish connection`,
+      );
       // Ensure partial connection state is cleaned up if initialization fails
       connection?.removeAllListeners?.('toolsChanged');
       await connection?.dispose().catch(() => {

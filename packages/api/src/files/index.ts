@@ -33,6 +33,7 @@ export * from './resize';
 export * from './retention';
 export * from './speech';
 export * from './sse';
+export * from './stt';
 export * from './sweep';
 export * from './usage';
 export * from './validation';
@@ -42,3 +43,5 @@ export * from './access';
 
 export { SpreadsheetBusyError } from './upload/errors';
 export { SpreadsheetLimitError } from './documents/workbook';
+export * from './trash';
+export * from './trashAccess';

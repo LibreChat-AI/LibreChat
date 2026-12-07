@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Provider } from 'jotai';
 import { isAxiosError } from 'axios';
 import { Button } from '@librechat/client';
+import { ToolApproval } from '@librechat/chat/components';
 import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import type { ResumeSubmitTransport } from '~/components/Chat/Messages/Content/ApprovalContext';
 import ApprovalProvider, {
   ResumeSubmitContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import AskUserQuestion from '~/components/Chat/Messages/Content/AskUserQuestion';
-import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
 import { useResponseReviewDecision } from '~/data-provider/Responses';
 import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
@@ -19,6 +19,7 @@ interface ReviewProps {
   userId: string;
   tenantId?: string;
   refresh: () => Promise<{ data?: ResponseReviewView; isError: boolean }>;
+  pending?: boolean;
 }
 
 export default function Review(props: ReviewProps) {
@@ -38,7 +39,7 @@ export default function Review(props: ReviewProps) {
   );
 }
 
-function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
+function Decision({ review, userId, tenantId, refresh, pending = false }: ReviewProps) {
   const localize = useLocalize();
   const mutation = useResponseReviewDecision(review.responseId, userId, tenantId);
   const [attempt, setAttempt] = useState<ResponseReviewDecision>();
@@ -61,6 +62,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   const running = review.status === 'queued' || review.status === 'in_progress';
   const actionAvailable = running && review.canSubmitDecision === true && !expired;
   const available = enabled && actionAvailable;
+  const showUnavailable = !actionAvailable || (!enabled && !pending);
   const saved = review.pendingDecision?.decision ?? attempt;
   const submit = useCallback(
     async (decision: ResponseReviewDecision) => {
@@ -133,7 +135,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   if (!action && !saved) return null;
   return (
     <section aria-label={localize('com_ui_response_review_decision')} className="space-y-3">
-      {!available && (
+      {showUnavailable && (
         <p role="status">
           {localize(expired ? 'com_ui_approval_expired' : 'com_ui_response_review_disabled')}
         </p>

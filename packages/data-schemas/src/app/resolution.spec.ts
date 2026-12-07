@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   OptionTypes,
+  PrincipalType,
   PermissionTypes,
   SearchProviders,
   AgentCapabilities,
@@ -67,6 +68,28 @@ const baseConfig = {
 } as unknown as AppConfig;
 
 describe('mergeConfigOverrides', () => {
+  it.each([{ engines: [' google ', ' bing'] }, { engines: ' google, bing ' }])(
+    'normalizes explicit SearXNG engines in stored layers @scenario:stored-layers-serve-normalized-explicit-values (%j)',
+    ({ engines }) => {
+      const layer = fakeConfig({ webSearch: { searxngSearchOptions: { engines } } }, 1);
+      expect(resolveRawConfig({}, [layer]).webSearch).toEqual({
+        searxngSearchOptions: { engines: 'google,bing' },
+      });
+    },
+  );
+
+  it('serves normalized partial overrides and inherits omitted settings @scenario:stored-layers-serve-normalized-explicit-values', () => {
+    const schedules = { use: true, maxPerUser: 4 };
+    const base = {
+      config: { interface: { schedules } },
+      interfaceConfig: { schedules },
+    } as AppConfig;
+    const layer = fakeConfig({ interface: { schedules: { projectId: ' project ' } } }, 1);
+    const merged = mergeConfigOverrides(base, [layer]);
+    expect(merged.interfaceConfig?.schedules).toEqual({ ...schedules, projectId: 'project' });
+    expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
+  });
+
   it('returns base config when configs array is empty', () => {
     expect(mergeConfigOverrides(baseConfig, [])).toBe(baseConfig);
   });
@@ -336,6 +359,26 @@ describe('mergeConfigOverrides', () => {
       enabled: true,
       destination: 'eu',
       publicKey: 'pk-base',
+    });
+  });
+
+  it('keeps the librechat.yaml Langfuse privacy policy when the base principal stores a connection', () => {
+    const privacy = { mode: 'metricsOnly', redactionText: '[private]' };
+    const base = { ...baseConfig, langfuse: { privacy } } as AppConfig;
+    const connection = fakeConfig(
+      { langfuse: { enabled: true, destination: 'eu', publicKey: 'pk-base' } },
+      10,
+      undefined,
+      BASE_CONFIG_PRINCIPAL_ID,
+    );
+
+    const result = mergeConfigOverrides(base, [connection]);
+
+    expect(result.langfuse).toEqual({
+      enabled: true,
+      destination: 'eu',
+      publicKey: 'pk-base',
+      privacy,
     });
   });
 
@@ -1132,6 +1175,62 @@ describe('mergeConfigOverrides', () => {
     const mcpConfig = result.mcpConfig as Record<string, unknown>;
 
     expect(mcpConfig.github).toBeUndefined();
+  });
+});
+
+describe('agent builder overrides', () => {
+  const override = (builder: unknown) => ({ endpoints: { agents: { builder } } });
+  const paths = (issues: Array<{ path: string }>) => issues.map((issue) => issue.path);
+  const prefix = 'endpoints.agents.builder.create.fields';
+
+  it('accepts a create operation that lists provider and model', () => {
+    expect(
+      getConfigOverrideIssues(override({ create: { fields: ['name', 'provider', 'model'] } })),
+    ).toEqual([]);
+  });
+
+  it('rejects an unknown field, a create without provider and model, and empty fields', () => {
+    expect(
+      paths(getConfigOverrideIssues(override({ create: { fields: ['provider', 'model', 'x'] } }))),
+    ).toEqual([`${prefix}.2`]);
+    expect(
+      paths(getConfigOverrideIssues(override({ create: { fields: ['name', 'model'] } }))),
+    ).toEqual([prefix]);
+    expect(paths(getConfigOverrideIssues(override({ create: { fields: [] } })))).toEqual([prefix]);
+  });
+
+  /** The builder offers an operation only with its `fields`, so an incomplete one stays off. */
+  it('accepts a create without fields only as a partial that another layer completes', () => {
+    expect(getConfigOverrideIssues(override({ create: {} }))).toEqual([]);
+    const merged = mergeConfigOverrides({ endpoints: { agents: {} } } as unknown as AppConfig, [
+      fakeConfig(override({ create: {} }), 10),
+    ]);
+    expect(merged.endpoints?.agents?.builder?.create?.fields).toBeUndefined();
+  });
+
+  it('keeps the base operation when a stored override fails the rules', () => {
+    const base = {
+      endpoints: { agents: { builder: { create: { fields: ['provider', 'model'] } } } },
+    } as unknown as AppConfig;
+    for (const stored of [
+      { create: { fields: ['provider', 'model', 'avatar'] } },
+      { create: { fields: ['name'] } },
+      { create: {} },
+    ]) {
+      const merged = mergeConfigOverrides(base, [fakeConfig(override(stored), 10)]);
+      expect(merged.endpoints?.agents?.builder).toEqual({
+        create: { fields: ['provider', 'model'] },
+      });
+    }
+  });
+
+  it('applies a valid stored operation', () => {
+    const merged = mergeConfigOverrides({ endpoints: { agents: {} } } as unknown as AppConfig, [
+      fakeConfig(override({ create: { fields: ['name', 'provider', 'model'] } }), 10),
+    ]);
+    expect(merged.endpoints?.agents?.builder).toEqual({
+      create: { fields: ['name', 'provider', 'model'] },
+    });
   });
 });
 
@@ -4634,6 +4733,35 @@ describe('deployment-only paths in the merge', () => {
     }
     node[keys[keys.length - 1]] = value;
   }
+
+  it.each([undefined, false, true])(
+    'keeps deployment tracking policy %p against Base and user overrides',
+    (enabled) => {
+      const telemetry = enabled === undefined ? {} : { productTracking: { enabled } };
+      const base = { ...baseConfig, config: { telemetry }, telemetry };
+      const merged = mergeConfigOverrides(base, [
+        fakeConfig(
+          { telemetry: { productTracking: { enabled: true } } },
+          0,
+          undefined,
+          BASE_CONFIG_PRINCIPAL_ID,
+        ),
+        {
+          ...fakeConfig(
+            { telemetry: { productTracking: { enabled: false } } },
+            10,
+            ['telemetry'],
+            'editor',
+          ),
+          principalType: PrincipalType.USER,
+        },
+      ]);
+      expect(merged.config.telemetry?.productTracking).toEqual(telemetry.productTracking);
+      expect(at(merged as unknown as Record<string, unknown>, 'telemetry.productTracking')).toEqual(
+        telemetry.productTracking,
+      );
+    },
+  );
 
   it('keeps librechat.yaml’s value at every deployment-only path, whatever a layer stores', () => {
     const base: Record<string, unknown> = { config: {} };

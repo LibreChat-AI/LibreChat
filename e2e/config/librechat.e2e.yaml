@@ -11,6 +11,7 @@ skillDeletion:
   sweepIntervalMs: 1000
 
 interface:
+  playground: true
   # Isolated test fleet contains only ownership-aware replicas.
   runningChatRename: true
   # Off the 300 ms default, so highlight-throttle.spec.ts can tell a configured
@@ -69,6 +70,9 @@ mcpSettings:
     - http://127.0.0.1:8767
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
+  allowedAddresses:
+    - 127.0.0.1:8767
+    # __E2E_MCP_ALLOWED_ADDRESSES__
 
 actions:
   allowedDomains:
@@ -226,6 +230,7 @@ endpoints:
       - web_search
       - artifacts
       - subagents
+      - subagent_graphs
       - actions
       - context
       - skills
@@ -381,6 +386,11 @@ endpoints:
       modelDisplayLabel: 'Mock Provider E'
       activityLabel: true
       activityModel: 'mock-label-model'
+      # Reasoning labels ride the same label model, so a thought of 40 visible
+      # characters is titled by the label server. activity-labels.spec.ts streams
+      # no reasoning here, so its label requests are unchanged.
+      reasoningLabel: true
+      reasoningLabelMinChars: 40
 
     # Parent activity phases need at least two sequential logical activities
     # and have their own generated summary. Keep that behavior isolated from
@@ -420,6 +430,20 @@ endpoints:
         topP: 0.95
         presencePenalty: 0.5
 
+    # Dedicated custom endpoint for custom modelLabels acceptance tests.
+    # No modelDisplayLabel so message attribution hover labels are also exercised.
+    - name: 'Mock Labelled'
+      apiKey: 'e2e-mock-key-labelled'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default:
+          - 'mock-labelled-opus'
+          - 'mock-unlabelled-sonnet'
+        fetch: false
+      modelLabels:
+        mock-labelled-opus: 'Opus 4.8 Friendly'
+      titleConvo: false
+
 modelSpecs:
   prioritize: true
   # Enforcement would reject sends from the non-spec paths addedEndpoints
@@ -436,6 +460,7 @@ modelSpecs:
     - 'Mock Provider E'
     - 'Mock Provider F'
     - 'Mock Gemini'
+    - 'Mock Labelled'
     - 'agents'
   list:
     - name: 'e2e-handoff-specialist'
@@ -532,6 +557,12 @@ modelSpecs:
       preset:
         endpoint: google
         model: gemini-4-hydrogen
+
+    - name: 'e2e-native-neon'
+      label: 'Neon Fixture'
+      preset:
+        endpoint: google
+        model: gemini-4-neon
 
 # Short enough that a stalled fake RAG query fails the tool call well inside a test.
 timeouts:

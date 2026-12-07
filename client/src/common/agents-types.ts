@@ -51,6 +51,7 @@ export type AgentForm = {
   skills?: string[];
   skills_enabled?: boolean;
   skill_authoring_enabled?: boolean;
+  text_only?: boolean;
   skills_scope?: SkillsScope;
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
@@ -60,6 +61,7 @@ export type AgentForm = {
   code_environment_id?: string | null;
   code_environment_ids?: string[];
   code_workspace_id?: string;
+  code_additional_workspace_ids?: string[];
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Git authorship applied to sandboxed commands for this agent. */
   git_identity?: Agent['git_identity'];

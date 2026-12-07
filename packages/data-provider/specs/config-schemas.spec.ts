@@ -1,3 +1,4 @@
+import yaml from 'js-yaml';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
@@ -18,6 +19,10 @@ import {
   MAX_CODE_HIGHLIGHT_THROTTLE_MS,
   normalizeCodeHighlightThrottleMs,
   DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
+  DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+  DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+  DEFAULT_AVATAR_REFRESH_BATCH_SIZE,
+  DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
   SKILL_SYNC_MAX_INTERVAL_MINUTES,
   summarizationTriggerSchema,
   summarizationConfigSchema,
@@ -34,8 +39,9 @@ import {
   EModelEndpoint,
   ReasoningParameterFormat,
   ReasoningResponseKey,
+  resolveLocalizedString,
 } from '../src/schemas';
-import { specsConfigSchema, materializeModelSpecEndpoints } from '../src/models';
+import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
 
 describe('paramDefinitionSchema', () => {
@@ -298,6 +304,62 @@ describe('endpointSchema deprecated fields', () => {
   });
 });
 
+describe('endpointSchema modelLabels', () => {
+  const validEndpoint = {
+    name: 'CustomEndpoint',
+    apiKey: 'test-key',
+    baseURL: 'https://api.example.com',
+    models: { default: ['claude-opus-4-8'] },
+  };
+
+  it('keeps a declared label map, which is otherwise stripped as an unknown key', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 'Opus 4.8' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('rejects a non-string label', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 4.8 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('trims declared labels', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': ' Opus 4.8 ' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('stays optional and accepts labels for undeclared models', () => {
+    const omitted = endpointSchema.safeParse(validEndpoint);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.modelLabels).toBeUndefined();
+    }
+
+    const extra = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'undeclared-model': 'Undeclared Model' },
+    });
+    expect(extra.success).toBe(true);
+    if (extra.success) {
+      expect(extra.data.modelLabels).toEqual({ 'undeclared-model': 'Undeclared Model' });
+    }
+  });
+});
+
 describe('endpointSchema addParams validation', () => {
   const validEndpoint = {
     name: 'CustomEndpoint',
@@ -532,6 +594,14 @@ describe('endpointSchema addParams validation', () => {
 });
 
 describe('agentsEndpointSchema', () => {
+  it('parses the stable prompt context setting, off by default', () => {
+    expect(agentsEndpointSchema.parse({ promptCache: {} }).promptCache?.stableContext).toBe(false);
+    expect(
+      agentsEndpointSchema.parse({ promptCache: { stableContext: true } }).promptCache
+        ?.stableContext,
+    ).toBe(true);
+  });
+
   it('defaults and bounds Code API upload recovery controls', () => {
     expect(agentsEndpointSchema.parse({}).codeApiUploadConcurrency).toBe(3);
     expect(
@@ -545,6 +615,97 @@ describe('agentsEndpointSchema', () => {
     ).toBe(60_000);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: -1 }).success).toBe(false);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
+  });
+
+  describe('avatarRefresh', () => {
+    const parse = (avatarRefresh: unknown) => agentsEndpointSchema.safeParse({ avatarRefresh });
+
+    it('leaves a deployment that sets nothing on the limits the refresh always ran under', () => {
+      expect(agentsEndpointSchema.parse({}).avatarRefresh).toBeUndefined();
+      expect(agentsEndpointSchema.parse({ avatarRefresh: {} }).avatarRefresh).toEqual({
+        maxAgents: DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+        batchSize: DEFAULT_AVATAR_REFRESH_BATCH_SIZE,
+        coverageTtlMs: DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+        coverageLimit: DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+      });
+      expect(DEFAULT_AVATAR_REFRESH_MAX_AGENTS).toBe(1000);
+      expect(DEFAULT_AVATAR_REFRESH_BATCH_SIZE).toBe(20);
+      expect(DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS).toBe(30 * 60 * 1000);
+      expect(DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT).toBe(1000);
+    });
+
+    it('accepts custom values and fills the keys left out with their defaults', () => {
+      expect(
+        parse({ maxAgents: 50, batchSize: 5, coverageTtlMs: 3_600_000, coverageLimit: 200 }).data
+          ?.avatarRefresh,
+      ).toEqual({ maxAgents: 50, batchSize: 5, coverageTtlMs: 3_600_000, coverageLimit: 200 });
+      expect(parse({ batchSize: 5 }).data?.avatarRefresh).toEqual({
+        maxAgents: DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+        batchSize: 5,
+        coverageTtlMs: DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+        coverageLimit: DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+      });
+    });
+
+    it.each([
+      ['maxAgents', 1],
+      ['maxAgents', 1_000],
+      ['batchSize', 1],
+      ['batchSize', 1_000],
+      ['coverageTtlMs', 1],
+      ['coverageTtlMs', 604_800_000],
+    ])('accepts %s at its bound of %s', (field, value) => {
+      expect(parse({ [field]: value }).success).toBe(true);
+    });
+
+    it.each([
+      ['maxAgents', 0],
+      ['maxAgents', -1],
+      ['maxAgents', 1.5],
+      ['maxAgents', 1_001],
+      ['batchSize', 0],
+      ['batchSize', -20],
+      ['batchSize', 2.5],
+      ['batchSize', 1_001],
+      ['coverageTtlMs', 0],
+      ['coverageTtlMs', -1],
+      ['coverageTtlMs', 1_500.5],
+      ['coverageTtlMs', 604_800_001],
+      ['coverageTtlMs', '30m'],
+      ['maxAgents', '1000'],
+      ['batchSize', null],
+      ['coverageTtlMs', Number.NaN],
+    ])('rejects %s of %p', (field, value) => {
+      expect(parse({ [field]: value }).success).toBe(false);
+    });
+
+    it('rejects an invalid limit through the whole configuration', () => {
+      const parseConfig = (avatarRefresh: unknown) =>
+        configSchema.safeParse({ version: '1.3.18', endpoints: { agents: { avatarRefresh } } });
+
+      expect(parseConfig({ maxAgents: 10, batchSize: 2, coverageTtlMs: 60_000 }).success).toBe(
+        true,
+      );
+      expect(parseConfig({ batchSize: 0 }).success).toBe(false);
+    });
+
+    it('documents the same defaults in librechat.example.yaml', () => {
+      const example = readFileSync(join(__dirname, '../../../librechat.example.yaml'), 'utf8');
+      const start = example.indexOf('avatarRefresh:');
+      expect(start).toBeGreaterThan(-1);
+      const documented = example.slice(start);
+      const defaults = agentsEndpointSchema.parse({ avatarRefresh: {} }).avatarRefresh ?? {};
+
+      expect(Object.keys(defaults).sort()).toEqual([
+        'batchSize',
+        'coverageLimit',
+        'coverageTtlMs',
+        'maxAgents',
+      ]);
+      for (const [key, value] of Object.entries(defaults)) {
+        expect(documented).toMatch(new RegExp(`^\\s*#\\s+${key}: ${value}$`, 'm'));
+      }
+    });
   });
 
   it('accepts a non-empty stateful code environment allowlist', () => {
@@ -924,6 +1085,16 @@ describe('agentsEndpointSchema', () => {
     ).toBe(false);
   });
 
+  it('leaves subagentSelfNesting on unless it is turned off', () => {
+    const omitted = agentsEndpointSchema.safeParse({});
+    expect(omitted.success && omitted.data.subagentSelfNesting).toBe(true);
+
+    const off = agentsEndpointSchema.safeParse({ subagentSelfNesting: false });
+    expect(off.success && off.data.subagentSelfNesting).toBe(false);
+
+    expect(agentsEndpointSchema.safeParse({ subagentSelfNesting: 'no' }).success).toBe(false);
+  });
+
   it('rejects empty or unknown stateful code environment allowlists', () => {
     expect(
       agentsEndpointSchema.safeParse({
@@ -1215,6 +1386,48 @@ describe('configSchema fileStrategy', () => {
   });
 });
 
+describe('file trash cleanup and write limits', () => {
+  it('defaults to a 24-hour abandoned-claim lease and four concurrent writes', () => {
+    expect(configSchema.parse({ version: '1.3.7' })).toMatchObject({
+      fileTrashPurgeLeaseHours: 24,
+      fileTrashWriteConcurrency: 4,
+    });
+  });
+  it('loads independent cleanup and write limits', () => {
+    const options = { fileTrashPurgeLeaseHours: 12, fileTrashWriteConcurrency: 2 };
+    expect(configSchema.parse({ version: '1.3.7', ...options })).toMatchObject(options);
+  });
+  it.each([
+    { fileTrashPurgeLeaseHours: 25 },
+    { fileTrashPurgeLeaseHours: 0 },
+    { fileTrashWriteConcurrency: 0 },
+    { fileTrashWriteConcurrency: 1.5 },
+  ])('rejects invalid limits %p', (options) => {
+    expect(configSchema.safeParse({ version: '1.3.7', ...options }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileTrashPurgeIntervalHours', () => {
+  it.each([
+    [undefined, 24],
+    [1, 1],
+    [12, 12],
+    [24, 24],
+  ])('loads %p as %p hours', (fileTrashPurgeIntervalHours, expected) => {
+    expect(
+      configSchema.parse({ version: '1.3.7', fileTrashPurgeIntervalHours })
+        .fileTrashPurgeIntervalHours,
+    ).toBe(expected);
+  });
+  it.each([0, 1.5, 25])(
+    'rejects %p hours with the invalid field name',
+    (fileTrashPurgeIntervalHours) => {
+      const result = configSchema.safeParse({ version: '1.3.7', fileTrashPurgeIntervalHours });
+      expect(result.error?.issues[0].path).toEqual(['fileTrashPurgeIntervalHours']);
+    },
+  );
+});
+
 describe('configSchema fileListLimit', () => {
   it('defaults fileListLimit to 100 for existing configurations', () => {
     const result = configSchema.parse({ version: '1.3.7' });
@@ -1231,6 +1444,25 @@ describe('configSchema fileListLimit', () => {
 
   it.each([0, -1, 1.5])('rejects invalid fileListLimit %p', (fileListLimit) => {
     expect(configSchema.safeParse({ version: '1.3.7', fileListLimit }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileSearchMaxLength', () => {
+  it('defaults fileSearchMaxLength to 500 for existing configurations', () => {
+    const result = configSchema.parse({ version: '1.3.7' });
+    expect(result.fileSearchMaxLength).toBe(500);
+  });
+
+  it('accepts a positive integer override', () => {
+    const result = configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength: 1000 });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.fileSearchMaxLength).toBe(1000);
+    }
+  });
+
+  it.each([0, -1, 1.5])('rejects invalid fileSearchMaxLength %p', (fileSearchMaxLength) => {
+    expect(configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength }).success).toBe(false);
   });
 });
 
@@ -1512,6 +1744,85 @@ describe('configSchema skillSync', () => {
                 ref,
                 paths: ['skills'],
                 credentialKey: 'github-skills-prod',
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
+  it('accepts and normalizes an optional apiUrl on a GitHub skill sync source', () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.example.com/api/v3', 'https://github.example.com/api/v3'],
+      ['  https://github.example.com/api/v3/  ', 'https://github.example.com/api/v3'],
+      ['https://github.example.com/api/v3///', 'https://github.example.com/api/v3'],
+      ['https://api.github.com/', 'https://api.github.com'],
+      ['https://api.acme.ghe.com', 'https://api.acme.ghe.com'],
+      ['https://github.example.com:8443/api/v3/', 'https://github.example.com:8443/api/v3'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl: input,
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(true);
+      expect(result.data?.skillSync?.github?.sources[0]?.apiUrl).toBe(expected);
+    }
+  });
+
+  it('rejects invalid or unsafe apiUrl values on a GitHub skill sync source', () => {
+    const invalidUrls = [
+      '',
+      '   ',
+      'not-a-url',
+      'https://',
+      'https:github.example.com/api/v3',
+      'http://github.example.com/api/v3',
+      'ftp://github.example.com/api/v3',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://user:pass@github.example.com/api/v3',
+      'https://user@github.example.com/api/v3',
+      'https://@github.example.com/api/v3',
+      'https://github.example.com/api/v3?foo=bar',
+      'https://github.example.com/api/v3?',
+      'https://github.example.com/api/v3#frag',
+      'https://github.example.com/api/v3#',
+      'https://github.example.com/api\\v3',
+      'https://github.example.com/api/\nv3',
+    ];
+
+    for (const apiUrl of invalidUrls) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl,
               },
             ],
           },
@@ -1966,6 +2277,125 @@ describe('specsConfigSchema', () => {
   });
 });
 
+describe('tModelSpecSchema localized label and description', () => {
+  const baseSpec = {
+    name: 'my-spec',
+    preset: { endpoint: EModelEndpoint.openAI },
+  };
+
+  it('accepts a plain string label (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 'My Model' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toBe('My Model');
+    }
+  });
+
+  it('accepts a language-keyed object label', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: { en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toEqual({ en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' });
+    }
+  });
+
+  it('accepts a plain string description (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: 'Best for complex tasks',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toBe('Best for complex tasks');
+    }
+  });
+
+  it('accepts a language-keyed object description', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: { en: 'Best for complex tasks', de: 'Ideal für komplexe Aufgaben' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toEqual({
+        en: 'Best for complex tasks',
+        de: 'Ideal für komplexe Aufgaben',
+      });
+    }
+  });
+
+  it('rejects a numeric label', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 42 });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects non-string values inside a localized label object', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: { en: 42 } });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('resolveLocalizedString', () => {
+  it('returns plain strings as-is including empty string', () => {
+    expect(resolveLocalizedString('Smart Assistant', 'de-DE', 'fallback')).toBe('Smart Assistant');
+    expect(resolveLocalizedString('', 'de-DE', 'fallback')).toBe('');
+  });
+
+  it('returns fallback for null or undefined', () => {
+    expect(resolveLocalizedString(undefined, 'en-US', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString(null, 'en-US', 'fallback')).toBe('fallback');
+  });
+
+  it('resolves exact locale, case-insensitive locale, base language, en, then first non-empty value', () => {
+    const localized = {
+      'de-DE': 'Assistent (DE)',
+      de: 'Assistent',
+      en: 'Assistant',
+      fr: 'Assistant FR',
+    };
+    expect(resolveLocalizedString(localized, 'de-DE', 'fb')).toBe('Assistent (DE)');
+    expect(resolveLocalizedString(localized, 'de-AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'de_AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'es-ES', 'fb')).toBe('Assistant');
+    expect(resolveLocalizedString({ 'de-de': 'Deutsch', de: 'Base' }, 'de-DE', 'fb')).toBe(
+      'Deutsch',
+    );
+    expect(resolveLocalizedString({ fr: '', de: 'Deutsch' }, 'es-ES', 'fb')).toBe('Deutsch');
+  });
+
+  it('prefers exact region over normalized candidate locales, and normalized locales over base/en', () => {
+    expect(
+      resolveLocalizedString(
+        { 'zh-TW': '台灣', 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('台灣');
+    expect(
+      resolveLocalizedString(
+        { 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('繁體');
+    expect(
+      resolveLocalizedString({ 'zh-Hans': '简体', en: 'English' }, ['zh-CN', 'zh-Hans'], 'fb'),
+    ).toBe('简体');
+  });
+
+  it('falls back when record is empty or all entries are empty, and ignores prototype keys', () => {
+    expect(resolveLocalizedString({}, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: '', de: '' }, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: 'English' }, 'toString', 'fallback')).toBe('English');
+    expect(resolveLocalizedString({ en: 'English' }, 'constructor', 'fallback')).toBe('English');
+  });
+});
+
 describe('configSchema langfuse', () => {
   it('accepts tenant Langfuse connection config', () => {
     const result = configSchema.safeParse({
@@ -2052,6 +2482,61 @@ describe('configSchema langfuse', () => {
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it('accepts Langfuse privacy controls', () => {
+    const result = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: {
+          mode: 'metricsOnly',
+          redactionText: '[CONTENT REDACTED]',
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects unknown Langfuse privacy modes and blank redaction text', () => {
+    const unknownMode = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'redacted' },
+      },
+    });
+
+    const blankRedactionText = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: '' },
+      },
+    });
+
+    const whitespaceRedactionText = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: '   ' },
+      },
+    });
+
+    expect(unknownMode.success).toBe(false);
+    expect(blankRedactionText.success).toBe(false);
+    expect(whitespaceRedactionText.success).toBe(false);
+  });
+
+  it('trims Langfuse privacy redaction text before storing it', () => {
+    const result = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: ' [private] ' },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.langfuse?.privacy?.redactionText).toBe('[private]');
+    }
   });
 });
 
@@ -2224,5 +2709,63 @@ describe('outboundTimeoutsSchema', () => {
 
   it.each([0, -1, 1.5, 2_147_483_648])('rejects %s, which no timer could honor', (value) => {
     expect(outboundTimeoutsSchema.safeParse({ actionsMs: value }).success).toBe(false);
+  });
+});
+
+describe('librechat.example.yaml Groq configuration', () => {
+  it('uses active Groq models that validate against configSchema', () => {
+    const raw = readFileSync(join(__dirname, '../../../librechat.example.yaml'), 'utf8');
+    const parsed = configSchema.safeParse(yaml.load(raw));
+
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) {
+      return;
+    }
+
+    const groq = parsed.data.endpoints?.custom?.find((entry) => entry.name === 'groq');
+    expect(groq).toBeDefined();
+
+    const defaults = (groq?.models.default ?? []).map((entry) =>
+      typeof entry === 'string' ? entry : entry.name,
+    );
+    const retiredGroqModels = [
+      'llama3-70b-8192',
+      'llama3-8b-8192',
+      'llama2-70b-4096',
+      'mixtral-8x7b-32768',
+      'gemma-7b-it',
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+    ];
+
+    expect(defaults.length).toBeGreaterThan(0);
+    for (const retired of retiredGroqModels) {
+      expect(defaults).not.toContain(retired);
+      expect(groq?.titleModel).not.toBe(retired);
+    }
+    expect(defaults).toContain(groq?.titleModel);
+
+    const specsStart = raw.indexOf('# modelSpecs:\n');
+    expect(specsStart).toBeGreaterThan(-1);
+    const specsBlock = raw
+      .slice(specsStart)
+      .split(/\r?\n\r?\n/)[0]
+      .replace(/^# ?/gm, '');
+    const specsDoc = yaml.load(specsBlock);
+    const parsedSpecs = specsConfigSchema.safeParse(
+      specsDoc && typeof specsDoc === 'object' && 'modelSpecs' in specsDoc
+        ? specsDoc.modelSpecs
+        : undefined,
+    );
+    expect(parsedSpecs.success).toBe(true);
+    if (!parsedSpecs.success) {
+      return;
+    }
+
+    const groqSpecs = parsedSpecs.data.list.filter((spec) => spec.preset.endpoint === 'groq');
+    expect(groqSpecs.length).toBeGreaterThan(0);
+    for (const spec of groqSpecs) {
+      expect(defaults).toContain(spec.preset.model);
+    }
   });
 });

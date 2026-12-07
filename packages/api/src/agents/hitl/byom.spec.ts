@@ -480,6 +480,40 @@ describe('buildAttachedCodeEnvironmentAdmissionHooks', () => {
     ).toBe(true);
   });
 
+  test.each([
+    ['deny', 'ask', 'deny'],
+    ['allow', 'deny', 'deny'],
+    ['allow', 'ask', 'ask'],
+    ['ask', 'allow', 'ask'],
+    ['allow', 'allow', 'allow'],
+  ] as const)(
+    'worktree lifecycle combines file %s and command %s as %s',
+    async (file, command, decision) => {
+      const agent = 'attached-agent';
+      const settings = new Map<string, AttachedCodeEnvironmentPolicySettings>([
+        [
+          agent,
+          {
+            configSchema: {
+              permissions: {
+                fileWrite: { allowed: ['allow', 'ask', 'deny'], default: file },
+                commandExecution: { allowed: ['allow', 'ask', 'deny'], default: command },
+              },
+            },
+            worktreeLifecycleAvailable: true,
+          },
+        ],
+      ]);
+      const hook = createAttachedCodeEnvironmentPolicyHook(new Set([agent]), settings);
+      await expect(
+        hook(
+          { toolName: 'remove_worktree', executingAgentId: agent } as never,
+          new AbortController().signal,
+        ),
+      ).resolves.toMatchObject({ decision });
+    },
+  );
+
   test('scopes BYOM pause capability to the attached agent that can ask', () => {
     const attachedIds = new Set(['attached-agent']);
     const hooks = buildAttachedCodeEnvironmentAdmissionHooks(
@@ -736,6 +770,38 @@ describe('assertAttachedCodeEnvironmentApprovalSupported', () => {
         hasAttachedCodeEnvironment: false,
         hitlCapable: false,
         approvalExplicitlyDisabled: false,
+      }),
+    ).not.toThrow();
+  });
+
+  test('rejects an attached environment in a run that carries no machine policy', () => {
+    const unguarded = {
+      hasAttachedCodeEnvironment: true,
+      approvalExplicitlyDisabled: false,
+      guarded: false,
+    };
+
+    for (const caller of [
+      { hitlCapable: true },
+      { hitlCapable: false },
+      { hitlCapable: false, refuses: true },
+    ]) {
+      expect(() =>
+        assertAttachedCodeEnvironmentApprovalSupported({ ...unguarded, ...caller }),
+      ).toThrow('built without its approval policy');
+    }
+    expect(() =>
+      assertAttachedCodeEnvironmentApprovalSupported({
+        ...unguarded,
+        hitlCapable: true,
+        approvalExplicitlyDisabled: true,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertAttachedCodeEnvironmentApprovalSupported({
+        ...unguarded,
+        hitlCapable: true,
+        hasAttachedCodeEnvironment: false,
       }),
     ).not.toThrow();
   });

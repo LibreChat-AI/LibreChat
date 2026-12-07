@@ -112,6 +112,10 @@ export function createMCPServerMethods(
     serverName: string,
     updateData: { config?: MCPOptions },
   ) => Promise<MCPServerDocument | null>;
+  replaceMCPServerConfig: (
+    serverName: string,
+    config: MCPOptions,
+  ) => Promise<{ previous: MCPServerDocument; next: MCPServerDocument } | null>;
   deleteMCPServer: (serverName: string) => Promise<MCPServerDocument | null>;
   findUserErasableMCPServers: (userId: string) => Promise<ErasableMCPServer[]>;
   deleteMCPServersWithAcl: (ids: string[]) => Promise<number>;
@@ -175,14 +179,18 @@ export function createMCPServerMethods(
       return baseName;
     }
 
-    // Extract numbers from existing names
-    const numbers = Array.from(existingNames).map((serverName) => {
-      const match = serverName.match(/-(\d+)$/);
-      return match ? parseInt(match[1], 10) : 1;
-    });
+    let highest = 1;
+    for (const name of existingNames) {
+      if (name === baseName) continue;
+      const suffix = Number(name.slice(baseName.length + 1));
+      if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
+    }
 
-    const maxNumber = Math.max(...numbers);
-    return `${baseName}-${maxNumber + 1}`;
+    // Legacy names may contain suffixes beyond safe integer precision. Keep allocation in
+    // the safe range and check the exact reserved names, including tenantless tombstones.
+    let suffix = highest === Number.MAX_SAFE_INTEGER ? 2 : highest + 1;
+    while (existingNames.has(`${baseName}-${suffix}`)) suffix++;
+    return `${baseName}-${suffix}`;
   }
 
   /**
@@ -387,6 +395,26 @@ export function createMCPServerMethods(
       { $set: updateData },
       { new: true, runValidators: true },
     ).lean<MCPServerDocument>();
+  }
+
+  /** The projection applies the same literal replacement to the returned pre-image. */
+  async function replaceMCPServerConfig(serverName: string, config: MCPOptions) {
+    const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
+    const replacement = { config, updatedAt: new Date() };
+    return await MCPServer.findOneAndUpdate(
+      { serverName },
+      { $set: replacement },
+      {
+        returnDocument: 'before',
+        timestamps: false,
+        runValidators: true,
+        projection: {
+          _id: 0,
+          previous: '$$ROOT',
+          next: { $mergeObjects: ['$$ROOT', { $literal: replacement }] },
+        },
+      },
+    ).lean<{ previous: MCPServerDocument; next: MCPServerDocument } | null>();
   }
 
   /**
@@ -597,6 +625,7 @@ export function createMCPServerMethods(
     getListMCPServersByIds,
     getListMCPServersByNames,
     updateMCPServer,
+    replaceMCPServerConfig,
     deleteMCPServer,
   };
 }

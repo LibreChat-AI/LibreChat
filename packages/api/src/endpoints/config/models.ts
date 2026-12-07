@@ -9,11 +9,11 @@ import {
 import type { TModelsConfig, TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest, GetUserKeyValuesFunction, UserKeyValues } from '~/types';
+import type { CatalogDiscoveryOptions, FetchModelsParams } from '~/endpoints/models';
 import type { ServedCustomEndpoint } from '~/endpoints/custom/config';
-import type { FetchModelsParams } from '~/endpoints/models';
 import type { GetAppConfigOptions } from '~/app/service';
+import { fetchModels as defaultFetchModels, resolveModelFetchTimeout } from '~/endpoints/models';
 import { isServedCustomEndpoint, resolveServedCustomEndpoints } from '~/endpoints/custom/config';
-import { fetchModels as defaultFetchModels } from '~/endpoints/models';
 import { getTokenConfigKey } from '~/endpoints/custom/initialize';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 
@@ -47,7 +47,14 @@ export function configuredModelList(
   if (!Array.isArray(models)) {
     return undefined;
   }
-  return models.filter((model): model is string => typeof model === 'string');
+  const names: string[] = [];
+  for (const model of models) {
+    const name = typeof model === 'string' ? model : model?.name;
+    if (typeof name === 'string') {
+      names.push(name);
+    }
+  }
+  return names;
 }
 import { resolveConfigSecret } from '~/admin/secrets';
 import { validateEndpointURL } from '~/auth';
@@ -92,7 +99,11 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
   return async function loadConfigModels(
     req: ServerRequest,
     requestedEndpoint?: string,
+    options?: CatalogDiscoveryOptions,
   ): Promise<TModelsConfig> {
+    if (options?.strictDiscovery && requestedEndpoint == null) {
+      throw new Error('Strict model discovery requires an endpoint');
+    }
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
     if (!appConfig) {
       return {};
@@ -219,10 +230,10 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       baseURLIsUserProvided,
     } of resolved) {
       const { models, headers: endpointHeaders } = endpoint;
-      // Include the provider and a fingerprint of the headers so two admin-trusted
-      // endpoints that happen to share the same baseURL+apiKey but configure
-      // different (potentially user-bound) headers don't reuse each other's
-      // fetched model list within the same request.
+      const fetchTimeout = resolveModelFetchTimeout(models?.fetchTimeoutMs);
+      // Include the provider, header fingerprint, and effective fetch timeout so two
+      // admin-trusted endpoints that share the same baseURL+apiKey do not reuse each
+      // other's filtered list or starve a longer timeout budget within the same request.
       const uniqueKey = crypto
         .createHash('sha256')
         .update(
@@ -231,13 +242,14 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             API_KEY,
             endpoint.provider ?? '',
             headersFingerprint(endpointHeaders),
+            fetchTimeout,
           ]),
         )
         .digest('hex');
 
       if (models?.fetch && !apiKeyIsUserProvided && !baseURLIsUserProvided) {
         if (!fetchPromisesMap[uniqueKey]) {
-          /** User-scoped when configured headers resolve per user — the
+          /** User-scoped when configured headers resolve per user - the
            *  derived token config must not be cached under the shared name */
           const tokenKey = getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId);
           uniqueKeyToTokenKey[uniqueKey] = tokenKey;
@@ -254,6 +266,8 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             direct: endpoint.directEndpoint,
             userIdQuery: models.userIdQuery,
             tokenKey,
+            timeout: models.fetchTimeoutMs,
+            ...options,
           });
         }
         uniqueKeyToEndpointsMap[uniqueKey] = uniqueKeyToEndpointsMap[uniqueKey] || [];
@@ -298,8 +312,10 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
                 direct: endpoint.directEndpoint,
                 userIdQuery: models.userIdQuery,
                 skipCache: true,
-                /** Fetched with the user's key/URL — always user-scoped */
+                /** Fetched with the user's key/URL - always user-scoped */
                 tokenKey: getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId),
+                timeout: models.fetchTimeoutMs,
+                ...options,
               });
             })();
           uniqueKeyToEndpointsMap[userFetchKey] = uniqueKeyToEndpointsMap[userFetchKey] || [];
@@ -308,6 +324,9 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
         }
       }
 
+      if (options?.strictDiscovery && models?.fetch) {
+        throw new Error('Model discovery credentials unavailable');
+      }
       if (Array.isArray(models?.default)) {
         modelsConfig[name] = models.default.map((model) =>
           typeof model === 'string' ? model : model.name,
@@ -323,19 +342,25 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       const settled = settledResults[i];
       const associatedNames = uniqueKeyToEndpointsMap[currentKey];
       if (settled.status === 'rejected') {
+        if (options?.strictDiscovery) {
+          throw settled.reason;
+        }
         logger.warn(
           `[loadConfigModels] Model fetch failed for "${associatedNames.join('", "')}":`,
           getSafeErrorMetadata(settled.reason),
         );
       }
       const modelData = settled.status === 'fulfilled' ? settled.value : [];
+      if (options?.strictDiscovery && !Array.isArray(modelData)) {
+        throw new Error('Model discovery returned no catalog');
+      }
 
       for (const name of associatedNames) {
         const endpoint = endpointsMap[name];
         const defaults = (endpoint.models?.default ?? []).map((m) =>
           typeof m === 'string' ? m : m.name,
         );
-        modelsConfig[name] = !modelData?.length ? defaults : modelData;
+        modelsConfig[name] = options?.strictDiscovery || modelData?.length ? modelData : defaults;
       }
 
       /** A shared fetch caches token config under one endpoint's tokenKey;

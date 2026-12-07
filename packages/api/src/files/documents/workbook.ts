@@ -1,4 +1,5 @@
 import type { WorkBook, CellObject, NumberFormat, utils } from 'xlsx';
+import { isValidSheetRange, trimSheetRange } from './sheet';
 
 // Fixed security ceilings, not throughput tuning: every admitted job must remain bounded.
 export const SPREADSHEET_LIMITS: Readonly<{
@@ -44,16 +45,11 @@ export function workbookToText(
   for (const name of workbook.SheetNames) {
     reserve(Buffer.byteLength(name, 'utf8') + 3);
     const sheet = workbook.Sheets[name];
-    if (!sheet?.['!ref']) continue;
+    if (!sheet) continue;
+    trimSheetRange(sheet, sheetUtils);
+    if (!sheet['!ref']) continue;
     const range = sheetUtils.decode_range(sheet['!ref']);
-    const coordinates = [range.s.r, range.s.c, range.e.r, range.e.c];
-    if (
-      coordinates.some((n) => !Number.isSafeInteger(n) || n < 0) ||
-      range.e.r < range.s.r ||
-      range.e.c < range.s.c ||
-      range.e.r >= 1_048_576 ||
-      range.e.c >= 16_384
-    ) {
+    if (!isValidSheetRange(range)) {
       throw new SpreadsheetLimitError();
     }
     const width = range.e.c - range.s.c + 1;

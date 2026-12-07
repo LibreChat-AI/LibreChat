@@ -206,6 +206,33 @@ it('sanitizes SDK document/referrer/network span attributes and standalone query
   });
 });
 
+it.each(['', '/librechat'])(
+  "keeps a provider's authorization code and install state out of every address at %s/events/connect",
+  (base) => {
+    const callback = `https://librechat.example${base}/events/connect/github?code=${secret}&installation_id=4400&setup_action=install&state=${secret}.${secret}.${secret}`;
+    const attributes = sanitizeSpanAttributes({
+      'location.href': callback,
+      'document.referrer': callback,
+      'http.url': callback,
+      'http.target': `${base}/events/connect/github?code=${secret}&state=${secret}`,
+      'url.query': `code=${secret}&state=${secret}`,
+      message: `navigated to ${callback}`,
+    });
+    expect(JSON.stringify(attributes)).not.toContain(secret);
+    expect(attributes).toMatchObject({
+      'location.href': `https://librechat.example${base}/events/connect/github`,
+      'http.target': `${base}/events/connect/github`,
+      'url.query': '',
+    });
+    expect(
+      sanitizeReplayEvent(
+        { type: 4, timestamp: 1, data: { href: callback, width: 1, height: 1 } },
+        `${base}/events/connect/github`,
+      ),
+    ).toMatchObject({ data: { href: `https://librechat.example${base}/events/connect/github` } });
+  },
+);
+
 it.each(['request', 'response'])(
   'drops %s credential headers in string and array form',
   (direction) => {
@@ -241,6 +268,18 @@ it.each(['request', 'response'])(
   },
 );
 
+it('removes product correlation headers before export', () => {
+  const id = 'd79706cc-4ddf-4cf7-b99a-333755af9be8';
+  expect(
+    sanitizeSpanAttributes({
+      'http.request.header.x_librechat_product_session_id': id,
+      'http.request.header.x-librechat-product-submission-id': [id],
+      'HTTP.RESPONSE.HEADER.X_LIBRECHAT_PRODUCT_SESSION_ID': id,
+      'http.request.header.x_request_id': ['request-123'],
+    }),
+  ).toEqual({ 'http.request.header.x_request_id': ['request-123'] });
+});
+
 it('checks header names before URL redaction and preserves ordinary attributes', () => {
   expect(
     sanitizeSpanAttributes({
@@ -271,6 +310,9 @@ it.each([
   '/api/auth/2fa/setup/confirm',
   '/api/auth/passkey/login/verify',
   '/api/auth/graph-token',
+  '/app/api/auth/graph-token',
+  '/api/auth/sharepoint-download',
+  '/app/api/auth/sharepoint-download',
   '/oauth/openid/callback',
   '/oauth/saml/callback',
   '/api/user/verify',
@@ -299,6 +341,18 @@ it.each([
   '/api/admin/langfuse/connection',
   '/api/admin/langfuse/connection/test',
   '/api/admin/skills/sync/credentials/github',
+  '/api/admin/events/connections',
+  '/api/admin/events/connections/install',
+  '/api/agents/events/setup/connections',
+  '/api/agents/events/setup/connections/install',
+  '/librechat/api/agents/events/setup/connections',
+  '/librechat/api/agents/events/setup/connections/install/',
+  '/api/agents/events/setup/sources',
+  '/api/agents/events/setup/sources/conn_123/rotate',
+  '/librechat/api/agents/events/setup/sources/',
+  '/librechat/api/agents/events/setup/sources/conn_123/rotate/',
+  '/api/agents/events/setup/tokens',
+  '/librechat/api/agents/events/setup/tokens/',
   '/api/admin/code-environments/worker-123/pairings',
   '/api/code-environments/pairings',
   '/api/code-environments/setup/complete',
@@ -357,6 +411,16 @@ it.each([
   '/api/admin/roles',
   '/api/admin/langfuse/prompts',
   '/api/admin/skills/sync/run',
+  '/api/admin/events/connections/conn_123',
+  '/api/admin/events/dead',
+  '/api/agents/events/setup/access',
+  '/api/agents/events/setup/dead',
+  '/api/agents/events/setup/dead/507f1f77bcf86cd799439011/requeue',
+  '/api/agents/events/setup/connections/conn_123',
+  '/api/agents/events/setup/connections/conn_123/usage',
+  '/api/agents/events/setup/sources/conn_123/retire',
+  '/api/agents/events/setup/tokens/conn_123',
+  '/api/agents/events/connections',
   '/api/code-environments',
   '/api/code-environments/worker-123/status',
   '/api/code-environments/setup/attempt-123/approve',

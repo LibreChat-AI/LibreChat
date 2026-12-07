@@ -7,6 +7,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
@@ -19,6 +20,10 @@ jest.mock('~/server/services/Config', () => ({
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
+    interfaceConfig: {
+      sidebarPresentation: 'workspace',
+      sidebarLabels: true,
+    },
   }),
   setCachedTools: jest.fn(),
 }));
@@ -41,6 +46,18 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('~/server/services/Events/reconcile', () => ({
+  initialize: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/redeliver', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/renew', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock('~/server/services/Schedules', () => ({
   initializeScheduleEngine: jest.fn().mockResolvedValue(undefined),
 }));
@@ -120,20 +137,61 @@ describe('Telemetry wiring', () => {
   });
 });
 
+describe('Agent event ingress wiring', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+
+  it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
+    const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
+    const jsonParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+    );
+    const formParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
+    );
+    const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
+
+    expect(ingressIndex).toBeGreaterThan(-1);
+    expect(ingressIndex).toBeLessThan(jsonParserIndex);
+    expect(ingressIndex).toBeLessThan(formParserIndex);
+    expect(ingressIndex).toBeLessThan(eventsIndex);
+  });
+});
+
 describe('Startup readiness wiring', () => {
   const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
-    const reconcileIndex = source.indexOf('startCodeEnvironmentLifecycleReconciler({ mongoose });');
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
     const listenIndex = source.indexOf('const server = app.listen');
 
     expect(connectIndex).toBeGreaterThan(-1);
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose \}\);/g),
+      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
     ).toHaveLength(1);
+  });
+
+  it('reads the deployment-wide idle ceiling from the base config before it starts an idle loop', () => {
+    const configIndex = source.indexOf('const appConfig = await getAppConfig({ baseOnly: true });');
+    const ceilingIndex = source.indexOf(
+      'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
+    );
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
+    const triggerStart = source.indexOf('await initializeAgentTriggerService({');
+
+    expect(configIndex).toBeGreaterThan(-1);
+    expect(ceilingIndex).toBeGreaterThan(configIndex);
+    expect(reconcileIndex).toBeGreaterThan(ceilingIndex);
+    expect(source.slice(triggerStart, source.indexOf('});', triggerStart))).toContain(
+      'idleCeilingMs,',
+    );
+    expect(source).toContain('await initializeScheduleEngine({ idleCeilingMs })');
   });
 
   it('configures social logins with the app config loaded at startup in both server entries', () => {
@@ -250,6 +308,16 @@ describe('Startup readiness wiring', () => {
     expect(triggerDeliveryIndex).toBeGreaterThan(-1);
     expect(readyIndex).toBeGreaterThan(triggerDeliveryIndex);
   });
+
+  it('warms the durable agent checkpointer before reporting readiness', () => {
+    const checkpointerIndex = source.indexOf(
+      'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);',
+    );
+    const readyIndex = source.indexOf('serverReady = true;');
+
+    expect(checkpointerIndex).toBeGreaterThan(-1);
+    expect(readyIndex).toBeGreaterThan(checkpointerIndex);
+  });
 });
 
 // A narrowed CI shard boots this on a cold Jest cache: 24-34 s there, over 60 s on a busy host.
@@ -327,6 +395,21 @@ describe('Server Configuration', () => {
     expect(response.status).toBe(200);
     expect(response.text).toBe('OK');
   });
+
+  it('warms durable checkpointer indexes before /readyz reports ready', async () => {
+    const readyTimeoutMs = 60_000;
+    await endpointPoll(app, '/readyz', Date.now() + readyTimeoutMs, readyTimeoutMs);
+    const db = mongoose.connection.db;
+    const [checkpointIndexes, writeIndexes] = await Promise.all([
+      db.collection('agent_checkpoints').indexes(),
+      db.collection('agent_checkpoint_writes').indexes(),
+    ]);
+
+    expect(checkpointIndexes.some((idx) => idx.name === 'thread_ns_checkpoint_idx')).toBe(true);
+    expect(checkpointIndexes.some((idx) => idx.expireAfterSeconds != null)).toBe(true);
+    expect(writeIndexes.some((idx) => idx.name === 'thread_ns_checkpoint_task_idx')).toBe(true);
+    expect(writeIndexes.some((idx) => idx.expireAfterSeconds != null)).toBe(true);
+  }, 65_000);
 
   it('should set baseline security headers on health checks', async () => {
     const response = await request(app).get('/health');
@@ -446,6 +529,20 @@ describe('Server Configuration', () => {
     }
   });
 
+  it('serves the configured sidebar settings with the shell', async () => {
+    const [fallbackResponse, indexResponse] = await Promise.all([
+      request(app).get('/this/does/not/exist'),
+      request(app).get('/index.html'),
+    ]);
+
+    for (const response of [fallbackResponse, indexResponse]) {
+      expect(response.status).toBe(200);
+      expect(response.text).toContain('data-librechat-sidebar-config="true"');
+      expect(response.text).toContain('"sidebarPresentation":"workspace"');
+      expect(response.text).toContain('"sidebarLabels":true');
+    }
+  });
+
   it('should return 500 for unknown errors via ErrorController', async () => {
     // Testing the error handling here on top of unit tests to ensure the middleware is correctly integrated
 
@@ -471,12 +568,12 @@ describe('Server Configuration', () => {
   });
 });
 
-// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
-async function healthCheckPoll(app, deadline) {
+// Polls an endpoint every 30ms until it returns 200 or the deadline passes
+async function endpointPoll(app, route, deadline, timeoutMs = BOOT_TIMEOUT_MS) {
   try {
-    const response = await request(app).get('/health');
+    const response = await request(app).get(route);
     if (response.status === 200) {
-      return; // App is healthy
+      return;
     }
   } catch {
     // Ignore connection errors during polling
@@ -484,8 +581,13 @@ async function healthCheckPoll(app, deadline) {
 
   if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, deadline);
+    await endpointPoll(app, route, deadline, timeoutMs);
   } else {
-    throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
+    throw new Error(`App did not return 200 on ${route} within ${timeoutMs / 1000} seconds.`);
   }
+}
+
+// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
+async function healthCheckPoll(app, deadline) {
+  return endpointPoll(app, '/health', deadline);
 }

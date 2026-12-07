@@ -12,7 +12,7 @@ const permissions: PermissionConfig[] = [
   { permission: Permissions.SHARE_PUBLIC, labelKey: 'com_ui_prompts_allow_share_public' },
 ];
 
-const AdminSettings = () => {
+const AdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
   const localize = useLocalize();
   const { showToast } = useToastContext();
 
@@ -32,6 +32,7 @@ const AdminSettings = () => {
       permissions={permissions}
       menuId="prompt-role-dropdown"
       mutation={mutation}
+      iconOnly={iconOnly}
     />
   );
 };

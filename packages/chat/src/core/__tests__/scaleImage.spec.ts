@@ -89,4 +89,33 @@ describe('scaleImage', () => {
     // width clamped to 600, height = 600 / (4000/500) = 75, well under maxHeight
     expect(result).toEqual({ width: '600px', height: '75px' });
   });
+
+  it.each([
+    ['zero width', 0, 500, 600],
+    ['zero height', 500, 0, 600],
+    ['negative width', -200, 500, 600],
+    ['negative height', 500, -200, 600],
+    ['NaN dimensions', NaN, 500, 600],
+    ['infinite dimensions', Infinity, 500, 600],
+    ['zero container width', 800, 600, 0],
+  ])('returns auto dimensions for invalid inputs (%s)', (_label, w, h, containerWidth) => {
+    expect(
+      scaleImage({
+        originalWidth: w,
+        originalHeight: h,
+        containerRef: makeContainerRef(containerWidth),
+      }),
+    ).toEqual({ width: 'auto', height: 'auto' });
+  });
+
+  it('returns auto dimensions when viewport height is non-positive', () => {
+    Object.defineProperty(window, 'innerHeight', { value: 0, writable: true });
+    expect(
+      scaleImage({
+        originalWidth: 800,
+        originalHeight: 600,
+        containerRef: makeContainerRef(600),
+      }),
+    ).toEqual({ width: 'auto', height: 'auto' });
+  });
 });

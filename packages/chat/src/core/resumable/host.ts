@@ -18,7 +18,7 @@ import type {
   TSteerUpdatedEvent,
 } from 'librechat-data-provider';
 import type { GenerationProtocolVersion } from '../protocol';
-import type { RunEnd } from '../steer/types';
+import type { DetachedRun, RunEnd } from '../steer/types';
 import type { StepEvent } from '../reducer';
 import type { ResumableRun } from './run';
 
@@ -50,6 +50,7 @@ export interface StreamStatusResponse {
   /** Exact protocol selected by the job. Missing/1 is always legacy. */
   generationProtocolVersion?: number;
   active: boolean;
+  terminalOutcome?: Agents.TerminalOutcome;
   /** Client-local cache marker used to force useResumeOnLoad to replace a
    * stale generation attachment with the newer epoch occupying this stream. */
   generationHandoff?: boolean;
@@ -182,8 +183,14 @@ export interface ResumableCache {
   invalidateStreamStatus: (conversationId: string) => void;
   addActiveJob: (streamId: string) => void;
   removeActiveJob: (streamId: string) => void;
-  /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
-  fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
+  /** Reads the saved record or rejects with the HTTP failure. A settled draft's pick binds
+   * before the read and is discarded only on a confirmed 404. */
+  fetchConversation: (
+    conversationId: string,
+    settledDraft?: TSubmission,
+  ) => Promise<TConversation | undefined>;
+  /** Reapplies the local field after the saved conversations are refreshed. */
+  refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;
   /** Places the conversation's snapshot into every conversation list. */
   upsertConversation: (conversation: TConversation) => void;
@@ -192,13 +199,20 @@ export interface ResumableCache {
   getConversation: (conversationId: string) => TConversation | undefined;
   /** Drops the conversation's own record and messages from the cache. */
   removeConversationQueries: (conversationId: string) => void;
-  /** Polls for the title the server generates for a new conversation. */
-  queueTitleGeneration: (conversationId: string) => void;
+  /** Waits for the title the server generates for a new conversation. `restored` marks one
+   *  re-attached after a reload, which waits only if the server still reports a title pending. */
+  queueTitleGeneration: (conversationId: string, options?: { restored?: boolean }) => void;
   /**
    * Gives a new chat its conversation record and messages under the id the server assigned,
    * before any stream event names it; returns the submission rewritten onto that id.
    */
   addOptimisticConversation: (conversationId: string, submission: TSubmission) => TSubmission;
+  /**
+   * Called once the stream of a new chat's first turn is closed because the pane left it
+   * mid-reply. Its frames wrote the new chat's messages too, so the host takes the turn out of
+   * them unless the pane still shows it; the turn keeps its own messages under its id.
+   */
+  releaseNewConversation: (conversationId: string) => void;
 }
 
 /** The run markers the queue drain reads for a conversation this pane may leave mid-run. */
@@ -211,11 +225,17 @@ export interface ResumableQueue {
   ) => void;
   /** Whether the user stopped this generation. */
   isStopped: (conversationId: string, generationCreatedAt: number) => boolean;
-  /** Records a run the pane left while it was still generating. */
-  rememberDetachedRun: (
-    conversationId: string,
-    run: { userMessageId: string; responseMessageId?: string; generationCreatedAt: number },
+  /** Removes this first turn's rows from the shared composer, even before its id arrives. */
+  detachFirstQueue?: (submission: TSubmission, conversationId?: string) => boolean;
+  /** Adopts a pending start's rows, or restores them for manual send on a definite refusal. */
+  settleFirstQueue?: (
+    submission: TSubmission,
+    conversationId: string | null,
+    generationCreatedAt?: number,
+    responseMessageId?: string,
   ) => void;
+  /** Records a run the pane left while it was still generating. */
+  rememberDetachedRun: (conversationId: string, run: DetachedRun) => void;
 }
 
 /** The pane's controls and run bookkeeping a resumable run drives. */
@@ -233,6 +253,11 @@ export interface ResumablePane {
     generationProtocolVersion?: GenerationProtocolVersion,
   ) => boolean;
   setPendingAction: (conversationId: string, action: Agents.PendingAction | null) => void;
+  recordCompaction?: (
+    conversationId: string,
+    generationCreatedAt: number,
+    phase: 'queued' | 'started',
+  ) => void;
   /** Drops the composer drafts the finished run consumed. */
   clearComposerDrafts: (
     conversationId: string | null | undefined,
@@ -252,6 +277,8 @@ export interface ResumablePane {
     earlyAbort: boolean;
     startedAsNewConvo: boolean;
   }) => { conversationId: string; startedAsNewConvo: boolean };
+  /** Reads whether the pane still owns this submission, before a navigation re-renders. */
+  ownsSubmission?: (submission: TSubmission) => boolean;
   /** Sets the pane's conversation, whatever response the pane adds. */
   setConversation?: (update: (current: TConversation | null) => TConversation | null) => void;
   /** Resets the pane to a fresh new chat. */
@@ -267,6 +294,7 @@ export interface ResumablePane {
   resolveDetachedEnd: (
     conversationId: string,
     messages: TMessage[] | undefined,
+    terminal?: Agents.TerminalOutcome,
   ) => { resolvable: boolean; end: RunEnd | null };
 }
 
@@ -297,7 +325,11 @@ export interface ResumableEvents {
     reason?: 'recovery_held',
   ) => void;
   /** Writes the failed turn's error card from the text (or raw error value) the server sent. */
-  showError: (text: string | boolean | { message?: string }, submission: TSubmission) => void;
+  showError: (
+    text: string | boolean | { message?: string },
+    submission: TSubmission,
+    conversation?: Partial<TConversation>,
+  ) => void;
 }
 
 /** The run's token usage: the live estimate while it streams and the totals it settles to. */

@@ -70,7 +70,7 @@ interface WorkerAdmission {
   interactive: boolean;
   resume?: ResumedAgentExecutionIdentity & { intentId: string; checkpointNamespace: string };
 }
-const admitted = new WeakMap<Request, WorkerAdmission>();
+const admitted = new WeakMap<object, WorkerAdmission>();
 
 export interface BackgroundResponseWorkerDependencies {
   storage: ResponseStorage;
@@ -140,7 +140,7 @@ export function mintBackgroundResponseWorkerToken(
   );
 }
 
-export function getBackgroundResponseWorkerRecord(req: Request): StoredResponseRecord | undefined {
+export function getBackgroundResponseWorkerRecord(req: object): StoredResponseRecord | undefined {
   return admitted.get(req)?.record;
 }
 

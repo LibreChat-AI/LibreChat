@@ -28,6 +28,7 @@ import {
 } from '~/utils';
 import { codeEnvironmentReconciliationsAtom } from '~/store/codeEnvironmentReconciliation';
 import { hasSameCodeDecision } from '~/hooks/Agents/codeDecision';
+import { mergeDraftApproval } from '~/utils/draftApproval';
 import { retryTransientQuery } from './retry';
 
 export type CodeEnvironmentPairingResponse = TCodeEnvironmentPairingResponse;
@@ -224,14 +225,16 @@ export function useReconcileConversationCodeEnvironmentMutation(
       await queryClient.cancelQueries({ queryKey });
       return queryClient.fetchQuery(
         queryKey,
-        async () => {
+        async (request) => {
           const persisted = await dataService.getConversationById(conversationId);
           if (persisted?.conversationId !== conversationId) {
             throw new Error(
               'Conversation decision reconciliation returned a different conversation',
             );
           }
-          return persisted;
+          // Let the recovery read finish across navigation, but ignore explicitly canceled reads.
+          request.signal?.throwIfAborted();
+          return mergeDraftApproval(queryClient, persisted);
         },
         { staleTime: 0 },
       );

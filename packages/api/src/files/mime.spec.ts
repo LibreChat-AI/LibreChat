@@ -1,5 +1,13 @@
 import sharp from 'sharp';
-import { resolveImageMimeType, sniffImageMimeType } from './mime';
+import { EToolResources } from 'librechat-data-provider';
+import {
+  getInlineImageType,
+  sniffImageMimeType,
+  resolveImageMimeType,
+  shouldStoreOriginalSvg,
+  resolveAgentUploadBasePath,
+  shouldConvertAgentUploadImage,
+} from './mime';
 
 const encode = async (format: 'png' | 'jpeg' | 'webp' | 'gif' | 'tiff' | 'avif'): Promise<Buffer> =>
   await sharp({
@@ -116,5 +124,52 @@ describe('sniffImageMimeType', () => {
     expect(sniffImageMimeType(Buffer.alloc(0))).toBeUndefined();
     expect(sniffImageMimeType(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBeUndefined();
     expect(sniffImageMimeType(Buffer.from('RIFF\0\0\0\0WAVE', 'latin1'))).toBeUndefined();
+  });
+});
+
+describe('getInlineImageType', () => {
+  it('prefers a reported raster type, ignoring case and parameters', () => {
+    expect(getInlineImageType('photo.jpg', 'Image/PNG; charset=binary')).toBe('image/png');
+  });
+
+  it('falls back to the raster type of the extension', () => {
+    expect(getInlineImageType('photo.JPEG', 'application/octet-stream')).toBe('image/jpeg');
+    expect(getInlineImageType('images/user/file__a.b.webp')).toBe('image/webp');
+  });
+
+  it('returns undefined for active or unknown types', () => {
+    expect(getInlineImageType('page.html', 'text/html')).toBeUndefined();
+    expect(getInlineImageType('icon.svg', 'image/svg+xml')).toBeUndefined();
+    expect(getInlineImageType('README')).toBeUndefined();
+    expect(getInlineImageType('archive.png.html')).toBeUndefined();
+    expect(getInlineImageType('upload.constructor')).toBeUndefined();
+    expect(getInlineImageType('upload.__proto__')).toBeUndefined();
+  });
+});
+
+describe('SVG code-interpreter upload policy', () => {
+  it('stores explicit execute_code SVG uploads as raw files under uploads/', () => {
+    for (const mimeType of ['image/svg+xml', 'image/svg', 'IMAGE/SVG+XML; charset=utf-8']) {
+      expect(shouldStoreOriginalSvg(mimeType, EToolResources.execute_code)).toBe(true);
+      expect(shouldConvertAgentUploadImage(mimeType, EToolResources.execute_code)).toBe(false);
+      expect(
+        resolveAgentUploadBasePath('image/svg+xml', mimeType, EToolResources.execute_code),
+      ).toBe('uploads');
+    }
+  });
+
+  it('continues converting inferred-destination SVGs and raster code-interpreter images', () => {
+    expect(shouldStoreOriginalSvg('image/svg+xml', undefined)).toBe(false);
+    expect(shouldConvertAgentUploadImage('image/svg+xml', undefined)).toBe(true);
+    expect(resolveAgentUploadBasePath('image/svg+xml', 'image/svg+xml', undefined)).toBe('images');
+
+    expect(shouldStoreOriginalSvg('image/png', EToolResources.execute_code)).toBe(false);
+    expect(shouldConvertAgentUploadImage('image/png', EToolResources.execute_code)).toBe(true);
+    expect(resolveAgentUploadBasePath('image/png', 'image/png', EToolResources.execute_code)).toBe(
+      'images',
+    );
+
+    expect(shouldConvertAgentUploadImage('text/plain', EToolResources.execute_code)).toBe(false);
+    expect(resolveAgentUploadBasePath('text/plain', 'text/plain', undefined)).toBe('uploads');
   });
 });

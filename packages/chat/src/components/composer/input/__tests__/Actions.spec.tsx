@@ -5,12 +5,10 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import type { SteeringControls } from '../../../../react/steering/useSteering';
 import type { ComposerActionsProps } from '../Actions';
+import { initEnglish } from '../../../../__fixtures__/i18n';
 import ComposerActions from '../Actions';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 jest.mock('@ariakit/react', () => ({
   ...jest.requireActual('@ariakit/react'),
@@ -58,7 +56,7 @@ const renderActions = (props: Partial<ComposerActionsProps> = {}) =>
   );
 
 const sendButton = () => screen.queryByTestId('send-button');
-const stopButton = () => screen.queryByRole('button', { name: /com_nav_stop_generating/ });
+const stopButton = () => screen.queryByRole('button', { name: /Stop generating/ });
 
 describe('ComposerActions', () => {
   it('offers send when idle, and nothing without an endpoint', () => {
@@ -66,8 +64,11 @@ describe('ComposerActions', () => {
     expect(sendButton()).toBeEnabled();
     unmount();
 
-    renderActions({ hasEndpoint: false, text: 'hello' });
+    const { container } = renderActions({ hasEndpoint: false, text: 'hello' });
     expect(sendButton()).toBeNull();
+    const spacer = container.querySelector('[aria-hidden="true"]');
+    expect(spacer).not.toBeNull();
+    expect(spacer).toHaveClass('size-theme-control', 'touch:size-theme-control-touch');
   });
 
   it('shows Stop while a run goes and the draft is empty', () => {

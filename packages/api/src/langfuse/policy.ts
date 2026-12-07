@@ -1,6 +1,8 @@
+import * as agentsRuntime from '@librechat/agents';
 import { isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { TStartupConfig, TLangfuseUnavailableReason } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import { requiresAssistantProtection } from '~/protection/assistant';
 import { isFalseEnv, isTrueEnv } from './utils';
 import { normalizeString } from '~/utils/text';
 
@@ -9,6 +11,32 @@ const MAX_TRACE_ID_ACCUMULATION = 0xffffffff;
 
 export function isLangfuseTenantExportEnabled(): boolean {
   return !isTrueEnv(process.env.LANGFUSE_FANOUT_TENANT_EXPORT_DISABLED);
+}
+
+/**
+ * Whether the deployment's Langfuse privacy policy suppresses exported
+ * content. Applies to every Langfuse egress, not only trace spans: feedback
+ * scores must drop user-written text and personal names too, keeping only
+ * the rating and correlation ids.
+ */
+export function isLangfuseMetricsOnlyPrivacy(appConfig?: Pick<AppConfig, 'langfuse'>): boolean {
+  return appConfig?.langfuse?.privacy?.mode === 'metricsOnly';
+}
+
+/**
+ * Whether the installed `@librechat/agents` runtime enforces
+ * `LangfuseConfig.privacy` (content redaction and media suppression).
+ * Runtimes without the export ignore the field, so a privacy mode must
+ * disable trace export for the run rather than send unmasked content.
+ */
+export function isLangfusePrivacyMaskingSupported(): boolean {
+  return (
+    (
+      agentsRuntime as {
+        LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED?: boolean;
+      }
+    ).LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED === true
+  );
 }
 
 export function isLangfuseCentralMediaUploadDisabled(): boolean {
@@ -71,6 +99,9 @@ export function isLangfuseTraceAllowed(
   appConfig: AppConfig | undefined,
   isTemporary?: boolean | null,
 ): boolean {
+  if (requiresAssistantProtection(appConfig)) {
+    return false;
+  }
   if (appConfig?.langfuse?.trace?.temporaryChats === true) {
     return true;
   }

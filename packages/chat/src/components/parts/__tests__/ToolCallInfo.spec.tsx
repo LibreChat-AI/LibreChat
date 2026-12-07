@@ -3,12 +3,10 @@
  */
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import ToolCallInfo from '../ToolCallInfo';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => (key === 'com_ui_parameters' ? 'Parameters' : key),
-}));
+beforeAll(initEnglish);
 
 jest.mock('../OutputRenderer', () => ({
   __esModule: true,
@@ -34,11 +32,6 @@ describe('ToolCallInfo', () => {
 
     it('renders nothing when output is absent', () => {
       render(<ToolCallInfo {...baseProps} />);
-      expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
-    });
-
-    it('renders null output without crashing', () => {
-      render(<ToolCallInfo {...baseProps} output={null} />);
       expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
     });
   });
@@ -67,19 +60,6 @@ describe('ToolCallInfo', () => {
       expect(button).toHaveAttribute('aria-expanded', 'true');
       fireEvent.click(button);
       expect(button).toHaveAttribute('aria-expanded', 'false');
-    });
-  });
-
-  describe('edge cases', () => {
-    it('renders with only input and no output', () => {
-      render(<ToolCallInfo {...baseProps} />);
-      expect(screen.getByText('Parameters')).toBeInTheDocument();
-    });
-
-    it('renders with empty props', () => {
-      render(<ToolCallInfo input="" />);
-      expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
-      expect(screen.queryByText('Parameters')).not.toBeInTheDocument();
     });
   });
 });

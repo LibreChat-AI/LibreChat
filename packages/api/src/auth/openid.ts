@@ -26,7 +26,12 @@ export type OpenIdIssuerSource = {
 };
 
 type OpenIdLookupField = 'openidId' | 'idOnTheSource';
-type OpenIdUserResolution = { user: IUser | null; error: string | null; migration: boolean };
+type OpenIdUserResolution = {
+  user: IUser | null;
+  error: string | null;
+  migration: boolean;
+  needsEmailBinding?: boolean;
+};
 
 /** The account fields an OpenID login writes from the current callback's claims. */
 export type OpenIDProfile = {
@@ -51,6 +56,40 @@ export function normalizeOpenIdIssuer(issuer: string | undefined): string | unde
   if (!normalized) return undefined;
   if (!normalized.endsWith(OPENID_DISCOVERY_PATH)) return normalized;
   return normalized.slice(0, -OPENID_DISCOVERY_PATH.length) || undefined;
+}
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const issuerTemplateRegexCache = new Map<string, RegExp>();
+
+/** Matches a `{tenantid}` template, as Microsoft Entra's tenant-independent metadata issuer,
+ *  against one concrete path segment. */
+function issuerMatchesTemplate(expectedIssuer: string, actualIssuer: string): boolean {
+  if (!expectedIssuer.includes('{tenantid}')) return false;
+
+  let regex = issuerTemplateRegexCache.get(expectedIssuer);
+  if (!regex) {
+    const escapedTemplate = expectedIssuer.split('{tenantid}').map(escapeRegExp).join('[^/]+');
+    regex = new RegExp(`^${escapedTemplate}$`);
+    issuerTemplateRegexCache.set(expectedIssuer, regex);
+  }
+  return regex.test(actualIssuer);
+}
+
+/** Exact match after normalization, or a `{tenantid}` template match, so a configured
+ *  tenant-independent issuer accepts the concrete issuer a token actually carries. */
+export function isOpenIdIssuerMatch(
+  expected: string | undefined,
+  actual: string | undefined,
+): boolean {
+  const normalizedExpected = normalizeOpenIdIssuer(expected);
+  const normalizedActual = normalizeOpenIdIssuer(actual);
+  if (!normalizedExpected || !normalizedActual) return false;
+
+  return (
+    normalizedActual === normalizedExpected ||
+    issuerMatchesTemplate(normalizedExpected, normalizedActual)
+  );
 }
 
 function getIssuerFromSource(source: OpenIdIssuerSource | null | undefined): string | undefined {
@@ -220,6 +259,24 @@ export function getOpenIdEmail(
   );
 }
 
+/** The standard verification claim applies only to the email in the same response. */
+export function isOpenIdEmailVerified(
+  email: string | undefined,
+  claims: { email?: unknown; email_verified?: unknown } | null | undefined,
+): boolean {
+  return Boolean(email && claims?.email === email && claims.email_verified === true);
+}
+
+/** Keep the selected address and its verification evidence together for each carrier. */
+export function getOpenIdEmailEvidence(
+  claims: OpenIdEmailClaims | null | undefined,
+  strategyName?: string,
+  sources: Array<OpenIdEmailClaims | null | undefined> = [claims],
+): { email?: string; emailVerified: boolean } {
+  const email = getOpenIdEmail(claims, strategyName);
+  return { email, emailVerified: sources.some((source) => isOpenIdEmailVerified(email, source)) };
+}
+
 /**
  * Finds or migrates a user for OpenID authentication
  * @returns user object (with migration fields if needed), error message, and whether migration is needed
@@ -228,6 +285,7 @@ export async function findOpenIDUser({
   openidId,
   findUser,
   email,
+  emailVerified,
   openidIssuer,
   idOnTheSource,
   strategyName = 'openid',
@@ -235,6 +293,7 @@ export async function findOpenIDUser({
   openidId: string;
   findUser: UserMethods['findUser'];
   email?: string;
+  emailVerified?: boolean;
   openidIssuer?: string;
   idOnTheSource?: string;
   strategyName?: string;
@@ -267,7 +326,7 @@ export async function findOpenIDUser({
     );
     if (primaryIssuerResolution) return finish(primaryIssuerResolution);
 
-    if (!user && email) {
+    if (!user && email && emailVerified === true && hasOpenIdLookupValue(openidId)) {
       user = await findUser({ email });
       logger.warn(
         `[${strategyName}] user ${user ? 'found' : 'not found'} with email: ${email} for openidId: ${openidId}`,
@@ -297,13 +356,17 @@ export async function findOpenIDUser({
       if (emailIssuerResolution) return finish(emailIssuerResolution);
 
       if (user && !user.openidId) {
+        const expectedIssuer = normalizeOpenIdIssuer(user.openidIssuer);
+        if (expectedIssuer && expectedIssuer !== normalizedIssuer) {
+          return finish({ user: null, error: ErrorTypes.AUTH_FAILED, migration: false });
+        }
         logger.info(
           `[${strategyName}] Preparing user ${user.email} for migration to OpenID with sub: ${openidId}`,
         );
         user.provider = 'openid';
         user.openidId = openidId;
         if (normalizedIssuer) user.openidIssuer = normalizedIssuer;
-        return finish({ user, error: null, migration: true });
+        return finish({ user, error: null, migration: true, needsEmailBinding: true });
       }
     }
 
@@ -314,6 +377,60 @@ export async function findOpenIDUser({
     }
     throw error;
   }
+}
+
+type OpenIdSubjectWriter = (
+  userId: string,
+  update: Record<string, string>,
+  expected: Record<string, string | null | { $in: Array<string | null> }>,
+) => Promise<object | null>;
+
+/** Atomically claim a pre-provisioned account by verified email. */
+export async function bindOpenIdEmailAccount(
+  user: { _id: { toString(): string }; email?: string; tenantId?: string },
+  openidId: string,
+  openidIssuer: string | undefined,
+  updateUser: OpenIdSubjectWriter,
+): Promise<boolean> {
+  if (!user.email || !hasOpenIdLookupValue(openidId)) {
+    return false;
+  }
+  const bound = await updateUser(
+    user._id.toString(),
+    { provider: 'openid', openidId, ...(openidIssuer ? { openidIssuer } : {}) },
+    {
+      email: user.email,
+      tenantId: user.tenantId ?? null,
+      provider: { $in: [null, '', 'openid'] },
+      openidId: { $in: [null, '', openidId] },
+      openidIssuer: { $in: [null, '', openidIssuer ?? null] },
+    },
+  );
+  return bound != null;
+}
+
+/** A resolved account can continue only after any required legacy binding commits. */
+export async function confirmOpenIdEmailBinding(
+  resolution: {
+    user?: { _id: { toString(): string }; email?: string; tenantId?: string } | null;
+    needsEmailBinding?: boolean;
+  },
+  openidId: string,
+  openidIssuer: string | undefined,
+  updateUser: OpenIdSubjectWriter,
+): Promise<boolean> {
+  if (!resolution.needsEmailBinding) {
+    return true;
+  }
+  if (!resolution.user) {
+    return false;
+  }
+  return bindOpenIdEmailAccount(
+    resolution.user,
+    openidId,
+    normalizeOpenIdIssuer(openidIssuer),
+    updateUser,
+  );
 }
 
 /** Returns `user` carrying the current callback's claims, as every OpenID login refreshes them. */
@@ -329,7 +446,7 @@ export function applyOpenIDProfile<T extends UserRecord>(user: T, profile: OpenI
   if (profile.openidIssuer) {
     updated.openidIssuer = profile.openidIssuer;
   }
-  if (profile.email && profile.email !== user.email) {
+  if (profile.emailVerified && profile.email && profile.email !== user.email) {
     updated.email = profile.email;
     updated.emailVerified = profile.emailVerified;
   }
@@ -363,6 +480,9 @@ export async function createOpenIDUser({
   createUserIfAbsent: CreateUserIfAbsent;
   findBalanceByUser: FindBalanceByUser;
 }): Promise<{ user: UserRecord; appConfig: AppConfig; created: boolean }> {
+  if (!hasOpenIdLookupValue(profile.openidId)) {
+    throw new Error(ErrorTypes.AUTH_FAILED);
+  }
   const result = await createUserOnce({
     strategyName: lookup.strategyName ?? 'openid',
     newUser: {
@@ -380,7 +500,11 @@ export async function createOpenIDUser({
     claimedRole,
     getAppConfig,
     getBalanceConfig,
-    lookup: () => findOpenIDUser(lookup),
+    lookup: async () => {
+      // Duplicate recovery can only authenticate the subject that won the insert.
+      const result = await findOpenIDUser({ ...lookup, emailVerified: false });
+      return result.user ? result : { user: null, error: ErrorTypes.AUTH_FAILED };
+    },
     createUserIfAbsent,
     findBalanceByUser,
   });

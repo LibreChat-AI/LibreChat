@@ -22,8 +22,9 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
-  countUsers: jest.fn(),
+  updateProviderUser: jest.fn(),
+  countUsersForBootstrap: jest.fn(),
+  withUserBootstrapLock: (operation) => operation(jest.fn().mockResolvedValue(undefined)),
   findBalanceByUser: jest.fn(),
 }));
 
@@ -42,7 +43,12 @@ jest.mock('passport-ldapauth', () => {
 
 const { ErrorTypes } = require('librechat-data-provider');
 const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
-const { findUser, updateUser, countUsers, createUserIfAbsent } = require('~/models');
+const {
+  findUser,
+  updateProviderUser: updateUser,
+  countUsersForBootstrap,
+  createUserIfAbsent,
+} = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 
 // Helper to call the verify callback and wrap in a Promise for convenience
@@ -77,7 +83,7 @@ describe('ldapStrategy', () => {
       .mockReset()
       .mockImplementation(async (data) => ({ ok: true, value: { _id: 'newUserId', ...data } }));
     updateUser.mockReset().mockImplementation(async (id, user) => ({ _id: id, ...user }));
-    countUsers.mockReset().mockResolvedValue(0);
+    countUsersForBootstrap.mockReset().mockResolvedValue(0);
     isEmailDomainAllowed.mockReset().mockReturnValue(true);
     getAppConfig.mockReset().mockResolvedValue({});
     resolveAppConfigForUser.mockReset().mockResolvedValue({});
@@ -239,7 +245,7 @@ describe('ldapStrategy', () => {
   });
 
   it("refuses a first sign-in the USER role's domain list excludes, creating nothing", async () => {
-    countUsers.mockResolvedValue(3);
+    countUsersForBootstrap.mockResolvedValue(3);
     isEmailDomainAllowed.mockImplementation(
       jest.requireActual('@librechat/api').isEmailDomainAllowed,
     );

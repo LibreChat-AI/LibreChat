@@ -1,6 +1,6 @@
 import React from 'react';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { SearchPicker } from './SearchPicker';
 
@@ -55,6 +55,17 @@ test('portals outside the clipping container and selects with the mouse without 
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
+test.each(['wheel', 'touchMove'] as const)(
+  'lets %s scroll the portaled list instead of the modal scroll lock cancelling it',
+  async (gesture) => {
+    const { user } = page();
+    await user.click(screen.getByRole('combobox'));
+    await screen.findByRole('option', { name: 'Alice' });
+    const list = screen.getByRole('listbox');
+    expect(fireEvent[gesture](list)).toBe(true);
+  },
+);
+
 test('selects a portaled option with the keyboard while keeping virtual focus in the input', async () => {
   const { user, pick } = page();
   const input = screen.getByRole('combobox');
@@ -68,13 +79,15 @@ test('selects a portaled option with the keyboard while keeping virtual focus in
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
-test('Escape dismisses the list first and the modal on the next press', async () => {
+test('Escape dismisses the list and clears the search first, and the modal on the next press', async () => {
   const { user } = page();
   const input = screen.getByRole('combobox');
   await user.click(input);
   await screen.findByRole('listbox');
+  expect(input).toHaveValue('al');
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+  expect(input).toHaveValue('');
   expect(input).toHaveFocus();
   expect(input).toHaveAttribute('aria-expanded', 'false');
   expect(screen.getByRole('dialog')).toBeInTheDocument();
@@ -107,4 +120,31 @@ test('clicking another field dismisses only the list', async () => {
   await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   expect(pick).not.toHaveBeenCalled();
+});
+
+test('outside a dialog, Escape clears the search and is marked handled for the container', async () => {
+  const onQueryChange = jest.fn();
+  render(
+    <SearchPicker
+      label="Search people"
+      options={[alice]}
+      renderOptions={(option) => <div>{option.name}</div>}
+      query="al"
+      onQueryChange={onQueryChange}
+      onPick={jest.fn()}
+    />,
+  );
+  const user = userEvent.setup();
+  const input = screen.getByRole('combobox');
+  await user.click(input);
+  await screen.findByRole('listbox');
+  const handled: boolean[] = [];
+  const container = (event: KeyboardEvent) => handled.push(event.defaultPrevented);
+  document.addEventListener('keydown', container);
+  await user.keyboard('{Escape}');
+  document.removeEventListener('keydown', container);
+  await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+  expect(input).toHaveValue('');
+  expect(onQueryChange).toHaveBeenLastCalledWith('');
+  expect(handled).toEqual([true]);
 });

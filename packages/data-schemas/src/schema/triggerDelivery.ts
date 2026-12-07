@@ -130,6 +130,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
       enum: [
         'staging',
         'capability_staging',
+        'joining',
         'batched',
         'pending',
         'capability_pending',
@@ -201,12 +202,14 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     },
     backgroundToolResultErasedAt: { type: Date, select: false },
     backgroundToolResultDeletionPendingAt: { type: Date, select: false },
+    completionSettleUntil: Date,
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
     envelopeBytes: { type: Number, min: 0 },
     coalesceKey: { type: String, maxlength: 128 },
     coalesceFrom: { type: Date },
     coalesceUntil: { type: Date },
+    joinOnly: { type: Boolean },
     batchSize: { type: Number, min: 1 },
     batchBytes: { type: Number, min: 0 },
     batchMemberIds: {

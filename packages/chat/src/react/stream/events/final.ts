@@ -111,13 +111,10 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
   const finalHandler = useCallback(
     (data: TFinalResData, submission: EventSubmission) => {
       const { requestMessage, responseMessage, conversation, runMessages } = data;
-      const {
-        messages,
-        conversation: submissionConvo,
-        isRegenerate = false,
-        isTemporary: _isTemporary = false,
-      } = submission;
+      const { messages, conversation: submissionConvo, isRegenerate = false } = submission;
       const serverConversation = conversation as TConversation;
+      const isTemporary =
+        submission.isTemporary === true || serverConversation?.isTemporary === true;
       setSubmissionStart(null);
 
       try {
@@ -175,6 +172,19 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           return;
         }
 
+        if (
+          drafts.settleApproval &&
+          !isTemporary &&
+          isAddedRequest !== true &&
+          isInitialNewConversationSubmission(submission) &&
+          serverConversation?.lastResponseMessageId != null &&
+          serverConversation.lastResponseMessageId === responseMessage?.messageId
+        ) {
+          drafts.settleApproval(submission, serverConversation);
+        }
+        if (serverConversation?.isTemporary === true && conversation.conversationId) {
+          conversations.remove(conversation.conversationId);
+        }
         if (responseMessage?.attachments && responseMessage.attachments.length > 0) {
           // Process each attachment through the attachmentHandler
           responseMessage.attachments.forEach((attachment) => {
@@ -205,7 +215,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
         const isNewConvo = conversation.conversationId !== submissionConvo.conversationId;
 
         // Skip temporary conversations; the server never generates titles for them.
-        if (isNewConvo && conversation.conversationId && !_isTemporary) {
+        if (isNewConvo && conversation.conversationId && !isTemporary) {
           titles.queue(conversation.conversationId);
         }
 
@@ -308,7 +318,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           /* Pair the durable server stamp with the exact final messages cache object before
            * point/list cache events can ask useConversationSeen to acknowledge it. */
           const serverLastResponseAt = serverConversation.lastResponseAt;
-          if (conversation.conversationId && !_isTemporary && serverLastResponseAt) {
+          if (conversation.conversationId && !isTemporary && serverLastResponseAt) {
             conversations.commitReply(conversation.conversationId, {
               lastResponseAt: serverLastResponseAt,
               lastResponseMessageId: serverConversation.lastResponseMessageId,

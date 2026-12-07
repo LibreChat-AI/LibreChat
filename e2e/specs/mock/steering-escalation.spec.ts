@@ -223,8 +223,13 @@ test.describe('escalating waiting messages to an interrupt', () => {
             { message: 'Pending steers must match the ordinary message column bounds' },
           )
           .toBeLessThan(2);
+        /* Cancel ends where its row's content does: at the bubble's end, less the rail clearance
+           the row keeps only where the rail reaches the column. */
+        const clearance = await cancel
+          .locator('..')
+          .evaluate((actions) => parseFloat(getComputedStyle(actions).paddingInlineEnd));
         expect(
-          Math.abs(cancelBox.x + cancelBox.width - bubbleBox.x - bubbleBox.width),
+          Math.abs(cancelBox.x + cancelBox.width + clearance - bubbleBox.x - bubbleBox.width),
         ).toBeLessThan(2);
         expect(cancelBox.y).toBeGreaterThanOrEqual(bubbleBox.y + bubbleBox.height);
         expect(await cancel.locator('..').evaluate((row) => getComputedStyle(row).flexWrap)).toBe(

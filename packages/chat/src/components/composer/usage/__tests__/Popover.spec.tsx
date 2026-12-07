@@ -64,11 +64,44 @@ describe('Context usage popover', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  it('eases the card between its narrow and wide widths', () => {
+  it('keeps a hover-opened card open when the pointer travels from the trigger into the card', () => {
+    renderPopover();
+    const trigger = screen.getByTestId('token-usage');
+    const card = openByHover();
+
+    fireEvent.pointerLeave(trigger, { pointerType: 'mouse' });
+    advance(50);
+    fireEvent.pointerEnter(card, { pointerType: 'mouse' });
+    settle();
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('survives rapid click open, close, and reopen reversals', () => {
+    renderPopover();
+    const trigger = screen.getByTestId('token-usage');
+
+    fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+    fireEvent.click(trigger, { detail: 1 });
+    advance(50);
+
+    fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+    fireEvent.click(trigger, { detail: 1 });
+    settle();
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('sizes the card directly for narrow and wide layouts without layout width transitions or ease-in', () => {
     const { rerender } = renderPopover();
     openByHover();
     const frame = () => screen.getByRole('button', { name: 'Toggle details' }).parentElement;
-    expect(frame()).toHaveClass('w-72', 'max-w-full', 'transition-width');
+    expect(frame()).toHaveClass('w-72', 'max-w-full');
+    expect(frame()).not.toHaveClass('transition-width', 'ease-in');
 
     rerender(
       <UsagePopover
@@ -81,7 +114,7 @@ describe('Context usage popover', () => {
         <button type="button">Toggle details</button>
       </UsagePopover>,
     );
-    expect(frame()).toHaveClass('w-(--usage-card-wide)', 'max-w-full', 'transition-width');
-    expect(frame()).not.toHaveClass('w-72');
+    expect(frame()).toHaveClass('w-(--usage-card-wide)', 'max-w-full');
+    expect(frame()).not.toHaveClass('w-72', 'transition-width', 'ease-in');
   });
 });

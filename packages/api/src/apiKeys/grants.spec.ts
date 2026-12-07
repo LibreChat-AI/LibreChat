@@ -36,6 +36,7 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { createRunPolicy } from '~/agents/authority/run';
 import { sanitizeJobMetadata } from '~/stream/metadata';
 import { getMCPRequestContext } from '~/mcp/request';
+import { createSafeUser } from '~/utils/env';
 
 const queryTool: Tool = {
   name: 'query',
@@ -304,7 +305,8 @@ function setup(
       const invocation = bindRunGrantInvocation(context, agentId, tool);
       if (!invocation) return 'unrestricted';
       await invocation.authorize({
-        user,
+        // What a tool call is handed: the user the run's config carries, who has no tenant.
+        user: createSafeUser(user) as { id: string },
         serverName: 'warehouse',
         serverConfig,
         toolName: tool,
@@ -341,7 +343,12 @@ afterEach(() => jest.restoreAllMocks());
 const refused = (reason: string) => ({ failure: { reason, automaticReplay: false } });
 
 it('leaves key runs as they were unless the operator asks for grants', async () => {
-  for (const integrations of [null, {}, { mode: 'owner', resources: { warehouse: resource } }]) {
+  for (const integrations of [
+    null,
+    {},
+    { resources: {} },
+    { mode: 'owner', resources: { warehouse: resource } },
+  ]) {
     const s = setup(integrations);
     await expect((await s.run()).call()).resolves.toBe('unrestricted');
     expect(await s.host.service.view(s.identity())).toMatchObject({
@@ -349,6 +356,14 @@ it('leaves key runs as they were unless the operator asks for grants', async () 
       offer: null,
     });
   }
+});
+
+it('preserves delegated grants when the operator declared resources without an explicit mode', async () => {
+  const s = setup({ resources: { warehouse: resource } });
+  await s.allow('agent_a', ['query']);
+  const { call } = await s.run();
+  await expect(call()).resolves.toBe('authorized');
+  await expect(call('list')).rejects.toMatchObject(refused('tool_policy_denied'));
 });
 
 it('refuses every MCP tool of a key that holds no grant for the agent', async () => {
@@ -367,6 +382,15 @@ it('lets a key use the tools its owner allowed for that agent, and no others', a
   const { call } = await s.run();
   await expect(call()).resolves.toBe('authorized');
   await expect(call('list')).rejects.toMatchObject(refused('tool_policy_denied'));
+});
+
+it("holds a tenant's key to its tenant by the request's user, not by the user a call names", async () => {
+  const s = setup();
+  await s.allow('agent_a', ['query']);
+  expect(s.user.tenantId).toBe('tenant');
+  expect(createSafeUser(s.user)).not.toHaveProperty('tenantId');
+  const { call } = await s.run();
+  await expect(call()).resolves.toBe('authorized');
 });
 
 it('keeps a grant to the agent it was made for', async () => {

@@ -6,6 +6,7 @@ import * as Combobox from '@ariakit/react/combobox';
 import type { Option } from '~/common';
 import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import { fieldControl, fieldInvalid } from './Field';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 import { focusOutlineRole } from './Focus';
 import './Dropdown.css';
@@ -124,6 +125,8 @@ const Dropdown: React.FC<DropdownProps> = ({
     value: selectedValue,
     setValue: handleChange,
   });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(selectProps);
 
   const getOptionObject = (val: string | undefined): Option | undefined => {
     if (val == null || val === '') {
@@ -204,7 +207,7 @@ const Dropdown: React.FC<DropdownProps> = ({
         store={selectProps}
         disabled={disabled}
         className={cn(
-          'border-border-control text-text-primary hover:bg-surface-hover relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-all duration-200 ease-in-out',
+          'border-border-control text-text-primary hover:bg-surface-hover min-h-theme-target min-w-theme-target duration-theme-fast relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-colors ease-out motion-reduce:transition-none',
           /** A field-variant trigger keeps the field ink from `fieldControl` in every state. */
           variant !== 'field' && [
             shapeClasses[shape],
@@ -214,9 +217,7 @@ const Dropdown: React.FC<DropdownProps> = ({
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
           disabledFillClasses,
           /** Horizontal padding would squeeze the icon, which flex-shrinks to fit */
-          iconOnly
-            ? 'size-theme-button min-h-theme-target min-w-theme-target justify-center px-0'
-            : 'w-fit max-w-full gap-2 px-3',
+          iconOnly ? 'size-theme-button justify-center px-0' : 'w-fit max-w-full gap-2 px-3',
           variant === 'field' && [fieldControl, fieldInvalid],
           variant === 'compact' && 'h-theme-button-compact px-2.5 py-0 text-xs transition-none',
           triggerClassName,

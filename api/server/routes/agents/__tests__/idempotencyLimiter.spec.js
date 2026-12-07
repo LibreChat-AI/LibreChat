@@ -47,7 +47,7 @@ jest.mock('@librechat/api', () => ({
   isAgentTriggerRequest: jest.fn(() => false),
   captureScheduleFireContext: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
-  exemptFromUserLimiter: (...args) => mockExemptSchedule(...args),
+  exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
   createPrivateTextIngress: jest.fn(
     () =>
@@ -184,7 +184,12 @@ describe('start-generation idempotency before message limiters', () => {
     expect(mockConfigMiddleware).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['/agents/chat/queued-turns', '/agents/chat/queued-turns/v2', '/agents/chat/steer'])(
+  it.each([
+    '/agents/chat/queued-turns',
+    '/agents/chat/queued-turns/v2',
+    '/agents/chat/queued-turns/v3',
+    '/agents/chat/steer',
+  ])(
     'loads policy once ahead of a banned text submission to %s without transforming it',
     async (path) => {
       mockCheckBan.mockImplementationOnce((req, res) => {

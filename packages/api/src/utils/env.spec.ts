@@ -115,6 +115,126 @@ describe('encodeHeaderValue', () => {
   });
 });
 
+describe('literal placeholder values', () => {
+  const values = ['sk-abc$$def', 'A$&B', 'x$`y', "x$'y", '$1', ''];
+
+  it('preserves the credentials from #18762', () => {
+    expect(
+      resolveHeaders({
+        headers: { Authorization: 'Bearer {{MY_TOKEN}}', 'X-Tail': '{{SUFFIX}}-end' },
+        customUserVars: { MY_TOKEN: 'sk-abc$$def', SUFFIX: "x$'y" },
+      }),
+    ).toEqual({ Authorization: 'Bearer sk-abc$$def', 'X-Tail': "x$'y-end" });
+  });
+
+  it.each(values)('preserves custom header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: { Authorization: 'prefix-{{TOKEN}}-{{TOKEN}}-suffix' },
+        customUserVars: { TOKEN: value },
+      }),
+    ).toEqual({ Authorization: `prefix-${value}-${value}-suffix` });
+  });
+
+  it.each(values)('preserves user header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: { 'X-User': 'prefix-{{LIBRECHAT_USER_NAME}}-{{LIBRECHAT_USER_NAME}}-suffix' },
+        user: { name: value },
+      }),
+    ).toEqual({ 'X-User': `prefix-${value}-${value}-suffix` });
+  });
+
+  it.each(values)('preserves body header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: {
+          'X-Conversation': 'prefix-{{LIBRECHAT_BODY_CONVERSATIONID}}-suffix',
+        },
+        body: { conversationId: value },
+      }),
+    ).toEqual({ 'X-Conversation': `prefix-${value}-suffix` });
+  });
+
+  it.each([false, true])('preserves custom MCP values with dbSourced=%s', (dbSourced) => {
+    const value = "$$-$&-$`-$'";
+    const options: MCPOptions = {
+      type: 'stdio',
+      command: 'mcp-server',
+      customUserVars: { TOKEN: { title: 'Token', description: 'Per-user credential' } },
+      env: { TOKEN: 'prefix-{{TOKEN}}-suffix' },
+      args: ['{{TOKEN}}'],
+    };
+    expect(processMCPEnv({ options, customUserVars: { TOKEN: value }, dbSourced })).toEqual({
+      ...options,
+      env: { TOKEN: `prefix-${value}-suffix` },
+      args: [value],
+    });
+  });
+
+  it('preserves OpenID values resolved through the header pipeline', () => {
+    const value = "$$-$&-$`-$'";
+    const user = {
+      ...createTestUser({ provider: 'openid', email: `e${value}@example.com`, name: `n${value}` }),
+      openidId: `sub${value}`,
+      federatedTokens: {
+        access_token: `at${value}`,
+        id_token: 'stored-id-token',
+        refresh_token: 'stored-refresh-token',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      },
+    } as IUser;
+
+    expect(
+      resolveHeaders({
+        headers: {
+          Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'X-Token': '{{LIBRECHAT_OPENID_TOKEN}}',
+          'X-Sub': '{{LIBRECHAT_OPENID_USER_ID}}',
+          'X-Email': '{{LIBRECHAT_OPENID_USER_EMAIL}}',
+          'X-Name': '{{LIBRECHAT_OPENID_USER_NAME}}',
+        },
+        user,
+      }),
+    ).toEqual({
+      Authorization: `Bearer at${value}`,
+      'X-Token': `at${value}`,
+      'X-Sub': `sub${value}`,
+      'X-Email': `e${value}@example.com`,
+      'X-Name': `n${value}`,
+    });
+  });
+
+  it('preserves an expanded environment variable next to a custom variable', () => {
+    process.env.LITERAL_PLACEHOLDER_HOST = "env-$$-$&-$`-$'";
+    try {
+      expect(
+        resolveHeaders({
+          headers: { 'X-Mixed': 'a-${LITERAL_PLACEHOLDER_HOST}:{{TOKEN}}:{{TOKEN}}-z' },
+          customUserVars: { TOKEN: "t-$$-$&-$`-$'" },
+        }),
+      ).toEqual({ 'X-Mixed': "a-env-$$-$&-$`-$':t-$$-$&-$`-$':t-$$-$&-$`-$'-z" });
+    } finally {
+      delete process.env.LITERAL_PLACEHOLDER_HOST;
+    }
+  });
+
+  it.each(['API.KEY', 'KEY+1', '(KEY)', 'KEY[1]', 'K$Y', 'K*Y?', '^KEY|X$'])(
+    'matches the custom variable name %j literally',
+    (name) => {
+      expect(
+        resolveHeaders({
+          headers: { Authorization: `Bearer {{${name}}}`, 'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}' },
+          customUserVars: { [name]: "$$-$&-$`-$'" },
+        }),
+      ).toEqual({
+        Authorization: "Bearer $$-$&-$`-$'",
+        'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}',
+      });
+    },
+  );
+});
+
 describe('resolveHeaders', () => {
   beforeEach(() => {
     process.env.TEST_API_KEY = 'test-api-key-value';
@@ -233,6 +353,71 @@ describe('resolveHeaders', () => {
     });
   });
 
+  it('should process the IDONTHESOURCE placeholder so an external identity can be sent', () => {
+    const user = createTestUser({
+      id: 'user-123',
+      idOnTheSource: 'oid-456',
+    });
+
+    const headers = {
+      'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+    };
+
+    expect(resolveHeaders({ headers, user })).toEqual({ 'X-End-User-Id': 'oid-456' });
+  });
+
+  it('should resolve IDONTHESOURCE to empty string when explicitly undefined or null', () => {
+    const headers = {
+      'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+    };
+
+    expect(
+      resolveHeaders({
+        headers,
+        user: createTestUser({ id: 'user-123', idOnTheSource: undefined }),
+      }),
+    ).toEqual({ 'X-End-User-Id': '' });
+
+    expect(
+      resolveHeaders({
+        headers,
+        user: { ...createTestUser({ id: 'user-123' }), idOnTheSource: null } as unknown as IUser,
+      }),
+    ).toEqual({ 'X-End-User-Id': '' });
+  });
+
+  it('should preserve literal dollar sequences and not expand env vars inside IDONTHESOURCE', () => {
+    const user = createTestUser({
+      id: 'user-123',
+      idOnTheSource: "oid-$$-$&-$`-$'-${TEST_API_KEY}",
+    });
+
+    expect(
+      resolveHeaders({
+        headers: { 'X-End-User-Id': 'id:{{LIBRECHAT_USER_IDONTHESOURCE}}' },
+        user,
+      }),
+    ).toEqual({ 'X-End-User-Id': "id:oid-$$-$&-$`-$'-${TEST_API_KEY}" });
+  });
+
+  it('should prevent customUserVars from spoofing IDONTHESOURCE', () => {
+    const headers = { 'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}' };
+    const customUserVars = { LIBRECHAT_USER_IDONTHESOURCE: 'spoofed-oid' };
+
+    expect(
+      resolveHeaders({
+        headers,
+        user: createTestUser({ id: 'user-123', idOnTheSource: 'real-oid' }),
+        customUserVars,
+      }),
+    ).toEqual({ 'X-End-User-Id': 'real-oid' });
+
+    expect(resolveHeaders({ headers, user: { id: 'user-123' }, customUserVars })).toEqual(headers);
+    expect(
+      resolveHeaders({ headers, user: { id: 'user-123' }, customUserVars, stripUnresolved: true }),
+    ).toEqual({ 'X-End-User-Id': '' });
+  });
+
   it('should handle missing user fields gracefully', () => {
     const user = createTestUser({
       id: 'user-123',
@@ -279,7 +464,7 @@ describe('resolveHeaders', () => {
     });
   });
 
-  it('should prioritize custom user variables over user fields', () => {
+  it('uses authenticated user fields even when custom variables claim the same name', () => {
     const user = createTestUser({
       id: 'user-123',
       email: 'user-email@example.com',
@@ -295,7 +480,28 @@ describe('resolveHeaders', () => {
     const result = resolveHeaders({ headers, user, customUserVars });
 
     expect(result).toEqual({
-      'Test-Email': 'custom-email@example.com',
+      'Test-Email': 'user-email@example.com',
+    });
+  });
+
+  it('does not let a custom name span adjacent placeholders', () => {
+    const headers = { 'X-Identity': '{{PREFIX}}{{LIBRECHAT_USER_ID}}' };
+    const user = createTestUser({ id: 'user-123' });
+    const customUserVars = {
+      'PREFIX}}{{LIBRECHAT_USER_ID': 'someone-else',
+      PREFIX: 'prefix:',
+    };
+    expect(resolveHeaders({ headers, user, customUserVars })).toEqual({
+      'X-Identity': 'prefix:user-123',
+    });
+  });
+
+  it('does not fall back to a custom identity when the authenticated field is unavailable', () => {
+    const headers = { 'X-User': '{{LIBRECHAT_USER_ID}}' };
+    const customUserVars = { LIBRECHAT_USER_ID: 'someone-else' };
+    expect(resolveHeaders({ headers, customUserVars })).toEqual(headers);
+    expect(resolveHeaders({ headers, customUserVars, stripUnresolved: true })).toEqual({
+      'X-User': '',
     });
   });
 
@@ -414,6 +620,7 @@ describe('resolveHeaders', () => {
   it('should replace all allowed user field placeholders', () => {
     const user = {
       id: 'abc',
+      idOnTheSource: 'source-id',
       name: 'Test User',
       username: 'testuser',
       email: 'me@example.com',
@@ -434,6 +641,7 @@ describe('resolveHeaders', () => {
 
     const headers = {
       'X-User-ID': '{{LIBRECHAT_USER_ID}}',
+      'X-User-IdOnTheSource': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
       'X-User-Name': '{{LIBRECHAT_USER_NAME}}',
       'X-User-Username': '{{LIBRECHAT_USER_USERNAME}}',
       'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}',
@@ -455,6 +663,7 @@ describe('resolveHeaders', () => {
     const result = resolveHeaders({ headers, user });
 
     expect(result['X-User-ID']).toBe('abc');
+    expect(result['X-User-IdOnTheSource']).toBe('source-id');
     expect(result['X-User-Name']).toBe('Test User');
     expect(result['X-User-Username']).toBe('testuser');
     expect(result['X-User-Email']).toBe('me@example.com');
@@ -1937,6 +2146,62 @@ describe('processMCPEnv', () => {
         throw new Error('Expected streamable-http options');
       }
     });
+
+    it('resolves IDONTHESOURCE for admin MCP configs but blocks it for dbSourced and plugin configs', () => {
+      const safeUser = createSafeUser(
+        createTestUser({ id: 'user-abc', idOnTheSource: 'entra-oid-789' }),
+      );
+      const httpOptions: MCPOptions = {
+        type: 'streamable-http',
+        url: 'https://api.example.com/{{LIBRECHAT_USER_IDONTHESOURCE}}',
+        headers: {
+          'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+        },
+        oauth_headers: {
+          'X-OAuth-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+        },
+      };
+      const stdioOptions: MCPOptions = {
+        type: 'stdio',
+        command: 'mcp-server',
+        args: ['--user', '{{LIBRECHAT_USER_IDONTHESOURCE}}'],
+        env: { EXTERNAL_USER_ID: '{{LIBRECHAT_USER_IDONTHESOURCE}}' },
+      };
+
+      const adminHttp = processMCPEnv({ options: httpOptions, user: safeUser });
+      if (isStreamableHTTPOptions(adminHttp)) {
+        expect(adminHttp.url).toBe('https://api.example.com/entra-oid-789');
+        expect(adminHttp.headers?.['X-End-User-Id']).toBe('entra-oid-789');
+        expect(adminHttp.oauth_headers?.['X-OAuth-User-Id']).toBe('entra-oid-789');
+      } else {
+        throw new Error('Expected streamable-http options');
+      }
+
+      const adminStdio = processMCPEnv({ options: stdioOptions, user: safeUser });
+      if (isStdioOptions(adminStdio)) {
+        expect(adminStdio.args).toEqual(['--user', 'entra-oid-789']);
+        expect(adminStdio.env?.EXTERNAL_USER_ID).toBe('entra-oid-789');
+      } else {
+        throw new Error('Expected stdio options');
+      }
+
+      for (const blocked of [
+        processMCPEnv({ options: httpOptions, user: safeUser, dbSourced: true }),
+        processMCPEnv({ options: { ...httpOptions, dbId: 'db-server-1' }, user: safeUser }),
+        processMCPEnv({ options: { ...httpOptions, source: 'user' }, user: safeUser }),
+        processMCPEnv({ options: { ...httpOptions, source: 'plugin' }, user: safeUser }),
+      ]) {
+        if (isStreamableHTTPOptions(blocked)) {
+          expect(blocked.url).toBe('https://api.example.com/{{LIBRECHAT_USER_IDONTHESOURCE}}');
+          expect(blocked.headers?.['X-End-User-Id']).toBe('{{LIBRECHAT_USER_IDONTHESOURCE}}');
+          expect(blocked.oauth_headers?.['X-OAuth-User-Id']).toBe(
+            '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+          );
+        } else {
+          throw new Error('Expected streamable-http options');
+        }
+      }
+    });
   });
 });
 
@@ -1944,6 +2209,38 @@ describe('createSafeUser', () => {
   it('returns an empty object for null/undefined users', () => {
     expect(createSafeUser(null)).toEqual({});
     expect(createSafeUser(undefined)).toEqual({});
+  });
+
+  it('preserves idOnTheSource when projecting a safe user', () => {
+    const safeUser = createSafeUser(
+      createTestUser({
+        id: 'user-123',
+        idOnTheSource: 'oid-456',
+        tenantId: 'tenant-secret',
+      }),
+    );
+
+    expect(safeUser.idOnTheSource).toBe('oid-456');
+    expect(safeUser).not.toHaveProperty('tenantId');
+    expect(
+      resolveHeaders({
+        headers: { 'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}' },
+        user: safeUser,
+      }),
+    ).toEqual({ 'X-End-User-Id': 'oid-456' });
+
+    const localSafeUser = createSafeUser({
+      ...createTestUser({ id: 'user-123' }),
+      idOnTheSource: null,
+    } as unknown as IUser);
+
+    expect(localSafeUser.idOnTheSource).toBeNull();
+    expect(
+      resolveHeaders({
+        headers: { 'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}' },
+        user: localSafeUser,
+      }),
+    ).toEqual({ 'X-End-User-Id': '' });
   });
 
   it('falls back to _id (ObjectId) when the virtual id is absent', () => {
@@ -2034,7 +2331,11 @@ describe('resolveHeaders stripUnresolved', () => {
     const localUser = createSafeUser({ id: 'user-123', email: 'me@example.com' } as IUser);
 
     const result = resolveHeaders({
-      headers: { ...templateHeaders, 'X-Email': '{{LIBRECHAT_USER_EMAIL}}' },
+      headers: {
+        ...templateHeaders,
+        'X-Email': '{{LIBRECHAT_USER_EMAIL}}',
+        'X-Source-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+      },
       user: localUser,
       stripUnresolved: true,
     });
@@ -2043,7 +2344,23 @@ describe('resolveHeaders stripUnresolved', () => {
       'X-OpenID-Id': '',
       'X-User-Id': 'user-123',
       'X-Email': 'me@example.com',
+      'X-Source-Id': '',
       'Content-Type': 'application/json',
+    });
+  });
+
+  it('leaves IDONTHESOURCE literal when absent and stripUnresolved is false, and strips it when true', () => {
+    const localUser = createSafeUser({ id: 'user-123' } as IUser);
+    const headers = { 'X-Source-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}' };
+
+    expect(resolveHeaders({ headers, user: localUser })).toEqual({
+      'X-Source-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}',
+    });
+    expect(resolveHeaders({ headers, user: localUser, stripUnresolved: true })).toEqual({
+      'X-Source-Id': '',
+    });
+    expect(resolveHeaders({ headers, stripUnresolved: true })).toEqual({
+      'X-Source-Id': '',
     });
   });
 

@@ -4,6 +4,7 @@ import * as Ariakit from '@ariakit/react';
 import { Close } from '@radix-ui/react-popover';
 import { Flipper, Flipped } from 'react-flip-toolkit';
 import { BookCopy, FileUp, FileX2, Ellipsis } from 'lucide-react';
+import { getEndpointField, getModelLabel } from 'librechat-data-provider';
 import {
   Button,
   PinIcon,
@@ -116,7 +117,7 @@ const PresetItems: FC<{
           </p>
           {hasPresets && (
             <p className="text-text-secondary truncate text-xs">
-              {defaultPreset
+              {defaultPreset?.presetId
                 ? `${localize('com_endpoint_preset_default_item')} ${defaultPreset.title}`
                 : localize('com_endpoint_preset_default_none')}
             </p>
@@ -230,7 +231,12 @@ const PresetItems: FC<{
               endpoint: preset.endpoint,
               endpointsConfig,
             });
-            const presetTitle = getPresetTitle(preset);
+            const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+            const presetTitle = getPresetTitle(
+              preset,
+              undefined,
+              getModelLabel(modelLabels, preset.model),
+            );
 
             return (
               <Close asChild key={`preset-${presetId}`}>

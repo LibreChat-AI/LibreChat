@@ -70,6 +70,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     isUserSubmitted: {
       type: Boolean,
     },
+    artifactRevisions: { type: Object, default: undefined },
     userSubmittedPaths: {
       type: [String],
       default: undefined,
@@ -91,6 +92,18 @@ const messageSchema: Schema<IMessage> = new Schema(
     isTemporary: {
       type: Boolean,
       default: false,
+    },
+    playgroundEdge: { type: String, select: false },
+    playgroundSequence: { type: Number, select: false },
+    playgroundTurn: { type: String, select: false },
+    playgroundOrigin: { type: Boolean },
+    checkpointReservation: {
+      type: new Schema({ token: String, scope: String, until: Date }, { _id: false }),
+      select: false,
+    },
+    snapshotOwner: {
+      type: new Schema({ streamId: String, createdAt: Number, version: Number }, { _id: false }),
+      select: false,
     },
     unfinished: {
       type: Boolean,
@@ -207,6 +220,59 @@ const messageSchema: Schema<IMessage> = new Schema(
               occurredAt: { type: Date, required: true },
             },
           },
+          _id: false,
+          default: undefined,
+        },
+        /** What an outside event was about, on a turn an event subscription started. */
+        detail: {
+          type: {
+            /** A pull request's repository and number; absent on any other item, which has `item`. */
+            repo: String,
+            number: Number,
+            /** `issue` when the repository and number name an issue; absent for a pull request. */
+            kind: { type: String, enum: ['issue'] },
+            /** The item as its provider spells it, on an event that is not about a pull request. */
+            item: String,
+            actor: { type: String, required: true },
+            bot: Boolean,
+            url: String,
+            title: String,
+            state: String,
+            text: String,
+            sha: String,
+            branch: String,
+            labels: { type: [String], default: undefined },
+            /** Members about another item carry its identity; others inherit the root's. */
+            more: {
+              type: [
+                {
+                  _id: false,
+                  type: { type: String, required: true },
+                  occurredAt: { type: Date, required: true },
+                  repo: String,
+                  number: Number,
+                  kind: { type: String, enum: ['issue'] },
+                  item: String,
+                  actor: { type: String, required: true },
+                  bot: Boolean,
+                  url: String,
+                  title: String,
+                  state: String,
+                  text: String,
+                  sha: String,
+                  branch: String,
+                  labels: { type: [String], default: undefined },
+                },
+              ],
+              default: undefined,
+            },
+          },
+          _id: false,
+          default: undefined,
+        },
+        /** What a sender posted, on a turn an event about no item started. */
+        notice: {
+          type: { kind: String, text: String, bytes: Number },
           _id: false,
           default: undefined,
         },
@@ -365,6 +431,7 @@ const messageSchema: Schema<IMessage> = new Schema(
   { timestamps: true },
 );
 
+messageSchema.index({ 'checkpointReservation.scope': 1 }, { sparse: true });
 messageSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 messageSchema.index({ createdAt: 1 });
 messageSchema.index({ messageId: 1, user: 1, tenantId: 1 }, { unique: true });
@@ -396,6 +463,9 @@ messageSchema.index({
  * the sort back into memory for them.
  */
 messageSchema.index({ conversationId: 1, user: 1, createdAt: 1, _id: 1 });
+
+/** Bounds direct-child lookups when an interactive send follows an automatic wake-up. */
+messageSchema.index({ conversationId: 1, user: 1, parentMessageId: 1 });
 
 /**
  * Serves the cursor-paginated message read when sorted by `updatedAt`, the
