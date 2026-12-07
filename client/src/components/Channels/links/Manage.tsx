@@ -181,7 +181,7 @@ export default function Manage({
           </OGDialogTitle>
         </OGDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
-          {items.length > FILTER_THRESHOLD && (
+          {(items.length > FILTER_THRESHOLD || filter !== '') && (
             <FilterInput
               inputId={`${id}-filter`}
               surface="dialog"
