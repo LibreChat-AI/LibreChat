@@ -1219,11 +1219,10 @@ describe('Langfuse feedback scores', () => {
       };
       const result = sendFeedbackScore(score);
       const failure = 'central feedback score create failed: HTTP 503';
-      const rejected = expect(result).rejects.toHaveProperty('message', `langfuse ${failure}`);
       await new Promise((resolve) => setImmediate(resolve));
       const calls = [...fetchMock.mock.calls];
       resolveCentral(failed);
-      await rejected;
+      await expect(result).rejects.toHaveProperty('message', `langfuse ${failure}`);
 
       expect(calls.map(([url]) => url)).toEqual([central, tenant]);
       for (const [, init] of calls) {
