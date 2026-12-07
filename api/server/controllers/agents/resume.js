@@ -25,8 +25,7 @@ const {
   attachAskUserQuestionAnswers,
   findAskUserQuestionContentIndex,
   computeAgentRequestFingerprint,
-  collectAttachedCodeApprovalPolicies,
-  resolveInteractiveResumeApprovalMode,
+  applyInteractiveResumeCodeApproval,
   computeLegacyAgentRequestFingerprint,
   captureAgentCheckpointGeneration,
   deleteAgentCheckpoint,
@@ -2021,19 +2020,6 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         GenerationJobManager.setContentParts(streamId, client.contentParts, job.createdAt);
       }
 
-      const interactiveApprovalMode =
-        !scheduleId &&
-        !job.metadata?.agentEventSuspension &&
-        resolveInteractiveResumeApprovalMode({
-          requested: req.requestedResumeCodeApprovalMode,
-          policies: collectAttachedCodeApprovalPolicies([
-            client.options?.agent,
-            ...(client.agentConfigs?.values() ?? []),
-          ]),
-          approvalsEnabled:
-            req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
-        });
-
       const resumeClient = () =>
         client.resumeCompletion({
           resumeValue: mapped.resumeValue,
@@ -2068,21 +2054,27 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         });
       }
 
-      if (interactiveApprovalMode) {
-        // Verify the paused graph and its approval binding before applying the owner's
-        // new mode. The submitted decision still governs the already-reviewed tool.
-        req.body.codeApprovalMode = interactiveApprovalMode;
-        if (!client.skipSaveConvo) {
-          await setConvoCodeApprovalMode(userId, conversationId, interactiveApprovalMode).catch(
-            (error) => {
-              logger.warn(
-                '[ResumeAgentController] Could not save code approval mode',
-                getSafeErrorMetadata(error),
-              );
-            },
-          );
-        }
-      }
+      await applyInteractiveResumeCodeApproval(
+        {
+          requested: req.requestedResumeCodeApprovalMode,
+          body: req.body,
+          agents: [client.options?.agent, ...(client.agentConfigs?.values() ?? [])],
+          approvalsEnabled:
+            req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
+          triggered: Boolean(scheduleId || job.metadata?.agentEventSuspension),
+          persist: !client.skipSaveConvo,
+          userId,
+          conversationId,
+        },
+        {
+          setConvoCodeApprovalMode,
+          onPersistenceError: (error) =>
+            logger.warn(
+              '[ResumeAgentController] Could not save code approval mode',
+              getSafeErrorMetadata(error),
+            ),
+        },
+      );
 
       await recordToolApprovalAllows({
         userId,

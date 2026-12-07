@@ -416,6 +416,41 @@ export function resolveInteractiveResumeApprovalMode({
 }
 
 /**
+ * Apply the owner's explicit choice after the paused graph, tool and generation have
+ * been verified. The resumed decision still governs the already-reviewed tool.
+ */
+export async function applyInteractiveResumeCodeApproval(
+  input: {
+    requested: unknown;
+    body: { codeApprovalMode?: CodeApprovalMode };
+    agents: readonly (CodeEnvironmentPolicyAgent | null | undefined)[];
+    approvalsEnabled: boolean;
+    triggered: boolean;
+    persist: boolean;
+    userId: string;
+    conversationId: string;
+  },
+  deps: {
+    setConvoCodeApprovalMode: (userId: string, id: string, mode: CodeApprovalMode) => Promise<void>;
+    onPersistenceError: (error: unknown) => void;
+  },
+): Promise<void> {
+  if (input.triggered || !isCodeApprovalMode(input.requested)) return;
+  const mode = resolveInteractiveResumeApprovalMode({
+    requested: input.requested,
+    policies: collectAttachedCodeApprovalPolicies(input.agents),
+    approvalsEnabled: input.approvalsEnabled,
+  });
+  if (mode == null) return;
+  input.body.codeApprovalMode = mode;
+  if (input.persist) {
+    await deps
+      .setConvoCodeApprovalMode(input.userId, input.conversationId, mode)
+      .catch(deps.onPersistenceError);
+  }
+}
+
+/**
  * Conversation fields a turn's writes keep as stored although its save options omit them. A turn
  * with no attached target makes no approval decision, so the mode stored on whichever
  * conversation it is saved under, including an `overrideConvoId` target, stays as it is: leaving

@@ -12,6 +12,7 @@ import {
   resolveAttachedCodeApprovalMode,
   resolvePersistedCodeApprovalMode,
   resolveInteractiveResumeApprovalMode,
+  applyInteractiveResumeCodeApproval,
   getCodeApprovalPreservedFields,
 } from './byom';
 import { canAgentGraphPause } from './admission';
@@ -1076,6 +1077,48 @@ describe('approval mode without attached targets', () => {
       }),
     ).toBeUndefined();
   });
+
+  test.each([
+    { triggered: false, persist: true, expected: 'fullAccess', writes: 1 },
+    { triggered: false, persist: false, expected: 'fullAccess', writes: 0 },
+    { triggered: true, persist: true, expected: 'ask', writes: 0 },
+  ])(
+    'applies the explicit resume choice with trigger=$triggered and persist=$persist',
+    async ({ triggered, persist, expected, writes }) => {
+      const body = { codeApprovalMode: 'ask' as const };
+      const setConvoCodeApprovalMode = jest.fn().mockResolvedValue(undefined);
+      await applyInteractiveResumeCodeApproval(
+        {
+          requested: 'fullAccess',
+          body,
+          agents: [
+            {
+              id: 'agent',
+              codeExecutionContext: {
+                environmentType: 'attached',
+                codeEnvironmentConfigSchema: fullAccessSettings.configSchema,
+              },
+            },
+          ],
+          approvalsEnabled: true,
+          triggered,
+          persist,
+          userId: 'owner',
+          conversationId: 'conversation',
+        },
+        { setConvoCodeApprovalMode, onPersistenceError: jest.fn() },
+      );
+      expect(body.codeApprovalMode).toBe(expected);
+      expect(setConvoCodeApprovalMode).toHaveBeenCalledTimes(writes);
+      if (writes) {
+        expect(setConvoCodeApprovalMode).toHaveBeenCalledWith(
+          'owner',
+          'conversation',
+          'fullAccess',
+        );
+      }
+    },
+  );
 
   describe('persisted mode', () => {
     const permissive = [fullAccessSettings];
