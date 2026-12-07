@@ -2,9 +2,11 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { logger, createModels, createMethods, fixedOccurrenceToken } from '@librechat/data-schemas';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
 import type { SchedulesServiceDeps } from './service';
 import {
   createSchedulesService,
+  recordExpiredScheduleApproval,
   recordScheduledMCPToolAuthFailure,
   ScheduledMCPReceiptFencedError,
 } from './service';
@@ -43,6 +45,19 @@ jest.mock('../stream/GenerationJobManager', () => ({
     isRedis: false,
   },
 }));
+
+it('keeps ordinary approval expiry out of the schedule service', async () => {
+  const load = jest.fn();
+  const job: SerializableJobData = {
+    streamId: 'conversation',
+    userId: 'owner',
+    status: 'aborted',
+    createdAt: 1000,
+    syncSent: false,
+  };
+  await recordExpiredScheduleApproval(job.streamId, job, load);
+  expect(load).not.toHaveBeenCalled();
+});
 
 type ActiveRun = {
   scheduleId: string;

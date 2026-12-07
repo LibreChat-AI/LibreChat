@@ -164,6 +164,14 @@ export function fixedOccurrenceDrained(
   );
 }
 
+function isScheduleOnlyExpiry(job: SerializableJobData): boolean {
+  return (
+    job.status === 'aborted' &&
+    job.error === APPROVAL_EXPIRED_ERROR &&
+    job.agentEventDeliveryKey == null
+  );
+}
+
 export function fixedTerminalExecution(
   job: SerializableJobData,
   settlingExpiry = false,
@@ -179,11 +187,7 @@ export function fixedTerminalExecution(
     return;
   const ref = fixedGeneration(job, job.createdAt);
   // For schedule-only expiry the host action is the bookkeeping we're about to run.
-  const expiry =
-    settlingExpiry &&
-    job.status === 'aborted' &&
-    job.error === APPROVAL_EXPIRED_ERROR &&
-    job.agentEventDeliveryKey == null;
+  const expiry = settlingExpiry && isScheduleOnlyExpiry(job);
   if (ref && fixedOccurrenceDrained(job, ref, expiry)) {
     return { ...ref, providerExecutionId: job.providerExecutionId };
   }
@@ -199,7 +203,7 @@ export function createFixedDrainRecorder(
       !job.providerExecutionId ||
       (paused
         ? job.status !== 'requires_action' || job.terminalPersistencePending === true
-        : !fixedOccurrenceDrained(job, ref))
+        : !fixedOccurrenceDrained(job, ref, isScheduleOnlyExpiry(job)))
     )
       return;
     const providerExecutionId = job.providerExecutionId;

@@ -18,7 +18,7 @@ export interface ScheduleHoldRef {
 
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
 export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
-export type FixedScheduleStop = FixedScheduleGeneration & { attempt: string };
+export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
 export interface ISchedule {
   _id?: Types.ObjectId;
@@ -159,6 +159,8 @@ export interface IScheduleRun {
    *  set while the route is still persisting. */
   abortPersistedAt?: Date;
   fixedStopAttempt?: string;
+  /** Provider segment selected by the winning abort transition. */
+  fixedStopExecution?: string;
   fixedStopAcknowledged?: string;
   /** The schedule's configRevision at claim time. */
   configRevision?: number;

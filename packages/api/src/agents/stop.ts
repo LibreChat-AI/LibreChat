@@ -68,6 +68,7 @@ export interface StopGenerationDeps {
     | 'acknowledgeScheduledStopPersistence'
     | 'recordScheduleOutcome'
     | 'beginFixedScheduleStop'
+    | 'bindFixedScheduleStop'
     | 'acknowledgeFixedScheduleStop'
   >;
 }
@@ -288,7 +289,7 @@ export async function stopGeneration(
      * That frame can immediately drain a queued follow-up, whose parent must already exist
      * and whose graph must not see a stale HITL checkpoint. Throwing makes the manager
      * publish a conservative reconciliation frame instead of an unsafe normal FINAL. */
-    beforePublish: (pending) => {
+    beforePublish: async (pending) => {
       const save = () =>
         persistFixedOccurrence(pending.jobData ?? undefined, user.id, streamId, () =>
           persistStoppedTurn(pending, {
@@ -299,15 +300,17 @@ export async function stopGeneration(
             checkpointGeneration,
           }),
         );
-      if (!fixed) return save();
+      if (!fixed || !attempt) return save();
+      const providerExecutionId = pending.jobData?.providerExecutionId;
       if (
         pending.jobData?.createdAt !== fixed.createdAt ||
-        pending.jobData.fixedScheduleToken !== job.metadata?.fixedScheduleToken
+        pending.jobData.fixedScheduleToken !== job.metadata?.fixedScheduleToken ||
+        !providerExecutionId ||
+        !(await deps.schedules.bindFixedScheduleStop({ ...fixed, attempt, providerExecutionId }))
       )
         throw new Error('Fixed schedule Stop generation changed');
-      return save().then(() => {
-        fixedPersisted = true;
-      });
+      await save();
+      fixedPersisted = true;
     },
   });
 
@@ -386,9 +389,14 @@ export async function stopGeneration(
     });
   }
 
+  const providerExecutionId = abortResult.jobData?.providerExecutionId;
   const fixedAcknowledged =
-    fixed && attempt && fixedPersisted && !abortResult.persistenceFailed
-      ? await deps.schedules.acknowledgeFixedScheduleStop({ ...fixed, attempt })
+    fixed && attempt && providerExecutionId && fixedPersisted && !abortResult.persistenceFailed
+      ? await deps.schedules.acknowledgeFixedScheduleStop({
+          ...fixed,
+          attempt,
+          providerExecutionId,
+        })
       : false;
   if (fixed && fixedAcknowledged) {
     await deps.schedules.recordScheduleOutcome({

@@ -136,6 +136,7 @@ export type ScheduleMethods = {
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
@@ -322,6 +323,9 @@ export type ScheduleMethods = {
   getUnbookkeptRuns: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   finalizeBookkeeping: (params: RecordRunOutcomeParams) => Promise<void>;
   recordRunOutcome: (params: RecordRunOutcomeParams) => Promise<void>;
+  recordFixedExpiryOutcome: (
+    params: RecordRunOutcomeParams & { fixedTerminal: FixedScheduleDrain },
+  ) => Promise<boolean>;
   recordSkippedRun: (
     data: Partial<IScheduleRun> & {
       scheduleId: string;
@@ -414,22 +418,36 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       },
       {
         $set: { abortRequestedAt: new Date(), abortSource: 'stop', fixedStopAttempt: attempt },
-        $unset: { abortPersistedAt: 1, fixedStopAcknowledged: 1 },
+        $unset: { abortPersistedAt: 1, fixedStopAcknowledged: 1, fixedStopExecution: 1 },
       },
       admissionWrite,
     );
     return result.acknowledged && result.modifiedCount === 1 ? attempt : false;
   }
 
-  async function acknowledgeFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+  const fixedStop = (ref: FixedScheduleStop) => ({
+    $and: [fixedRun(ref)],
+    jobCreatedAt: new Date(ref.createdAt),
+    fixedScheduleAdmission: 'admitted',
+    abortSource: 'stop',
+    fixedStopAttempt: ref.attempt,
+  });
+
+  async function bindFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const provider = ref.providerExecutionId;
     const result = await ScheduleRun().updateOne(
-      {
-        $and: [fixedRun(ref)],
-        jobCreatedAt: new Date(ref.createdAt),
-        fixedScheduleAdmission: 'admitted',
-        abortSource: 'stop',
-        fixedStopAttempt: ref.attempt,
-      },
+      { ...fixedStop(ref), $or: [{ fixedStopExecution: null }, { fixedStopExecution: provider }] },
+      { $set: { fixedStopExecution: provider } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function acknowledgeFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const result = await ScheduleRun().updateOne(
+      { ...fixedStop(ref), fixedStopExecution: ref.providerExecutionId },
       { $set: { abortPersistedAt: new Date(), fixedStopAcknowledged: ref.attempt } },
       admissionWrite,
     );
@@ -463,6 +481,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return (
       Number.isSafeInteger(ref.createdAt) &&
       ref.createdAt > 0 &&
+      typeof ref.providerExecutionId === 'string' &&
       ref.providerExecutionId.length > 0 &&
       ref.providerExecutionId.length <= 128
     );
@@ -505,7 +524,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const settled = await ScheduleRun()
       .findOne(proof)
       .select(
-        '_id fixedScheduleTarget abortRequestedAt abortSource fixedStopAttempt fixedStopAcknowledged',
+        '_id fixedScheduleTarget abortRequestedAt abortSource fixedStopAttempt fixedStopAcknowledged fixedStopExecution',
       )
       .read('primary')
       .readConcern('majority')
@@ -517,6 +536,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           | 'abortRequestedAt'
           | 'abortSource'
           | 'fixedStopAttempt'
+          | 'fixedStopExecution'
           | 'fixedStopAcknowledged'
         >
       >();
@@ -525,7 +545,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       (settled.abortRequestedAt != null || settled.abortSource != null) &&
       (settled.abortSource !== 'stop' ||
         !settled.fixedStopAttempt ||
-        settled.fixedStopAcknowledged !== settled.fixedStopAttempt)
+        settled.fixedStopAcknowledged !== settled.fixedStopAttempt ||
+        settled.fixedStopExecution !== ref.providerExecutionId)
     )
       return false;
     if (settled.fixedScheduleTarget == null) return true;
@@ -1604,7 +1625,17 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * guarded row transition but walks the balance-skip streak instead of the failure
    * streak — the owner's credits, not the schedule, are at fault.
    */
-  async function recordRunOutcome(params: RecordRunOutcomeParams): Promise<void> {
+  async function recordRunOutcome(
+    params: RecordRunOutcomeParams,
+    requireFixedDrain?: true,
+  ): Promise<void | false> {
+    if (
+      requireFixedDrain &&
+      (params.status === 'requires_action' ||
+        !params.fixedTerminal ||
+        !validDrain(params.fixedTerminal))
+    )
+      return false;
     params = {
       ...params,
       ...projectScheduleMCPReceipt({ status: params.status, error: params.error, mcp: params.mcp }),
@@ -1663,9 +1694,28 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         resumeClaimStaleBefore: params.resumeClaimStaleBefore,
       },
       params.fixedTerminal,
+      requireFixedDrain,
     );
-    // No-match guard: never touch schedule bookkeeping without a matching run.
+    // A fixed expiry hook can be replayed after the terminal write or hold release.
     if (settled == null) {
+      const terminal = requireFixedDrain && params.fixedTerminal;
+      if (!terminal) return;
+      const { fixedScheduleTarget, ...scope } = fixedRun(terminal);
+      const certified = await ScheduleRun()
+        .exists({
+          $and: [scope],
+          $or: [
+            { fixedScheduleTarget },
+            { fixedScheduleTarget: null, conversationId: fixedScheduleTarget },
+          ],
+          jobCreatedAt: new Date(terminal.createdAt),
+          fixedScheduleAdmission: 'admitted',
+          fixedDrainExecution: terminal.providerExecutionId,
+          status: { $in: TERMINAL_CARD_STATUSES },
+        })
+        .read('primary')
+        .readConcern('majority');
+      if (!certified) return false;
       return;
     }
     // SINGLE SEAM: the config fence is DERIVED here from the row being settled, not
@@ -2321,6 +2371,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     cancelFixedScheduleRun,
     bindFixedScheduleGeneration,
     beginFixedScheduleStop,
+    bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,
     recordFixedScheduleDrain,
     getScheduleHoldsForRelease,
@@ -2376,7 +2427,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     deleteSchedulesByUser,
     getUnbookkeptRuns,
     finalizeBookkeeping,
-    recordRunOutcome,
+    recordRunOutcome: async (params) => {
+      await recordRunOutcome(params);
+    },
+    recordFixedExpiryOutcome: async (params) => (await recordRunOutcome(params, true)) !== false,
     recordSkippedRun,
     getRunsForReconciliation,
     markRunsReconciled,

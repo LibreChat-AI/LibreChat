@@ -5205,10 +5205,20 @@ class GenerationJobManagerClass {
     for (let attempt = 0; attempt < 3 && drainedSteers == null; attempt++) {
       const expectedActionId =
         transitionFrom === 'requires_action' ? currentAfterConflict?.pendingActionId : undefined;
+      const provider = jobData.fixedScheduleToken
+        ? currentAfterConflict?.providerExecutionId
+        : undefined;
+      if (
+        jobData.fixedScheduleToken &&
+        (!provider || !this.jobStore.providerGuardedStatusTransitions)
+      ) {
+        break;
+      }
       drainedSteers = await this.jobStore.transitionStatusAndDrainSteers(streamId, {
         from: transitionFrom,
         to: 'aborted',
         expectCreatedAt: jobData.createdAt,
+        ...(provider && { expectProviderExecutionId: provider }),
         ...(expectedActionId != null && { expectActionId: expectedActionId }),
         patch: {
           completedAt: terminalPersistenceStartedAt,
@@ -5243,6 +5253,7 @@ class GenerationJobManagerClass {
         break;
       }
       if (
+        (!provider || currentAfterConflict.providerExecutionId === provider) &&
         currentAfterConflict.status === transitionFrom &&
         (transitionFrom !== 'requires_action' ||
           currentAfterConflict.pendingActionId === expectedActionId)
@@ -8943,6 +8954,17 @@ class GenerationJobManagerClass {
     const job = await retryRedisFinalization(recovery, () => this.jobStore.getJob(streamId));
     if (
       marked &&
+      job?.fixedScheduleToken &&
+      job.createdAt === expectedCreatedAt &&
+      job.providerExecutionId === providerExecutionId &&
+      job.providerExecutionStartedId === providerExecutionId &&
+      this.openProviderExecutions.has(key) &&
+      terminalPersistencePending !== true
+    ) {
+      await this.recordFixedDrain?.(job);
+    }
+    if (
+      marked &&
       job?.createdAt === expectedCreatedAt &&
       job.providerExecutionId === providerExecutionId &&
       job.providerDrained === true &&
@@ -8953,17 +8975,6 @@ class GenerationJobManagerClass {
       } else {
         await this.runTerminalHostActionHandler(streamId, job);
       }
-    }
-    if (
-      marked &&
-      job?.fixedScheduleToken &&
-      job.createdAt === expectedCreatedAt &&
-      job.providerExecutionId === providerExecutionId &&
-      job.providerExecutionStartedId === providerExecutionId &&
-      this.openProviderExecutions.has(key) &&
-      terminalPersistencePending !== true
-    ) {
-      await this.recordFixedDrain?.(job);
     }
     if (
       marked &&

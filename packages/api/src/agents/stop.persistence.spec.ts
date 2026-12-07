@@ -19,13 +19,13 @@ import {
   restoreEventProject,
 } from './events/project';
 import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { createSchedulesService, recordExpiredScheduleApproval } from '~/schedules/service';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createFixedDrainRecorder, fixedOccurrenceWrites } from '~/schedules/occurrence';
 import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createTriggerExecutionContext } from './authority/context';
 import { ensureEventTurnConversation } from '~/conversations/save';
-import { createSchedulesService } from '~/schedules/service';
 import { buildPendingAction } from '~/agents/hitl/policy';
 import { stopGeneration } from './stop';
 
@@ -198,6 +198,7 @@ async function fixture(
       restoreEventProject: (saved) => restoreEventProject(saved, verification),
       checkpoints: { capture: jest.fn(), remove: jest.fn() },
       schedules: {
+        bindFixedScheduleStop: methods.bindFixedScheduleStop,
         beginFixedScheduleStop: methods.beginFixedScheduleStop,
         acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
         beginScheduledStop: jest.fn(),
@@ -640,9 +641,25 @@ it(
         await f.reconcile();
         expect(await f.hold()).toBe(f.token);
 
-        f.jobs.setApprovalExpiredHandler(async () => {
-          if (!(await f.service.recordScheduleOutcome(outcome))) throw new Error('outcome pending');
-        });
+        const expire: NonNullable<Parameters<typeof f.jobs.setApprovalExpiredHandler>[0]> = async (
+          streamId,
+          snapshot,
+        ) => {
+          await f.store.deleteJob(streamId, snapshot.createdAt);
+          expect(await f.store.getJob(id)).toBeNull();
+          const stale = {
+            ...snapshot,
+            providerExecutionId: 'stale',
+            providerExecutionStartedId: 'stale',
+          };
+          await expect(
+            recordExpiredScheduleApproval(streamId, stale, () => f.service),
+          ).rejects.toThrow('Failed to settle expired scheduled approval');
+          expect(await f.row()).toMatchObject({ status: 'requires_action' });
+          await recordExpiredScheduleApproval(streamId, snapshot, () => f.service);
+        };
+        const winner = jest.fn(expire);
+        f.jobs.setApprovalExpiredHandler(winner);
         // Interrupt after the actual run-row terminal write and before schedule bookkeeping.
         const write = jest.spyOn(database.models.Schedule, 'updateOne').mockImplementation(() => {
           throw new Error('bookkeeping unavailable');
@@ -651,6 +668,7 @@ it(
           await expect(f.jobs.expireApproval(id, action.actionId, f.job.createdAt)).resolves.toBe(
             true,
           );
+          expect(winner).toHaveBeenCalledTimes(1);
           expect(await f.row()).toMatchObject({
             status: 'interrupted',
             bookkept: false,
@@ -665,6 +683,10 @@ it(
         expect(await f.hold()).toBe(f.token);
         await methods.finalizeBookkeeping({ ...outcome, autoDisableAfterFailures: 3 });
         await f.reconcile();
+        const [streamId, snapshot] = winner.mock.calls[0];
+        await expect(
+          recordExpiredScheduleApproval(streamId, snapshot, () => f.service),
+        ).resolves.toBeUndefined();
         expect(await f.hold()).toBeUndefined();
       } finally {
         f.jobs.setApprovalExpiredHandler(undefined);
@@ -672,6 +694,45 @@ it(
       }
     }),
   60_000,
+);
+
+it.each([true, false])('keeps expiry held without proof (owner drains: %s)', (drains) =>
+  inTenant(async (tenantId) => {
+    const f = await fixedFixture(tenantId);
+    const id = f.ref.conversationId;
+    try {
+      const action = buildPendingAction(buildToolApprovalPayload([]), {
+        streamId: id,
+        conversationId: id,
+        runId: 'run',
+        responseMessageId: f.responseMessageId,
+      });
+      await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
+      await f.service.recordScheduleOutcome({ ...f.ref, status: 'requires_action' });
+      f.jobs.setApprovalExpiredHandler((streamId, job) =>
+        recordExpiredScheduleApproval(streamId, job, () => f.service),
+      );
+      await expect(f.jobs.expireApproval(id, action.actionId, f.job.createdAt)).resolves.toBe(true);
+      expect(await f.receipt()).toBeUndefined();
+      expect(await f.hold()).toBe(f.token);
+      if (drains) {
+        await expect(
+          f.jobs.markProviderExecutionDrained(id, f.job.createdAt, f.provider),
+        ).resolves.toBe(true);
+        expect(await f.row()).toMatchObject({
+          status: 'interrupted',
+          bookkept: true,
+          fixedDrainExecution: f.provider,
+        });
+      }
+      await f.restart();
+      await f.reconcile();
+      expect(await f.hold()).toBe(drains ? undefined : f.token);
+    } finally {
+      f.jobs.setApprovalExpiredHandler(undefined);
+      await f.dispose();
+    }
+  }),
 );
 
 it(
@@ -732,7 +793,7 @@ it(
 );
 
 it(
-  'does not certify a paused or superseded provider in the same generation',
+  'binds Stop to the resumed segment when resume wins the first abort CAS',
   () =>
     inTenant(async (tenantId) => {
       const f = await fixedFixture(tenantId);
@@ -752,20 +813,42 @@ it(
         );
         expect((await f.row())?.fixedPausedDrainExecution).toBe(f.provider);
         expect(await f.receipt()).toBeUndefined();
-        await expect(
-          f.jobs.approvals.resolve(
-            id,
-            action.actionId,
-            {
-              providerExecutionId: provider,
-              providerDrained: true,
-            },
-            epoch,
-          ),
-        ).resolves.toBe(true);
-        await restartMongo();
-        await expect(f.jobs.beginProviderExecution(id, epoch, provider)).resolves.toBe(true);
-        await expect(f.stop()).resolves.toMatchObject({ ok: true });
+        const transition = f.store.transitionStatusAndDrainSteers.bind(f.store);
+        const abort = jest
+          .spyOn(f.store, 'transitionStatusAndDrainSteers')
+          .mockImplementationOnce(async (streamId, args) => {
+            expect(args.expectProviderExecutionId).toBe(f.provider);
+            await expect(
+              f.jobs.approvals.resolve(
+                id,
+                action.actionId,
+                { providerExecutionId: provider, providerDrained: true },
+                epoch,
+              ),
+            ).resolves.toBe(true);
+            await expect(f.jobs.beginProviderExecution(id, epoch, provider)).resolves.toBe(true);
+            return transition(streamId, args);
+          });
+        const ack = jest.spyOn(f.deps.schedules, 'acknowledgeFixedScheduleStop');
+        ack.mockImplementationOnce(async (ref) => {
+          expect(ref.providerExecutionId).toBe(provider);
+          await restartMongo();
+          const stale = { ...ref, providerExecutionId: f.provider };
+          expect(await methods.bindFixedScheduleStop(stale)).toBe(false);
+          expect(await methods.acknowledgeFixedScheduleStop(stale)).toBe(false);
+          expect((await f.row())?.fixedStopAcknowledged).toBeUndefined();
+          expect(await f.hold()).toBe(f.token);
+          return methods.acknowledgeFixedScheduleStop(ref);
+        });
+        await expect(f.stop()).resolves.toMatchObject({
+          ok: true,
+          value: { persistenceFailed: false },
+        });
+        expect(abort).toHaveBeenCalledTimes(2);
+        expect(await f.row()).toMatchObject({
+          fixedStopExecution: provider,
+          fixedStopAcknowledged: (await f.row())?.fixedStopAttempt,
+        });
         await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(
           false,
         );
@@ -892,15 +975,27 @@ it('keeps the hold on stale and unscoped acknowledgments after the provider drai
       });
       await methods.markRunAbortPersisted(f.ref.scheduleId, f.ref.scheduledFor);
       await expect(
-        methods.acknowledgeFixedScheduleStop({ ...f.generation, attempt: randomUUID() }),
+        methods.acknowledgeFixedScheduleStop({
+          ...f.generation,
+          attempt: randomUUID(),
+          providerExecutionId: f.provider,
+        }),
       ).resolves.toBe(false);
       await expect(
         methods.acknowledgeFixedScheduleStop({
           ...f.generation,
           attempt: String(attempt),
+          providerExecutionId: f.provider,
           createdAt: f.job.createdAt - 1,
         }),
       ).resolves.toBe(false);
+      await expect(
+        methods.acknowledgeFixedScheduleStop({
+          ...f.generation,
+          attempt: String(attempt),
+          providerExecutionId: f.provider,
+        }),
+      ).resolves.toBe(false); // No winning abort bound this attempt.
       await f.reconcile();
       expect(await f.hold()).toBe(f.token);
     } finally {

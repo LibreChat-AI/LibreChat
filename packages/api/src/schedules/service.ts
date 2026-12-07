@@ -59,11 +59,15 @@ import {
   checkpointStorageConfigs,
 } from '../agents/checkpointer';
 import {
+  isStopConfirmed,
+  PROVIDER_DRAIN_TIMEOUT_MS,
+  APPROVAL_EXPIRED_ERROR,
+} from '../stream/interfaces/IJobStore';
+import {
   cancelUnstartedFixedOccurrence,
   fixedOccurrenceDrained,
   fixedTerminalExecution,
 } from './occurrence';
-import { isStopConfirmed, PROVIDER_DRAIN_TIMEOUT_MS } from '../stream/interfaces/IJobStore';
 import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
@@ -114,6 +118,29 @@ function jobMatchesIdentity(
     return false;
   }
   return new Date(job.scheduledFor).getTime() === new Date(identity.scheduledFor).getTime();
+}
+
+/** Keep the generation runtime independent of the schedule service and resolve it only for schedules. */
+export async function recordExpiredScheduleApproval(
+  streamId: string,
+  job: SerializableJobData,
+  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'>,
+): Promise<void> {
+  if (!job.scheduleId || !job.scheduledFor) return;
+  const input: RecordScheduleOutcomeInput = {
+    scheduleId: job.scheduleId,
+    scheduledFor: job.scheduledFor,
+    streamId,
+    jobCreatedAt: job.createdAt,
+    status: 'interrupted',
+    conversationId: job.conversationId ?? streamId,
+    error: 'Approval expired before a decision was made',
+  };
+  const service = getService();
+  const recorded = job.fixedScheduleToken
+    ? await service.recordFixedApprovalExpiry(input, job)
+    : await service.recordScheduleOutcome(input);
+  if (!recorded) throw new Error('Failed to settle expired scheduled approval');
 }
 
 export interface RecordScheduleOutcomeInput {
@@ -204,6 +231,10 @@ export interface SchedulesService {
     options?: { signal?: AbortSignal },
   ) => Promise<FireResult | null>;
   recordScheduleOutcome: (input: RecordScheduleOutcomeInput) => Promise<boolean>;
+  recordFixedApprovalExpiry: (
+    input: RecordScheduleOutcomeInput,
+    job: SerializableJobData,
+  ) => Promise<boolean>;
   recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
   getMCPReceiptRetryPolicy: (
     input: ScheduleMCPFailureInput,
@@ -233,6 +264,7 @@ export interface SchedulesService {
     settle?: { status: ScheduleRunOutcomeStatus; conversationId?: string; error?: string };
   }) => Promise<void>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   /** Re-enters a paused occurrence into the DB-enforced global/same-schedule
    * capacity set before its approval job is allowed to resume. */
@@ -1445,17 +1477,20 @@ export function createSchedulesService(
     }
   }
 
-  async function recordScheduleOutcome({
-    scheduleId,
-    scheduledFor,
-    streamId,
-    jobCreatedAt,
-    status,
-    conversationId,
-    checkpointNamespace,
-    clearConversationId,
-    error,
-  }: RecordScheduleOutcomeInput): Promise<boolean> {
+  async function recordScheduleOutcome(
+    {
+      scheduleId,
+      scheduledFor,
+      streamId,
+      jobCreatedAt,
+      status,
+      conversationId,
+      checkpointNamespace,
+      clearConversationId,
+      error,
+    }: RecordScheduleOutcomeInput,
+    expiry?: SerializableJobData,
+  ): Promise<boolean> {
     if (!scheduleId || !scheduledFor) {
       return true;
     }
@@ -1515,9 +1550,11 @@ export function createSchedulesService(
     let fixedTerminal: FixedScheduleDrain | undefined;
     if (streamId && jobCreatedAt != null) {
       try {
-        const job = await GenerationJobManager.getJobStore()?.getJob(streamId);
+        // The expiry CAS already selected this segment. A store reread can lose it.
+        const job = expiry ?? (await GenerationJobManager.getJobStore()?.getJob(streamId));
         if (
           job?.createdAt === jobCreatedAt &&
+          (!expiry || (job.streamId === streamId && job.error === APPROVAL_EXPIRED_ERROR)) &&
           job.scheduleId === scheduleId &&
           new Date(job.scheduledFor ?? '').getTime() === new Date(scheduledFor).getTime()
         ) {
@@ -1532,6 +1569,8 @@ export function createSchedulesService(
         return false;
       }
     }
+
+    if (expiry && !fixedTerminal) return false;
 
     let pauseState: Awaited<ReturnType<ScheduleMethods['getScheduleRunAbortState']>> | undefined;
     if (!terminal && !pending && mcp.length === 0) {
@@ -1569,7 +1608,7 @@ export function createSchedulesService(
       effectiveError = mcp.some((item) => item.reason)
         ? encodeReceipts(mcp)
         : 'MCP unattended authorization unavailable';
-    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
@@ -1594,7 +1633,7 @@ export function createSchedulesService(
     }
     if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
       return false;
-    if (missingAuth && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+    if (missingAuth && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
       try {
         const live = await GenerationJobManager.getJobStore()?.getJob(streamId);
         if (
@@ -1625,7 +1664,7 @@ export function createSchedulesService(
         const schedule = await methods.getScheduleById(scheduleId);
         const owner = schedule ? await engineDeps.getUserContext(schedule.user) : null;
         const limits = await getLimits(owner ?? undefined);
-        await methods.recordRunOutcome({
+        const outcome = {
           scheduleId,
           scheduledFor: new Date(scheduledFor),
           status: effectiveStatus,
@@ -1639,8 +1678,14 @@ export function createSchedulesService(
           ...(fixedTerminal && { fixedTerminal }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
-        });
-        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+        };
+        if (expiry && fixedTerminal) {
+          if (!(await methods.recordFixedExpiryOutcome({ ...outcome, fixedTerminal })))
+            return false;
+        } else {
+          await methods.recordRunOutcome(outcome);
+        }
+        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
             if (
@@ -2515,10 +2560,15 @@ export function createSchedulesService(
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    recordFixedApprovalExpiry: (input, job) =>
+      tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
+        recordScheduleOutcome(input, job),
+      ),
     recordMCPToolAuthFailure,
     getMCPReceiptRetryPolicy,
     registerMCPSettlement,
     beginFixedScheduleStop: methods.beginFixedScheduleStop,
+    bindFixedScheduleStop: methods.bindFixedScheduleStop,
     acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
     beginScheduledStop,
     acknowledgeScheduledStopPersistence,

@@ -425,6 +425,7 @@ export type TriggerRuns = {
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
     terminal?: FixedScheduleDrain,
+    requireFixedDrain?: true,
   ) => Promise<TriggerRunSettlement | null>;
   /**
    * Inserts the row of a run that never starts, marked as not yet settled with its subject.
@@ -1078,6 +1079,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
     terminal?: FixedScheduleDrain,
+    requireFixedDrain?: true,
   ): Promise<TriggerRunSettlement | null> {
     const at = where(ref);
     if (at == null) return null;
@@ -1143,6 +1145,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
                   { abortSource: null, abortRequestedAt: null },
                   {
                     abortSource: 'stop',
+                    fixedStopExecution: terminal?.providerExecutionId,
                     fixedStopAttempt: { $type: 'string', $ne: '' },
                     $expr: { $eq: ['$fixedStopAttempt', '$fixedStopAcknowledged'] },
                   },
@@ -1150,8 +1153,17 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
                   // cannot turn a staged drain into a terminal certificate.
                   ...(!provider ? [{ abortSource: { $ne: 'stop' } }] : []),
                 ],
-                ...(provider && { fixedPausedDrainExecution: provider, fixedDrainExecution: null }),
               },
+              ...(provider
+                ? [
+                    {
+                      $or: [
+                        { fixedPausedDrainExecution: provider, fixedDrainExecution: null },
+                        { fixedDrainExecution: provider },
+                      ],
+                    },
+                  ]
+                : []),
             ],
           }
         : live;
@@ -1190,7 +1202,8 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     };
     if (terminal && !exact) return null;
     const row =
-      (exact && terminal ? await write(terminal.providerExecutionId) : null) ?? (await write());
+      (exact && terminal ? await write(terminal.providerExecutionId) : null) ??
+      (requireFixedDrain ? null : await write());
     if (row == null) return null;
     return {
       status,
