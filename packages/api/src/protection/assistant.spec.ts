@@ -338,6 +338,31 @@ it('streams an approved prefix, then aborts a blocked batch without committing t
   }
 });
 
+it('admits ordinary prose starting with a SQL keyword in the batched profile', async () => {
+  const provider = await fixture(['With ', 'pleasure, I can help.']);
+  try {
+    const job = await setup(provider.agent, {
+      appConfig: {
+        config: {
+          outputProtection: {
+            ...config.outputProtection,
+            assistantText: {
+              ...config.outputProtection.assistantText,
+              batching: { batchBytes: 128, flushMs: 25 },
+            },
+          },
+        },
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+      },
+    });
+    await job.stream();
+    expect(JSON.stringify(job.contentParts)).toContain('With pleasure, I can help.');
+  } finally {
+    await provider.close();
+  }
+});
+
 it('falls back to whole-reply inspection for defaults, regex features and mixed rules', () => {
   const base = {
     ...config.outputProtection.assistantText,

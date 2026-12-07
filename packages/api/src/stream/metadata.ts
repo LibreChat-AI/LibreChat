@@ -1,4 +1,5 @@
 import {
+  Constants,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
 } from 'librechat-data-provider';
@@ -51,8 +52,17 @@ export function buildGenerationStartedResponse(input: {
   return { ...input, status: 'started' };
 }
 
+export function partialAssistantFields(
+  job: Pick<SerializableJobData, 'assistantBatch'> | null | undefined,
+): { finish_reason?: string } {
+  return job?.assistantBatch === true
+    ? { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) }
+    : {};
+}
+
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.assistantBatch === true) patch.assistantBatch = true;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(
       metadata.terminalPersistenceOwner,

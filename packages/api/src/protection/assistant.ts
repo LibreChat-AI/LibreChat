@@ -101,6 +101,13 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   next();
 };
 
+export function assistantBatchJob(config?: AssistantConfig | null): { assistantBatch?: true } {
+  const policy = config?.config?.outputProtection?.assistantText;
+  return policy?.batching != null && createAssistantProtection(policy).batching != null
+    ? { assistantBatch: true }
+    : {};
+}
+
 export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
   const config = (req as typeof req & { config?: AssistantConfig }).config;
   if (config?.config?.outputProtection?.assistantText?.batching == null) return next();
@@ -281,8 +288,6 @@ export function createAssistantModel(
   const stream = model._streamResponseChunks;
   model._streamResponseChunks = async function* (messages, options) {
     let remaining = maxCharacters;
-    let start = '';
-    let classified = maxCharacters == null;
     for await (const chunk of stream.call(this, messages, options)) {
       const message = chunk.message;
       if (
@@ -303,15 +308,6 @@ export function createAssistantModel(
       }
       if (remaining != null && (remaining -= message.content.length) < 0) {
         throw new ProviderTextProtectionError('overflow');
-      }
-      if (!classified) {
-        // Eight leading code units suffice to decide a verb and its word boundary.
-        const text = start === '' ? message.content.trimStart() : message.content;
-        start += text.slice(0, 8 - start.length);
-        if (start.length === 8) {
-          if (sqlVerb.test(start)) throw new ProviderTextProtectionError('unsupported');
-          classified = true;
-        }
       }
       yield chunk;
     }

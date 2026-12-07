@@ -20,6 +20,7 @@ export {
   runAssistantSideEffect,
   rejectLegacyAssistantOutput,
   rejectBatchedAssistantSteer,
+  assistantBatchJob,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
   excludeAssistantPrefix,
