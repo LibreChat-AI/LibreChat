@@ -1550,10 +1550,9 @@ describe("the owner's grant, made through the consent service", () => {
     }
   });
 
-  it('answers nothing for an owner with no subscription, and reads no one', async () => {
+  it('answers nothing for an owner with no subscription in their tenant, whoever else has one', async () => {
     host = served();
     await made(OTHER);
-    findUser.mockClear();
     await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).resolves.toEqual({});
     await expect(host.grantStates({ ownerId: OTHER, tenantId: 'another-tenant' })).resolves.toEqual(
       {},
