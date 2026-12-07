@@ -97,6 +97,15 @@ test.describe('automations side panel and workspace list', () => {
     // No inline switch per row: turning on/off lives in the row menu and editor.
     await expect(panel.getByRole('switch')).toHaveCount(0);
 
+    // The panel slides in; measure the row once that enter has finished.
+    await expect
+      .poll(() =>
+        panel.evaluate(
+          (el) => (el.closest('[data-panel-transition]') ?? el).getAnimations().length,
+        ),
+      )
+      .toBe(0);
+
     // Hovering reveals More options without shifting the row title geometry.
     const titleText = scheduleRow.getByText(scheduleName);
     const beforeBox = await titleText.boundingBox();

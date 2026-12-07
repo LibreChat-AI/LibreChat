@@ -3,8 +3,8 @@ import type { ReactNode } from 'react';
 import { cn } from '~/utils';
 
 const ENTER = {
-  start: 'slide-in-from-left-2 rtl:slide-in-from-right-2',
-  end: 'slide-in-from-right-2 rtl:slide-in-from-left-2',
+  start: 'motion-safe:slide-in-from-left-2 motion-safe:rtl:slide-in-from-right-2',
+  end: 'motion-safe:slide-in-from-right-2 motion-safe:rtl:slide-in-from-left-2',
 };
 
 interface PanelTransitionProps {
@@ -44,7 +44,7 @@ export default function PanelTransition({
       data-panel-transition=""
       className={cn(
         animate && [
-          'motion-safe:animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
+          'motion-safe:animate-in motion-safe:fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
           ENTER[from],
         ],
         className,

@@ -1388,7 +1388,7 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
-                  capabilitiesAction={historyToggle}
+                  profileAction={historyToggle}
                 />
               )}
               {!canEditAgent && !loading && (

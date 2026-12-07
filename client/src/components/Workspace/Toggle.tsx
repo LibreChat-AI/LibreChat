@@ -34,6 +34,7 @@ export default function WorkspaceToggle() {
     <TooltipAnchor
       side={tooltipSide}
       description={label}
+      enabled={!labels}
       render={
         <Button
           id={labels ? CLOSE_SIDEBAR_ID : undefined}
