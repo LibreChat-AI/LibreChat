@@ -169,17 +169,41 @@ test('recovers after an outage outlasts shutdown and rejects the late predecesso
       text: 'first',
       isCreatedByUser: false,
     };
-    expect(await store.saveMessage({ userId: owner }, message)).toMatchObject({ text: 'first' });
+    expect(await store.saveMessage({ userId: owner }, message)).toMatchObject({
+      text: 'first',
+      createdAt: expect.any(Date),
+    });
+    await expect(
+      store.saveMessage({ userId: owner }, { ...message, text: 'unchanged' }, { insertOnly: true }),
+    ).resolves.toMatchObject({ text: 'first' });
     await expect(
       store.saveConvo(
         { userId: owner },
         { conversationId: stream, title: 'first' },
         { appendMessageIds: [], initialAgentId: 'agent' },
       ),
-    ).resolves.toMatchObject({ conversationId: stream, title: 'first' });
+    ).resolves.toMatchObject({
+      conversationId: stream,
+      title: 'first',
+      createdAt: expect.any(Date),
+    });
     await expect(
       db.models.Conversation.findOne({ conversationId: stream }).select('+initial_agent_id').lean(),
     ).resolves.toMatchObject({ initial_agent_id: 'agent' });
+    const summaryId = randomUUID();
+    await expect(
+      store.saveMessage(
+        { userId: owner },
+        { ...message, messageId: summaryId, summary: 'prior context' },
+      ),
+    ).resolves.toMatchObject({
+      messageId: summaryId,
+      summary: 'prior context',
+      createdAt: expect.any(Date),
+    });
+    await expect(
+      db.models.Message.collection.findOne({ messageId: summaryId }),
+    ).resolves.not.toHaveProperty('tenantId');
     const collection = db.models.Message.collection;
     const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
     let enter!: () => void;

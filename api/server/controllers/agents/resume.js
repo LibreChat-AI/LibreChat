@@ -10,7 +10,8 @@ const {
 } = require('librechat-data-provider');
 const {
   checkAccess,
-  completedOutcome,
+  resumedPersistence,
+  isResumedUserStop,
   createHandoffResumeObserver,
   handoffResumeFence,
   createHandoffStoreLoader,
@@ -460,6 +461,10 @@ async function finalizeResumedTurn({
 }) {
   const userId = req.user.id;
   const checkpointerCfg = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
+  const persistence = resumedPersistence(
+    job.abortController.signal,
+    req.config?.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs,
+  );
   const meta = job.metadata ?? {};
   const userMessage = meta.userMessage;
   // The response hangs off the user message; the *user* message's own parent decides
@@ -473,7 +478,7 @@ async function finalizeResumedTurn({
 
   // Read the raw job data BEFORE completeJob deletes it — its tracked token/context
   // usage backs the response message's cost rollup (parity with normal completion).
-  const jobData = await GenerationJobManager.getJobStore().getJob(streamId);
+  const jobData = await persistence.read(() => GenerationJobManager.getJobStore().getJob(streamId));
 
   // Job-replacement guard (mirrors the normal request path): jobs are keyed by streamId
   // (== conversationId), so a new/concurrent request reusing this conversation overwrites
@@ -531,7 +536,7 @@ async function finalizeResumedTurn({
     endpoint: meta.endpoint,
     iconURL: meta.iconURL,
     model: meta.model,
-    unfinished: preemptIncomplete || stepLimitReached,
+    unfinished: persistence.interrupted || preemptIncomplete || stepLimitReached,
     ...client?.metadata,
     ...(stepLimitReached && { finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON }),
     error: false,
@@ -595,13 +600,16 @@ async function finalizeResumedTurn({
   );
   const terminalClaim = await GenerationJobManager.claimTerminalJob(
     streamId,
-    'complete',
+    persistence.status,
     undefined,
     job.createdAt,
     handoffResumeFence(
       observeHandoff,
       client.providerExecutionId,
-      resumedTerminalOptions(fixedProvider),
+      resumedTerminalOptions(
+        fixedProvider,
+        persistence.expectedProvider(client.providerExecutionId),
+      ),
     ),
   );
   if (!terminalClaim) {
@@ -695,6 +703,7 @@ async function finalizeResumedTurn({
     // no-ops once completeJob tears down the runtime) and the final event carries the real
     // title instead of "New Chat". Best-effort — a failure must not fail the resumed turn.
     if (
+      !persistence.interrupted &&
       addTitle &&
       isFirstTurn &&
       !isTemporary &&
@@ -727,7 +736,7 @@ async function finalizeResumedTurn({
     }
     conversation.title = conversation.title || 'New Chat';
 
-    const outcome = completedOutcome({
+    const outcome = persistence.outcome({
       preempted: preemptIncomplete,
       stepLimit: stepLimitReached,
       content,
@@ -754,6 +763,7 @@ async function finalizeResumedTurn({
     });
     const finalEvent = {
       final: true,
+      ...persistence.event,
       conversation,
       title: conversation.title,
       requestMessage: userMessage
@@ -1935,6 +1945,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         });
       const startPublic = execution.beginPublic(
         req.config?.endpoints?.agents?.redisGenerationLease,
+        req.config?.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs,
       );
       if (startPublic) await startPublic;
 
@@ -2100,7 +2111,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // continuation is nevertheless the scheduled-run owner, so it must settle the
       // run row after observing its own abort; the generic Stop route deliberately
       // delegates a running generation's settlement to that generation owner.
-      if (job.abortController.signal.aborted) {
+      if (isResumedUserStop(job.abortController.signal)) {
         logger.debug(
           `[ResumeAgentController] Aborted during resume; abort route finalizes: ${streamId}`,
         );

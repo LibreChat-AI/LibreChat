@@ -2919,6 +2919,7 @@ export function createConversationMethods(
           where: Record<string, unknown>,
           update: Record<string, unknown>,
           insert: boolean,
+          materializing = false,
         ) =>
           Conversation.findOneAndUpdate(where, update, {
             new: true,
@@ -2927,6 +2928,10 @@ export function createConversationMethods(
             projection,
             session: deps?.saveSession,
             ...timestampOptions,
+            ...(materializing && {
+              overwriteImmutable: true,
+              timestamps: { createdAt: false, updatedAt: timestampOptions.timestamps !== false },
+            }),
           }) as unknown as Promise<ConversationUpdateResult>;
         if (!target) return write(filter, operation, upsert);
         if (!upsert) return write({ ...filter, conversationId, user: userId }, operation, false);
@@ -2939,6 +2944,7 @@ export function createConversationMethods(
               $set: { createdAt: new Date(), ...($setOnInsert as object), ...($set as object) },
             },
             false,
+            true,
           );
           if (fresh.value) {
             fresh.lastErrorObject = { ...fresh.lastErrorObject, updatedExisting: false };

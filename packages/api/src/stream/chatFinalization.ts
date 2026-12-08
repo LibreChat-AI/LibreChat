@@ -85,11 +85,26 @@ export function createChatFinalization<T>({
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
       const lease = redis ? config?.redisGenerationLease : undefined;
-      const started = lease
-        ? await jobs.beginFencedChatProvider?.(streamId, createdAt, provider, timeout, lease)
-        : redis
-          ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
-          : await jobs.beginProviderExecution(streamId, createdAt, provider);
+      let started: boolean | undefined;
+      if (lease) {
+        started = await jobs.beginFencedChatProvider?.(
+          streamId,
+          createdAt,
+          provider,
+          timeout,
+          lease,
+        );
+      } else if (redis) {
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          undefined,
+          timeout,
+        );
+      } else {
+        started = await jobs.beginProviderExecution(streamId, createdAt, provider);
+      }
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',

@@ -56,7 +56,7 @@ export function createGenerationFenceStorage(
           $setOnInsert: {
             [kind === 'messages' ? 'messageId' : 'conversationId']:
               `generation-reservation:${_id.toHexString()}`,
-            tenantId: tenantId ?? null,
+            ...(tenantId != null && { tenantId }),
           },
         },
         { upsert, returnDocument: 'after', projection: { generationWriteEpoch: 1 } },
