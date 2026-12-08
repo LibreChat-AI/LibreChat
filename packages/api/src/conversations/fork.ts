@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Constants, ContentTypes, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
 import type {
+  HandoffProposal,
   MessageFilterPiiConfig,
   TForkConvoResponse,
   TInterfaceConfig,
@@ -116,7 +117,7 @@ type NativeFork = {
       expectedLineage: readonly string[];
       sourceTenantId?: string;
     },
-  ) => Promise<string | null>;
+  ) => Promise<{ digest: string; messages: HandoffProposal['messages'] } | null>;
   forkConversation: (options: Options) => Promise<TForkConvoResponse>;
   /** One copy attempt. `unconfirmed` is terminal for the caller, not a signal to fork again. */
   forkConversationWithAnchor: (options: AnchorOptions) => Promise<NativeForkAnchorResult>;
@@ -396,7 +397,21 @@ export function createNativeFork(deps: Deps): NativeFork {
         expectedLineage,
         sourceTenantId,
       );
-      return rows == null ? null : fingerprint(rows);
+      if (rows == null) return null;
+      const digest = fingerprint(rows);
+      if (digest == null) return null;
+      return {
+        digest,
+        messages: rows.map(({ messageId, sender, isCreatedByUser, text, content }) => ({
+          messageId,
+          sender,
+          isCreatedByUser,
+          text,
+          parts: (content ?? []).flatMap((part) =>
+            part.type === ContentTypes.TEXT && typeof part.text === 'string' ? [part.text] : [],
+          ),
+        })),
+      };
     },
     forkConversation: (options) => fork(options, false),
     forkConversationWithAnchor: (options) => fork(options, true),

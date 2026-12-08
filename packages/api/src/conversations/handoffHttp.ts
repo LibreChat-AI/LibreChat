@@ -103,6 +103,12 @@ function owner(req: HandoffRequest): HandoffScope | null {
   return { userId: user.id, tenantId };
 }
 
+export function resolveHandoffCapability(config: AppConfig): { sessionHandoff?: true } {
+  return config.config?.sessionHandoff === true && !config.modelSpecs?.enforce
+    ? { sessionHandoff: true }
+    : {};
+}
+
 export function createHandoffHandlers(deps: Ports): Handlers {
   let store: Promise<HandoffStore> | undefined;
   const submissions = new WeakMap<Request, z.infer<typeof confirmation>>();
@@ -224,16 +230,15 @@ export function createHandoffHandlers(deps: Ports): Handlers {
         return;
       }
       const expiresAt = new Date(Date.now() + ttl);
-      res.json(
-        await (
-          await handoff(req)
-        ).issue(scope, {
-          selection: { conversationId, anchor, lineage, transcript },
-          targetAgent,
-          input,
-          expiresAt,
-        }),
-      );
+      const { id } = await (
+        await handoff(req)
+      ).issue(scope, {
+        selection: { conversationId, anchor, lineage, transcript: transcript.digest },
+        targetAgent,
+        input,
+        expiresAt,
+      });
+      res.json({ id, messages: transcript.messages });
     }),
     parseConfirmation(req: HandoffRequest, res, next) {
       if (!owner(req) || req.config?.modelSpecs?.enforce) {

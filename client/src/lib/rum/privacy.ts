@@ -41,6 +41,7 @@ const CREDENTIAL_ROUTES = [
   /\/api\/agents\/events\/setup\/sources(?:\/[^/]+\/rotate)?\/?$/i,
   // Adding a GitHub token connection posts the token.
   /\/api\/agents\/events\/setup\/tokens\/?$/i,
+  /\/api\/agents\/session-handoff(?:\/|$)/i,
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,

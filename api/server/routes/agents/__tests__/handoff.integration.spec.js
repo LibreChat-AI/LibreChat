@@ -30,6 +30,7 @@ const base = '/api/agents/session-handoff';
 const path = `${base}/confirmations`;
 let configDir;
 let disabled;
+let enforced;
 let agent;
 let mongo;
 let provider;
@@ -97,7 +98,8 @@ beforeAll(async () => {
   const getConfig = configService.getAppConfig;
   jest.spyOn(configService, 'getAppConfig').mockImplementation(async (options) => {
     const config = await getConfig(options);
-    return disabled ? { ...config, config: { ...config.config, sessionHandoff: false } } : config;
+    if (disabled) return { ...config, config: { ...config.config, sessionHandoff: false } };
+    return enforced ? { ...config, modelSpecs: { enforce: true, list: [] } } : config;
   });
   store = await createHandoffStore(mongoose.connection.db);
   const storage = require('@librechat/data-schemas');
@@ -254,7 +256,25 @@ async function seed(runtime = false) {
     targetAgent: agentId,
     input: text,
   }).expect(200);
-  expect(body).toEqual({ id: expect.any(String) });
+  expect(body).toEqual({
+    id: expect.any(String),
+    messages: [
+      {
+        messageId: root,
+        sender: 'User',
+        isCreatedByUser: true,
+        text: 'Source question',
+        parts: [],
+      },
+      {
+        messageId: anchor,
+        sender: 'Target',
+        isCreatedByUser: false,
+        text: 'Source answer',
+        parts: [],
+      },
+    ],
+  });
   return { id: body.id, conversationId, anchor };
 }
 
@@ -413,6 +433,27 @@ it('does not enter authentication or handoff storage when the deployment flag is
   } finally {
     auth.mockRestore();
     disabled = false;
+  }
+});
+
+it('fails closed on proposal and confirmation when model specs become enforced', async () => {
+  const { id, conversationId } = await seed();
+  const { root, anchor, conversationId: source } = await seedSource();
+  enforced = true;
+  try {
+    await post(`${base}/proposals`, {
+      conversationId: source,
+      anchor,
+      lineage: [root, anchor],
+      targetAgent: agentId,
+      input: text,
+    }).expect(403);
+    await post(path, { id, input: text }).expect(403);
+    expect(await read(id)).not.toHaveProperty('claim');
+    expect(await copies(conversationId)).toBe(0);
+    expect(providerRoutes).toHaveLength(0);
+  } finally {
+    enforced = false;
   }
 });
 
