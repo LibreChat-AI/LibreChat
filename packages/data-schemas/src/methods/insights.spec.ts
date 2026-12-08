@@ -1144,12 +1144,12 @@ describe('Insights methods', () => {
           createdAt: at('2026-02-10T09:00:00Z'),
         },
         {
-          /** Opened before both windows, still written in the current one. */
-          conversationId: 'thread',
+          /** A thread's reserved id, opened long before both windows and still written in them. */
+          conversationId: '0b5e4c1a-2f3d-8a4b-b1c2-3d4e5f6a7b8c',
           user: recent.toString(),
           endpoint: 'agents',
           subagentThread: { parentConversationId: 'direct' },
-          createdAt: at('2026-01-30T09:20:00Z'),
+          createdAt: at('2025-10-30T09:20:00Z'),
         },
       ].map((conversation) => ({ ...conversation, ...written() })),
     );
@@ -1204,7 +1204,7 @@ describe('Insights methods', () => {
         model: 'gpt-4.1',
         tokenCount: 5,
       }),
-      message('t1', 'thread', recent, '2026-02-10T09:21:00Z', {
+      message('t1', '0b5e4c1a-2f3d-8a4b-b1c2-3d4e5f6a7b8c', recent, '2026-02-10T09:21:00Z', {
         isCreatedByUser: true,
         tokenCount: 500,
       }),

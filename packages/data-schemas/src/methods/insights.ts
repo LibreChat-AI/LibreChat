@@ -19,6 +19,7 @@ import type {
 import type { Model, PipelineStage } from 'mongoose';
 import type { IConversation, IMessage, IUser } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
+import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
 
 type Scoped = {
   tenantId?: string;
@@ -107,8 +108,6 @@ const dayMs = 24 * hourMs;
 /** Transactions record spend in credits, one million to the US dollar. */
 const creditsPerDollar = 1_000_000;
 const breakdownLimit = 8;
-/** How long before the windows a subagent thread may open and still be written in them. */
-const threadLeadDays = 7;
 
 function tenantMatch(tenantId?: string) {
   return tenantId ? { tenantId } : { tenantId: { $exists: false } };
@@ -494,26 +493,13 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       ...withMessages,
     };
     /** The agents scope drops subagent threads through its conversation join; the whole
-     *  deployment reads messages directly, so it leaves out threads by id. A thread lives inside
-     *  its parent's run, so one opened up to a week before the windows covers any that is still
-     *  written in them, and the lookup stays on the creation-date index. Their spend still
-     *  counts: that work was paid for. */
-    const threads =
-      scope === 'all'
-        ? await Conversation.distinct('conversationId', {
-            ...tenant,
-            subagentThread: { $exists: true },
-            createdAt: {
-              $gte: new Date(previousFrom.getTime() - threadLeadDays * dayMs),
-              $lte: to,
-            },
-          })
-        : [];
+     *  deployment reads messages directly, so it tells threads apart by their reserved ids.
+     *  Their spend still counts: that work was paid for. */
     const messageMatch = {
       ...tenant,
       user: { $nin: [null, ''] },
       isTemporary: { $ne: true },
-      ...(threads.length > 0 ? { conversationId: { $nin: threads } } : {}),
+      ...(scope === 'all' ? { conversationId: { $not: SUBAGENT_THREAD_ID_PATTERN } } : {}),
     };
     const conversations = (createdAt: Record<string, Date>) =>
       scopedConversations({ ...conversationMatch, createdAt }, scope, agentIds);
