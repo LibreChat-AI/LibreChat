@@ -2005,7 +2005,6 @@ async function continueRequest({
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
-      generationProtocolVersion,
       signal: job.abortController.signal,
       failure: {
         req,
@@ -2030,7 +2029,7 @@ async function continueRequest({
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    const liveSteerOwnerId = await beginOrdinaryTurn(handoff, finalization.begin);
+    await beginOrdinaryTurn(handoff, finalization.begin);
     const recheckDispatch = dispatch.checkLive();
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
@@ -2368,7 +2367,6 @@ async function continueRequest({
     // this job on the same conversationId before acting on it.
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
-    client.liveSteerOwnerId = liveSteerOwnerId;
 
     handoffTurn?.announce(verifiedInitialAgentId, sendGenerationStarted);
 

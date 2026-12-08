@@ -49,7 +49,7 @@ export function createChatFinalization<T>({
   streamId,
   createdAt,
   provider,
-  generationProtocolVersion,
+  claimProviderOwner,
   signal,
   failure,
 }: {
@@ -58,7 +58,7 @@ export function createChatFinalization<T>({
   streamId: string;
   createdAt: number;
   provider?: string;
-  generationProtocolVersion?: number;
+  claimProviderOwner?: boolean;
   signal: AbortSignal;
   failure: Failure<T>;
 }): ChatFinalization {
@@ -86,7 +86,7 @@ export function createChatFinalization<T>({
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
       const ownerId =
-        generationProtocolVersion === 2 && jobs.supportsProviderStartOwnership
+        claimProviderOwner === true && jobs.supportsProviderStartOwnership
           ? randomUUID()
           : undefined;
       const started = redis

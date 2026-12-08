@@ -38,7 +38,7 @@ async function setup() {
     jobs: manager,
     streamId: conversationId,
     createdAt: job.createdAt,
-    generationProtocolVersion: 2,
+    claimProviderOwner: true,
     provider: executionId,
     signal,
     failure: {

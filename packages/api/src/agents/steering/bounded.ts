@@ -1,7 +1,7 @@
 import { Pool, fetch } from 'undici';
+import { HumanMessage } from '@langchain/core/messages';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { GraphEvents, Providers, Run } from '@librechat/agents';
-import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import type { OpenAIClientOptions, RunConfig, ModelEndData, IState } from '@librechat/agents';
 import type { ReadableStream as NodeStream } from 'node:stream/web';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -96,6 +96,7 @@ export async function withBoundedSteer<T>(
     config?.messageFilter?.pii != null ||
     getProxyEnvConfig() != null ||
     process.env.OPENAI_REVERSE_PROXY ||
+    process.env.OPENAI_ORGANIZATION ||
     process.env.OPENAI_PROJECT
   )
     unsupported();
@@ -155,6 +156,11 @@ export async function withBoundedSteer<T>(
 
   const transport = resolveModelTransportTimeouts(config?.endpoints?.agents);
   let pool: Pool | undefined;
+  const close = async () => {
+    const current = pool;
+    pool = undefined;
+    await current?.destroy();
+  };
   let active = true;
   const spend = createSteerRunSpend(owner, limits, {
     apiKey,
@@ -261,7 +267,11 @@ export async function withBoundedSteer<T>(
         return (initial = (async () => {
           const target = await readLiveSteerTarget(jobs.getJobStore(), owner);
           if (!target.ok || !active) unsupported();
-          return run(spend.initial, [new HumanMessage(text)]);
+          try {
+            return await run(spend.initial, [new HumanMessage(text)]);
+          } finally {
+            await close();
+          }
         })());
       },
       async continue(steer, approval) {
@@ -274,24 +284,19 @@ export async function withBoundedSteer<T>(
           unsupported();
         const receipt = { ...approval, scope: { ...approval.scope } };
         next = true;
-        const answer = await initial;
+        await initial;
         if (!active) throw new Error('SPEND_USED');
-        const configuration = spend.continuation(receipt, [
-          ...messages,
-          { role: 'assistant', content: answer },
-          { role: 'user', content: steer },
-        ]);
-        return (pending = run(configuration, [
-          new HumanMessage(text),
-          new AIMessage(answer),
-          new HumanMessage(steer),
-        ]));
+        const fresh: SteerMessage[] = [];
+        if (instructions) fresh.push({ role: 'developer', content: instructions });
+        fresh.push({ role: 'user', content: steer });
+        const configuration = spend.continuation(receipt, fresh);
+        return (pending = run(configuration, [new HumanMessage(steer)]));
       },
     });
   } finally {
     active = false;
     unpublish?.();
-    await pool?.destroy();
+    await close();
     await initial?.catch(() => undefined);
     await pending?.catch(() => undefined);
   }

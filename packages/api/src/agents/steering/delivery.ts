@@ -6,9 +6,12 @@ import { withBoundedSteer } from './bounded';
 type Bounded = Parameters<typeof withBoundedSteer>;
 type Actor = Parameters<typeof createOwnedLiveSteerApproval>[0];
 type Failure = Extract<Awaited<ReturnType<typeof createOwnedLiveSteerApproval>>, { ok: false }>;
-type Denied = Failure | { ok: false; code: 'APPROVAL_REQUIRED' | 'DISABLED' };
+type Denied = Failure | { ok: false; code: 'APPROVAL_REQUIRED' | 'DECISION_NOT_OPEN' | 'DISABLED' };
+
+const defaultDecisionMs = 30_000;
 
 type Delivery = {
+  /** Resolves only after the transport closes. The next leg starts with fresh text context. */
   initial: () => Promise<string>;
   approve: (
     actor: Actor,
@@ -40,12 +43,16 @@ function digest(text: string): string | undefined {
 export async function withLiveSteerDelivery<T>(
   req: Bounded[0],
   execution: Bounded[1],
-  input: { text: string; limits?: Bounded[2]['limits'] },
+  input: { text: string; limits?: Bounded[2]['limits']; decisionMs?: number },
   deps: Bounded[3] & { db: Parameters<typeof createOwnedLiveSteerApproval>[4] },
   invoke: (delivery: Delivery) => Promise<T>,
 ): Promise<Denied | { ok: true; value: T }> {
   if (input.limits == null) return { ok: false, code: 'DISABLED' };
 
+  const duration = input.decisionMs ?? defaultDecisionMs;
+  if (!Number.isSafeInteger(duration) || duration < 1 || duration > defaultDecisionMs) {
+    return { ok: false, code: 'INVALID_TARGET' };
+  }
   const owner = Object.freeze({ ...execution });
   const { conversationId, createdAt, agentId, executionId, executionOwnerId, provider, model } =
     owner;
@@ -57,15 +64,25 @@ export async function withLiveSteerDelivery<T>(
     deps,
     async (legs) => {
       let active = true;
+      let deadline: number | undefined;
       let approving = false;
       let approval: (SteerContinuation & { id: string }) | undefined;
       let delivered = false;
       try {
         return await invoke({
-          initial: legs.initial,
+          async initial() {
+            const answer = await legs.initial();
+            if (!active || owner.signal.aborted) throw new Error('NO_ACTIVE_RUN');
+            deadline = Date.now() + duration;
+            return answer;
+          },
           async approve(actor, text, maxSpendMicrousd, expiresAt) {
-            if (!active) return { ok: false, code: 'NO_ACTIVE_RUN' };
+            if (!active || owner.signal.aborted) return { ok: false, code: 'NO_ACTIVE_RUN' };
             if (!isOwner(actor)) return { ok: false, code: 'UNAUTHORIZED' };
+            if (deadline == null) return { ok: false, code: 'DECISION_NOT_OPEN' };
+            if (Date.now() >= deadline) return { ok: false, code: 'APPROVAL_EXPIRED' };
+            if (!Number.isSafeInteger(expiresAt)) return { ok: false, code: 'INVALID_TARGET' };
+            expiresAt = Math.min(expiresAt, deadline);
             if (approval != null || approving) return { ok: false, code: 'APPROVAL_USED' };
             const hash = digest(text);
             if (hash == null) return { ok: false, code: 'INVALID_TARGET' };
@@ -90,7 +107,8 @@ export async function withLiveSteerDelivery<T>(
                 deps.db,
               );
               if (!result.ok) return result;
-              if (!active) return { ok: false, code: 'NO_ACTIVE_RUN' };
+              if (!active || owner.signal.aborted) return { ok: false, code: 'NO_ACTIVE_RUN' };
+              if (Date.now() >= expiresAt) return { ok: false, code: 'APPROVAL_EXPIRED' };
               const id = randomUUID();
               approval = { id, scope, expiresAt, consume: result.consume };
               return { ok: true, approvalId: id };
@@ -99,7 +117,7 @@ export async function withLiveSteerDelivery<T>(
             }
           },
           async deliver(actor, approvalId, text) {
-            if (!active) return { ok: false, code: 'NO_ACTIVE_RUN' };
+            if (!active || owner.signal.aborted) return { ok: false, code: 'NO_ACTIVE_RUN' };
             if (!isOwner(actor)) return { ok: false, code: 'UNAUTHORIZED' };
             if (approval == null || approval.id !== approvalId) {
               return { ok: false, code: 'APPROVAL_REQUIRED' };

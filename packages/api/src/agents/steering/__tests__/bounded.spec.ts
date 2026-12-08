@@ -13,7 +13,7 @@ import {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import type { Response } from 'express';
 import type { InitializeAgentDbMethods } from '../../initialize';
 import { beginPrimaryAgentAccess, createPrimaryAgentAccess } from '../../authorized';
@@ -118,10 +118,11 @@ afterEach(() => {
 
 async function fixture(
   replies: Reply[],
-  invoke: (data: Awaited<ReturnType<typeof setup>>) => Promise<void>,
+  invoke: (data: Awaited<ReturnType<typeof setup>> & { sockets: Set<Socket> }) => Promise<void>,
   options?: { store: RedisJobStore; methods: ReturnType<typeof createMethods> },
 ) {
   const requests: Array<{ method?: string; url?: string; body: unknown }> = [];
+  const sockets = new Set<Socket>();
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const part of req) chunks.push(part);
@@ -160,6 +161,10 @@ async function fixture(
     if (reply === 'partial') return req.socket.destroy();
     return res.end('data: [DONE]\n\n');
   });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
   const jobs = new GenerationJobManagerClass({ jobStore: options?.store });
   try {
     await new Promise<void>((resolve, reject) =>
@@ -167,7 +172,7 @@ async function fixture(
     );
     mockPort = (server.address() as AddressInfo).port;
     await tenantStorage.run({ tenantId, userId: actor.id }, async () => {
-      await invoke(await setup(jobs, requests, options?.methods));
+      await invoke({ ...(await setup(jobs, requests, options?.methods)), sockets });
     });
   } finally {
     server.closeAllConnections();
@@ -192,7 +197,7 @@ async function setup(
     jobs,
     streamId: conversationId,
     createdAt: job.createdAt,
-    generationProtocolVersion: 2,
+    claimProviderOwner: true,
     provider: executionId,
     signal,
     failure: {
@@ -278,49 +283,56 @@ async function setup(
       continuation: (...args) => wrap(ledger.continuation(...args)),
     };
   });
-  const deliver = async (invoke: Parameters<typeof withLiveSteerDelivery>[4], cap = limits) => {
-    if (!methods) throw new Error('Requires Mongo methods');
+  const deliver = async (
+    invoke: Parameters<typeof withLiveSteerDelivery>[4],
+    cap = limits,
+    decisionMs = 30_000,
+  ) => {
+    const access = methods ?? db;
     const remember = beginPrimaryAgentAccess(req);
-    const saved = await methods.getAgentWithVersionCount({ id: agent.id, tenantId });
-    if (!saved || saved.provider !== EModelEndpoint.openAI)
-      throw new Error('Missing fixture agent');
-    const principals = await methods.getUserPrincipals({ userId: actor.id, role: user.role });
-    const allowed = await methods.findAccessibleResources(
-      principals,
-      ResourceType.AGENT,
-      PermissionBits.VIEW,
-      [saved._id],
-      true,
-    );
-    if (!allowed.length) throw new Error('Missing fixture VIEW grant');
-    remember(saved.id, {
-      ...agent,
-      id: saved.id,
-      tenantId: saved.tenantId,
-      provider: saved.provider,
-      model: saved.model,
-      text_only: saved.text_only,
-      instructions: saved.instructions,
-      version: saved.version,
-    });
+    if (methods != null) {
+      const saved = await methods.getAgentWithVersionCount({ id: agent.id, tenantId });
+      if (!saved || saved.provider !== EModelEndpoint.openAI)
+        throw new Error('Missing fixture agent');
+      const principals = await methods.getUserPrincipals({ userId: actor.id, role: user.role });
+      const allowed = await methods.findAccessibleResources(
+        principals,
+        ResourceType.AGENT,
+        PermissionBits.VIEW,
+        [saved._id],
+        true,
+      );
+      if (!allowed.length) throw new Error('Missing fixture VIEW grant');
+      remember(saved.id, {
+        ...agent,
+        tenantId: saved.tenantId,
+        provider: saved.provider,
+        model: saved.model,
+        text_only: saved.text_only,
+        instructions: saved.instructions,
+        version: saved.version,
+      });
+    } else {
+      remember(agent.id, agent);
+    }
     try {
       return await withLiveSteerDelivery(
         req,
         execution,
-        { text, limits: cap },
+        { text, limits: cap, decisionMs },
         {
           db: {
-            getUserById: methods.getUserById,
-            getRoleByName: methods.getRoleByName,
-            getAgent: methods.getAgent,
-            getUserPrincipals: methods.getUserPrincipals,
-            findAccessibleResources: methods.findAccessibleResources,
-            getProjectFiles: methods.getProjectFiles,
-            getUserKey: methods.getUserKey,
-            getUserKeyValues: methods.getUserKeyValues,
-            getConvoFiles: methods.getConvoFiles,
-            getToolFilesByIds: methods.getToolFilesByIds,
-            recordFilesUsage: methods.recordFilesUsage,
+            getUserById: access.getUserById,
+            getRoleByName: access.getRoleByName,
+            getAgent: access.getAgent,
+            getUserPrincipals: access.getUserPrincipals,
+            findAccessibleResources: access.findAccessibleResources,
+            getProjectFiles: access.getProjectFiles,
+            getUserKey: access.getUserKey,
+            getUserKeyValues: access.getUserKeyValues,
+            getConvoFiles: access.getConvoFiles,
+            getToolFilesByIds: access.getToolFilesByIds,
+            recordFilesUsage: access.recordFilesUsage,
             getFiles: async () => {
               throw new Error('Unexpected file read');
             },
@@ -416,11 +428,7 @@ it('sends only the admitted initial turn and the exact one-shot owner-approved c
         url: '/v1/chat/completions',
         body: {
           ...body,
-          messages: [
-            ...messages,
-            { role: 'assistant', content: 'Answer.' },
-            { role: 'user', content: steer },
-          ],
+          messages: [messages[0], { role: 'user', content: steer }],
         },
       },
     ]);
@@ -490,6 +498,85 @@ it.each([
   await fixture([], async ({ run, requests }) => {
     await expect(run((legs) => legs.initial(), options)).rejects.toThrow();
     expect(requests).toEqual([]);
+  });
+});
+
+it('opens a fresh-text owner decision only after the initial connection closes', async () => {
+  await fixture(['ok', 'ok'], async ({ deliver, requests, sockets }) => {
+    await deliver(async (owner) => {
+      const expires = () => Date.now() + 5_000;
+      await expect(owner.approve(actor, steer, maxSpendMicrousd, expires())).resolves.toMatchObject(
+        {
+          code: 'DECISION_NOT_OPEN',
+        },
+      );
+      expect(requests).toHaveLength(0);
+      expect(await owner.initial()).toBe('Answer.');
+      // Let the loopback server observe the peer close, not just client-side pool teardown.
+      await Promise.all(
+        [...sockets].map(
+          (socket) =>
+            new Promise<void>((resolve) => {
+              socket.once('close', resolve);
+            }),
+        ),
+      );
+      expect(sockets.size).toBe(0);
+      await expect(owner.deliver(actor, 'missing', steer)).resolves.toMatchObject({
+        code: 'APPROVAL_REQUIRED',
+      });
+      expect(requests).toHaveLength(1);
+      const approval = await owner.approve(actor, steer, maxSpendMicrousd, expires());
+      if (!approval.ok) throw new Error(approval.code);
+      await expect(owner.deliver(actor, approval.approvalId, 'different')).resolves.toMatchObject({
+        code: 'APPROVAL_MISMATCH',
+      });
+      expect(requests).toHaveLength(1);
+      const send = owner.deliver(actor, approval.approvalId, steer);
+      await expect(owner.deliver(actor, approval.approvalId, steer)).resolves.toMatchObject({
+        code: 'APPROVAL_USED',
+      });
+      await expect(send).resolves.toEqual({ ok: true, answer: 'Answer.' });
+    });
+    expect(requests).toHaveLength(2);
+  });
+});
+
+it('does not renew the owner window through an approval with a later expiry', async () => {
+  await fixture(['ok'], async ({ deliver, requests }) => {
+    await deliver(
+      async (owner) => {
+        const now = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+          await owner.initial();
+          const approval = await owner.approve(actor, steer, maxSpendMicrousd, now + 20_000);
+          if (!approval.ok) throw new Error(approval.code);
+          clock.mockReturnValue(now + 1_000);
+          await expect(owner.deliver(actor, approval.approvalId, steer)).resolves.toMatchObject({
+            code: 'APPROVAL_EXPIRED',
+          });
+        } finally {
+          clock.mockRestore();
+        }
+      },
+      limits,
+      1_000,
+    );
+    expect(requests).toHaveLength(1);
+  });
+});
+
+it('refuses an over-budget approval before sending a second request', async () => {
+  await fixture(['ok'], async ({ deliver, requests, fetches }) => {
+    await deliver(async (owner) => {
+      await owner.initial();
+      const approval = await owner.approve(actor, steer, maxSpendMicrousd + 1, Date.now() + 5_000);
+      if (!approval.ok) throw new Error(approval.code);
+      await expect(owner.deliver(actor, approval.approvalId, steer)).rejects.toThrow();
+      await expect(fetches[1].mock.results[0].value).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+    });
+    expect(requests).toHaveLength(1);
   });
 });
 
