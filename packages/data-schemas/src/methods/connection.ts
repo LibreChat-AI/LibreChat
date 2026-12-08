@@ -118,6 +118,10 @@ export type Recorded =
 /** What names a connection before its tenant is known: its id, or the install it holds. */
 export type ConnectionRef = { id: string } | Pick<Connection, 'provider' | 'installation'>;
 
+type CredentialRef =
+  | ConnectionRef
+  | { binding: Pick<Connection, 'id' | 'provider' | 'installation' | 'tenantId'> };
+
 /** An app-actor install's tokens in the clear, as a provider's client uses them. */
 export interface HeldCredentials {
   access: string;
@@ -278,8 +282,9 @@ export type Connections = {
    * The tokens the connection a ref names holds, in the clear, whichever tenant holds it, or
    * `null` when it holds none. For trusted callers only, as `resolve` is: a provider's client
    * acting for an install a verified delivery named, or the job that renews tokens.
+   * Pass a binding to match its id, provider, installation and tenant in the same read.
    */
-  credentials: (ref: ConnectionRef) => Promise<HeldCredentials | null>;
+  credentials: (ref: CredentialRef) => Promise<HeldCredentials | null>;
   /**
    * Replaces a connection's tokens with `next`, only while the refresh token it holds is still
    * `spent`, whichever tenant holds it. A refresh token works once, so of two renewals that
@@ -893,9 +898,18 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return matchedCount === 1;
   }
 
-  async function credentials(ref: ConnectionRef): Promise<HeldCredentials | null> {
-    const filter =
-      'id' in ref ? { id: ref.id } : { provider: ref.provider, installation: ref.installation };
+  async function credentials(ref: CredentialRef): Promise<HeldCredentials | null> {
+    const lookup = 'binding' in ref ? ref.binding : ref;
+    const filter = {
+      ...('id' in lookup
+        ? { id: lookup.id }
+        : { provider: lookup.provider, installation: lookup.installation }),
+      ...('binding' in ref && {
+        provider: ref.binding.provider,
+        installation: ref.binding.installation,
+        tenantId: ref.binding.tenantId ?? null,
+      }),
+    };
     const row = await runAsSystem(async () =>
       Model.findOne(filter).select('+credentials').lean<ConnectionRecord>(),
     );

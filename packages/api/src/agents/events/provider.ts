@@ -386,7 +386,7 @@ export interface Replying {
    * that it did not, which only a target that waits on an answer is sent (see `awaits`).
    */
   post(
-    installation: string,
+    connection: Pick<Connection, 'id' | 'provider' | 'installation' | 'tenantId'>,
     target: ReplyTarget,
     body: string,
     key: string,

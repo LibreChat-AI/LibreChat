@@ -5,6 +5,7 @@ import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
 import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   TooltipAnchor,
+  useMenuEscape,
   buttonVariants,
   disabledInkClasses,
   usePopoverZIndex,
@@ -180,6 +181,7 @@ const PropertyRow = ({
     (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(submenu, event),
     [submenu],
   );
+  const handleEscape = useMenuEscape(submenu);
 
   return (
     <Ariakit.MenuProvider store={submenu}>
@@ -208,6 +210,7 @@ const PropertyRow = ({
         unmountOnHide={true}
         initialFocus={initialFocus}
         onFocus={handleFocus}
+        hideOnEscape={handleEscape}
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
         className="popover-ui pointer-events-auto max-w-72 min-w-48"
         style={{ zIndex }}
@@ -885,6 +888,7 @@ const ChatFilterMenu = () => {
     (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(menuStore, event),
     [menuStore],
   );
+  const handleMenuEscape = useMenuEscape(menuStore);
 
   const status = useAtomValue(chatFilterStatusAtom);
   const sort = useAtomValue(chatSortAtom);
@@ -990,6 +994,7 @@ const ChatFilterMenu = () => {
         gutter={8}
         unmountOnHide={true}
         onFocus={handleMenuFocus}
+        hideOnEscape={handleMenuEscape}
         aria-label={localize('com_ui_filter_and_sort_chats')}
         className="popover-ui pointer-events-auto max-w-80 min-w-60"
         /** Portaled beside modal dialog layers, which disable pointer events on body. */

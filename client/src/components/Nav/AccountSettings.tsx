@@ -3,7 +3,7 @@ import { useSetAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
 import { useNavigate } from 'react-router-dom';
-import { GearIcon, Avatar, Skeleton, TooltipAnchor } from '@librechat/client';
+import { GearIcon, Avatar, Skeleton, TooltipAnchor, useMenuEscape } from '@librechat/client';
 import {
   Archive,
   ChevronRight,
@@ -45,9 +45,11 @@ function HelpSubmenu({
   const hasPrivacy = !!privacyPolicyURL;
   const showLegalDivider = (hasHelpFaq || true) && (hasTos || hasPrivacy);
   const submenuSide = inlineSide(useDirection(), 'end');
+  const submenu = Menu.useMenuStore({ placement: `${submenuSide}-start` });
+  const handleEscape = useMenuEscape(submenu);
 
   return (
-    <Menu.MenuProvider placement={`${submenuSide}-start`}>
+    <Menu.MenuProvider store={submenu}>
       <Menu.MenuItem
         hideOnClick={false}
         render={
@@ -62,6 +64,7 @@ function HelpSubmenu({
         data-icon-motion-scope="account-menu"
         portal
         gutter={12}
+        hideOnEscape={handleEscape}
         className="popover-ui popover-from-left z-[126] w-[min(15.25rem,90vw)]"
       >
         {hasHelpFaq && (
@@ -130,12 +133,14 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const trimmedEmail = user?.email?.trim();
   const accountName = user?.name?.trim() || user?.username?.trim() || localize('com_nav_user');
   const accountEmail = trimmedEmail || localize('com_nav_user');
+  const menu = Menu.useMenuStore({
+    placement: collapsed ? `${railSide}-end` : 'top-start',
+    setOpen: (open) => open && setOpened(true),
+  });
+  const handleEscape = useMenuEscape(menu);
 
   return (
-    <Menu.MenuProvider
-      placement={collapsed ? `${railSide}-end` : 'top-start'}
-      setOpen={(open) => open && setOpened(true)}
-    >
+    <Menu.MenuProvider store={menu}>
       <TooltipAnchor
         description={localize('com_nav_account_settings')}
         side="right"
@@ -171,6 +176,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
       <Menu.Menu
         data-icon-motion-scope="account-menu"
         portal
+        hideOnEscape={handleEscape}
         className="popover-ui z-[125] w-[min(19.0625rem,90vw)] md:w-[min(15.25rem,90vw)]"
         style={{
           transformOrigin: collapsed
