@@ -78,6 +78,7 @@ export { getChatPane, getFocusedChatPane, isFocusedChatPane } from '@librechat/c
 export * from './agentModelSelection';
 export * from './runStepDuration';
 export * from './documentTitle';
+export * from './overflow';
 export * from './numbers';
 export { default as cn } from './cn';
 export { default as logger } from './logger';

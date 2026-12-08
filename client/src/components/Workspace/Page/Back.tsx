@@ -1,32 +1,9 @@
-import { useRef, useState, useEffect, useContext, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
+import { useCallback, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
-import { useBlocker, UNSAFE_DataRouterContext } from 'react-router-dom';
+import { LeaveHistoryGuard, useRegisterLeaveGuard, useUnloadGuard } from './guard';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
-import { leaveGuardAtom, useUnloadGuard } from './guard';
 import Leave from './Leave';
-
-/** Holds a browser Back or Forward out of an editor with unsaved edits until the person
- *  chooses. Only history moves: the app's own navigation asks through the leave guard. */
-function HistoryGuard({
-  active,
-  onBlocked,
-}: {
-  active: boolean;
-  onBlocked: (proceed: () => void, reset: () => void) => void;
-}) {
-  const blocker = useBlocker(({ historyAction }) => active && historyAction === 'POP');
-  useEffect(() => {
-    if (blocker.state === 'blocked') {
-      onBlocked(
-        () => blocker.proceed(),
-        () => blocker.reset(),
-      );
-    }
-  }, [blocker, onBlocked]);
-  return null;
-}
 
 /** The way back to the list, naming the item being edited. It asks before dropping
  *  unsaved edits. */
@@ -48,42 +25,21 @@ export default function Back({
   unsaved: boolean;
   onLeave: () => void;
   /** Saves, then calls back once the save has landed. */
-  onSaveAndLeave: (leave: () => void) => void;
+  onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
 }) {
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
   /** Where leaving goes: back to the list, or a move asked for from outside the editor. */
-  const [target, setTarget] = useState<{ go: () => void } | null>(null);
-  const setGuard = useSetAtom(leaveGuardAtom);
-  /* Registered while unsaved, so a route change from the sidebar asks the same question. */
-  useEffect(() => {
-    if (!unsaved) {
-      return;
-    }
-    const guard = (go: () => void) => {
-      setTarget({ go });
-      setAsking(true);
-    };
-    setGuard(() => guard);
-    return () => setGuard((current) => (current === guard ? null : current));
-  }, [setGuard, unsaved]);
-  const leave = target?.go ?? onLeave;
-  /* A blocker exists only under a data router; tests and embeds without one skip it. */
-  const dataRouter = useContext(UNSAFE_DataRouterContext);
-  /** A held browser history move: Keep editing undoes it. */
-  const held = useRef<(() => void) | null>(null);
-  const onBlocked = useCallback((proceed: () => void, reset: () => void) => {
-    held.current = reset;
-    setTarget({
-      go: () => {
-        held.current = null;
-        proceed();
-      },
-    });
+  const [target, setTarget] = useState<{ go: () => void; cancel?: () => void } | null>(null);
+  const guard = useCallback((go: () => void, onCancel?: () => void) => {
+    setTarget({ go, cancel: onCancel });
     setAsking(true);
   }, []);
+  /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
+  const guardId = useRegisterLeaveGuard(unsaved, guard);
+  const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -119,25 +75,34 @@ export default function Back({
           </span>
         </nav>
       </WorkspaceSearch>
-      {dataRouter != null && <HistoryGuard active={unsaved} onBlocked={onBlocked} />}
+      <LeaveHistoryGuard guardId={guardId} />
       <Leave
         open={asking}
         onOpenChange={(open) => {
           setAsking(open);
-          if (!open && held.current) {
-            held.current();
-            held.current = null;
+          if (!open) {
+            target?.cancel?.();
+            setTarget(null);
           }
         }}
         triggerRef={backRef}
         description={description}
         onDiscard={() => {
           setAsking(false);
-          leave();
+          const next = leave;
+          setTarget(null);
+          next();
         }}
         onSave={() => {
           setAsking(false);
-          onSaveAndLeave(leave);
+          const next = leave;
+          const cancel = target?.cancel;
+          setTarget(null);
+          if (cancel != null) {
+            onSaveAndLeave(next, cancel);
+          } else {
+            onSaveAndLeave(next);
+          }
         }}
       />
     </>

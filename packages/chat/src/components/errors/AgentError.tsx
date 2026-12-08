@@ -49,7 +49,10 @@ export default function AgentError({ json, message }: ErrorRendererProps): React
       <div>{guidance}</div>
       {supportEmail ? (
         <ErrorActions>
-          <a href={`mailto:${supportEmail}`} className="text-link hover:underline">
+          <a
+            href={`mailto:${supportEmail}`}
+            className="text-link max-w-full wrap-anywhere hover:underline"
+          >
             {localize('com_error_agent_contact_email', { 0: supportEmail })}
           </a>
         </ErrorActions>

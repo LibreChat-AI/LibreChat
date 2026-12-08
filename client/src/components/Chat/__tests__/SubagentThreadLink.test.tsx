@@ -1,7 +1,7 @@
 import React from 'react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SubagentThreadLink from '../SubagentThreadLink';
 
 const mockNavigateToConvo = jest.fn();
@@ -65,13 +65,30 @@ describe('SubagentThreadLink', () => {
     expect(screen.getByTestId('left-icon')).toBeInTheDocument();
   });
 
-  it('reuses an existing parent detail without refetching on mount', () => {
-    client.setQueryData([QueryKeys.conversation, id], parent);
+  it('waits for a fresh parent record when the detail cache is already populated', async () => {
+    client.setQueryData([QueryKeys.conversation, id], {
+      ...parent,
+      codeApprovalMode: 'fullAccess',
+    });
+    fetch.mockResolvedValue(parent);
     renderLink(id);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to parent chat' }));
+    expect(screen.queryByRole('button', { name: 'Back to parent chat' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to parent chat' }));
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(mockNavigateToConvo).toHaveBeenCalledWith(parent);
-    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not expose cached parent settings when the fresh read fails', async () => {
+    client.setQueryData([QueryKeys.conversation, id], parent);
+    fetch.mockRejectedValue(new Error('Unavailable'));
+    renderLink(id);
+
+    await waitFor(() =>
+      expect(client.getQueryState([QueryKeys.conversation, id])?.status).toBe('error'),
+    );
+    expect(screen.queryByRole('button', { name: 'Back to parent chat' })).not.toBeInTheDocument();
+    expect(mockNavigateToConvo).not.toHaveBeenCalled();
   });
 
   it('does not load an empty parent thread ID', () => {

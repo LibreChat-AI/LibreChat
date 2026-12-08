@@ -14,6 +14,7 @@ import type {
   CodeEnvironmentUserSettings,
 } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
+import type { GenerationJobMetadata } from '~/types/stream';
 import type { ResolvedToolApprovalHook } from './hooks';
 import {
   CREATE_FILE_TOOL_NAME,
@@ -397,6 +398,87 @@ export function resolvePersistedCodeApprovalMode({
 }): CodeApprovalMode | undefined {
   const effective = resolveAttachedCodeApprovalMode(requested, policies, approvalsEnabled);
   return makesNoCodeApprovalDecision(policies, approvalsEnabled) ? undefined : effective;
+}
+
+/** An interactive resume may change modes only when the rebuilt targets allow the exact choice. */
+export function resolveInteractiveResumeApprovalMode({
+  requested,
+  policies,
+  approvalsEnabled,
+}: Parameters<typeof resolvePersistedCodeApprovalMode>[0]): CodeApprovalMode | undefined {
+  if (!isCodeApprovalMode(requested)) return;
+  try {
+    const effective = resolvePersistedCodeApprovalMode({ requested, policies, approvalsEnabled });
+    return effective === requested ? effective : undefined;
+  } catch (error) {
+    if (!(error instanceof CodeApprovalModeError)) throw error;
+    return undefined;
+  }
+}
+
+/** What a paused generation job records of whatever started its run. */
+export type ResumedRunProvenance = Pick<
+  GenerationJobMetadata,
+  | 'scheduleId'
+  | 'scheduleMCPCompletion'
+  | 'trigger'
+  | 'agentEventSuspension'
+  | 'agentEventDeliveryKey'
+  | 'agentEventInvocationKey'
+>;
+
+/**
+ * Whether a paused run was started without its owner following it: a schedule's occurrence or
+ * a turn reporting its work, any trigger delivery (a subscription, an API key, or a server-made
+ * wake-up), or an event actor's delivery or suspension. Such a run keeps the approval mode
+ * pinned when it started; an owner's resume answers its pause without changing that mode.
+ */
+export function isUnattendedRun(run?: ResumedRunProvenance | null): boolean {
+  return Boolean(
+    run?.scheduleId ||
+      run?.scheduleMCPCompletion ||
+      run?.trigger ||
+      run?.agentEventSuspension ||
+      run?.agentEventDeliveryKey ||
+      run?.agentEventInvocationKey,
+  );
+}
+
+/**
+ * Apply the owner's explicit choice after the paused graph, tool and generation have
+ * been verified. The resumed decision still governs the already-reviewed tool. An unattended
+ * run keeps the mode it started with; see {@link isUnattendedRun}.
+ */
+export async function applyInteractiveResumeCodeApproval(
+  input: {
+    requested: unknown;
+    body: { codeApprovalMode?: CodeApprovalMode };
+    agents: readonly (CodeEnvironmentPolicyAgent | null | undefined)[];
+    approvalsEnabled: boolean;
+    /** The paused job's saved metadata, read for how its run started. */
+    run: ResumedRunProvenance | null | undefined;
+    persist: boolean;
+    userId: string;
+    conversationId: string;
+  },
+  deps: {
+    setConvoCodeApprovalMode: (userId: string, id: string, mode: CodeApprovalMode) => Promise<void>;
+    onPersistenceError: (error: unknown) => void;
+  },
+): Promise<void> {
+  if (isUnattendedRun(input.run) || !isCodeApprovalMode(input.requested)) return;
+  const mode = resolveInteractiveResumeApprovalMode({
+    requested: input.requested,
+    policies: collectAttachedCodeApprovalPolicies(input.agents),
+    approvalsEnabled: input.approvalsEnabled,
+  });
+  if (mode == null) return;
+  input.body.codeApprovalMode = mode;
+  if (input.persist) {
+    await deps
+      .setConvoCodeApprovalMode(input.userId, input.conversationId, mode)
+      .catch(deps.onPersistenceError);
+  }
 }
 
 /**

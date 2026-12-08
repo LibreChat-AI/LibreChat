@@ -40,6 +40,8 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -56,10 +58,12 @@ const {
   configureMessageFilterRegexValidator,
   configureFileConfigRegexEngine,
   configureAgentEventRuntime,
+  rejectClusteredAgentEvents,
   GenerationJobManager,
   createAgentEventTerminalHandler,
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
+  startMeiliRetention,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
   createSdkFileHost,
@@ -97,6 +101,7 @@ const {
   stopChannelCleanup,
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
+const { promoteInterruptedRunSteers } = require('./controllers/agents/promotion');
 const {
   recordExpiredScheduleApproval,
   initializeScheduleErasureSweep,
@@ -124,6 +129,7 @@ const createSpaFallback = require('./utils/fallback');
 const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
+const requireJwtAuth = require('./middleware/requireJwtAuth');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
 
@@ -399,6 +405,7 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  app.locals.automationsUnavailable = 'clustered';
   const readiness = createStartupReadiness({
     useRedis: cacheConfig.USE_REDIS,
     ioredis: ioredisClient,
@@ -416,6 +423,7 @@ if (cluster.isMaster) {
       resumeDetachedAction: resumeAgentEventDetachedAction,
     }),
   );
+  GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
@@ -449,17 +457,6 @@ if (cluster.isMaster) {
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
   const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
-  const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
-
-  const rejectScheduleWritesUntilReady = (req, res, next) => {
-    if (SCHEDULE_ENGINE_OPTIONAL_METHODS.has(req.method)) {
-      return next();
-    }
-    return res.status(501).json({
-      code: 'SCHEDULES_NOT_SUPPORTED',
-      error: 'Scheduled chats are not available in clustered mode.',
-    });
-  };
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -537,6 +534,15 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    registerShutdownTask(
+      'Meili retention',
+      startMeiliRetention(appConfig?.config?.meiliRetention, {
+        env: process.env,
+        indexes: mongoose.models,
+        locks: agentEventMethods,
+        logger,
+      }),
+    );
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
@@ -623,6 +629,9 @@ if (cluster.isMaster) {
       customFooter: process.env.CUSTOM_FOOTER,
       landingFooter: appConfig?.interfaceConfig?.landingFooter,
     });
+
+    indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+    indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(
@@ -756,11 +765,12 @@ if (cluster.isMaster) {
     );
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
+    app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);
     app.use('/api/agents', routes.agents);
     app.use('/api/channels', routes.channels);
     app.use('/api/banner', routes.banner);
     app.use('/api/memories', routes.memories);
-    app.use('/api/schedules', rejectScheduleWritesUntilReady, routes.schedules);
+    app.use('/api/schedules', routes.schedules);
     app.use('/api/permissions', routes.accessPermissions);
     app.use('/api/tags', routes.tags);
     app.use('/api/mcp', routes.mcp);
@@ -808,6 +818,7 @@ if (cluster.isMaster) {
         initializeBackgroundResponses(server.address());
         await initializeAgentTriggerService({
           address: server.address(),
+          completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
           completionResultBatchSize:
             appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
           completionReceiptBatching:

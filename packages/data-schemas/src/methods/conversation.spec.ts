@@ -71,6 +71,9 @@ beforeAll(async () => {
   methods = createConversationMethods(mongoose, { getMessages, deleteMessages, searchMessages });
 
   await mongoose.connect(mongoUri);
+  /** Tests below record the exact commands sent to this collection; the background index
+   * build must finish first or its `createIndex` calls land inside a recording window. */
+  await Conversation.init();
 });
 
 afterAll(async () => {
@@ -1998,6 +2001,48 @@ describe('Conversation Operations', () => {
       const result = await moveFromStored(conversationId, [vm]);
 
       expect(result?.codeWorkspaces).toEqual([vm]);
+    });
+
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
     });
 
     it('advances the revision and returns the snapshot in one database round trip', async () => {
@@ -6358,6 +6403,135 @@ describe('Conversation Operations', () => {
 
       expect(result?.conversations).toHaveLength(25);
       expect(result?.nextCursor).toBeNull(); // No next page
+    });
+
+    it('reads one page past a deep cursor instead of rescanning the rows before it', async () => {
+      /* A cursor was only an `$or` of boundary clauses, which gives the planner no index
+         bounds, so page N examined every row of the pages before it again. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${String(i).padStart(3, '0')}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: i % 2 === 0,
+          ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+      const views = [
+        { sortBy: 'updatedAt' },
+        { sortBy: 'title', sortDirection: 'desc' },
+        { isArchived: true, sortBy: 'archivedAt' },
+      ];
+
+      for (const view of views) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 8; page++) {
+          ({ nextCursor: cursor } = await getConvosByCursor('user123', {
+            ...view,
+            limit: 10,
+            cursor,
+          }));
+        }
+        await db.command({ profile: 2 });
+        await getConvosByCursor('user123', { ...view, limit: 10, cursor });
+        await db.command({ profile: 0 });
+        const [read] = await db
+          .collection('system.profile')
+          .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+          .toArray();
+        await db.collection('system.profile').drop();
+
+        expect(read.docsExamined).toBeLessThan(30);
+      }
+    });
+
+    it('reads only the tagged conversations when filtering by a rare tag', async () => {
+      /* A tag filter had no index that finds tagged rows, so it fetched the user's whole
+         list and sorted it in memory to return a handful. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${i}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: false,
+          tags: i % 50 === 0 ? ['rare'] : [],
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const { conversations } = await getConvosByCursor('user123', { tags: ['rare'], limit: 10 });
+      await db.command({ profile: 0 });
+      const [read] = await db
+        .collection('system.profile')
+        .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+        .toArray();
+      await db.collection('system.profile').drop();
+
+      expect(conversations).toHaveLength(4);
+      expect(read.docsExamined).toBeLessThan(10);
+    });
+
+    it('pages a title-sorted list without repeating or skipping untitled legacy chats', async () => {
+      /* Legacy chats lacking both `title` and `isArchived` came back ahead of the other
+         untitled chats whatever their `updatedAt`, so title-sorted pages repeated rows in one
+         direction and skipped them in the other. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 40 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          ...(i % 2 === 0 ? {} : { isArchived: false }),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      /* An explicit null was never listed as active, and still is not. */
+      const nullArchived = uuidv4();
+      await Conversation.collection.insertOne({
+        conversationId: nullArchived,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        expiredAt: null,
+        isArchived: null,
+        createdAt: new Date(base + 500),
+        updatedAt: new Date(base + 500),
+      });
+
+      for (const sortDirection of ['asc', 'desc']) {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await getConvosByCursor('user123', {
+            sortBy: 'title',
+            sortDirection,
+            limit: 5,
+            cursor,
+          });
+          ids.push(...page.conversations.map((convo) => convo.conversationId));
+          cursor = page.nextCursor;
+        } while (cursor && ids.length <= 80);
+
+        expect(ids).toHaveLength(40);
+        expect(new Set(ids).size).toBe(40);
+        expect(ids).not.toContain(nullArchived);
+      }
     });
   });
 

@@ -25,7 +25,6 @@ import type {
   ToolExecuteBatchRequest,
   SubagentTaskConfig,
   SubagentExecutionContext,
-  CallerCapabilityProjectionSnapshot,
   StreamEventData,
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
@@ -57,6 +56,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
 import type { BackgroundToolResultState } from './harvest';
@@ -88,6 +88,19 @@ import {
   RUN_IN_BACKGROUND_ARG,
 } from './background';
 import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+  MODEL_ONLY_ARTIFACT_KEY,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  isCodeFileToolName,
+  isCodeSessionToolName,
+  isFileResourceToolName,
+  unknownFileToolArguments,
+} from './tools';
+import {
   contentFilterUninspectableResponse,
   extractFileContent,
   extractSkillContent,
@@ -99,18 +112,6 @@ import {
   isContentTraversalLimitError,
   isContentTraversalProtected,
 } from '~/protection';
-import {
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
-  HOST_FILE_AUTHORING_ARTIFACT_KEY,
-  workspaceFileOperation,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  MODEL_ONLY_ARTIFACT_KEY,
-  SEARCH_WORKSPACE_TOOL_NAME,
-  isCodeFileToolName,
-  isCodeSessionToolName,
-  isFileResourceToolName,
-} from './tools';
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
@@ -159,10 +160,12 @@ import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/primi
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
 import { captureTrigger } from '~/agents/authority/trigger';
+import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
@@ -316,22 +319,7 @@ export interface ToolExecuteOptions {
   /** Run id owned by `runSignal`; detached child runs carry a different id. */
   foregroundRunId?: string;
   /** Loads tools by name, using agentId to look up agent-specific context */
-  loadTools: (
-    toolNames: string[],
-    agentId?: string,
-    /** Immutable run configuration available before deferred tools connect. */
-    configurable?: Record<string, unknown>,
-    /** SDK-owned live caller capability projection for this agent context. */
-    callerCapabilityProjection?: CallerCapabilityProjectionSnapshot,
-    /** Effective cancellation signal for this tool-execute batch. */
-    signal?: AbortSignal,
-    /** SDK-authored lineage; never derive child identity from saved agent IDs. */
-    executionContext?: SubagentExecutionContext,
-  ) => Promise<{
-    loadedTools: StructuredToolInterface[];
-    /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
-    configurable?: Record<string, unknown>;
-  }>;
+  loadTools: ToolBatchLoader;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */
@@ -4012,7 +4000,11 @@ async function handleAttachedWorkspaceCreateFileCall({
     });
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (error.upstreamStatus === 409 && !overwrite) {
+      if (
+        error.upstreamStatus === 409 &&
+        (error.upstreamCode == null || error.upstreamCode === 'FILE_EXISTS') &&
+        !overwrite
+      ) {
         error.message += '. File already exists. Pass overwrite: true to replace.';
       }
       throw explainWorkspacePathRejection(error, 'write', `workspace/${path.filePath}`);
@@ -4057,19 +4049,14 @@ class AttachedEditRejectionError extends WorkspaceToolHttpError {
 }
 
 /**
- * Any other 409, such as a quarantined workspace, is not a text mismatch the model can fix by
- * re-reading. Only its validated code is kept, in host words.
+ * Other conflicts are not text mismatches. Only the validated code is kept, in host words.
  */
 function attachedEditRejection(
   filePath: string,
   error: WorkspaceToolHttpError,
   code: string,
 ): AttachedEditRejectionError {
-  const guidance =
-    code === 'WORKSPACE_QUARANTINED'
-      ? ' The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.'
-      : '';
-  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.${guidance}`;
+  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.`;
   return new AttachedEditRejectionError(error.reason, message, message, code);
 }
 
@@ -4239,6 +4226,7 @@ async function handleAttachedWorkspaceEditFileCall({
         throw explainWorkspacePathRejection(error, 'edit', `workspace/${path.filePath}`);
       }
       const code = error.upstreamCode;
+      if (code === 'WORKSPACE_QUARANTINED') throw error;
       throw code == null || code === 'EDIT_CONFLICT'
         ? attachedEditConflict(
             tc,
@@ -7430,6 +7418,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    const unknown = unknownFileToolArguments(tc.name, tc.args);
+                    if (unknown.length > 0) {
+                      return errorResult(tc, unknownArgumentsMessage(tc.name, unknown));
+                    }
                     let fileConfigurable = mergedConfigurable;
                     const args = tc.args as { workspace?: unknown; path?: unknown };
                     if (args?.workspace !== undefined && workspaceFileOperation(tc.name)) {
@@ -8058,5 +8050,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  bindCalculatorLoader(handler, loadTools, (call, req, content) =>
+    content === undefined
+      ? filteredToolArgumentsResult(call, req, call.args) != null
+      : filteredToolOutputResult(call, req, { content }) != null,
+  );
   return handler;
 }

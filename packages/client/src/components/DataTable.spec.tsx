@@ -68,3 +68,42 @@ describe('DataTable row estimate', () => {
     ).toBe(48);
   });
 });
+
+describe('DataTable transition hygiene', () => {
+  it('renders rows, cells, skeletons, and controls without transition-all or unbounded row stagger', () => {
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      title: `Row ${index + 1}`,
+      owner: `Owner ${index + 1}`,
+    }));
+    const { container, rerender } = render(
+      <DataTable
+        columns={[
+          { accessorKey: 'title', header: 'Title' },
+          { accessorKey: 'owner', header: 'Owner' },
+        ]}
+        data={rows}
+        filterColumn="title"
+        onDelete={jest.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(container.innerHTML).not.toContain('transition-all');
+    expect(container.innerHTML).not.toContain('animate-fadeIn');
+    expect(container.innerHTML).not.toContain('--row-delay');
+    expect(container.innerHTML).not.toContain('blur-xl');
+
+    rerender(
+      <DataTable
+        columns={[
+          { accessorKey: 'title', header: 'Title' },
+          { accessorKey: 'owner', header: 'Owner' },
+        ]}
+        data={[]}
+        isLoading={true}
+      />,
+    );
+
+    expect(container.innerHTML).not.toContain('transition-all');
+    expect(container.innerHTML).not.toContain('animate-fadeIn');
+  });
+});

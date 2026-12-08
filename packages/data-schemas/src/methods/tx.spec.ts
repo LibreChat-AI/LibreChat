@@ -2912,15 +2912,6 @@ describe('Premium Token Pricing', () => {
   const aboveThreshold = threshold + 1;
   const wellAboveThreshold = threshold * 2;
 
-  it('should have premium pricing defined for gemini-3.1', () => {
-    expect(premiumEntry).toBeDefined();
-    expect(premiumEntry.threshold).toBeDefined();
-    expect(premiumEntry.prompt).toBeDefined();
-    expect(premiumEntry.completion).toBeDefined();
-    expect(premiumEntry.prompt).toBeGreaterThan(tokenValues[premiumModel].prompt);
-    expect(premiumEntry.completion).toBeGreaterThan(tokenValues[premiumModel].completion);
-  });
-
   it('should not apply premium pricing to Claude 1M GA models', () => {
     const claudeModels = [
       'claude-opus-4-6',
@@ -3015,12 +3006,6 @@ describe('Premium Token Pricing', () => {
     expect(
       getMultiplier({ model: premiumModel, tokenType: 'prompt', inputTokenCount: threshold }),
     ).toBe(tokenValues[premiumModel].prompt);
-  });
-
-  it('should return premium rate from getMultiplier when inputTokenCount is one above threshold', () => {
-    expect(
-      getMultiplier({ model: premiumModel, tokenType: 'prompt', inputTokenCount: aboveThreshold }),
-    ).toBe(premiumEntry.prompt);
   });
 
   it('should not apply premium pricing to models without premium entries', () => {

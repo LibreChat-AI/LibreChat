@@ -117,14 +117,19 @@ test.describe('account settings passkeys', () => {
     ).toHaveCount(0);
     await expect(deleteButton).toHaveClass(/bg-surface-destructive/);
 
-    const deleteZIndex = await deleteDialog.evaluate((element) =>
-      Number.parseInt(getComputedStyle(element).zIndex, 10),
-    );
-    const deletePortalZIndex = await deleteDialog.evaluate((element) =>
-      Number.parseInt(getComputedStyle(element.parentElement as HTMLElement).zIndex, 10),
-    );
-    expect(deleteZIndex).toBeGreaterThan(passkeysZIndex);
-    expect(deletePortalZIndex).toBeGreaterThan(passkeysZIndex);
+    const deleteLayer = await deleteDialog.evaluate((element) => {
+      const overlay = element.previousElementSibling as HTMLElement | null;
+      return {
+        dialogZIndex: Number.parseInt(getComputedStyle(element).zIndex, 10),
+        overlayZIndex: overlay ? Number.parseInt(getComputedStyle(overlay).zIndex, 10) : Number.NaN,
+        parentZIndex: getComputedStyle(element.parentElement as HTMLElement).zIndex,
+        nestedInsideDialog: element.parentElement?.closest('[role="dialog"]') != null,
+      };
+    });
+    expect(deleteLayer.nestedInsideDialog).toBe(false);
+    expect(deleteLayer.parentZIndex).toBe('auto');
+    expect(deleteLayer.overlayZIndex).toBeGreaterThan(passkeysZIndex);
+    expect(deleteLayer.dialogZIndex).toBeGreaterThan(deleteLayer.overlayZIndex);
 
     await deletePassword.fill('wrong password');
     const rejectedDeletePromise = page.waitForResponse(responseMatches('DELETE'));

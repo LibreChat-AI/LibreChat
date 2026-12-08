@@ -15,12 +15,14 @@ export default function MemoryUsage({
   totalTokens: number;
 }) {
   const localize = useLocalize();
+  const safePercentage = Number.isFinite(percentage) ? Math.max(0, percentage) : 0;
+  const displayText = safePercentage > 100 ? '99%+' : `${Math.round(safePercentage)}%`;
   const tokens = `${totalTokens.toLocaleString()} / ${tokenLimit.toLocaleString()} ${localize('com_ui_tokens')}`;
   const used = `${percentage}% ${localize('com_ui_used').toLowerCase()}`;
   return (
     <UsageRing
-      ratio={percentage / 100}
-      text={`${percentage}%`}
+      ratio={safePercentage / 100}
+      text={displayText}
       label={`${localize('com_ui_usage')}: ${used} (${tokens})`}
     />
   );

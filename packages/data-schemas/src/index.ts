@@ -38,6 +38,7 @@ export {
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
+export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
 export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
@@ -207,8 +208,11 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -293,3 +297,45 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export {
+  createRestoreAdmissionStore,
+  isRestoreTarget,
+  physicalLane,
+} from './methods/restoreAdmission';
+export type {
+  AdmissionGrant,
+  AdmissionScope,
+  AdmissionSnapshot,
+  ManagedLane,
+  RestoreAdmissionStore,
+  RestoreIntent,
+  RestoreOutcome,
+  RestoreReceipt,
+} from './methods/restoreAdmission';
+
+export {
+  createRestoreBindingStore,
+  restoreBindingFingerprint,
+  conversationWorkspaceInstanceId,
+} from './methods/restoreBinding';
+export type {
+  RestoreBindingGrant,
+  RestoreBindingRequest,
+  RestoreBindingScope,
+  RestoreBindingStore,
+  RestoreRunAdmission,
+  RestoreRunDrain,
+  RestoreRunGrant,
+  RestoreRunRequest,
+} from './methods/restoreBinding';
+
+export { createEventStops } from './methods/eventStop';
+export type { EventStops } from './methods/eventStop';
+
+export type {
+  SessionReadMethods,
+  SessionReadPosition,
+  SessionReaderScope,
+  SessionReadStorage,
+} from './methods/sessionReads';

@@ -1,5 +1,44 @@
-import { render, cleanup, waitFor } from '@testing-library/react';
+import { render, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
+import { useMediaQuery } from '~/hooks';
 import PixelCard from './PixelCard';
+
+const realUseMediaQuery = jest.requireActual('~/hooks/useMediaQuery')
+  .default as typeof useMediaQuery;
+
+function createMatchMedia(initial: boolean) {
+  let matches = initial;
+  const listeners = new Set<() => void>();
+  const list = {
+    get matches() {
+      return matches;
+    },
+    media: '(prefers-reduced-motion: reduce)',
+    onchange: null,
+    addListener: jest.fn(),
+    removeListener: jest.fn(),
+    addEventListener: jest.fn((event: string, listener: () => void) => {
+      if (event === 'change') {
+        listeners.add(listener);
+      }
+    }),
+    removeEventListener: jest.fn((event: string, listener: () => void) => {
+      if (event === 'change') {
+        listeners.delete(listener);
+      }
+    }),
+    dispatchEvent: jest.fn(() => true),
+  } as unknown as MediaQueryList;
+
+  return {
+    list,
+    setMatches(next: boolean) {
+      matches = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+}
 
 /** The canvas draws with whatever the palette resolved to, so the test reads what the card
  *  asked the page for: which theme variables, and whether it asks again after a theme change. */
@@ -98,5 +137,118 @@ describe('PixelCard palette', () => {
 
     expect(measure.mock.calls.length).toBe(layouts);
     document.documentElement.style.removeProperty('--message-scrollbar-gutter');
+  });
+});
+
+describe('PixelCard reduced motion', () => {
+  const originalMatchMedia = window.matchMedia;
+  let clearRect: jest.Mock;
+  let fillRect: jest.Mock;
+  let rafSpy: jest.SpyInstance;
+  let cafSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    (useMediaQuery as jest.Mock).mockImplementation(realUseMediaQuery);
+    clearRect = jest.fn();
+    fillRect = jest.fn();
+    jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
+      return {
+        clearRect,
+        fillRect,
+        set fillStyle(_value: string) {},
+      } as unknown as CanvasRenderingContext2D;
+    });
+    jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 20,
+      height: 20,
+    } as DOMRect);
+    let nextId = 1;
+    rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation(() => nextId++);
+    cafSpy = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.matchMedia = originalMatchMedia;
+    (useMediaQuery as jest.Mock).mockImplementation(() => false);
+    jest.restoreAllMocks();
+  });
+
+  it('draws a settled progress frame synchronously without scheduling requestAnimationFrame under reduced motion', () => {
+    const media = createMatchMedia(true);
+    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+
+    const { container, rerender } = render(<PixelCard progress={0.5} colors="#123456" />);
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement;
+    const card = canvas.parentElement as HTMLElement;
+
+    expect(card).toHaveClass('motion-reduce:transition-none');
+    expect(rafSpy).not.toHaveBeenCalled();
+    const drawsAtHalf = fillRect.mock.calls.length;
+    expect(drawsAtHalf).toBeGreaterThan(0);
+    expect(canvas.style.opacity).toBe('1');
+
+    fillRect.mockClear();
+    rerender(<PixelCard progress={0.95} colors="#123456" />);
+
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(fillRect.mock.calls.length).toBeGreaterThanOrEqual(drawsAtHalf);
+    expect(Number(canvas.style.opacity)).toBeCloseTo(0.5, 2);
+  });
+
+  it('renders and clears static artwork on hover and focus under reduced motion without rAF', () => {
+    const media = createMatchMedia(true);
+    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+
+    const { container } = render(<PixelCard colors="#123456" />);
+    const card = container.querySelector('canvas')?.parentElement as HTMLElement;
+
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(fillRect).not.toHaveBeenCalled();
+
+    fireEvent.mouseEnter(card);
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(fillRect).toHaveBeenCalled();
+
+    clearRect.mockClear();
+    fillRect.mockClear();
+    fireEvent.mouseLeave(card);
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(clearRect).toHaveBeenCalled();
+    expect(fillRect).not.toHaveBeenCalled();
+
+    fireEvent.focus(card);
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(fillRect).toHaveBeenCalled();
+
+    clearRect.mockClear();
+    fillRect.mockClear();
+    fireEvent.blur(card);
+    expect(rafSpy).not.toHaveBeenCalled();
+    expect(clearRect).toHaveBeenCalled();
+    expect(fillRect).not.toHaveBeenCalled();
+  });
+
+  it('cancels an active rAF loop when reduced motion turns on and resumes when it turns off', () => {
+    const media = createMatchMedia(false);
+    window.matchMedia = jest.fn(() => media.list) as unknown as typeof window.matchMedia;
+
+    render(<PixelCard progress={0.6} colors="#123456" />);
+    expect(rafSpy).toHaveBeenCalled();
+    const rafBeforeSwitch = rafSpy.mock.calls.length;
+
+    act(() => {
+      media.setMatches(true);
+    });
+
+    expect(cafSpy).toHaveBeenCalled();
+    expect(rafSpy.mock.calls.length).toBe(rafBeforeSwitch);
+    expect(fillRect).toHaveBeenCalled();
+
+    act(() => {
+      media.setMatches(false);
+    });
+
+    expect(rafSpy.mock.calls.length).toBeGreaterThan(rafBeforeSwitch);
   });
 });

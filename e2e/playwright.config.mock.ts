@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { getLocalE2EEnv, getE2EBaseURL } from './setup/env';
 import { managementAuth } from './setup/agent-management';
+import { specs as tooling } from './setup/tooling';
 import { storageStatePath } from './setup/user';
 import { serialProjects } from './setup/serial';
 
@@ -642,6 +643,8 @@ export default defineConfig({
   expect: {
     timeout: 10000,
   },
+  /** The tooling specs open no page and need no server: `playwright.config.tooling.ts` runs
+   *  them in a path-filtered job of their own, so every lane here leaves them out. */
   projects: serialProjects(
     {
       name: chromiumChannel ?? 'chromium',
@@ -651,6 +654,7 @@ export default defineConfig({
       },
     },
     path.resolve(__dirname, 'specs/mock'),
+    tooling,
   ),
   webServer: [
     {
@@ -781,7 +785,9 @@ export default defineConfig({
       env: {
         ...process.env,
         E2E_BASE_URL: baseURL,
-        ...(replicaCount === 1 ? { SCHEDULES_SINGLE_PROCESS: 'true' } : {}),
+        ...(replicaCount === 1
+          ? { SCHEDULES_SINGLE_PROCESS: 'true', E2E_SCHEDULE_TICK: 'true' }
+          : {}),
       },
       url: new URL('/readyz', baseURL).href,
       stdout: 'pipe',

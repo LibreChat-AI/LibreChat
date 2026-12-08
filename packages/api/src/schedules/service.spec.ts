@@ -2302,6 +2302,34 @@ describe('scheduled resume capacity', () => {
     });
   });
 
+  /**
+   * Project policy is enforced by isScheduleLive before the claim and by the resume's
+   * post-claim project fence after it, both of which stop and settle the occurrence. A
+   * conflict here would only answer a bare 409 and leave the run paused.
+   */
+  it('claims a resume whose project was deleted after the policy check', async () => {
+    const { service, methods } = makeResumeService(
+      { takenSlots: [], unslotted: 0 },
+      { scheduleProjectId: 'proj-gone', project: null },
+    );
+
+    await expect(
+      service.claimScheduleResume('s1', '2026-08-17T12:00:00.000Z', {
+        expectedConfigRevision: 3,
+        automatic: true,
+      }),
+    ).resolves.toEqual({
+      capacitySlot: 0,
+      claimToken: 'resume-token',
+      leaseBy: 'resume:resume-token',
+    });
+    expect(methods.markRunResumeClaimed).toHaveBeenCalledWith(
+      's1',
+      new Date('2026-08-17T12:00:00.000Z'),
+      0,
+    );
+  });
+
   it('refuses a resume when the owner lost schedule access before the capacity handoff', async () => {
     const { service, methods } = makeResumeService({ takenSlots: [], unslotted: 0 });
     methods.getRoleByName.mockResolvedValue({ permissions: { SCHEDULES: { USE: false } } });

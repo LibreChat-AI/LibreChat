@@ -31,7 +31,7 @@ export const ACKNOWLEDGED = 'Working on it.';
  * lost answer is the same post. A session is told of a run that failed with an error activity;
  * an issue is not.
  */
-function linearReplying(app: LinearApp): Replying {
+function linearReplying(app: LinearApp, store: Credentials): Replying {
   const refused: Record<string, ReplyFailure> = {
     forbidden: 'forbidden',
     credential: 'credential',
@@ -42,12 +42,16 @@ function linearReplying(app: LinearApp): Replying {
   };
   return {
     awaits: (target) => ITEM.exec(target.item)?.[1] === 'session',
-    async post(workspace, target, body, key, kind) {
+    async post(binding, target, body, key, kind) {
       const found = ITEM.exec(target.item);
       if (found == null || (found[1] === 'issue' && kind !== 'answer')) {
         return { ok: false, code: 'invalid' };
       }
       try {
+        const workspace = {
+          id: binding.installation,
+          access: async () => (await store.credentials({ binding }))?.access ?? null,
+        };
         const posted =
           found[1] === 'session'
             ? await app.say(workspace, {
@@ -203,7 +207,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
     },
     renew: renewing(app, store, now, deps.sleep ?? wait),
     due: () => store.recovering('linear'),
-    reply: linearReplying(app),
+    reply: linearReplying(app, store),
   };
 }
 

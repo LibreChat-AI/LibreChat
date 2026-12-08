@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ServerRequest } from '~/types';
 import { applyResumeRequest } from './policy';
 
 /** Chat may restore chat checkpoints only; Responses owns its separate admission journal. */
@@ -11,6 +12,9 @@ export function createChatResumeContext(deps: {
     if (req.path.replace(/\/+$/, '').toLowerCase() !== '/resume') return next();
     const streamId = req.body?.conversationId;
     if (typeof streamId !== 'string' || !streamId) return next();
+    const resumeRequest = req as ServerRequest;
+    resumeRequest.requestedResumeCodeApprovalMode = req.body.resumeCodeApprovalMode;
+    delete req.body.resumeCodeApprovalMode;
     try {
       const job = await deps.jobs.getJob(streamId);
       if (job?.metadata.endpoint === 'responses') {

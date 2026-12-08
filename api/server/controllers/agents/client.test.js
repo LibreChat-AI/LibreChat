@@ -1029,6 +1029,7 @@ describe('AgentClient - subagent parent persistence', () => {
     expect(registerParentPersistence).toHaveBeenCalledWith(
       'trusted-parent-scope',
       userMessagePromise,
+      undefined,
     );
     baseSend.mockRestore();
   });
@@ -1416,6 +1417,69 @@ describe('AgentClient - interrupt discovery persistence', () => {
     expect(stored).not.toContain('private-bridge');
     expect(stored).not.toContain('private-worker');
     expect(stored).not.toContain('private-session');
+  });
+
+  it('does not offer Always allow for a builder write that asks on each call', async () => {
+    const streamId = 'conversation-builder-allow-always';
+    const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: {
+              toolApproval: { enabled: true, allowAlways: true },
+              builder: { create: { fields: ['name', 'provider', 'model'] } },
+            },
+          },
+        },
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+      },
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = 'response-builder-allow-always';
+    client.jobCreatedAt = job.createdAt;
+
+    const names = ['create_agent', 'search_mcp_github'];
+    await client.handleRunInterrupt(
+      {
+        getInterrupt: () => ({
+          interruptId: 'builder-interrupt',
+          threadId: streamId,
+          payload: {
+            type: 'tool_approval',
+            action_requests: names.map((name, i) => ({
+              name,
+              arguments: {},
+              tool_call_id: `tc${i}`,
+            })),
+            review_configs: names.map((name, i) => ({
+              action_name: name,
+              tool_call_id: `tc${i}`,
+              allowed_decisions: ['approve', 'reject'],
+            })),
+          },
+        }),
+        getDiscoveredTools: () => [],
+        getRunMessages: () => [],
+      },
+      streamId,
+    );
+
+    const paused = await GenerationJobManager.getJob(streamId);
+    expect(
+      paused?.metadata.pendingAction.payload.review_configs.map((config) => config.allow_always),
+    ).toEqual([undefined, true]);
   });
 
   it('makes the run context meta durable when the run pauses', async () => {
@@ -11643,6 +11707,32 @@ describe('AgentClient - resumeCompletion content protection', () => {
         },
       ]);
     require('~/models').getFiles.mockReset().mockResolvedValue([]);
+  });
+
+  it('rebuilds cyclic handoffs without promoting subagents to graph roots', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: { channel_values: { messages: [] } },
+      }),
+    });
+    const resume = jest.fn().mockResolvedValue(undefined);
+    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    const context = makeContext(undefined);
+    const primary = context.options.agent;
+    const handoff = { ...primary, id: 'agent-handoff' };
+    primary.edges = [
+      { from: primary.id, to: handoff.id },
+      { from: handoff.id, to: primary.id },
+    ];
+    primary.subagentAgentConfigs = [{ ...handoff, id: 'agent-subagent' }];
+    context.agentConfigs.set(handoff.id, handoff);
+
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+
+    const { agents } = mockCreateRun.mock.calls[0][0];
+    expect(agents.map(({ id }) => id)).toEqual([primary.id, handoff.id]);
+    expect(AgentClient.getStartingAgentIds(agents)).toEqual([primary.id]);
+    expect(resume).toHaveBeenCalledTimes(1);
   });
 
   it('blocks checkpoint user content before rebuilding the run', async () => {

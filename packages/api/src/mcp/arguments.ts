@@ -1,3 +1,29 @@
+// Optional argument cleanup is best-effort. Keep its synchronous work bounded
+// independently of the MCP catalog's byte limit.
+const MAX_SCHEMA_WORK = 10_000;
+const MAX_SCHEMA_DEPTH = 64;
+
+type Analysis = {
+  root: Record<string, unknown>;
+  normal: Set<object>;
+  protectAll: Set<object>;
+  keys: Set<string>;
+  remaining: number;
+};
+
+function spend(analysis: Analysis, work = 1): boolean {
+  analysis.remaining -= work;
+  return analysis.remaining >= 0;
+}
+
+function visit(analysis: Analysis, depth: number): boolean {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    analysis.remaining = -1;
+    return false;
+  }
+  return spend(analysis);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -20,7 +46,11 @@ export function hasEmptyStringArg(args: unknown): args is Record<string, unknown
  * own-property lookups only. Non-local URIs, malformed percent-encoding, dangling
  * pointers, and paths crossing a nested `$id`/`id` resource boundary return `undefined`.
  */
-function resolveLocalPointer(root: Record<string, unknown>, pointer: string): unknown {
+function resolveLocalPointer(analysis: Analysis, pointer: string): unknown {
+  if (!spend(analysis, pointer.length)) {
+    return undefined;
+  }
+  const { root } = analysis;
   if (pointer === '#') {
     return root;
   }
@@ -64,9 +94,14 @@ function resolveLocalPointer(root: Record<string, unknown>, pointer: string): un
 /** Whether a property's schema explicitly permits or targets an empty string (or has an opaque ref/constraint). */
 function allowsEmptyString(
   schema: unknown,
-  root: Record<string, unknown>,
+  analysis: Analysis,
+  depth: number,
   visited: Set<object> = new Set(),
 ): boolean {
+  if (!visit(analysis, depth)) {
+    return true;
+  }
+  const { root } = analysis;
   if (!isPlainRecord(schema)) {
     return false;
   }
@@ -90,8 +125,8 @@ function allowsEmptyString(
     if (typeof schema.$ref !== 'string') {
       return true;
     }
-    const target = resolveLocalPointer(root, schema.$ref);
-    if (target === undefined || allowsEmptyString(target, root, visited)) {
+    const target = resolveLocalPointer(analysis, schema.$ref);
+    if (target === undefined || allowsEmptyString(target, analysis, depth + 1, visited)) {
       return true;
     }
   }
@@ -99,14 +134,17 @@ function allowsEmptyString(
   if (schema.const === '' || schema.maxLength === 0) {
     return true;
   }
-  if (Array.isArray(schema.enum) && schema.enum.includes('')) {
+  if (
+    Array.isArray(schema.enum) &&
+    (!spend(analysis, schema.enum.length) || schema.enum.includes(''))
+  ) {
     return true;
   }
   for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
     const branches = schema[key];
     if (
       Array.isArray(branches) &&
-      branches.some((branch) => allowsEmptyString(branch, root, visited))
+      branches.some((branch) => allowsEmptyString(branch, analysis, depth + 1, visited))
     ) {
       return true;
     }
@@ -114,15 +152,15 @@ function allowsEmptyString(
   return false;
 }
 
-function addStringEntries(entries: unknown, target: Set<string>): boolean {
-  if (!Array.isArray(entries)) {
+function addStringEntries(entries: unknown, analysis: Analysis): boolean {
+  if (!Array.isArray(entries) || !spend(analysis, entries.length)) {
     return false;
   }
   for (const entry of entries) {
     if (typeof entry !== 'string') {
       return false;
     }
-    target.add(entry);
+    analysis.keys.add(entry);
   }
   return true;
 }
@@ -142,19 +180,21 @@ function addStringEntries(entries: unknown, target: Set<string>): boolean {
  */
 function collectProtectedKeys(
   node: unknown,
-  root: Record<string, unknown>,
-  protectedKeys: Set<string>,
-  visitedNormal: Set<object>,
-  visitedProtectAll: Set<object>,
+  analysis: Analysis,
+  depth: number,
   protectAllProperties: boolean,
 ): boolean {
+  if (!visit(analysis, depth)) {
+    return false;
+  }
+  const { root, keys } = analysis;
   if (node === true) {
     return true;
   }
   if (!isPlainRecord(node)) {
     return false;
   }
-  const visited = protectAllProperties ? visitedProtectAll : visitedNormal;
+  const visited = protectAllProperties ? analysis.protectAll : analysis.normal;
   if (visited.has(node)) {
     return true;
   }
@@ -171,17 +211,10 @@ function collectProtectedKeys(
     if (typeof node.$ref !== 'string') {
       return false;
     }
-    const target = resolveLocalPointer(root, node.$ref);
+    const target = resolveLocalPointer(analysis, node.$ref);
     if (
       target === undefined ||
-      !collectProtectedKeys(
-        target,
-        root,
-        protectedKeys,
-        visitedNormal,
-        visitedProtectAll,
-        protectAllProperties,
-      )
+      !collectProtectedKeys(target, analysis, depth + 1, protectAllProperties)
     ) {
       return false;
     }
@@ -220,29 +253,36 @@ function collectProtectedKeys(
       return false;
     }
     for (const patternSchema of Object.values(node.patternProperties)) {
-      if (allowsEmptyString(patternSchema, root)) {
+      if (allowsEmptyString(patternSchema, analysis, depth + 1)) {
         return false;
       }
     }
   }
   for (const extraKey of ['additionalProperties', 'unevaluatedProperties'] as const) {
     if (extraKey in node && isPlainRecord(node[extraKey])) {
-      if (allowsEmptyString(node[extraKey], root)) {
+      if (allowsEmptyString(node[extraKey], analysis, depth + 1)) {
         return false;
       }
     }
   }
 
   if ('required' in node && node.required !== undefined) {
-    if (!addStringEntries(node.required, protectedKeys)) {
+    if (!addStringEntries(node.required, analysis)) {
       return false;
     }
   }
 
   if (isPlainRecord(node.properties)) {
-    for (const [propKey, propSchema] of Object.entries(node.properties)) {
-      if (protectAllProperties || allowsEmptyString(propSchema, root)) {
-        protectedKeys.add(propKey);
+    const properties = Object.entries(node.properties);
+    if (!spend(analysis, properties.length)) {
+      return false;
+    }
+    for (const [propKey, propSchema] of properties) {
+      if (protectAllProperties || allowsEmptyString(propSchema, analysis, depth + 1)) {
+        keys.add(propKey);
+      }
+      if (analysis.remaining < 0) {
+        return false;
       }
     }
   }
@@ -251,11 +291,15 @@ function collectProtectedKeys(
     if (!isPlainRecord(node.dependentRequired)) {
       return false;
     }
-    for (const [trigger, deps] of Object.entries(node.dependentRequired)) {
+    const dependencies = Object.entries(node.dependentRequired);
+    if (!spend(analysis, dependencies.length)) {
+      return false;
+    }
+    for (const [trigger, deps] of dependencies) {
       if (protectAllProperties) {
-        protectedKeys.add(trigger);
+        keys.add(trigger);
       }
-      if (!addStringEntries(deps, protectedKeys)) {
+      if (!addStringEntries(deps, analysis)) {
         return false;
       }
     }
@@ -265,27 +309,22 @@ function collectProtectedKeys(
     if (!isPlainRecord(node.dependencies)) {
       return false;
     }
-    for (const [trigger, dep] of Object.entries(node.dependencies)) {
+    const dependencies = Object.entries(node.dependencies);
+    if (!spend(analysis, dependencies.length)) {
+      return false;
+    }
+    for (const [trigger, dep] of dependencies) {
       if (Array.isArray(dep)) {
         if (protectAllProperties) {
-          protectedKeys.add(trigger);
+          keys.add(trigger);
         }
-        if (!addStringEntries(dep, protectedKeys)) {
+        if (!addStringEntries(dep, analysis)) {
           return false;
         }
       } else {
         /** Removing a schema-dependency trigger deactivates its subschema, which can break `unevaluatedProperties: false`. */
-        protectedKeys.add(trigger);
-        if (
-          !collectProtectedKeys(
-            dep,
-            root,
-            protectedKeys,
-            visitedNormal,
-            visitedProtectAll,
-            protectAllProperties,
-          )
-        ) {
+        keys.add(trigger);
+        if (!collectProtectedKeys(dep, analysis, depth + 1, protectAllProperties)) {
           return false;
         }
       }
@@ -298,17 +337,8 @@ function collectProtectedKeys(
     }
     for (const [trigger, sub] of Object.entries(node.dependentSchemas)) {
       /** Removing a `dependentSchemas` trigger deactivates its subschema, which can break `unevaluatedProperties: false`. */
-      protectedKeys.add(trigger);
-      if (
-        !collectProtectedKeys(
-          sub,
-          root,
-          protectedKeys,
-          visitedNormal,
-          visitedProtectAll,
-          protectAllProperties,
-        )
-      ) {
+      keys.add(trigger);
+      if (!collectProtectedKeys(sub, analysis, depth + 1, protectAllProperties)) {
         return false;
       }
     }
@@ -321,16 +351,7 @@ function collectProtectedKeys(
         return false;
       }
       for (const branch of branches) {
-        if (
-          !collectProtectedKeys(
-            branch,
-            root,
-            protectedKeys,
-            visitedNormal,
-            visitedProtectAll,
-            protectAllProperties,
-          )
-        ) {
+        if (!collectProtectedKeys(branch, analysis, depth + 1, protectAllProperties)) {
           return false;
         }
       }
@@ -343,46 +364,24 @@ function collectProtectedKeys(
       return false;
     }
     for (const branch of branches) {
-      if (
-        !collectProtectedKeys(branch, root, protectedKeys, visitedNormal, visitedProtectAll, true)
-      ) {
+      if (!collectProtectedKeys(branch, analysis, depth + 1, true)) {
         return false;
       }
     }
   }
 
   if ('if' in node && node.if !== undefined) {
-    if (
-      !collectProtectedKeys(node.if, root, protectedKeys, visitedNormal, visitedProtectAll, true)
-    ) {
+    if (!collectProtectedKeys(node.if, analysis, depth + 1, true)) {
       return false;
     }
   }
   if ('then' in node && node.then !== undefined) {
-    if (
-      !collectProtectedKeys(
-        node.then,
-        root,
-        protectedKeys,
-        visitedNormal,
-        visitedProtectAll,
-        protectAllProperties,
-      )
-    ) {
+    if (!collectProtectedKeys(node.then, analysis, depth + 1, protectAllProperties)) {
       return false;
     }
   }
   if ('else' in node && node.else !== undefined) {
-    if (
-      !collectProtectedKeys(
-        node.else,
-        root,
-        protectedKeys,
-        visitedNormal,
-        visitedProtectAll,
-        protectAllProperties,
-      )
-    ) {
+    if (!collectProtectedKeys(node.else, analysis, depth + 1, protectAllProperties)) {
       return false;
     }
   }
@@ -409,15 +408,21 @@ export function omitEmptyOptionalToolArgs<T>(
     return args;
   }
 
-  const protectedKeys = new Set<string>();
-  if (!collectProtectedKeys(schema, schema, protectedKeys, new Set(), new Set(), false)) {
+  const analysis: Analysis = {
+    root: schema,
+    normal: new Set(),
+    protectAll: new Set(),
+    keys: new Set(),
+    remaining: MAX_SCHEMA_WORK,
+  };
+  if (!collectProtectedKeys(schema, analysis, 0, false)) {
     return args;
   }
 
   let omitted = false;
   const kept: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(args)) {
-    if (value === '' && !protectedKeys.has(key)) {
+    if (value === '' && !analysis.keys.has(key)) {
       omitted = true;
       continue;
     }

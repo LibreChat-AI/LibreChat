@@ -40,6 +40,7 @@ import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { createSubscriptionHost, subscriptionSubject } from './subject';
 import { createAgentTriggerService } from '~/agents/triggers/service';
 import { createIngressHandler, createReceive } from './receive';
+import { createRunBalanceCheck } from '~/middleware/runBalance';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
@@ -194,6 +195,7 @@ beforeEach(async () => {
       'AgentTriggerDelivery',
       'AgentTriggerLaneSequence',
       'ScheduleRun',
+      'Balance',
     ].map((name) => mongoose.models[name]?.deleteMany({})),
   );
 });
@@ -411,6 +413,10 @@ describe('the run a delivery starts', () => {
   let service: AgentTriggerService | undefined;
   let sent: Array<{ user: { id: string; tenantId?: string }; body: Record<string, unknown> }>;
   let placed: Array<Promise<unknown>>;
+  let balanceEnabled: boolean;
+  const findBalance = jest.fn((id: string, options?: { applyReset?: boolean }) =>
+    methods.findBalanceByUser(id, { includeReservedCredits: true, ...options }),
+  );
 
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -450,6 +456,8 @@ describe('the run a delivery starts', () => {
   beforeEach(() => {
     sent = [];
     placed = [];
+    balanceEnabled = false;
+    findBalance.mockClear();
     const unused = async (): Promise<never> => {
       throw new Error('not read by a run that calls no tool');
     };
@@ -464,6 +472,13 @@ describe('the run a delivery starts', () => {
         }) as IRole,
       access: async () => 'ok',
       runs: createTriggerRuns(mongoose),
+      isOutOfBalance: createRunBalanceCheck(
+        {
+          findBalance,
+          getAppConfig: async () => ({ balance: { enabled: balanceEnabled } }) as AppConfig,
+        },
+        { readOnly: true },
+      ),
       usage: subscriptions,
       jobs: { getJobStore: () => ({ getJob: async () => null }) },
       enrollment: {
@@ -491,6 +506,7 @@ describe('the run a delivery starts', () => {
     service = createAgentTriggerService({
       methods: methods as ReturnType<typeof createMethods> & AgentTriggerDeliveryPersistence,
       fetch: chat,
+      skipForBalance: host.skipForBalance,
       mintToken: (principal) =>
         JSON.stringify({
           id: principal.userId,
@@ -545,5 +561,78 @@ describe('the run a delivery starts', () => {
     // The run is on record under its subscription.
     const runs = await mongoose.models.ScheduleRun.find({ kind: 'subscription' }).lean();
     expect(runs).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'out of balance', enabled: true, credits: 0, lookups: 1, skip: true },
+    { label: 'in balance', enabled: true, credits: 10, lookups: 1, skip: false },
+    { label: 'balance disabled', enabled: false, credits: 0, lookups: 0, skip: false },
+  ])('settles a delivery with $label', async ({ enabled, credits, lookups, skip }) => {
+    balanceEnabled = enabled;
+    await tenantStorage.run({ tenantId: TENANT, userId: OWNER }, () =>
+      methods.upsertBalanceFields(OWNER, { tokenCredits: credits }),
+    );
+    const secret = mint();
+    const hooks = await source(secret);
+    const subscription = await subscribe(hooks);
+    service = createAgentTriggerService({
+      methods: methods as ReturnType<typeof createMethods> & AgentTriggerDeliveryPersistence,
+      fetch: chat,
+      skipForBalance: host.skipForBalance,
+      mintToken: (principal) =>
+        JSON.stringify({ id: principal.userId, tenantId: principal.tenantId }),
+      deliveryOptions: { tickMs: 5, retryBaseMs: 5 },
+    });
+    const running = service;
+    const receive = createReceive(deps());
+    const delivery = signed(hooks.id, secret);
+    expect((await receive(on(), 'webhook', delivery)).body).toMatchObject({
+      code: 'routed',
+      enqueued: 1,
+    });
+    expect(findBalance).not.toHaveBeenCalled();
+    const { envelope, options } = queued[0];
+    const { deliveryKey } = prepareAgentTriggerDelivery(envelope, options);
+    await running.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    const deadline = Date.now() + 5_000;
+    let stored = await running.getDelivery(deliveryKey);
+    while (stored?.status !== 'succeeded' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      stored = await running.getDelivery(deliveryKey);
+    }
+    await Promise.all(placed);
+    expect(stored).toMatchObject({
+      status: 'succeeded',
+      attempts: 1,
+      result: { status: skip ? 'skipped_balance' : 'started' },
+    });
+    expect(await running.getDeadLetters()).toHaveLength(0);
+    expect(sent).toHaveLength(skip ? 0 : 1);
+    expect(findBalance).toHaveBeenCalledTimes(lookups);
+    if (lookups > 0) expect(findBalance).toHaveBeenCalledWith(OWNER, { applyReset: false });
+    const row = await mongoose.models.ScheduleRun.findOne({
+      kind: 'subscription',
+      deliveryKey,
+    }).lean();
+    expect(row).toMatchObject({
+      subject: subscription.id,
+      status: skip ? 'skipped_balance' : 'started',
+    });
+    if (skip) {
+      expect(row).toMatchObject({ bookkept: true, counted: true });
+      expect(row).not.toHaveProperty('capacitySlot');
+      expect(row).not.toHaveProperty('jobCreatedAt');
+      expect(
+        await mongoose.models.AgentEventSubscription.findOne({ id: subscription.id }).lean(),
+      ).toMatchObject({ failures: 1, counted: [deliveryKey] });
+      await expect(running.dispatch(envelope)).resolves.toMatchObject({
+        status: 'skipped_balance',
+      });
+      expect(
+        await mongoose.models.AgentEventSubscription.findOne({ id: subscription.id }).lean(),
+      ).toMatchObject({ failures: 1, counted: [deliveryKey] });
+      expect(sent).toHaveLength(0);
+      expect(findBalance).toHaveBeenCalledTimes(1);
+    }
   });
 });

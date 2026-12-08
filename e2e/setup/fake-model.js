@@ -9,14 +9,17 @@
  * without a live provider or a standalone HTTP mock server: responses are decided
  * from the conversation and the agents' advertised tools.
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const sharp = require('sharp');
-const { FakeChatModel } = require('@librechat/agents');
+const { Calculator, FakeChatModel } = require('@librechat/agents');
 const { ChatGenerationChunk } = require('@langchain/core/outputs');
 const { AIMessageChunk } = require('@langchain/core/messages');
 const { tryBindReplay } = require('./model-replay');
 const { runFileDeliveryResponses } = require('./run-files-model');
 const { createRunFileLifecycleResponses } = require('./run-files-lifecycle-model');
 const subagentHistory = require('../fixtures/subagent-history.cjs');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const runFileLifecycle = createRunFileLifecycleResponses({
   findLastToolMessage,
@@ -2453,7 +2456,7 @@ function subagentResultResponses(text) {
 
       const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
-        response: '',
+        response: marker.label === 'oauth-reconnect' ? 'Checking specialist access.' : '',
         toolCalls: [
           {
             id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
@@ -4477,6 +4480,21 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   return { responses: [MOCK_REPLY] };
 }
 
+const calculatorAudits = new Map();
+
+function observeCalculator(prompt, input) {
+  if (calculatorAudits.size === 0) {
+    const call = Calculator.prototype._call;
+    Calculator.prototype._call = function (input) {
+      const audit = calculatorAudits.get(input);
+      if (audit) fs.appendFileSync(audit, 'call\n');
+      return call.call(this, input);
+    };
+  }
+  const filename = `${prompt.replaceAll(':', '-')}.calls`;
+  calculatorAudits.set(input, path.resolve(__dirname, '../.generated', filename));
+}
+
 /** @type {import('@librechat/api').TestRunHook} */
 module.exports = function fakeModelHook(run, context) {
   const graph = run?.Graph;
@@ -4486,8 +4504,18 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  // This scenario exercises the native provider boundary; its endpoint runs locally.
-  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
+  // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
+  if (
+    text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
+    (graph.providerTextProtection || /^E2E_ASSISTANT_OUTPUT: withhold [a-f0-9-]+$/.test(text))
+  ) {
+    return;
+  }
+  const input = calculatorInput(text);
+  if (input != null) {
+    observeCalculator(text, input);
+    return;
+  }
   /** Recorded-session replay outranks marker routing: a conversation whose
    * prompt matches a fixture's next recorded invocation streams that recording
    * through the real pipeline instead of a scripted mock response. */

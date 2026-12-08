@@ -11,6 +11,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { withBasePath } from '~/utils/redirect';
+import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 
 export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
@@ -167,6 +168,20 @@ function OwnedLink({
     Boolean(mutationError) ||
     error === 'changed';
 
+  if (ticket && Boolean(principalKey) && enabled && preview.isLoading) {
+    return (
+      <main
+        key="loading"
+        className="bg-surface-primary text-text-secondary flex min-h-screen items-center justify-center p-6 text-sm"
+      >
+        <div role="status" className="flex items-center gap-2">
+          <Spinner className="size-4" />
+          <span>{localize('com_ui_channel_link_loading')}</span>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main
       className="bg-surface-primary text-text-primary flex min-h-screen flex-col items-center justify-center px-4 py-8"
@@ -174,7 +189,7 @@ function OwnedLink({
     >
       <div className="w-full max-w-lg">
         <div className="mb-6 flex items-center justify-center gap-2.5">
-          <img src="assets/logo.svg" alt="" className="size-7 object-contain" />
+          <Logo className="size-7" alt="" />
           <span className="text-lg font-semibold">{appTitle}</span>
         </div>
         <section className="border-border-light bg-surface-secondary overflow-hidden rounded-2xl border shadow-sm">
@@ -238,12 +253,6 @@ function OwnedLink({
               )}
             </div>
 
-            {ticket && enabled && preview.isLoading && (
-              <div className="text-text-secondary flex items-center gap-2 text-sm">
-                <Spinner className="size-4" />
-                <span>{localize('com_ui_channel_link_loading')}</span>
-              </div>
-            )}
             {!ticket && <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>}
             {error && <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>}
             {(preview.isError || (accept.isError && data?.state === 'pending')) && (

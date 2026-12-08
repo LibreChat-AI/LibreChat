@@ -98,6 +98,7 @@ const mockDecryptMetadata = jest.fn();
 const mockStampConvoLastResponse = jest.fn().mockResolvedValue(undefined);
 const mockStampForcedRetention = jest.fn().mockResolvedValue(undefined);
 const mockAddConvoToolApprovalAllows = jest.fn();
+const mockSetConvoCodeApprovalMode = jest.fn();
 const mockDisposeClient = jest.fn();
 const mockGetMCPRequestContext = jest.fn();
 const mockCleanupMCPRequestContextForReq = jest.fn();
@@ -182,6 +183,7 @@ jest.mock('~/models', () => ({
     mockSettleAgentEventActorDetachedAction(...args),
   stampConvoLastResponse: (...args) => mockStampConvoLastResponse(...args),
   addConvoToolApprovalAllows: (...args) => mockAddConvoToolApprovalAllows(...args),
+  setConvoCodeApprovalMode: (...args) => mockSetConvoCodeApprovalMode(...args),
 }));
 
 jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({
@@ -439,6 +441,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     mockRecordAgentEventActorReconciliation.mockResolvedValue(true);
     mockGetAgentTriggerDelivery.mockResolvedValue(undefined);
     mockCreateAgentEventActorDetachedActionLifecycle.mockReturnValue(undefined);
+    mockSetConvoCodeApprovalMode.mockResolvedValue(undefined);
     endpointAgent = {
       _id: 'mongo-agent-abc',
       id: AGENT_ID,
@@ -1181,6 +1184,136 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
     expect(capturedInit.isScheduledFire).not.toBe(true);
     expect(mockClaimScheduleResume).not.toHaveBeenCalled();
+  });
+
+  describe('code approval choice on an interactive resume', () => {
+    const permissions = {
+      fileWrite: { allowed: ['allow', 'ask', 'deny'], default: 'ask' },
+      commandExecution: { allowed: ['allow', 'ask', 'deny'], default: 'ask' },
+    };
+    const delivery = {
+      key: 'trigger_abc',
+      event: { id: 'event-1', type: 'review.submitted', occurredAt: 1000 },
+    };
+
+    /** Rebuilds an attached code target that permits the owner's choice. */
+    const resumeWithChoice = async (job, body = approveBody()) => {
+      requestStateOverrides.requestedResumeCodeApprovalMode = 'fullAccess';
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      const resumedClient = makeClient({
+        options: {
+          agent: {
+            id: AGENT_ID,
+            codeExecutionContext: {
+              environmentType: 'attached',
+              codeEnvironmentConfigSchema: { permissions },
+            },
+          },
+        },
+        agentConfigs: new Map(),
+      });
+      let resumedMode;
+      mockInitializeClient.mockImplementation(async ({ req }) => {
+        resumedClient.resumeCompletion.mockImplementation(async () => {
+          resumedMode = req.body.codeApprovalMode;
+        });
+        return { client: resumedClient, userMCPAuthMap: {} };
+      });
+      const res = await post({ ...body, codeApprovalMode: 'ask' });
+      expect(res.status).toBe(200);
+      await settled;
+      await flush();
+      expect(resumedClient.resumeCompletion).toHaveBeenCalledTimes(1);
+      return resumedMode;
+    };
+
+    it('takes and saves the choice on an ordinary interactive run', async () => {
+      await expect(resumeWithChoice(makeToolApprovalJob())).resolves.toBe('fullAccess');
+      expect(mockSetConvoCodeApprovalMode).toHaveBeenCalledWith(USER_ID, CONVO_ID, 'fullAccess');
+    });
+
+    it('keeps the pinned mode on a subscription run that has no schedule', async () => {
+      const trigger = { subject: { kind: 'subscription', id: 'subscription-1' }, delivery };
+      mockGetConvo.mockResolvedValue({ conversationId: CONVO_ID, user: USER_ID });
+      await expect(resumeWithChoice(makeToolApprovalJob({ metadata: { trigger } }))).resolves.toBe(
+        'ask',
+      );
+      expect(mockInitializeClient.mock.calls[0][0].executionContext.source.subject).toEqual(
+        trigger.subject,
+      );
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('keeps the pinned mode on a scheduled run', async () => {
+      const job = makeToolApprovalJob({
+        metadata: {
+          scheduleId: 'schedule-1',
+          scheduledFor: '2026-08-17T12:00:00.000Z',
+          scheduleConfigRevision: 4,
+          trigger: { subject: { kind: 'schedule', id: 'schedule-1' }, delivery },
+        },
+      });
+      await expect(resumeWithChoice(job)).resolves.toBe('ask');
+      expect(capturedInit).toBeNull();
+      expect(mockClaimScheduleResume).toHaveBeenCalled();
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('keeps the pinned mode on an event actor delivery saved without a suspension', async () => {
+      configureEventActorResume();
+      requestStateOverrides._agentEventBindingId = 'binding-1';
+      const job = makeToolApprovalJob({
+        metadata: { agentEventDeliveryKey: 'trigger_event_delivery' },
+      });
+      await expect(resumeWithChoice(job)).resolves.toBe('ask');
+      expect(mockResumeAgentEventActor).not.toHaveBeenCalled();
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('keeps the pinned mode on an event actor suspension', async () => {
+      configureEventActorResume();
+      requestStateOverrides._agentEventBindingId = 'binding-1';
+      const suspension = {
+        version: 1,
+        suspensionId: 'suspension-1',
+        attempt: 0,
+        invocation: { invocationId: 'trigger_event_delivery' },
+        interrupt: { id: 'interrupt-1', payload: { type: 'tool_approval' } },
+      };
+      const job = makeToolApprovalJob({
+        metadata: {
+          agentEventDeliveryKey: 'trigger_event_delivery',
+          agentEventSuspension: { version: 1, suspensionId: 'suspension-1', attempt: 0 },
+        },
+      });
+      mockGetAgentEventActorSnapshot.mockResolvedValue({
+        state: null,
+        epoch: 1,
+        legacyTurn: null,
+        reconciliations: [],
+        suspension: {
+          suspension,
+          kind: 'tool_approval',
+          actionId: ACTION_ID,
+          jobCreatedAt: 1000,
+          status: 'pending',
+        },
+      });
+      mockResumeAgentEventActor.mockImplementation(async (input) => {
+        await input.claimProjection();
+        await input.resume({
+          checkpointNamespace: 'event-actor',
+          checkpointId: 'checkpoint-paused',
+          invocationId: 'trigger_event_delivery',
+          continuation: 'warm',
+          signal: input.signal,
+        });
+        return { execution: { status: 'completed' } };
+      });
+      await expect(resumeWithChoice(job)).resolves.toBe('ask');
+      expect(mockResumeAgentEventActor).toHaveBeenCalledTimes(1);
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
   });
 
   describe('scheduled occurrence lifecycle', () => {
@@ -2902,6 +3035,67 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockInitializeClient).not.toHaveBeenCalled();
     });
 
+    /**
+     * A project deletion landing between the schedule policy check and the resume claim
+     * passes both: the claim does not re-check project policy, and deletion leaves the
+     * schedule row and its revision untouched. The post-claim project fence must then stop
+     * and settle the occurrence rather than leave it paused or start the continuation.
+     */
+    it('settles a scheduled resume whose project is deleted after the policy check', async () => {
+      const scheduledFor = '2026-08-17T12:00:00.000Z';
+      withProject(3, 3);
+      const paused = await mockGenerationJobManager.getJob();
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({
+          metadata: {
+            pendingAction: paused.metadata.pendingAction,
+            scheduleId: 'schedule-1',
+            scheduledFor,
+            scheduleConfigRevision: 4,
+            checkpointNamespace: '1000',
+          },
+        }),
+      );
+      mockIsScheduleLive.mockImplementation(async () => {
+        mockGetChatProject.mockResolvedValue(null);
+        mockGetConvo.mockResolvedValue({ ...projectConversation, chatProjectId: undefined });
+        return true;
+      });
+
+      const res = await post(approveBody());
+      await settled;
+
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'PROJECT_CONTEXT_CHANGED' });
+      expect(mockClaimScheduleResume).toHaveBeenCalled();
+      expect(mockFinalizeScheduleResumeClaim).toHaveBeenCalled();
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        'Project context changed before approval could be resumed',
+        1000,
+      );
+      expect(mockRecordScheduleOutcome).toHaveBeenCalledWith({
+        scheduleId: 'schedule-1',
+        scheduledFor,
+        streamId: CONVO_ID,
+        jobCreatedAt: 1000,
+        status: 'interrupted',
+        conversationId: CONVO_ID,
+        error: 'Project context changed before approval could be resumed',
+      });
+      expect(mockGenerationJobManager.completeJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordScheduleOutcome.mock.invocationCallOrder[0],
+      );
+      expect(mockReleaseScheduleResumeFence).toHaveBeenCalledWith(
+        'schedule-1',
+        'resume:resume-token',
+      );
+      expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
+      expect(mockDeleteAgentCheckpoint).toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
+    });
+
     it('terminalizes and prunes the claimed epoch when project context changes', async () => {
       withProject(4, 3);
       const res = await post(approveBody());
@@ -3484,6 +3678,23 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockInitializeClient.mock.invocationCallOrder[0]).toBeLessThan(
         mockAddConvoToolApprovalAllows.mock.invocationCallOrder[0],
       );
+    });
+
+    it('approves a builder write once without storing it', async () => {
+      const job = withAllowAlways(makeToolApprovalJob());
+      requestConfigOverrides.endpoints.agents.builder = {
+        create: { fields: ['name', 'provider', 'model'] },
+      };
+      job.metadata.pendingAction.payload.action_requests[0].name = 'create_agent';
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      const client = makeClient();
+      mockInitializeClient.mockResolvedValue({ client, userMCPAuthMap: {} });
+      const res = await post(allowAlwaysBody());
+      await settled;
+      await flush();
+      expect(res.status).toBe(200);
+      expect(mockAddConvoToolApprovalAllows).not.toHaveBeenCalled();
+      expect(client.resumeCompletion).toHaveBeenCalledTimes(1);
     });
 
     it('approves once without storing when a hook registered after the pause applies', async () => {

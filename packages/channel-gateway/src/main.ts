@@ -7,6 +7,7 @@ import { ChannelWorker, recoveryEvent } from './worker';
 import { runSharedWorkers } from './shared/worker';
 import { WorkspaceClient } from './shared/client';
 import { SharedGatewayApp } from './shared/app';
+import { slack as provider } from './providers';
 import { ServiceError } from './transport';
 import { connectSocket } from './socket';
 import { ChannelClient } from './client';
@@ -44,7 +45,13 @@ async function main(): Promise<void> {
     if (bootstrap.mode === 'shared') {
       const client = new WorkspaceClient(bootstrap.config);
       const settings = await client.bootstrap(controller.signal);
-      application = new SharedGatewayApp(bootstrap.config, client, settings, logger);
+      application = new SharedGatewayApp(
+        bootstrap.config,
+        client,
+        settings,
+        logger,
+        provider.channels,
+      );
       startWorker = () => runSharedWorkers(bootstrap.config, client, logger, controller.signal);
     } else {
       const client = new ChannelClient(bootstrap.config);

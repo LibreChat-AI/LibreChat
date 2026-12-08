@@ -19,7 +19,7 @@ const {
   resolveRequestTenantId,
   countTokens,
   getBalanceConfig,
-  omitTitleOptions,
+  prepareTitleClientOptions,
   getProviderConfig,
   resolveTitleConfig,
   formatMemoryContext,
@@ -90,6 +90,9 @@ const {
   canAgentGraphPause,
   resolveRunPause,
   waitsUnattended,
+  showsApprovalCard,
+  resolveAgentBuilderRunApproval,
+  resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -235,6 +238,8 @@ const {
   hasEntityEmbeddings,
   restoreGoogleThoughtSignatures,
   getGoogleHistoryFormatOptions,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } = require('@librechat/api');
 const {
   Run,
@@ -1002,7 +1007,11 @@ class AgentClient extends BaseClient {
       getReqData: (data = {}) => {
         getReqData?.(data);
         if (data.userMessagePromise instanceof Promise) {
-          store.registerParentPersistence(subagentTasks.scopeId, data.userMessagePromise);
+          store.registerParentPersistence(
+            subagentTasks.scopeId,
+            data.userMessagePromise,
+            this.options.req?.resolvedConversation,
+          );
         }
       },
     });
@@ -2352,6 +2361,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      omit: excludeAssistantPrefix,
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
@@ -4294,7 +4304,9 @@ class AgentClient extends BaseClient {
         ? markToolApprovalAllowAlways(
             markNativeCodeToolApprovalRequests(interrupt.payload, reachableAgents),
             {
-              policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+              policy: resolveAgentBuilderAllowAlwaysPolicy(
+                appConfig?.endpoints?.[EModelEndpoint.agents],
+              ),
               agents: reachableAgents,
               aliases: getRunMCPToolAliases(run),
               storedTools: resolveRunToolApprovalAllows(
@@ -4461,6 +4473,11 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        asks: resolveAgentBuilderRunApproval({
+          config: agentsEConfig,
+          agents: topLevelAgents,
+          approvalCard: showsApprovalCard(this.options.req),
+        }).asks,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -4932,6 +4949,7 @@ class AgentClient extends BaseClient {
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
           hitlCapable: pause.capable,
+          approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
@@ -5001,6 +5019,7 @@ class AgentClient extends BaseClient {
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
           watch: this.options.watch,
+          sessionReads: this.options.sessionReads,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5134,6 +5153,7 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        run,
       });
       completionContent = contentBeforeReshape;
     } catch (err) {
@@ -5197,6 +5217,8 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        const protection = settleAssistantPrefix(run, err, this.metadata);
+        this.metadata = protection.fields;
         const videoError = resolveGoogleVideoError({
           error: err,
           provider: this.options.agent?.provider,
@@ -5206,6 +5228,7 @@ class AgentClient extends BaseClient {
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
             videoError ??
+            protection.notice ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',
@@ -5426,10 +5449,8 @@ class AgentClient extends BaseClient {
       );
       this.compactionSemanticIndexSnapshot =
         restoreCompactionSemanticIndexSnapshot(compactionSemanticIndex);
-      const agents = collectReachableAgents([
-        this.options.agent,
-        ...(this.agentConfigs?.size > 0 ? this.agentConfigs.values() : []),
-      ]);
+      const graphAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
+      const agents = collectReachableAgents(graphAgents);
       const dynamicToolContexts = getDynamicToolContexts(agents);
       const liveFiles = Array.isArray(this.options.attachments)
         ? [...this.options.attachments]
@@ -5752,7 +5773,7 @@ class AgentClient extends BaseClient {
           },
           require('~/server/services/Schedules').recordMCPToolAuthFailure,
         ),
-        agents,
+        agents: graphAgents,
         conversationId: this.conversationId,
         isTemporary: isTemporaryTurn(this.options.req),
         modelCallbacks: [
@@ -5766,6 +5787,7 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
@@ -5826,6 +5848,7 @@ class AgentClient extends BaseClient {
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
         watch: this.options.watch,
+        sessionReads: this.options.sessionReads,
       });
 
       if (!run) {
@@ -6124,39 +6147,11 @@ class AgentClient extends BaseClient {
     }
 
     /** @type {import('@librechat/agents').ClientOptions} */
-    clientOptions = { ...options.llmConfig };
-    if (options.configOptions) {
-      clientOptions.configuration = options.configOptions;
-    }
-
-    if (clientOptions.maxTokens != null) {
-      delete clientOptions.maxTokens;
-    }
-    if (clientOptions?.modelKwargs?.max_completion_tokens != null) {
-      delete clientOptions.modelKwargs.max_completion_tokens;
-    }
-    if (clientOptions?.modelKwargs?.max_output_tokens != null) {
-      delete clientOptions.modelKwargs.max_output_tokens;
-    }
-
-    /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
-     *  streaming, etc.), which would also drop its `defaultHeaders` — preserve the
-     *  original `clientOptions` object so gateway/reverse-proxy metadata still
-     *  reaches title requests (the proxy may require it for auth/routing). Restore
-     *  the SAME object reference, not a copy: the Vertex `createClient` closure from
-     *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
-     *  the very object the client is built from. */
-    const anthropicClientOptions = clientOptions?.clientOptions;
-
-    clientOptions = Object.assign(
-      Object.fromEntries(
-        Object.entries(clientOptions).filter(([key]) => !omitTitleOptions.has(key)),
-      ),
-    );
-
-    if (anthropicClientOptions?.defaultHeaders != null && clientOptions.clientOptions == null) {
-      clientOptions.clientOptions = anthropicClientOptions;
-    }
+    clientOptions = prepareTitleClientOptions({
+      llmConfig: options.llmConfig,
+      configOptions: options.configOptions,
+      titleMethod: titleConfig.titleMethod,
+    });
 
     if (
       provider === Providers.GOOGLE &&

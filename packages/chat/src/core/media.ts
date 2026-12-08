@@ -328,6 +328,29 @@ export function resolveInlineMedia(
   return key ? byName.get(key) : undefined;
 }
 
+/**
+ * Matches a markdown image source against a turn's attachments by exact resolved
+ * filepath when `resolveInlineMedia` intentionally skipped basename lookup (e.g.
+ * an explicit `/images/...` or `/api/files/...` address). Used only to recover
+ * stored dimensions without changing the URL the author addressed.
+ */
+export function findAttachmentByPath(
+  src: string | undefined,
+  byName: ReadonlyMap<string, TAttachment> | undefined,
+  baseUrl: string,
+): TAttachment | undefined {
+  if (!src || byName == null || byName.size === 0) {
+    return undefined;
+  }
+  const target = toAbsoluteFilePath(src, baseUrl);
+  for (const attachment of byName.values()) {
+    if (attachment.filepath && toAbsoluteFilePath(attachment.filepath, baseUrl) === target) {
+      return attachment;
+    }
+  }
+  return undefined;
+}
+
 const SANDBOX_PATH_PREFIX = '/mnt/data/';
 const SANDBOX_SCHEME_PATTERN = /^sandbox:(?:\/\/)?(?=\/mnt\/data\/)/i;
 

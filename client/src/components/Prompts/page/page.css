@@ -36,26 +36,28 @@
 
 [data-prompt-history] {
   min-width: 0;
-  /* Clips its content while the column narrows, so putting the pane away reads as the
-     pane sliding off the edge rather than its rows squeezing. */
+  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
   overflow: hidden;
 }
 
 [data-prompt-history] > * {
-  /* Holds the pane's full width while its column tweens, so the rows travel instead of
-     rewrapping. The form's columns already end in a gutter, so the pane adds none at its
-     start: the gap before it matches the gap between the form's own columns. */
+  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
+     The form's columns already end in a gutter, so the pane adds none at its start: the
+     gap before it matches the gap between the form's own columns. */
   width: var(--prompt-history-width);
   box-sizing: border-box;
-  padding: 1.5rem var(--page-gutter) 1.5rem 0;
+  padding-block: 1.5rem;
+  padding-inline: 0 var(--page-gutter);
   transition:
-    opacity 200ms ease-out,
-    transform var(--resize-dur) var(--resize-ease);
+    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 [data-prompt-page][data-history-state='closed'] [data-prompt-history] > * {
   opacity: 0;
   transform: translateX(2rem);
+  /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
+  transition: none;
 }
 
 [dir='rtl'] [data-prompt-page][data-history-state='closed'] [data-prompt-history] > * {
@@ -64,8 +66,6 @@
 
 [data-prompt-page][data-history='beside'] [data-page-panes] {
   grid-template-columns: minmax(0, 1fr) var(--prompt-history);
-  /* The column itself tweens, so the form widens in the same motion the pane leaves. */
-  transition: grid-template-columns var(--resize-dur) var(--resize-ease);
 }
 
 /* The bar spans the form, with the history pane's width as padding on its header, so the
@@ -84,7 +84,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-prompt-page] [data-page-panes],
   [data-prompt-history] > * {
     transition: none;
   }

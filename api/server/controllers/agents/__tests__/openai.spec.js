@@ -175,11 +175,13 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 const mockPrepareKeyGrant = jest.fn(async () => undefined);
+const mockIsGranted = jest.fn(() => false);
 jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
 jest.mock('@librechat/api', () => ({
+  isGranted: (...args) => mockIsGranted(...args),
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -294,6 +296,8 @@ jest.mock('@librechat/api', () => ({
   }),
   getBalanceConfig: mockGetBalanceConfig,
   createErrorResponse: jest.fn(),
+  withChatCompletionOutputAdmission: (...args) =>
+    jest.requireActual('@librechat/api').withChatCompletionOutputAdmission(...args),
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),
@@ -1251,6 +1255,29 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   describe('content filtering', () => {
+    it.each([
+      ['assistantText', ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED],
+      ['toolText', ErrorTypes.TOOL_OUTPUT_UNSUPPORTED],
+    ])(
+      'refuses required %s protection before agent or tool initialization',
+      async (policy, code) => {
+        const api = require('@librechat/api');
+        const db = require('~/models');
+        req.config.config = { outputProtection: { version: 1, [policy]: { timeoutMs: 5_000 } } };
+
+        await OpenAIChatCompletionController(req, res);
+
+        expect(db.getAgent).not.toHaveBeenCalled();
+        expect(api.initializeAgent).not.toHaveBeenCalled();
+        expect(api.createRun).not.toHaveBeenCalled();
+        expect(mockProcessStream).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith({
+          error: expect.objectContaining({ type: 'invalid_request_error', code }),
+        });
+      },
+    );
+
     it('blocks opaque inline media before text inspection or agent loading', async () => {
       const api = require('@librechat/api');
       const db = require('~/models');
@@ -2091,6 +2118,20 @@ describe('OpenAIChatCompletionController', () => {
       expect(initialized).toBe(false);
       expect(initializeAgent).toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      'tells the run whether its key holds a saved grant: %s',
+      async (held) => {
+        const { createRun } = require('@librechat/api');
+        req.apiKeyId = 'key-1';
+        mockIsGranted.mockReturnValueOnce(held);
+
+        await OpenAIChatCompletionController(req, res);
+
+        expect(mockIsGranted).toHaveBeenCalledWith(req);
+        expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ granted: held }));
+      },
+    );
 
     it('names no key for a key issued to an integration, and loads nothing when the grant check fails', async () => {
       const { initializeAgent } = require('@librechat/api');

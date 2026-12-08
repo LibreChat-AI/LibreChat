@@ -129,9 +129,11 @@ const buttonVariantRecipe = cva(
          */
         floating:
           'disabled:opacity-100 border border-border-chrome bg-surface-chat/90 text-text-primary hover:bg-surface-hover hover:active:bg-surface-pressed theme-chrome-quiet:bg-surface-chat theme-chrome-quiet:shadow-md theme-chrome-quiet:hover:bg-surface-hover theme-chrome-quiet:hover:active:bg-surface-pressed',
-        /** An outlined filter whose pressed state stays visible between activations. */
+        /** An outlined filter whose pressed state stays visible between activations.
+         *  When disabled in a `dim` theme, only the label and icon dim so the border stays
+         *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
-          'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt',
+          'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -168,9 +170,14 @@ const buttonVariantRecipe = cva(
          *  and a ring flush against the control. */
         'inline-link':
           'h-auto justify-start gap-2 rounded-none p-0 font-normal text-text-secondary hover:bg-transparent hover:text-text-primary focus-visible:ring-offset-0',
-        /** A previous or next arrow floating over a carousel's content, on the fixed surface. */
+        /**
+         * A previous or next arrow floating over a carousel's content, on the fixed surface.
+         * Keeps pointer reachability at rest (carousel cards may host sandboxed iframes that
+         * swallow pointer enter), nudges prominence on hover/focus on fine pointers, and
+         * disables transitions and scale feedback under reduced motion or touch input.
+         */
         'carousel-nav':
-          'rounded-xl bg-surface-fixed p-2 text-text-fixed shadow-lg hover:bg-surface-fixed-hover hover:shadow-xl',
+          'rounded-xl bg-surface-fixed p-2 text-text-fixed opacity-100 shadow-lg transition-[transform,scale,opacity,background-color,box-shadow] ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-surface-fixed-hover hover:shadow-xl motion-reduce:transition-none motion-safe:no-touch:hover:scale-[1.03] motion-safe:active:scale-[0.97] no-touch:opacity-90 no-touch:hover:opacity-100 no-touch:group-hover/carousel:opacity-100 no-touch:group-focus-within/carousel:opacity-100 focus-visible:opacity-100',
         /** A suggested first message on the welcome screen: a filled chip that wraps its text. */
         starter:
           'animate-starter-in cursor-pointer whitespace-normal motion-reduce:animate-none rounded-2xl bg-surface-secondary text-center font-normal text-text-secondary duration-200 hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary focus-visible:ring-offset-0',
@@ -192,7 +199,8 @@ const buttonVariantRecipe = cva(
          * rows stay `rounded-lg`; this sits one step inside them, so it
          * overrides the base radius rather than matching its host.
          */
-        'row-action': 'rounded-md hover:bg-surface-hover-alt hover:text-text-primary',
+        'row-action':
+          'rounded-md hover:bg-surface-hover-alt hover:text-text-primary aria-expanded:bg-surface-hover-alt aria-expanded:text-text-primary data-[state=open]:bg-surface-hover-alt data-[state=open]:text-text-primary',
         /** A row action revealed by hover or keyboard focus, and kept visible
          * while its dialog or menu is open. Any touchscreen, including the one on
          * a 2-in-1 whose trackpad reports hover, always sees it. */
@@ -298,7 +306,7 @@ const buttonVariantRecipe = cva(
          * `data-selected` marks the highlighted or chosen row.
          */
         option:
-          'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-all motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
+          'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-[opacity,color,background-color,border-color] motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
         'activity-card': '',
         'fold-header': '',
         card: 'justify-start whitespace-normal rounded-2xl text-start font-normal hover:bg-surface-hover focus-visible:ring-inset focus-visible:ring-offset-0',

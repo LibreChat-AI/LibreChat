@@ -279,6 +279,7 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_placeholder: 'com_ui_events_error_placeholder',
   subscription_not_found: 'com_ui_events_error_not_found',
   subscription_conflict: 'com_ui_events_error_conflict',
+  subscription_limit: 'com_ui_events_error_limit',
   project_unavailable: 'com_ui_events_project_unavailable',
   project_selection_unavailable: 'com_ui_events_project_selection_unavailable',
   agent_unavailable: 'com_ui_events_error_agent',

@@ -650,4 +650,60 @@ describe('Connections as providers', () => {
     // Webhooks is the only provider left to list, so its own form opens directly.
     expect(screen.getByTestId('webhook-sources-form')).toBeInTheDocument();
   });
+
+  it('allows connect actions to wrap on narrow viewports and keeps label mounted while pending', async () => {
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections: [],
+      ingress: INGRESS,
+      configured: true,
+      providers: [{ provider: 'github', configured: true, ingress: INGRESS }],
+    });
+    service.startAgentEventInstall.mockReturnValue(new Promise(() => undefined));
+    renderConnections(MANAGE);
+
+    const installedButton = await screen.findByRole('button', {
+      name: 'com_ui_events_connect_installed',
+    });
+    const connectButton = screen.getByRole('button', { name: 'com_ui_events_connect_github' });
+    const actionsContainer = connectButton.parentElement;
+
+    expect(actionsContainer).toHaveClass('min-w-0', 'max-w-full', 'flex-wrap');
+    expect(actionsContainer).not.toHaveClass('shrink-0');
+    expect(installedButton).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
+    expect(connectButton).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
+
+    await userEvent.click(connectButton);
+
+    await waitFor(() => expect(connectButton).toHaveAttribute('aria-busy', 'true'));
+    expect(connectButton).toBeDisabled();
+    const label = within(connectButton).getByText('com_ui_events_connect_github');
+    expect(label).toHaveClass('opacity-0');
+    expect(label).toHaveAttribute('aria-hidden', 'true');
+    const spinner = connectButton.querySelector('svg.spinner');
+    expect(spinner).toHaveAttribute('width', '16');
+    expect(spinner).toHaveAttribute('height', '16');
+  });
+
+  it('wraps provider-list connect CTAs so they cannot overlap row status text on narrow screens', async () => {
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections: [],
+      ingress: INGRESS,
+      configured: true,
+      providers: [
+        { provider: 'github', configured: true, ingress: INGRESS },
+        { provider: 'linear', configured: true, ingress: INGRESS },
+      ],
+    });
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] } as never);
+    renderConnections(MANAGE);
+
+    const githubTrigger = await screen.findByTestId('event-provider-row-github');
+    const listItem = githubTrigger.closest('li');
+    const cta = within(listItem as HTMLElement).getByRole('button', {
+      name: 'com_ui_events_connect_github',
+    });
+
+    expect(listItem).toHaveClass('flex-wrap');
+    expect(cta).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
+  });
 });

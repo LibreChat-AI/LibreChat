@@ -17,7 +17,7 @@ module.exports = createScheduleMCPRuntimeHost({
   methods: {
     getScheduleById: methods.getScheduleById,
     getScheduleRunMCP: methods.getScheduleRunMCP,
-    getScheduleConversationMCP: methods.getScheduleConversationMCP,
+    getScheduleConversationOrigin: methods.getScheduleConversationOrigin,
   },
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   findUser: (id) => methods.findUser({ _id: id }),

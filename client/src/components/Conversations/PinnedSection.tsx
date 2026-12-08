@@ -705,10 +705,10 @@ const PinnedSection = ({
     [pinDropRef],
   );
 
-  /* The section renders while either half is present or still resolving, and
-   * drops out only once both are definitively empty. A live conversation drag
-   * keeps it mounted as a drop target even when empty. */
-  if (naturalEntries.length === 0 && !favoritesData.isLoading && !draggingConversation) {
+  /* Keep the section unmounted until at least one pinned item exists or a live
+   * conversation drag needs the drop target, so zero-pin accounts never paint
+   * an 82px skeleton header only to collapse it once favorites resolve empty. */
+  if (naturalEntries.length === 0 && !draggingConversation) {
     return null;
   }
 
@@ -741,7 +741,7 @@ const PinnedSection = ({
             aria-hidden="true"
             className={cn(
               'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
-              isExpanded ? '' : '-rotate-90',
+              isExpanded ? '' : '-rotate-90 rtl:rotate-90',
             )}
           >
             <SidebarIcon icon={ChevronDown} className="h-3 w-3" />

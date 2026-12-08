@@ -10,12 +10,12 @@ import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
 import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/resume';
+import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
-import { isListedChatJob } from '~/stream/metadata';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -512,6 +512,7 @@ async function persistStoppedTurn(
       iconURL: jobData.iconURL,
       model: jobData.model,
       unfinished: plan.responseUnfinished,
+      ...partialAssistantFields(jobData),
       error: false,
       isCreatedByUser: false,
       ...(Array.isArray(jobData.userSubmittedPaths) &&

@@ -14,6 +14,7 @@ const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
@@ -42,6 +43,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
+  withChatCompletionOutputAdmission,
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
@@ -1063,6 +1065,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
         tenantId: principal.tenantId,
+        granted: isGranted(req),
         isTemporary: isTemporaryTurn(req),
         /** Bills subagent child-run model calls (reported outside the
          *  streamEvents loop) into the same collectedUsage array. */
@@ -1191,7 +1194,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
  *
  * POST /v1/chat/completions
  */
-const OpenAIChatCompletionController = async (req, res) => {
+const handleOpenAIChatCompletion = async (req, res) => {
   const receivedAt = Date.now();
   const validation = validateRequest(req.body);
   if (isChatCompletionValidationFailure(validation)) {
@@ -1338,7 +1341,7 @@ const GetModelController = async (req, res) => {
 };
 
 module.exports = {
-  OpenAIChatCompletionController,
+  OpenAIChatCompletionController: withChatCompletionOutputAdmission(handleOpenAIChatCompletion),
   ListModelsController,
   GetModelController,
 };

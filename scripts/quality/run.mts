@@ -28,6 +28,7 @@ import {
 } from './shards.mts';
 import { changes, git, WORKSPACES, workspaceFor } from './changes.mts';
 import { LOGGER_IGNORER_NAME } from './ignore.mts';
+import { assignment, CHECKER_NAME, dropForeign } from './checker.mts';
 import {
   parseProgressLines,
   resolveMutationBudgetMinutes,
@@ -52,6 +53,7 @@ const { values } = parseArgs({
     workspace: { type: 'string' },
     check: { type: 'string' },
     shard: { type: 'string' },
+    sample: { type: 'string' },
     static: { type: 'string', default: 'off' },
     // Hidden: set only when this script re-execs itself to run Stryker under a budget below.
     'mutation-worker': { type: 'boolean', default: false },
@@ -79,6 +81,13 @@ if (
   (values.check !== 'mutation' || !Number.isInteger(shardIndex) || shardIndex < 1 || shardIndex > 4)
 ) {
   throw new Error('--shard requires a mutation check and an index from 1 to 4');
+}
+const sample = values.sample === undefined ? undefined : Number(values.sample);
+if (
+  sample !== undefined &&
+  (shardIndex === undefined || !Number.isInteger(sample) || sample < 1 || sample > 1000)
+) {
+  throw new Error('--sample requires --shard and a mutant count from 1 to 1000');
 }
 const output = resolve(
   'coverage/changes',
@@ -407,7 +416,13 @@ if (values.check === 'risk') {
     budgetMinutes * 60_000,
   );
   if (!timedOut) process.exit(exitCode ?? 1);
-  process.exit(finalizeBudgetTimeout(budgetMinutes) === 'raced-complete' ? 0 : 1);
+  // Mutation results are advisory and never gate a merge: a shard that runs out of time records
+  // what it finished, and merge.mts reports the combined run as incomplete instead of failing.
+  if (finalizeBudgetTimeout(budgetMinutes) === 'partial')
+    console.log(
+      `::warning title=Mutation incomplete::execution budget reached (${budgetMinutes} minutes)`,
+    );
+  process.exit(0);
 } else {
   process.env.NODE_ENV = env.NODE_ENV;
   process.env.BABEL_ENV = env.BABEL_ENV;
@@ -425,6 +440,7 @@ if (values.check === 'risk') {
           workspace.name,
           4,
           staticMutants,
+          sample,
         );
   const shard = plan?.shards.find(({ index }) => index === shardIndex);
   const targets = shard?.targets ?? allTargets;
@@ -434,8 +450,15 @@ if (values.check === 'risk') {
       `${output}/plan.json`,
       JSON.stringify({ ...plan, suppressions: advisory }, null, 2),
     );
+    writeFileSync(
+      `${output}/assignment.json`,
+      JSON.stringify(assignment(plan, shard.index, process.cwd())),
+    );
+    const sampled = plan.sample
+      ? `; sample of ${plan.shards.reduce((total, item) => total + item.expected.length, 0)} from ${plan.sample.total}`
+      : '';
     console.log(
-      `Mutation shard ${shard.index}/${plan.shards.length}: ${shard.expected.length} planned mutants; two workers; static=${values.static}`,
+      `Mutation shard ${shard.index}/${plan.shards.length}: ${shard.expected.length} planned mutants${sampled}; two workers; static=${values.static}`,
     );
   }
   writeFileSync(`${output}/functions.json`, JSON.stringify(targets, null, 2));
@@ -487,8 +510,10 @@ if (values.check === 'risk') {
       import.meta.resolve('@stryker-mutator/jest-runner'),
       new URL('./progress.mts', import.meta.url).href,
       new URL('./ignore.mts', import.meta.url).href,
+      ...(shard ? [new URL('./checker.mts', import.meta.url).href] : []),
     ],
     ignorers: [LOGGER_IGNORER_NAME],
+    checkers: shard ? [CHECKER_NAME] : [],
     testRunner: 'jest',
     jest: {
       projectType: 'custom',
@@ -534,14 +559,20 @@ if (values.check === 'risk') {
     ],
   });
   try {
-    const results = await stryker.runMutationTest();
-    if (shard)
-      assertMutants(
-        shard.expected,
-        results.map((mutant) =>
-          mutantKey(relative(process.cwd(), mutant.fileName).replaceAll('\\', '/'), mutant),
-        ),
+    // A shard also generates the mutants another shard tests in a shared range; its checker
+    // skipped them, and they leave both the results and the JSON report merge.mts reads.
+    const foreign = new Set(plan && shard ? assignment(plan, shard.index, '').foreign : []);
+    const key = (mutant: MutantResult) =>
+      mutantKey(relative(process.cwd(), mutant.fileName).replaceAll('\\', '/'), mutant);
+    const results = (await stryker.runMutationTest()).filter((mutant) => !foreign.has(key(mutant)));
+    if (foreign.size) {
+      const report = `${output}/mutation.json`;
+      writeFileSync(
+        report,
+        JSON.stringify(dropForeign(JSON.parse(readFileSync(report, 'utf8')), foreign)),
       );
+    }
+    if (shard) assertMutants(shard.expected, results.map(key));
     const progress = JSON.parse(readFileSync(`${output}/progress.json`, 'utf8'));
     if (!progress.complete || progress.completed !== results.length) {
       throw new Error('Mutation progress report is incomplete');

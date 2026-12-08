@@ -137,6 +137,7 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -1042,6 +1043,8 @@ export interface InitializeAgentParams {
     hasDeferredTools?: boolean;
     /** Whether the `deferred_tools` capability is enabled for this agent's run. */
     deferredToolsEnabled?: boolean;
+    /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
+    agentBuilderEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
@@ -2452,6 +2455,7 @@ export async function initializeAgent(
     requestScopedConnections,
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
+    agentBuilderEnabled,
     mcpToolAliases,
     actionsEnabled,
     oauthActionToolNames,
@@ -2653,6 +2657,25 @@ export async function initializeAgent(
     logger.debug(
       `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}; skipping set_memory + delete_memory registration.`,
     );
+  }
+
+  if (agentBuilderEnabled === true) {
+    const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+    const builderConfig = agentsConfig?.builder;
+    const builderResult = registerAgentBuilderTools({
+      toolRegistry,
+      toolDefinitions,
+      config: builderConfig,
+      writes: await resolveAgentBuilderWrites({
+        config: builderConfig,
+        toolApproval: agentsConfig?.toolApproval,
+        req: params.req as Request | undefined,
+        user,
+        getRoleByName: db.getRoleByName,
+      }),
+    });
+    toolDefinitions = builderResult.toolDefinitions;
+    recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {

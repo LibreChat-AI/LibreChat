@@ -1,0 +1,301 @@
+name: Mutation Testing
+# Advisory only: no job here writes a commit status, and the `Quality decision` never waits for
+# this workflow. Pushes to dev record surviving mutants on a rolling issue; a `/quality mutation`
+# comment dispatches a capped sample whose result is posted on the PR.
+run-name: >-
+  ${{ github.event_name == 'push' && format('Mutation testing {0}', github.sha) || inputs.pr != '0' && format('Mutation sample PR #{0}', inputs.pr) || format('Mutation testing {0}', inputs.head || github.sha) }}
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'packages/data-schemas/src/**'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base commit or ref to compare with
+        default: origin/dev
+        type: string
+      head:
+        description: Commit to mutate (empty for the dispatched ref)
+        default: ''
+        type: string
+      pr:
+        description: Pull request to post the advisory result on (0 for none)
+        default: '0'
+        type: string
+      sample:
+        description: Test a capped sample under the sample budget
+        default: 'off'
+        type: choice
+        options: ['on', 'off']
+      static:
+        description: Include static mutants
+        default: 'off'
+        type: choice
+        options: ['on', 'off']
+
+permissions:
+  contents: read
+
+# A newer sample for the same PR replaces an older one; after-merge runs never cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' && format('pr-{0}', inputs.pr) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' }}
+
+env:
+  QUALITY_BASE: ${{ github.event_name == 'push' && github.event.before || inputs.base }}
+  QUALITY_HEAD: ${{ github.event_name == 'push' && github.sha || inputs.head || github.sha }}
+  QUALITY_PR: ${{ inputs.pr || '0' }}
+
+jobs:
+  select:
+    name: Select changed source
+    # Forks syncing dev do not run the after-merge pass; a branch creation has no base to compare.
+    if: >-
+      github.event_name != 'push' || (github.repository == 'LibreChat-AI/LibreChat' &&
+      github.event.before != '0000000000000000000000000000000000000000')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.commits.outputs.base }}
+      head: ${{ steps.commits.outputs.head }}
+      reports: ${{ steps.select.outputs.reports }}
+      hasMutations: ${{ steps.select.outputs.hasMutations }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+      - name: Resolve commits
+        id: commits
+        run: |
+          git fetch --no-tags origin "$QUALITY_HEAD" || true
+          echo "base=$(git rev-parse --verify --end-of-options "$QUALITY_BASE^{commit}")" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse --verify --end-of-options "$QUALITY_HEAD^{commit}")" >> "$GITHUB_OUTPUT"
+      - name: Select workspaces
+        id: select
+        env:
+          QUALITY_BASE: ${{ steps.commits.outputs.base }}
+          QUALITY_HEAD: ${{ steps.commits.outputs.head }}
+        run: node scripts/quality/changes.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD" --scope data-schemas --check mutation
+
+  shards:
+    name: Mutation testing ${{ matrix.task.shard }}/4 (${{ matrix.workspace }})
+    needs: [select]
+    if: needs.select.outputs.hasMutations == 'true'
+    runs-on: ubuntu-latest
+    # Whole edited database functions can produce thousands of mutation cases; the budget below
+    # stops Stryker first, and a stopped shard reports incomplete instead of failing.
+    timeout-minutes: ${{ inputs.sample == 'on' && 45 || 240 }}
+    defaults:
+      run:
+        working-directory: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.reports) }}
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      QUALITY_BASE: ${{ needs.select.outputs.base }}
+      QUALITY_HEAD: ${{ needs.select.outputs.head }}
+      QUALITY_STATIC: ${{ inputs.static || 'off' }}
+      # Wall-clock budget for one shard's Stryker run; run.mts validates and defaults it. A PR
+      # sample uses its own, shorter budget.
+      QUALITY_MUTATION_BUDGET_MINUTES: ${{ inputs.sample == 'on' && (vars.QUALITY_MUTATION_SAMPLE_BUDGET_MINUTES || '30') || vars.QUALITY_MUTATION_BUDGET_MINUTES }}
+      # Mutants a PR sample tests across all four shards; empty tests every mutant.
+      QUALITY_MUTATION_SAMPLE: ${{ inputs.sample == 'on' && (vars.QUALITY_MUTATION_SAMPLE_SIZE || '120') || '' }}
+      PG_TEST_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      REDIS_URI: redis://127.0.0.1:6379
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.QUALITY_HEAD }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out quality tooling
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: |
+            source/package-lock.json
+            tooling/package-lock.json
+      - run: npm ci
+      - name: Install quality tooling
+        working-directory: tooling
+        run: npm ci --ignore-scripts --workspaces=false
+      - name: Build shared packages
+        run: npm run build:data-provider
+      - name: Provision MongoDB memory-server binary
+        uses: ./tooling/.github/actions/mongodb-binary
+        with:
+          working-directory: source
+      - name: Run mutation shard
+        env:
+          QUALITY_WORKSPACE: ${{ matrix.workspace }}
+          QUALITY_SHARD: ${{ matrix.task.shard }}
+        run: |
+          args=()
+          if [ -n "$QUALITY_MUTATION_SAMPLE" ]; then
+            args+=(--sample "$QUALITY_MUTATION_SAMPLE")
+          fi
+          node ../tooling/scripts/quality/run.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD" \
+            --workspace "$QUALITY_WORKSPACE" --check mutation --static "${QUALITY_STATIC:-off}" \
+            --shard "$QUALITY_SHARD" "${args[@]}"
+      # Internal: read by the mutation report job only.
+      - name: Upload shard
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v6
+        with:
+          name: quality-internal-mutation-${{ matrix.workspace }}-${{ env.QUALITY_HEAD }}-shard-${{ matrix.task.shard }}
+          path: source/coverage/changes/${{ matrix.workspace }}/mutation-${{ matrix.task.shard }}/
+          if-no-files-found: warn
+          retention-days: 1
+          overwrite: true
+
+  summary:
+    name: Mutation report (data-schemas)
+    needs: [select, shards]
+    # Combine only shards that ran; a cancelled run has nothing to combine.
+    if: >-
+      always() && needs.select.outputs.hasMutations == 'true' &&
+      (needs.shards.result == 'success' || needs.shards.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      QUALITY_BASE: ${{ needs.select.outputs.base }}
+      QUALITY_HEAD: ${{ needs.select.outputs.head }}
+      QUALITY_REPOSITORY: ${{ github.repository }}
+    outputs:
+      status: ${{ steps.merge.outputs.status }}
+      planned: ${{ steps.merge.outputs.planned }}
+      total: ${{ steps.merge.outputs.total }}
+      findings: ${{ steps.findings.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: quality-internal-mutation-data-schemas-${{ env.QUALITY_HEAD }}-shard-*
+          path: coverage/shards
+      - name: Verify and combine mutation results
+        id: merge
+        run: >-
+          node scripts/quality/merge.mts --directory coverage/shards
+          --workspace data-schemas
+          --head "$QUALITY_HEAD"
+          --prefix "quality-internal-mutation-data-schemas-$QUALITY_HEAD-"
+          --repository "$QUALITY_REPOSITORY"
+          --pr "$QUALITY_PR"
+          --base "$QUALITY_BASE"
+      - name: Upload mutation report
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v6
+        with:
+          name: quality-mutation-report
+          path: coverage/changes/data-schemas/mutation/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+      # Separate and small: the publish job downloads only this file, by the id this exact step
+      # returns, so an artifact a shard job uploaded under any name cannot stand in for it.
+      - name: Upload findings
+        id: findings
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v6
+        with:
+          name: quality-internal-mutation-findings
+          path: coverage/changes/data-schemas/mutation/findings.json
+          if-no-files-found: warn
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    name: Publish mutation results
+    needs: [select, shards, summary]
+    # A PR sample always reports back, including an empty selection or a failure. After merge,
+    # only a run with mutants has anything to record.
+    if: >-
+      !cancelled() && needs.select.result != 'skipped' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.pr != '0') ||
+      (github.event_name == 'push' && needs.select.outputs.hasMutations == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: mutation-publish-${{ inputs.pr || 'dev' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # Never check out or run PR code in this privileged job. It reads only the findings file,
+      # which advisory.mts validates against this run's commits and escapes.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/quality
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+      - name: Download findings
+        if: needs.summary.outputs.findings != ''
+        uses: actions/download-artifact@v6
+        with:
+          artifact-ids: ${{ needs.summary.outputs.findings }}
+          path: findings
+          merge-multiple: true
+      # A selection that failed before resolving its commits still reports against the request.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_BASE: ${{ needs.select.outputs.base || env.QUALITY_BASE }}
+          QUALITY_HEAD: ${{ needs.select.outputs.head || env.QUALITY_HEAD }}
+          QUALITY_SELECT: ${{ needs.select.result }}
+          QUALITY_HAS_MUTATIONS: ${{ needs.select.outputs.hasMutations }}
+          QUALITY_SUMMARY: ${{ needs.summary.result }}
+          QUALITY_PLANNED: ${{ needs.summary.outputs.planned }}
+          QUALITY_TOTAL: ${{ needs.summary.outputs.total }}
+          QUALITY_SAMPLE: ${{ inputs.sample || 'off' }}
+          QUALITY_EVENT: ${{ github.event_name }}
+        run: node scripts/quality/advisory.mts

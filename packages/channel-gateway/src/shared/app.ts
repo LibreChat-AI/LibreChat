@@ -2,8 +2,9 @@ import { SLACK_CHANNEL_LIFECYCLE_EVENTS } from 'librechat-data-provider';
 import type { SharedSlackGatewayBootstrap } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SharedGatewayConfig } from '../config';
+import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
-import { parseSignedWebhook, normalizeEvent } from '../events';
+import { parseSignedWebhook, normalizeEvent, isSlackMessage } from '../events';
 import { SlackClient, SlackWriteError } from '../slack';
 import { resolveGatewayConfig } from '../config';
 import { ServiceError } from '../transport';
@@ -24,6 +25,7 @@ export class SharedGatewayApp {
     client: WorkspaceClient,
     initial: SharedSlackGatewayBootstrap,
     log: Logger,
+    channels: SlackChannels,
     transport: typeof fetch = fetch,
   ) {
     const slack = new SlackClient(config, log);
@@ -67,6 +69,12 @@ export class SharedGatewayApp {
           await client.lifecycle(tenantId, appId, request.envelope.team_id, signal);
           return { status: 200, body: {} };
         }
+        const adapter =
+          settings.messageAdapter &&
+          request.kind === 'event' &&
+          isSlackMessage(request.envelope.event)
+            ? channels
+            : undefined;
         const lookup = slackRouteLookup(request, appId);
         if (!lookup) return { status: 200, body: {} };
         let route;
@@ -86,7 +94,9 @@ export class SharedGatewayApp {
           )
             throw new Error('Slack workspace scope changed');
           if (request.kind === 'event') {
-            const event = normalizeEvent(request.envelope, { channel: { slack: route.workspace } });
+            const event = adapter
+              ? adapter.normalize(request.envelope, route.workspace.botUserId)
+              : normalizeEvent(request.envelope, { channel: { slack: route.workspace } });
             if (event?.kind === 'message') {
               try {
                 await slack.ephemeral(
@@ -127,7 +137,7 @@ export class SharedGatewayApp {
         const payload = request.kind === 'event' ? request.envelope : request.payload;
         return {
           status: 200,
-          body: (await app.dispatch(payload, interactive, signal, bundle)) ?? {},
+          body: (await app.dispatch(payload, interactive, signal, bundle, adapter)) ?? {},
         };
       },
     });

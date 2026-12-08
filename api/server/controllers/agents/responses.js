@@ -13,6 +13,7 @@ const {
 const { getLogStores } = require('~/cache');
 const {
   createRun,
+  isGranted,
   applyContextToAgent,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
@@ -1178,6 +1179,7 @@ const executeResponse = async (envelope, { req, res }) => {
           user: { ...createSafeUser(req.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
+          granted: isGranted(req),
           isTemporary: isTemporaryTurn(req),
           modelCallbacks: createApiModelCallbacks({
             appConfig,
@@ -1424,6 +1426,7 @@ const executeResponse = async (envelope, { req, res }) => {
           user: { ...createSafeUser(req.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
+          granted: isGranted(req),
           isTemporary: isTemporaryTurn(req),
           modelCallbacks: createApiModelCallbacks({
             appConfig,

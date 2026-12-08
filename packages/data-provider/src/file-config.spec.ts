@@ -1226,6 +1226,19 @@ describe('getEndpointFileConfig', () => {
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
     });
 
+    it('limits PDF page-count budgets and defaults partial configuration', () => {
+      expect(fileConfigSchema.parse({ pdfPageCount: { timeoutMs: 5_000 } }).pdfPageCount).toEqual({
+        timeoutMs: 5_000,
+        maxMemoryMiB: 256,
+      });
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { timeoutMs: 10_001 } }).success).toBe(
+        false,
+      );
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { maxMemoryMiB: 385 } }).success).toBe(
+        false,
+      );
+    });
+
     it('defaults pptxMetafile conversion limits and preserves configured overrides', () => {
       const defaults = mergeFileConfig(undefined).pptxMetafile;
       expect(defaults).toEqual({

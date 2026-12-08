@@ -20,6 +20,8 @@ const {
   findShadowedServerNames,
   isNormalizationSensitiveName,
   buildInlineMemoryTool,
+  toUpdatableAgent,
+  createAgentBuilderToolResolver,
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
@@ -74,9 +76,41 @@ const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSe
 const { createFileSearchTool, primeFiles: primeSearchFiles } = require('./fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
-const { getMCPServerTools, checkCapability } = require('~/server/services/Config');
+const {
+  checkCapability,
+  getMCPServerTools,
+  getEndpointsConfig,
+} = require('~/server/services/Config');
 const { getMCPServersRegistry } = require('~/config');
-const { getRoleByName, setMemory, deleteMemory, getFormattedMemories } = require('~/models');
+const {
+  getAgent,
+  setMemory,
+  deleteMemory,
+  getRoleByName,
+  getFormattedMemories,
+  getListAgentsByAccess,
+} = require('~/models');
+const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
+const agentsController = require('~/server/controllers/agents/v1');
+
+const resolveAgentBuilderTool = createAgentBuilderToolResolver({
+  getAgent: (filter) => getAgent(filter).then(toUpdatableAgent),
+  hasCapability,
+  checkPermission,
+  findAccessibleResources,
+  getListAgentsByAccess,
+  getRoleByName,
+  checkCapability,
+  getEndpointsConfig,
+  getEndpointModels: (req, endpoint) => getEndpointModelsConfig(req, endpoint),
+  createAgent: (req, input) => agentsController.createAgentForRequest(req, input),
+  updateAgent: (req, authorized, input) =>
+    agentsController.updateAgentForRequest(req, authorized, input),
+  getToolFilterDeps: (req) =>
+    agentsController.getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+});
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
 /** @typedef {import('@librechat/agents/langchain/tools').Tool} Tool */
@@ -323,6 +357,17 @@ const loadTools = async ({
       if (!allowed) {
         continue;
       }
+    }
+
+    const agentBuilderTool = resolveAgentBuilderTool({
+      tool,
+      req: options.req,
+      agentId: agent?.id,
+      toolRegistry: options.toolRegistry,
+    });
+    if (agentBuilderTool) {
+      requestedTools[tool] = agentBuilderTool;
+      continue;
     }
 
     if (tool === Tools.execute_code) {

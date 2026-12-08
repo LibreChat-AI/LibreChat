@@ -25,6 +25,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { SubscriptionHandlersDeps, TokenUpkeep } from './handlers';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
+import type { SubscriptionHost } from './subject';
 import { createSubscriptionHandlers } from './handlers';
 import { ACTOR_RULES } from './controls';
 
@@ -45,6 +46,7 @@ let connections: Connections;
 let storage: RunGrantStorage<SubscriptionIdentity>;
 let access: jest.Mock<Promise<AgentAccess>, [string, IUser]>;
 let view: jest.Mock<Promise<RunGrantView>, [SubscriptionIdentity]>;
+let grantStates: jest.MockedFunction<SubscriptionHost['grantStates']>;
 /** Which connections are shared with whom; every one with everyone unless a test says. */
 let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
@@ -60,6 +62,7 @@ function build(
     connections,
     access,
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
+    grantStates,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
     usable,
     visible: async (ids) => new Set(ids),
@@ -83,6 +86,7 @@ function build(
   const as = (handler: unknown) => handler as express.RequestHandler;
   server.get('/connections', as(handlers.connections));
   server.get('/subscriptions', as(handlers.list));
+  server.get('/subscriptions/grants', as(handlers.grants));
   server.post('/subscriptions', as(handlers.create));
   server.patch('/subscriptions/:id', as(handlers.update));
   server.delete('/subscriptions/:id', as(handlers.remove));
@@ -151,6 +155,10 @@ beforeEach(async () => {
   view = jest.fn<Promise<RunGrantView>, [SubscriptionIdentity]>(
     async () => ({ state: 'missing' }) as RunGrantView,
   );
+  grantStates = jest.fn<
+    ReturnType<SubscriptionHost['grantStates']>,
+    Parameters<SubscriptionHost['grantStates']>
+  >(async () => ({}));
   app = build();
 });
 
@@ -401,6 +409,30 @@ describe('creating a subscription', () => {
     },
   );
 
+  it('returns a specific refusal at the configured cap and still allows existing edits', async () => {
+    let maxPerUser = 1;
+    app = build(undefined, undefined, {
+      getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, maxPerUser } } },
+      }),
+    });
+    const connection = await bind();
+    const created = await create(connection);
+    expect(created.status).toBe(201);
+    const refused = await create(connection);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ code: 'subscription_limit' });
+    maxPerUser = 0;
+    const path = `/subscriptions/${created.body.id}`;
+    expect((await request(app).patch(path).send({ enabled: false })).status).toBe(200);
+    expect((await request(app).patch(path).send({ enabled: true })).status).toBe(200);
+    expect((await request(app).delete(path)).status).toBe(204);
+    expect((await create(connection)).body).toEqual({ code: 'subscription_limit' });
+  });
+
   it('refuses a connection that does not exist', async () => {
     const res = await create('conn_missing');
     expect(res.status).toBe(404);
@@ -594,6 +626,29 @@ describe('the grant', () => {
       agentId: AGENT,
       invocationMode: 'delegated',
     });
+  });
+
+  it("reads every grant of the caller's subscriptions together, as the caller", async () => {
+    grantStates.mockResolvedValueOnce({ one: 'missing', two: 'active' });
+    const res = await request(app).get('/subscriptions/grants').set('x-tenant', 'tenant-a');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ states: { one: 'missing', two: 'active' } });
+    expect(grantStates).toHaveBeenCalledWith({ ownerId: OWNER, tenantId: 'tenant-a' });
+    await request(app).get('/subscriptions/grants').set('x-user', OTHER);
+    expect(grantStates).toHaveBeenLastCalledWith({ ownerId: OTHER, tenantId: null });
+  });
+
+  it('answers an unexpected failure with its code alone', async () => {
+    grantStates.mockRejectedValueOnce(new Error('acl store down at mongodb://secret'));
+    const res = await request(app).get('/subscriptions/grants');
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ code: 'subscription_unavailable' });
+  });
+
+  it('refuses a caller who is not signed in', async () => {
+    const res = await request(app).get('/subscriptions/grants').set('x-anonymous', '1');
+    expect(res.status).toBe(404);
+    expect(grantStates).not.toHaveBeenCalled();
   });
 });
 
