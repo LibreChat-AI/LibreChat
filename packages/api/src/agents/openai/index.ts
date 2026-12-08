@@ -39,6 +39,7 @@ export * from './handlers';
 export {
   createAgentChatCompletion,
   rejectChatCompletionOutputProtection,
+  admitChatCompletionOutputProtection,
   listAgentModels,
   convertMessages,
   mergeLeadingSystemMessages,

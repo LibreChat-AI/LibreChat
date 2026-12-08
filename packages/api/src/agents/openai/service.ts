@@ -32,7 +32,7 @@ import type {
   StatefulCodeEnvironment,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
-import type { Response as ServerResponse, Request } from 'express';
+import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
   ChatCompletionResponse,
   OpenAIResponseContext,
@@ -734,6 +734,11 @@ export function rejectChatCompletionOutputProtection(
   );
   return true;
 }
+
+export const admitChatCompletionOutputProtection: RequestHandler = (req, res, next) => {
+  const { config } = req as Request & { config?: AssistantConfig };
+  if (!rejectChatCompletionOutputProtection(res, config)) next();
+};
 
 /**
  * Main handler for OpenAI-compatible chat completions with agents.
