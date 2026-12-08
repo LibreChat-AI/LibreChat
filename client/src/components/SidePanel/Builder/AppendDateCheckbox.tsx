@@ -1,12 +1,5 @@
+import { Checkbox, InfoHoverCard } from '@librechat/client';
 import { Control, Controller, UseFormSetValue, UseFormGetValues } from 'react-hook-form';
-import {
-  CircleHelpIcon,
-  HoverCard,
-  HoverCardContent,
-  HoverCardPortal,
-  HoverCardTrigger,
-  Checkbox,
-} from '@librechat/client';
 import type { AssistantForm } from '~/common';
 import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
@@ -28,49 +21,33 @@ export default function AppendDateCheckbox({ control, setValue }: AppendDateChec
 
   return (
     <div className="mb-6">
-      <HoverCard openDelay={50}>
-        <div className="flex items-center">
-          <Controller
-            name="append_current_datetime"
-            control={control}
-            render={({ field }) => (
-              <Checkbox
-                {...field}
-                id="append_current_datetime"
-                checked={field.value}
-                onCheckedChange={handleChange}
-                className="relative float-start me-2 inline-flex cursor-pointer"
-                value={field.value.toString()}
-                aria-labelledby="append-date-label"
-              />
-            )}
-          />
-          <div className="text-text-tertiary flex items-center space-x-2">
-            <label
-              id="append-date-label"
-              htmlFor="append_current_datetime"
-              className="form-check-label text-text-primary w-full cursor-pointer"
-            >
-              {localize('com_assistants_append_date')}
-            </label>
-            <HoverCardTrigger>
-              <CircleHelpIcon
-                className="h-5 w-5"
-                aria-label={localize('com_assistants_append_date_tooltip')}
-              />
-            </HoverCardTrigger>
-          </div>
-          <HoverCardPortal>
-            <HoverCardContent side={ESide.Top} className="w-80">
-              <div className="space-y-2">
-                <p className="text-text-secondary text-sm">
-                  {localize('com_assistants_append_date_tooltip')}
-                </p>
-              </div>
-            </HoverCardContent>
-          </HoverCardPortal>
+      <div className="flex items-center">
+        <Controller
+          name="append_current_datetime"
+          control={control}
+          render={({ field }) => (
+            <Checkbox
+              {...field}
+              id="append_current_datetime"
+              checked={field.value}
+              onCheckedChange={handleChange}
+              className="relative float-start me-2 inline-flex cursor-pointer"
+              value={field.value.toString()}
+              aria-labelledby="append-date-label"
+            />
+          )}
+        />
+        <div className="flex items-center space-x-2">
+          <label
+            id="append-date-label"
+            htmlFor="append_current_datetime"
+            className="form-check-label text-text-primary w-full cursor-pointer"
+          >
+            {localize('com_assistants_append_date')}
+          </label>
+          <InfoHoverCard side={ESide.Top} text={localize('com_assistants_append_date_tooltip')} />
         </div>
-      </HoverCard>
+      </div>
     </div>
   );
 }

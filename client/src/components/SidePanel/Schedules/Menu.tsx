@@ -16,6 +16,7 @@ export default function Menu({
   canWrite,
   canInspectConsent,
   dirty,
+  busy = false,
   actions,
   onDiscard,
   onDeleted,
@@ -25,6 +26,8 @@ export default function Menu({
   canInspectConsent: boolean;
   /** Whether the form holds edits the stored schedule does not have. */
   dirty: boolean;
+  /** Whether a save or Active toggle is in flight against this schedule's revision. */
+  busy?: boolean;
   actions: ReturnType<typeof useScheduleActions>;
   onDiscard: () => void;
   onDeleted: () => void;
@@ -40,6 +43,7 @@ export default function Menu({
       label: localize('com_ui_schedule_consent_title'),
       icon: <ShieldCheck className="text-text-secondary size-4" aria-hidden="true" />,
       show: canInspectConsent,
+      disabled: busy,
       ariaHasPopup: 'dialog',
       hideOnClick: false,
       ref: consentRef,
@@ -49,6 +53,7 @@ export default function Menu({
       label: localize('com_agents_editor_leave_discard'),
       icon: <RotateCcw className="text-text-secondary size-4" aria-hidden="true" />,
       show: dirty,
+      disabled: busy,
       onClick: onDiscard,
     },
   ];
@@ -66,6 +71,7 @@ export default function Menu({
                 type="button"
                 variant="ghost"
                 size="icon-button-sm"
+                disabled={busy}
                 aria-label={localize('com_ui_delete')}
                 onClick={() => setDeleting(true)}
               >
@@ -86,7 +92,7 @@ export default function Menu({
             type="button"
             variant="outline"
             size="sm"
-            disabled={actions.running}
+            disabled={actions.running || busy}
             onClick={() => actions.runNow()}
           >
             {actions.running ? (

@@ -6,6 +6,7 @@ import { ModelSelectorProvider, useModelSelectorContext } from '../ModelSelector
 const mockSelectEndpoint = jest.fn();
 const mockSelectSpec = jest.fn();
 const mockNewConversation = jest.fn();
+const mockUseGetFavoritesQuery = jest.fn((_config?: unknown) => ({ data: [] }));
 const endpoints: Endpoint[] = [
   { value: 'openai', label: 'OpenAI', hasModels: true, icon: null, models: [{ name: 'gpt-4o' }] },
   { value: 'anthropic', label: 'Anthropic', hasModels: true, icon: null },
@@ -47,7 +48,8 @@ jest.mock('~/Providers', () => ({
   useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
 }));
 jest.mock('~/data-provider', () => ({
-  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetEndpointsQuery: () => ({ data: { agents: {} } }),
+  useGetFavoritesQuery: (config?: unknown) => mockUseGetFavoritesQuery(config),
   useListAgentsQuery: () => ({ data: [] }),
 }));
 jest.mock('~/hooks/Input/useSelectMention', () => ({
@@ -101,6 +103,7 @@ describe('model selector driven by a host', () => {
     expect(screen.getByTestId('endpoints')).toHaveTextContent(/^openai,anthropic$/);
     expect(screen.getByTestId('specs')).toBeEmptyDOMElement();
     expect(screen.getByTestId('selected')).toHaveTextContent('openai/gpt-4o');
+    expect(mockUseGetFavoritesQuery).toHaveBeenCalledWith({ enabled: false });
   });
 
   it('hands a pick to the host instead of starting a conversation', () => {

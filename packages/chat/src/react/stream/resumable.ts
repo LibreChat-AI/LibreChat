@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import type { TSubmission } from 'librechat-data-provider';
 import type { ResumableHost } from '../../core';
 import type { StreamChat } from './host';
@@ -9,6 +10,7 @@ import {
   withStatusDeadline,
   attachResumableStream,
 } from '../../core';
+import { recordCompactionAtom } from './compaction';
 import { useStreamHost } from './host';
 
 /**
@@ -40,14 +42,16 @@ export default function useResumableSSE(
     setStreamId,
   });
 
+  const recordCompaction = useSetAtom(recordCompactionAtom);
   const buildHost = useCallback((): ResumableHost => {
     const services = buildServices();
     return {
       ...services,
+      pane: { ...services.pane, recordCompaction },
       fetchStatus: withStatusDeadline(services.fetchStatus, run.scheduler),
       subscribe: (next) => attachResumableStream(run, buildHost(), next),
     };
-  }, [run, buildServices]);
+  }, [run, buildServices, recordCompaction]);
 
   useEffect(() => {
     const host = buildHost();

@@ -79,7 +79,8 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
         ref={inputRef}
         value={searchTerm}
         onChange={handleChange}
-        className="focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:ring-inset"
+        containerClassName="min-w-0 w-full"
+        className="focus-visible:ring-text-primary min-w-0 focus-visible:ring-2 focus-visible:ring-inset"
         onClear={handleClear}
         aria-describedby="search-instructions search-results-count"
         autoComplete="off"

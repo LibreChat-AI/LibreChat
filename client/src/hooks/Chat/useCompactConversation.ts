@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { atom, useAtom, useAtomValue } from 'jotai';
 import { useMutation } from '@tanstack/react-query';
+import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useLocalize, useToastContext } from '@librechat/client';
-import { activeGenerationCreatedAtByConvoId, useChatActions } from '@librechat/chat/react';
 import { Constants, isCompactedLeaf, MutationKeys, dataService } from 'librechat-data-provider';
+import {
+  activeGenerationCreatedAtByConvoId,
+  recordCompactionAtom,
+  useCompactionPhase,
+  useChatActions,
+} from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import { useLatestMessageSelect } from '~/hooks/Messages/useLatestMessage';
 import { useChatContext } from '~/Providers/ChatContext';
@@ -48,20 +53,24 @@ export default function useCompactConversation(queueEnabled = false) {
   const generationCreatedAt = useAtomValue(
     activeGenerationCreatedAtByConvoId(conversationId ?? ''),
   );
-  const { mutate, variables, isLoading, isSuccess } = useMutation({
+  const phase = useCompactionPhase(conversationId ?? '');
+  const record = useSetAtom(recordCompactionAtom);
+  const { mutate, variables, isLoading } = useMutation({
     mutationKey: [MutationKeys.queueLiveCompaction],
     mutationFn: dataService.queueLiveCompaction,
+    onSuccess: (_result, { conversationId, generationCreatedAt }) =>
+      record(conversationId, generationCreatedAt, 'queued'),
     onError: () => showToast({ message: localize('com_ui_context_compaction_queue_failed') }),
   });
-  const isCurrentQueue =
-    isSubmitting &&
+  const isQueueing =
+    isLoading &&
     variables?.conversationId === conversationId &&
     variables?.generationCreatedAt === generationCreatedAt;
-  const isQueued = isCurrentQueue && (isLoading || isSuccess);
+  const isQueued = isSubmitting && (phase === 'queued' || (phase == null && isQueueing));
   const canCompact =
     hasConversation &&
     (isSubmitting
-      ? queueEnabled && generationCreatedAt != null && !isCompacting && !isQueued
+      ? queueEnabled && generationCreatedAt != null && !isCompacting && !isQueueing && phase == null
       : leaf?.compactable === true);
 
   /** The marker lives from the submission until the turn it started settles:

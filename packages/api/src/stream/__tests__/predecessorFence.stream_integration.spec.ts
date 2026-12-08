@@ -69,6 +69,44 @@ describe('Redis generation predecessor create fence', () => {
     await redis.quit();
   });
 
+  test('an expired preflight cannot create a generation even with no current epoch', async () => {
+    const id = 'expired-creation';
+    await expect(
+      store.createJob(
+        id,
+        'owner-1',
+        id,
+        undefined,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'expired-attempt',
+        0,
+        true,
+        Date.now() - 1000,
+      ),
+    ).rejects.toMatchObject({ code: 'GENERATION_ADMISSION_EXPIRED' });
+    await expect(store.getJob(id)).resolves.toBeNull();
+  });
+
+  test('an empty snapshot cannot admit a second writer after a wake-up settles', async () => {
+    const stream = 'empty-snapshot-race';
+    const snapshot = await store.getGenerationEpoch(stream);
+    expect(snapshot).toBe(0);
+    const wakeup = await createConditionalJob(store, stream, snapshot, 'wakeup');
+    await store.deleteJob(stream, wakeup.createdAt);
+    await expect(store.getGenerationEpoch(stream)).resolves.toBe(wakeup.createdAt);
+    await expect(createConditionalJob(store, stream, snapshot, 'stale-send')).rejects.toMatchObject(
+      {
+        code: 'GENERATION_PREDECESSOR_MISMATCH',
+        currentJob: { createdAt: wakeup.createdAt, active: false },
+      },
+    );
+  });
+
   test('admission refuses an active predecessor without mutating it, and admits a settled one', async () => {
     const streamId = 'redis-active-predecessor-fence';
     const parent = await store.createJob(streamId, 'owner-1', streamId, undefined, {

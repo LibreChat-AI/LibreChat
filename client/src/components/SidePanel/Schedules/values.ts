@@ -1,5 +1,10 @@
 import { isCronCadence } from 'librechat-data-provider';
-import type { TSchedule, TScheduleCadence, ScheduleFrequency } from 'librechat-data-provider';
+import type {
+  TSchedule,
+  TScheduleCadence,
+  ScheduleFrequency,
+  CodeWorkspaceSelection,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { resolveLocalTimezone } from './cadence';
 
@@ -9,6 +14,7 @@ export type ScheduleFormValues = {
   agent_id: string;
   /** `''` means unscoped; the picker has no null option of its own. */
   chatProjectId: string;
+  codeWorkspaces: CodeWorkspaceSelection[] | null;
   frequency: ScheduleFrequency;
   hour: number;
   minute: number;
@@ -52,6 +58,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
       prompt: '',
       agent_id: agentId,
       chatProjectId: '',
+      codeWorkspaces: null,
       frequency: 'daily',
       hour: 9,
       minute: 0,
@@ -66,6 +73,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
     prompt: schedule.prompt,
     agent_id: schedule.agent_id,
     chatProjectId: schedule.chatProjectId ?? '',
+    codeWorkspaces: schedule.codeWorkspaces ?? null,
     // A stored row always has one; the fallback only covers a legacy row written
     // before the field existed, which would otherwise render an empty picker.
     timezone: schedule.timezone || localTimezone,

@@ -125,9 +125,16 @@
 
 /* Phone: every control in the editor and its bar is a 44px target. The primitives size for
    a pointer and have no touch size of their own, so the page asks for the minimum here
-   and leaves their appearance alone. */
+   and leaves their appearance alone. A file chip's remove control keeps its small mark and
+   reaches the target size with an invisible area of its own. */
 @media (max-width: 47.99rem) {
-  [data-page] :is(button, [role='radio'], [role='combobox'], input:not([type='file'])),
+  [data-page]
+    :is(
+      button:not([data-remove-file]),
+      [role='radio'],
+      [role='combobox'],
+      input:not([type='file'])
+    ),
   [data-workspace]:has([data-page]) [data-workspace-bar] button,
   [data-workspace]:has([data-page]) [data-workspace-bar] a {
     min-width: 2.75rem;

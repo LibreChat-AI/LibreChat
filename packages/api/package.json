@@ -121,7 +121,7 @@
     "@azure/identity": "^4.14.0",
     "@azure/storage-blob": "^12.30.0",
     "@keyv/redis": "5.1.6",
-    "@librechat/agents": "^4.2.22",
+    "@librechat/agents": "^4.2.26",
     "@librechat/data-schemas": "*",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.9.0",
@@ -142,7 +142,7 @@
     "bcryptjs": "^2.4.3",
     "connect-redis": "^8.1.0",
     "dedent": "^1.5.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "eventsource": "^3.0.2",
     "express": "^5.1.0",
     "express-session": "^1.18.2",
@@ -165,7 +165,7 @@
     "mathjs": "^15.2.0",
     "memorystore": "^1.6.7",
     "mongodb": "^6.14.2",
-    "mongoose": "^8.24.9",
+    "mongoose": "^8.24.12",
     "nanoid": "^3.3.7",
     "node-fetch": "2.7.0",
     "pdfjs-dist": "^5.5.207",
@@ -185,12 +185,13 @@
     "@simplewebauthn/server": "^13.3.2",
     "cluster-key-slot": "^1.1.2",
     "croner": "^10.0.1",
+    "emf-converter": "4.8.7",
     "express-rate-limit": "^8.5.1",
     "helmet": "^8.3.0",
     "protobufjs": "^7.6.5",
     "proxy-from-env": "^2.1.0",
     "re2js": "^2.9.1",
     "@librechat/code": "file:../../vendor/code",
-    "ws": "^8.21.0"
+    "ws": "^8.23.0"
   }
 }

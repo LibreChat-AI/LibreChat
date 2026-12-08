@@ -4,7 +4,7 @@ import type { RunGrant, SubscriptionIdentity, Subscription } from 'librechat-dat
 import type { Model } from 'mongoose';
 import type { SubscriptionDraft, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
-import type { RunGrantStorage } from './runGrant';
+import type { SubscriptionGrantStorage } from './runGrant';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptionGrantStorage } from './runGrant';
 import { createSubscriptions } from './subscription';
@@ -26,7 +26,7 @@ const other = new mongoose.Types.ObjectId().toString();
 let server: MongoMemoryServer;
 let Rows: Model<SubscriptionRecord>;
 let subscriptions: Subscriptions;
-let grants: RunGrantStorage<SubscriptionIdentity>;
+let grants: SubscriptionGrantStorage;
 
 const as = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
   tenantStorage.run({ tenantId }, fn);
@@ -61,7 +61,7 @@ const identityOf = (
 /** A grant of the whole agent, made for one revision of the subscription. */
 const whole = (
   revision: number,
-  overrides: Partial<RunGrant<SubscriptionIdentity>> = {},
+  overrides: Partial<Extract<RunGrant<SubscriptionIdentity>, { version: 1 }>> = {},
 ): RunGrant<SubscriptionIdentity> => ({
   version: 1,
   scheduleRevision: revision,
@@ -108,6 +108,9 @@ beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   grants = createSubscriptionGrantStorage(mongoose, { now: () => NOW });
   Rows = mongoose.models.AgentEventSubscription as Model<SubscriptionRecord>;
+  /** A fresh model starts its own background index build; finish it before any test records
+   * the exact commands it sends. */
+  await Rows.init();
   await runAsSystem(async () => Rows.deleteMany({}));
 });
 
@@ -147,6 +150,50 @@ describe('reading a subscription for its grant', () => {
       enrollment: null,
       compatible: false,
     });
+  });
+});
+
+describe("reading every grant of an owner's subscriptions", () => {
+  const owned = (ownerId = owner, tenantId: string | null = TENANT_A, scope = TENANT_A) =>
+    as(scope, async () => grants.readOwnedRunGrants({ ownerId, tenantId }));
+
+  it('reads each as `readRunGrant` reads it alone, in one query', async () => {
+    const bare = await made();
+    const granted = await made(owner, { agentId: 'agent_2' });
+    await confirm(identityOf(granted), whole(0));
+    const broken = await made();
+    await runAsSystem(async () =>
+      Rows.collection.updateOne({ id: broken.id }, { $set: { grant: { version: 2 } } }),
+    );
+    const queries: string[] = [];
+    mongoose.set('debug', (collection: string, method: string) => {
+      queries.push(`${collection}.${method}`);
+    });
+    let read: Awaited<ReturnType<SubscriptionGrantStorage['readOwnedRunGrants']>>;
+    try {
+      read = await owned();
+    } finally {
+      mongoose.set('debug', false);
+    }
+    expect(queries).toEqual(['agenteventsubscriptions.find']);
+    const byId = new Map(read.map((entry) => [entry.identity.subscriptionId, entry]));
+    expect([...byId.keys()].sort()).toEqual([bare.id, granted.id, broken.id].sort());
+    for (const subscription of [bare, granted, broken]) {
+      const identity = identityOf(subscription);
+      expect(byId.get(subscription.id)).toEqual({
+        identity,
+        snapshot: await snapshot(identity),
+      });
+    }
+  });
+
+  it("never reads another owner's or another tenant's", async () => {
+    await made(other);
+    await made(owner, {}, TENANT_B);
+    expect(await owned()).toEqual([]);
+    // Nor where no tenant is in scope to narrow the read: the owner names their own.
+    expect(await grants.readOwnedRunGrants({ ownerId: owner, tenantId: TENANT_A })).toEqual([]);
+    expect(await owned(owner, TENANT_B, TENANT_B)).toHaveLength(1);
   });
 });
 

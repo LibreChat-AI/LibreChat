@@ -728,6 +728,7 @@ export interface BackgroundTask {
   completionPersistenceFailed?: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Fixed at the first transition out of running. */
   settledAt?: number;
 }
 
@@ -1545,14 +1546,18 @@ export class BackgroundTaskRegistryClass {
     userId: string,
     conversationId: string,
     taskId: string,
-    patch: Partial<BackgroundTask>,
+    patch: Partial<Omit<BackgroundTask, 'settledAt'>>,
   ): boolean {
     const bucket = this.buckets.get(this.key(userId, conversationId));
     const task = bucket?.tasks.get(taskId);
     if (!task || (task.artifactBlocked === true && patch.artifactBlocked !== true)) {
       return false;
     }
-    Object.assign(task, patch, { updatedAt: Date.now() });
+    const now = Date.now();
+    if (task.status === 'running' && patch.status != null && patch.status !== 'running') {
+      task.settledAt = Math.max(now, task.createdAt);
+    }
+    Object.assign(task, patch, { updatedAt: now });
     return true;
   }
 
@@ -1581,7 +1586,6 @@ export class BackgroundTaskRegistryClass {
     const artifactChars = hasRetainedCapacity ? storedArtifact.chars : 0;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'completed',
-      settledAt: Date.now(),
       result: retainedContent,
       artifact,
       error: undefined,
@@ -1755,7 +1759,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'error',
-      settledAt: Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -1789,7 +1792,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'cancelled',
-      settledAt: Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -1920,7 +1922,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'error',
-      settledAt: task.settledAt ?? Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -2139,29 +2140,26 @@ const SUBAGENT_PENDING_DELIVERY_GUIDANCE =
 const PENDING_DELIVERY_GUIDANCE =
   'Some finished tasks have not been delivered yet (delivery: "pending"); each will arrive as a new turn. Poll one to collect its result now, or cancel it so it does not arrive. Do not report these tasks as finished or cancelled until then.';
 
-/**
- * Model-facing task timings. The registry keeps epoch milliseconds; everything the
- * app serializes carries ISO-8601 (`toISOString`), so the poll payload does too.
- * `elapsed_ms` is served alongside them because a polling model has no clock of its
- * own: without it, "running" carries no age and a caller cannot tell a task that
- * started seconds ago from one stuck for an hour.
- *
- * `createdAt` is the strictly-increasing dispatch stamp, so a same-millisecond
- * dispatch can read a few milliseconds after its real start and, for an instantly
- * settled task, after `updatedAt`; clamping keeps `settled_at` from preceding
- * `started_at` and `elapsed_ms` from going negative.
- */
-function taskTimings(task: {
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-}): Pick<SerializedBackgroundTask, 'started_at' | 'settled_at' | 'elapsed_ms'> {
-  const settled = task.status !== 'running';
-  const settledAt = Math.max(task.updatedAt, task.createdAt);
+/** Legacy snapshots can lack a settlement stamp. Clamp against the logical dispatch clock. */
+export function backgroundTaskSettledAt(
+  task: Pick<BackgroundTask, 'createdAt' | 'updatedAt' | 'settledAt'>,
+): number {
+  return Math.max(task.settledAt ?? task.updatedAt, task.createdAt);
+}
+
+/** A polling model has no clock of its own; include the age or final duration. */
+function taskTimings(
+  task: Pick<BackgroundTask, 'status' | 'createdAt' | 'updatedAt' | 'settledAt'>,
+): Pick<SerializedBackgroundTask, 'started_at' | 'settled_at' | 'elapsed_ms'> {
+  const startedAt = new Date(task.createdAt).toISOString();
+  if (task.status === 'running') {
+    return { started_at: startedAt, elapsed_ms: Math.max(0, Date.now() - task.createdAt) };
+  }
+  const settledAt = backgroundTaskSettledAt(task);
   return {
-    started_at: new Date(task.createdAt).toISOString(),
-    ...(settled ? { settled_at: new Date(settledAt).toISOString() } : {}),
-    elapsed_ms: Math.max(0, (settled ? settledAt : Date.now()) - task.createdAt),
+    started_at: startedAt,
+    settled_at: new Date(settledAt).toISOString(),
+    elapsed_ms: settledAt - task.createdAt,
   };
 }
 
@@ -3362,7 +3360,7 @@ export function getBackgroundCodeDelivery(params: {
             toolName: task.toolName,
             status: task.status === 'cancelled' ? 'error' : task.status,
             ...(task.status === 'cancelled' ? { cancelled: true } : {}),
-            settledAt: new Date(task.updatedAt),
+            settledAt: new Date(backgroundTaskSettledAt(task)),
             ...(task.completionWakeup === true ? { completionWakeup: true } : {}),
             ...(task.resultClaim == null
               ? {}

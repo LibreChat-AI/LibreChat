@@ -348,10 +348,10 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
       rotateRefreshTokens: true,
       requireResourceParameter: true,
     });
-    const flowManager = new FlowStateManager<MCPOAuthTokens>(
-      new MockKeyv<MCPOAuthTokens>() as unknown as Keyv,
-      { ttl: 30000, ci: true },
-    );
+    const flowManager = new FlowStateManager<MCPOAuthTokens>(new Keyv(), {
+      ttl: 30000,
+      ci: true,
+    });
     const tokenMethods = {
       findToken: tokenStore.findToken,
       createToken: tokenStore.createToken,

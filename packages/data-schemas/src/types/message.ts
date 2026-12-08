@@ -43,14 +43,13 @@ type MessageTriggerFields = {
   labels?: string[];
 };
 
+type MessageTriggerItem = { repo?: string; number?: number; kind?: 'issue'; item?: string };
+
 /** What an outside event was about. See `tTriggerDetailSchema` for each field. */
-export type MessageTriggerDetail = MessageTriggerFields & {
-  repo?: string;
-  number?: number;
-  kind?: 'issue';
-  item?: string;
-  more?: Array<MessageTriggerEvent & MessageTriggerFields>;
-};
+export type MessageTriggerDetail = MessageTriggerFields &
+  MessageTriggerItem & {
+    more?: Array<MessageTriggerEvent & MessageTriggerFields & MessageTriggerItem>;
+  };
 
 /** What a sender posted, for an event about no item. See `tTriggerNoticeSchema`. */
 export type MessageTriggerNotice = { kind?: string; text?: string; bytes?: number };

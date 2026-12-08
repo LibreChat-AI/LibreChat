@@ -20,9 +20,9 @@ import {
   VerifyPhase,
 } from '~/components/Nav/SettingsTabs/Account/TwoFactorPhases';
 import { isCredentialRetirementIncomplete } from '~/components/Nav/SettingsTabs/Account/errors';
+import { isSafeRedirect, waitForLogoutRetry } from '~/utils';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { ErrorMessage } from './ErrorMessage';
-import { isSafeRedirect } from '~/utils';
 
 type SetupPhaseName = 'setup' | 'qr' | 'verify' | 'backup';
 
@@ -83,12 +83,15 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
     useAcknowledgeTwoFactorSetupMutation();
   const { mutate: finalizeSetup, isLoading: isFinalizing } = useFinalizeTwoFactorSetupMutation();
   const { mutate: cancelSetup, isLoading: isCancelling } = useCancelTwoFactorSetupMutation();
+  /** True while the finalize request waits for a logout retry in flight. */
+  const [isWaiting, setIsWaiting] = useState(false);
   /**
    * A commit racing the sign-out could hand back a session after the cookies were cleared, so each
    * side waits for the other: the control is disabled while a setup request is in flight, and the
    * setup actions do nothing while the sign-out is.
    */
-  const isBusy = isGenerating || isVerifying || isAcknowledging || isFinalizing || isCancelling;
+  const isBusy =
+    isGenerating || isVerifying || isAcknowledging || isWaiting || isFinalizing || isCancelling;
   const redirectTo = searchParams.get('redirect_to');
   const restartLoginPath =
     redirectTo && isSafeRedirect(redirectTo)
@@ -225,7 +228,14 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   }, [backupCodes]);
 
   const runFinalize = useCallback(
-    (token: string) => {
+    async (token: string) => {
+      /** A late logout retry response would clear the session cookies this sign-in sets. */
+      const wait = waitForLogoutRetry();
+      if (wait) {
+        setIsWaiting(true);
+        await wait;
+        setIsWaiting(false);
+      }
       finalizeSetup(
         { finalizationToken: token },
         {
@@ -266,7 +276,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
     setError(null);
     /** Acknowledgement nonces are single-use, so a retry reuses the finalization credential. */
     if (finalizationToken) {
-      runFinalize(finalizationToken);
+      void runFinalize(finalizationToken);
       return;
     }
     if (!acknowledgementToken) {
@@ -278,7 +288,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
       {
         onSuccess: ({ finalizationToken: issuedToken }) => {
           setFinalizationToken(issuedToken);
-          runFinalize(issuedToken);
+          void runFinalize(issuedToken);
         },
         onError: (mutationError) => {
           if (!restartLoginWhenSpent(mutationError)) {
@@ -318,7 +328,6 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
       <p className="text-text-primary text-center text-sm">
         {localize('com_auth_two_factor_setup_required_description')}
       </p>
-      {error && <ErrorMessage>{error}</ErrorMessage>}
       <div
         ref={phaseRef}
         tabIndex={-1}
@@ -356,12 +365,13 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
             backupCodes={backupCodes}
             onDownload={handleDownload}
             downloaded={downloaded}
-            isCompleting={isAcknowledging || isFinalizing}
+            isCompleting={isAcknowledging || isWaiting || isFinalizing}
             onNext={handleComplete}
             onError={() => setError(localize('com_ui_2fa_invalid'))}
           />
         )}
       </div>
+      {error && <ErrorMessage className="mt-0">{error}</ErrorMessage>}
       <Button
         type="button"
         variant="link"

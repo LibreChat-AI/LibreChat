@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
+import { useBeforeUnload } from 'react-router-dom';
 import { useAtom, useStore, useSetAtom } from 'jotai';
-import { useBlocker, useBeforeUnload } from 'react-router-dom';
 import { Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
+import type { BlockerFunction } from 'react-router-dom';
+import { LeaveHistoryGuard, useRegisterRouterBlocker } from '~/components/Workspace/Page/guard';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
 import { useLiveAnnouncer } from '~/Providers';
@@ -56,47 +58,87 @@ function Discard() {
   const localize = useLocalize();
   const [session, setSession] = useAtom(playgroundSession);
   const store = useStore();
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    const current = store.get(playgroundSession);
-    return (
-      (currentLocation.pathname !== nextLocation.pathname ||
-        currentLocation.search !== nextLocation.search) &&
-      (!!current?.saving || hasUnsavedChanges(current))
-    );
-  });
+  const [blockedMove, setBlockedMove] = useState<{
+    go: () => void;
+    cancel?: () => void;
+  } | null>(null);
+  const blockedMoveRef = useRef(blockedMove);
+  blockedMoveRef.current = blockedMove;
+
+  useEffect(
+    () => () => {
+      blockedMoveRef.current?.cancel?.();
+    },
+    [],
+  );
+
+  const shouldBlock = useCallback<BlockerFunction>(
+    ({ currentLocation, nextLocation }) => {
+      const current = store.get(playgroundSession);
+      return (
+        (currentLocation.pathname !== nextLocation.pathname ||
+          currentLocation.search !== nextLocation.search) &&
+        (!!current?.saving || hasUnsavedChanges(current))
+      );
+    },
+    [store],
+  );
+
+  const onBlocked = useCallback((go: () => void, onCancel?: () => void) => {
+    setBlockedMove({ go, cancel: onCancel });
+  }, []);
+
+  const blockerId = useRegisterRouterBlocker(true, shouldBlock, onBlocked);
+
   useBeforeUnload(
     useCallback((event) => {
       event.preventDefault();
       event.returnValue = '';
     }, []),
   );
-  if (!session || (!session.leaving && blocker.state !== 'blocked')) return null;
+
+  const open = session != null && (session.leaving || blockedMove != null);
+
   return (
-    <OGDialog
-      open
-      onOpenChange={(visible) => {
-        if (visible) return;
-        if (blocker.state === 'blocked') blocker.reset();
-        setSession({ ...session, leaving: false, navigate: undefined });
-      }}
-    >
-      <OGDialogTemplate
-        title={localize('com_ui_playground_discard')}
-        selection={
-          <Button
-            variant="destructive"
-            disabled={session.saving}
-            onClick={() => {
-              setSession(null);
-              if (blocker.state === 'blocked') blocker.proceed();
-              else session.navigate?.();
-            }}
-          >
-            {localize('com_ui_playground_discard_exit')}
-          </Button>
-        }
-      />
-    </OGDialog>
+    <>
+      <LeaveHistoryGuard guardId={blockerId} />
+      {open && (
+        <OGDialog
+          open
+          onOpenChange={(visible) => {
+            if (visible) return;
+            const move = blockedMove;
+            blockedMoveRef.current = null;
+            setBlockedMove(null);
+            move?.cancel?.();
+            setSession({ ...session, leaving: false, navigate: undefined });
+          }}
+        >
+          <OGDialogTemplate
+            title={localize('com_ui_playground_discard')}
+            selection={
+              <Button
+                variant="destructive"
+                disabled={session.saving}
+                onClick={() => {
+                  const move = blockedMove;
+                  blockedMoveRef.current = null;
+                  setBlockedMove(null);
+                  setSession(null);
+                  if (move != null) {
+                    move.go();
+                  } else {
+                    session.navigate?.();
+                  }
+                }}
+              >
+                {localize('com_ui_playground_discard_exit')}
+              </Button>
+            }
+          />
+        </OGDialog>
+      )}
+    </>
   );
 }
 

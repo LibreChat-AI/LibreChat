@@ -337,6 +337,8 @@ describe('Fork', () => {
 
     const moreToggle = within(forkPanel).getByRole('button', { name: 'More options' });
     const moreRegion = document.getElementById(moreToggle.getAttribute('aria-controls') ?? '');
+    expect(moreRegion).toHaveClass('transition-grid-rows');
+    expect(moreRegion).not.toHaveClass('transition-all');
     expect(moreRegion?.firstElementChild).toHaveClass('relative', 'min-h-0', 'overflow-hidden');
   });
 });

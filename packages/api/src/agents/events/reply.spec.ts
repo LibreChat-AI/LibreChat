@@ -106,6 +106,7 @@ describe('the helpers a reply is made with', () => {
     expect(replyTarget({ item: { key: 'github:pr:7#3' }, thread: '../x' })).toEqual({
       item: 'github:pr:7#3',
     });
+    expect(replyTarget({ item: { key: 'github:pr:7#3' }, groupWindow: true })).toBeNull();
     expect(replyTarget({ kind: 'invoice.paid' })).toBeNull();
     expect(replyTarget(null)).toBeNull();
     expect(replyTarget({ item: { key: 'x'.repeat(300) } })).toBeNull();

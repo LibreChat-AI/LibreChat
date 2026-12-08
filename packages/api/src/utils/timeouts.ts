@@ -91,14 +91,20 @@ export function toolRequestBudget(
 /**
  * Budget factory for speech providers, per `timeouts.speechMs`. Each call starts a fresh
  * deadline, so every provider request gets the full budget while `signal` (a client
- * disconnect) stays shared across them.
+ * disconnect) and any per-request signal stay shared across them.
  */
 export function createSpeechBudget(
   appConfig: Pick<AppConfig, 'timeouts'> | null | undefined,
   signal?: AbortSignal,
-): () => ReturnType<typeof outboundRequestBudget> {
+): (requestSignal?: AbortSignal) => ReturnType<typeof outboundRequestBudget> {
   const timeoutMs = getOutboundTimeoutMs(appConfig, 'speechMs');
-  return () => outboundRequestBudget(timeoutMs, 'speechMs', signal);
+  return (requestSignal?: AbortSignal) => {
+    const combined =
+      signal && requestSignal
+        ? AbortSignal.any([signal, requestSignal])
+        : (requestSignal ?? signal);
+    return outboundRequestBudget(timeoutMs, 'speechMs', combined);
+  };
 }
 
 /** Budget for one request under the configured (or default) `key` timeout. */
