@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { getAccessToken, keepQueueLocal, MOCK_REPLY_TEXT, conversationRow } from '../helpers';
 import { openChatHistory } from './sidebar';
 import {
@@ -247,17 +247,35 @@ test('a queued message sent while a stopped side chat reply is still releasing g
 }) => {
   test.setTimeout(150_000);
   const { sideChat, side, turns, queued, send, write } = await openBeside(page, 'stopping');
+  const conversationId = (await sideChat.getAttribute('data-side-chat')) ?? '';
   const label = uniqueLabel('stopping');
   const followUp = `Sent while stopping ${label}`;
   /** Stop hides its button at the click; the run it stops goes on releasing until the abort
-   *  lands. Holding the abort open keeps that window wide enough to act in. */
+   *  lands. Holding the abort open keeps that window wide enough to act in. Its answer is held
+   *  too, after the server has stopped the run: the stream can end before the answer arrives,
+   *  and the pane is not done with the stop until both have. */
   let releaseAbort = () => {};
   const abortHeld = new Promise<void>((resolve) => {
     releaseAbort = resolve;
   });
+  let releaseAnswer = () => {};
+  const answerHeld = new Promise<void>((resolve) => {
+    releaseAnswer = resolve;
+  });
   await page.route('**/api/agents/chat/abort', async (route) => {
     await abortHeld;
-    await route.continue();
+    const response = await route.fetch();
+    await answerHeld;
+    await route.fulfill({ response });
+  });
+  const streamEnded = new Promise<void>((resolve) => {
+    const ended = (request: Request) => {
+      if (new URL(request.url()).pathname === `/api/agents/chat/stream/${conversationId}`) {
+        resolve();
+      }
+    };
+    page.on('requestfinished', ended);
+    page.on('requestfailed', ended);
   });
 
   await send(`E2E_SLOW_REPLY:${label}`);
@@ -273,6 +291,13 @@ test('a queued message sent while a stopped side chat reply is still releasing g
   const sendNow = queued.getByRole('button', { name: 'Send now' });
   await expect(sendNow).toBeDisabled();
   releaseAbort();
+
+  /** The stream is over, given a moment to be applied, but the stop is not answered: a send
+   *  now would be refused and the row left behind, so it still waits. */
+  await streamEnded;
+  await page.waitForTimeout(500);
+  await expect(sendNow).toBeDisabled();
+  releaseAnswer();
   await sendNow.click();
   await expect(queued).toHaveCount(0, { timeout: 30_000 });
   await expect(turns).toHaveCount(6, { timeout: 30_000 });
