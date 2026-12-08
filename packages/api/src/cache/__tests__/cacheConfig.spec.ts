@@ -1,3 +1,14 @@
+/** Every test resets the module registry to load `cacheConfig` afresh, which also re-evaluated
+ * its three imports, the bulk of a test's cost. They hold no state, so one copy serves every load.
+ * The names are specific to this file: without an import it is a script to TypeScript, and its
+ * top-level names would join the global scope shared by every spec. */
+const mockCacheDataProvider = jest.requireActual('librechat-data-provider');
+const mockCacheDataSchemas = jest.requireActual('@librechat/data-schemas');
+const mockCacheUtils = jest.requireActual('~/utils');
+jest.mock('librechat-data-provider', () => mockCacheDataProvider);
+jest.mock('@librechat/data-schemas', () => mockCacheDataSchemas);
+jest.mock('~/utils', () => mockCacheUtils);
+
 describe('cacheConfig', () => {
   let originalEnv: NodeJS.ProcessEnv;
 

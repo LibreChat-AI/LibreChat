@@ -105,15 +105,13 @@ export default function useChatOptions({
   const title = current?.title ?? '';
   const isTemporary = isTemporaryConversation(current);
   const isGenerating = activeJobs?.activeJobIds?.includes(conversationId) === true;
-  const playground = usePlayground(
-    conversationId,
+  const canOfferPlayground =
     exportShare.show &&
-      conversationId === routeConversationId &&
-      !readOnly &&
-      startupConfig?.interface?.playground === true &&
-      !isAssistantsEndpoint(current?.endpointType ?? current?.endpoint),
-    isMenuOpen,
-  );
+    conversationId === routeConversationId &&
+    !readOnly &&
+    startupConfig?.interface?.playground === true &&
+    !isAssistantsEndpoint(current?.endpointType ?? current?.endpoint);
+  const playground = usePlayground(conversationId, canOfferPlayground, isMenuOpen);
   /** The sidebar's rule: a running chat can only be renamed where the deployment can protect
    *  the manual title from the pending generated one. */
   const canRename =
@@ -261,18 +259,6 @@ export default function useChatOptions({
   ];
 
   const items: t.MenuItemProps[] = [
-    ...(playground.offered
-      ? [
-          {
-            id: 'conversation-playground',
-            icon: <FlaskConical className={iconClass} aria-hidden="true" />,
-            label: localize('com_ui_playground'),
-            ariaChecked: playground.active,
-            disabled: playground.disabled || (!playground.active && isGenerating),
-            onClick: playground.toggle,
-          },
-        ]
-      : []),
     ...sharedItems,
     { separate: true },
     {
@@ -320,6 +306,17 @@ export default function useChatOptions({
       hideOnClick: false,
       ref: deleteRef,
       render: (props) => <button {...props} />,
+    },
+    {
+      id: 'conversation-playground',
+      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      label: localize('com_ui_playground'),
+      show: canOfferPlayground,
+      ariaChecked: playground.active,
+      // Keep the menu geometry fixed when eligibility resolves after opening.
+      className: playground.offered ? undefined : 'invisible',
+      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
+      onClick: playground.toggle,
     },
   ];
 

@@ -1,9 +1,10 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { PermissionBits, hasPermissions } from 'librechat-data-provider';
 import { Button, MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
 import {
+  isTextTruncated,
   getMCPControlState,
   getMCPDisplayStatus,
   getMCPStatusColor,
@@ -42,9 +43,11 @@ export default function MCPServerCard({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const triggerRef = useRef<HTMLDivElement>(null);
+  const descriptionRef = useRef<HTMLParagraphElement>(null);
   const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
+  const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
 
   const statusIconProps = getServerStatusIconProps(server.serverName);
   const {
@@ -59,7 +62,7 @@ export default function MCPServerCard({
 
   const canEditThisServer = hasPermissions(server.effectivePermissions, PermissionBits.EDIT);
   const displayName = server.config?.title || server.serverName;
-  const description = server.config?.description;
+  const description = server.config?.description?.trim() || undefined;
   const displayStatus = getMCPDisplayStatus(serverStatus, view);
   const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
   const canEdit = canCreateEditMCPs && canEditThisServer;
@@ -71,6 +74,38 @@ export default function MCPServerCard({
       setAwaitingOAuth(false);
     }
   }, [isInitializing]);
+
+  useLayoutEffect(() => {
+    const element = descriptionRef.current;
+    if (!element || !description) {
+      setIsDescriptionTruncated(false);
+      return;
+    }
+    const update = () => {
+      setIsDescriptionTruncated(isTextTruncated(element));
+    };
+    update();
+
+    let cancelled = false;
+    document.fonts?.ready?.then(() => {
+      if (!cancelled) {
+        update();
+      }
+    });
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [description]);
 
   /**
    * `autoOpenOAuth=false` surfaces the authorization URL in the OAuth dialog, whose Continue opens
@@ -152,7 +187,30 @@ export default function MCPServerCard({
   const info = (
     <div className="min-w-0 flex-1 text-start">
       <div className="text-text-primary truncate text-sm font-medium">{displayName}</div>
-      {description && <p className="text-text-secondary truncate text-xs">{description}</p>}
+      {description && (
+        <TooltipAnchor
+          description={description}
+          side="bottom"
+          role={isDescriptionTruncated ? 'note' : undefined}
+          focusable={isDescriptionTruncated}
+          tabIndex={isDescriptionTruncated ? 0 : undefined}
+          showOnHover={isDescriptionTruncated}
+          onClick={isDescriptionTruncated && tile && canEdit ? handleEditClick : undefined}
+          className={cn(
+            isDescriptionTruncated && tile && 'pointer-events-auto',
+            isDescriptionTruncated && tile && canEdit ? 'cursor-pointer' : 'cursor-default',
+          )}
+          render={
+            <p
+              ref={descriptionRef}
+              data-mcp-description={isDescriptionTruncated ? '' : undefined}
+              className="text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate"
+            >
+              {description}
+            </p>
+          }
+        />
+      )}
     </div>
   );
 
@@ -190,7 +248,10 @@ export default function MCPServerCard({
         <div
           role="group"
           aria-label={label}
-          className="border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3"
+          className={cn(
+            'border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3',
+            canEdit && 'has-[[data-mcp-description]:hover]:bg-surface-hover',
+          )}
         >
           {canEdit && (
             <Button

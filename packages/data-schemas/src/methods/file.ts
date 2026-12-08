@@ -346,6 +346,17 @@ function fileStorageCleanupFilter(data: FileStorageCleanupParams): FilterQuery<I
   };
 }
 
+// Internal driver batch bound, not a limit on the number of files a turn can use.
+const FILE_USAGE_BATCH_SIZE = 100;
+
+function fileUsageFilter(file_id: string, owner?: FileOwnerScope): FilterQuery<IMongoFile> {
+  return withOwnerScope({ file_id, trashedAt: null }, owner);
+}
+
+function fileUsageUpdate(inc: number) {
+  return { $inc: { usage: inc }, $unset: { expiresAt: '', temp_file_id: '' } };
+}
+
 type PlainFileDocument = Omit<TFile, 'user' | '_id'> & {
   user: IMongoFile['user'];
   _id?: IMongoFile['_id'];
@@ -623,6 +634,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     fileIds?: string[],
     options?: { user?: string; tenantId?: string | null },
   ) => Promise<IMongoFile[]>;
+  recordFilesUsage: (files: readonly { file_id: string }[], owner: FileOwnerScope) => Promise<void>;
   extendFilesTTL: (
     fileIds: string[],
     hold: { renewMs: number; maxLifetimeMs: number },
@@ -2061,19 +2073,38 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }): Promise<IMongoFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const { file_id, inc = 1, user, tenantId } = data;
-    const updateOperation = {
-      $inc: { usage: inc },
-      $unset: { expiresAt: '', temp_file_id: '' },
-    };
-    // Owner scoping is fail-closed: mismatches leave usage and TTL metadata unchanged.
-    const query: FilterQuery<IMongoFile> = user
-      ? withOwnerScope({ file_id }, { userId: user, tenantId })
-      : { file_id };
+    const scope = user ? { userId: user, tenantId } : undefined;
     /** Usage and temporary-upload cleanup are bookkeeping, not content writes. */
-    return File.findOneAndUpdate({ ...query, trashedAt: null }, updateOperation, {
+    return File.findOneAndUpdate(fileUsageFilter(file_id, scope), fileUsageUpdate(inc), {
       new: true,
       timestamps: false,
     }).lean<IMongoFile>();
+  }
+
+  /** Records one use per distinct, owned, non-trashed file ID without returning file rows. */
+  async function recordFilesUsage(
+    files: readonly { file_id: string }[],
+    owner: FileOwnerScope,
+  ): Promise<void> {
+    if (files.length === 0) {
+      return;
+    }
+    if (!owner?.userId) {
+      throw new Error('File usage accounting requires an owner');
+    }
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const ids = [...new Set(files.map((file) => file.file_id))];
+    for (let i = 0; i < ids.length; i += FILE_USAGE_BATCH_SIZE) {
+      const ops = ids.slice(i, i + FILE_USAGE_BATCH_SIZE).map((id) => ({
+        updateOne: { filter: fileUsageFilter(id, owner), update: fileUsageUpdate(1) },
+      }));
+      // Independent siblings can succeed on a write error, but a failed chunk still rejects.
+      await tenantSafeBulkWrite(File, ops, {
+        ordered: false,
+        throwOnValidationError: true,
+        timestamps: false,
+      });
+    }
   }
 
   /**
@@ -2474,6 +2505,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     deleteFileByFilter,
     batchUpdateFiles,
     updateFilesUsage,
+    recordFilesUsage,
     extendFilesTTL,
     sweepOrphanedPreviews,
   };

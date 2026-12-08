@@ -21,6 +21,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { createCodeEnvironmentRegistry } from '../environments';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createCodeSetupRouter } from './router';
+import { createSetupPolicy } from './policy';
 
 const identity = generateKeyPairSync('ed25519');
 const publicKey = identity.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -385,6 +386,92 @@ describe('browser setup HTTP protocol boundary', () => {
     );
     expect(refreshCount).toBe(admitted);
   });
+
+  test('deployment policy accepts explicit refresh option and suppresses reload on sweeps', async () => {
+    refreshCount = 0;
+    const policy = createSetupPolicy({
+      getAppConfig: async (options) => {
+        if (options.refresh) refreshCount++;
+        return base;
+      },
+      getUser: async () => null,
+      userIsBanned: async () => false,
+      principalAuthEnabled: () => true,
+      principalAuthReady: () => undefined,
+    });
+    const deployed = await policy.deployment({ refresh: false });
+    expect(deployed.config.instance).toBe(
+      base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.instance,
+    );
+    expect(refreshCount).toBe(0);
+    await policy.deployment();
+    expect(refreshCount).toBe(1);
+  });
+
+  function watchSweeps(targetCount: number) {
+    const calls: Array<{ baseOnly?: boolean; failClosed?: boolean; refresh?: boolean }> = [];
+    const realBackend = createBrowserSetupBackend(mongoose);
+    let sweeps = 0;
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const lifetime = new AbortController();
+    lifetimes.push(lifetime);
+    createCodeSetupRouter({
+      backend: {
+        ...realBackend,
+        createStore: () => {
+          const store = realBackend.createStore();
+          return {
+            ...store,
+            listReconcile: async (limit, now) => {
+              const result = await store.listReconcile(limit, now);
+              sweeps++;
+              if (sweeps >= targetCount) done();
+              return result;
+            },
+          };
+        },
+      },
+      signal: lifetime.signal,
+      getAppConfig: async (options) => {
+        calls.push(options);
+        if (options.refresh) refreshCount++;
+        return base;
+      },
+      registry: () => createCodeEnvironmentRegistry(mongoose),
+      requireJwtAuth: (_req, _res, next) => next(),
+      checkBan: (_req, _res, next) => next(),
+      requireSameOrigin: createSameOriginGuard({ trustedOrigins: [instance] }),
+      banStore: { get: async () => undefined },
+    });
+    return { calls, finished, stop: () => lifetime.abort() };
+  }
+
+  test('background reconcile sweep reads cached base config without forcing a reload when browserSetup is absent', async () => {
+    delete base.endpoints!.agents!.statefulCodeSessions;
+    const sweep = watchSweeps(1);
+    await sweep.finished;
+    sweep.stop();
+    expect(sweep.calls).toHaveLength(1);
+    expect(sweep.calls[0]).toEqual({ baseOnly: true, failClosed: true, refresh: false });
+    expect(refreshCount).toBe(0);
+  });
+
+  test('background reconcile sweep honors reconcileIntervalMs after capability withdrawal without forcing a reload', async () => {
+    const settings = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!;
+    settings.enabled = false;
+    settings.reconcileIntervalMs = 1_000;
+    const startedAt = Date.now();
+    const sweep = watchSweeps(2);
+    await sweep.finished;
+    sweep.stop();
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
+    expect(sweep.calls.length).toBeGreaterThanOrEqual(2);
+    expect(sweep.calls.every((options) => options.refresh === false)).toBe(true);
+    expect(refreshCount).toBe(0);
+  }, 10_000);
 
   test('capabilities fail closed when the required unique registration indexes cannot be enforced', async () => {
     const response = await request(app({ registrationUnavailable: true })).get(

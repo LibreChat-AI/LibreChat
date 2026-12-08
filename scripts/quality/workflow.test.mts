@@ -26,6 +26,7 @@ import {
   REPORT_JOB,
   REPORT_ARTIFACT,
   FINDINGS_ARTIFACT,
+  MUTATION_WORKFLOW,
   REPORT_UPLOAD_STEP,
   FINDINGS_UPLOAD_STEP,
 } from './comment.mts';
@@ -44,6 +45,7 @@ interface Step {
 }
 interface Job {
   name?: string;
+  'runs-on'?: string;
   env?: Record<string, string>;
   services?: Record<string, { image: string }>;
   'timeout-minutes'?: string | number;
@@ -62,22 +64,23 @@ interface Workflow {
     pull_request?: { paths: string[] };
     issue_comment?: { types: string[] };
     merge_group?: { types: string[] };
-    workflow_dispatch: {
-      inputs: {
-        base: { default: string };
-        scope: { default: string };
-        static: { default: string };
-      };
-    };
+    push?: { branches: string[]; paths: string[] };
+    workflow_dispatch: { inputs: Record<string, { default: string }> };
   };
+  concurrency?: { group: string; 'cancel-in-progress': boolean | string };
   permissions: Record<string, string>;
   env: Record<string, string>;
   jobs: Record<string, Job>;
 }
 
-const workflow = yaml.load(
-  readFileSync(new URL('../../.github/workflows/change-quality.yml', import.meta.url), 'utf8'),
-) as Workflow;
+const load = (name: string) =>
+  yaml.load(
+    readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'),
+  ) as Workflow;
+const workflow = load('change-quality.yml');
+const mutation = load(MUTATION_WORKFLOW);
+const shards = mutation.jobs.shards;
+const shardRunner = shards.steps.find(({ name }) => name === 'Run mutation shard')!;
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const checkouts = (job: Job) => job.steps.filter(({ uses }) => uses === 'actions/checkout@v5');
@@ -92,73 +95,160 @@ test('workflow separates tooling, source, installs and artifacts without changin
     QUALITY_BASE: "${{ github.event.pull_request.base.sha || inputs.base || 'origin/dev' }}",
     QUALITY_HEAD: '${{ github.event.pull_request.head.sha || github.sha }}',
   });
-  for (const name of ['verify', 'select', 'mutation-summary']) {
-    assert.equal(checkouts(workflow.jobs[name]).length, 1);
-    assert.equal(checkouts(workflow.jobs[name])[0].with?.ref, '${{ github.sha }}');
+  for (const job of [
+    workflow.jobs.verify,
+    workflow.jobs.select,
+    mutation.jobs.select,
+    mutation.jobs.summary,
+  ]) {
+    assert.equal(checkouts(job).length, 1);
+    assert.equal(checkouts(job)[0].with?.ref, '${{ github.sha }}');
   }
-  assert.deepEqual(
-    checkouts(report).map(({ with: options }) => options),
-    [
-      {
-        ref: '${{ env.QUALITY_HEAD }}',
-        path: 'source',
-        'fetch-depth': 0,
-        'persist-credentials': false,
-      },
-      { ref: '${{ github.sha }}', path: 'tooling', 'persist-credentials': false },
-    ],
-  );
-  for (const job of Object.values(workflow.jobs)) {
+  for (const job of [report, shards]) {
+    assert.deepEqual(
+      checkouts(job).map(({ with: options }) => options),
+      [
+        {
+          ref: '${{ env.QUALITY_HEAD }}',
+          path: 'source',
+          'fetch-depth': 0,
+          'persist-credentials': false,
+        },
+        { ref: '${{ github.sha }}', path: 'tooling', 'persist-credentials': false },
+      ],
+    );
+    assert.equal(job.defaults?.run['working-directory'], 'source');
+    const installs = job.steps.filter(({ run }) => run?.startsWith('npm ci'));
+    assert.deepEqual(
+      installs.map(({ run, 'working-directory': cwd }) => [run, cwd]),
+      [
+        ['npm ci', undefined],
+        ['npm ci --ignore-scripts --workspaces=false', 'tooling'],
+      ],
+    );
+    assert.deepEqual(job.strategy?.matrix, {
+      include: '${{ fromJSON(needs.select.outputs.reports) }}',
+    });
+  }
+  for (const job of [...Object.values(workflow.jobs), ...Object.values(mutation.jobs)]) {
     for (const step of checkouts(job)) assert.equal(step.with?.['persist-credentials'], false);
   }
-  assert.equal(report.defaults?.run['working-directory'], 'source');
-  const installs = report.steps.filter(({ run }) => run?.startsWith('npm ci'));
-  assert.deepEqual(
-    installs.map(({ run, 'working-directory': cwd }) => [run, cwd]),
-    [
-      ['npm ci', undefined],
-      ['npm ci --ignore-scripts --workspaces=false', 'tooling'],
-    ],
-  );
-  assert.equal(runner['working-directory'], undefined);
-  assert.match(runner.run!, /node \.\.\/tooling\/scripts\/quality\/run\.mts/);
-  assert.equal(report['timeout-minutes'], "${{ matrix.task.check == 'mutation' && 240 || 45 }}");
+  for (const step of [runner, shardRunner]) {
+    assert.equal(step['working-directory'], undefined);
+    assert.match(step.run!, /node \.\.\/tooling\/scripts\/quality\/run\.mts/);
+  }
+  assert.match(runner.run!, /--check risk$/);
+  assert.equal(report['timeout-minutes'], 45);
   assert.equal(workflow.on.workflow_dispatch.inputs.scope.default, 'all');
-  assert.equal(workflow.on.workflow_dispatch.inputs.static.default, 'off');
-  assert.match(report.env!.QUALITY_STATIC, /inputs\.static \|\| 'off'/);
-  assert.match(runner.run!, /QUALITY_STATIC:-off/);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ['base', 'scope']);
   assert.equal(
     workflow.jobs.select.steps.find(({ id }) => id === 'select')?.env?.QUALITY_SCOPE,
     "${{ needs.request.outputs.scope || inputs.scope || 'all' }}",
   );
-  assert.deepEqual(report.strategy?.matrix, {
-    include: '${{ fromJSON(needs.select.outputs.reports) }}',
-  });
   assert.equal(workflow.jobs.select.outputs?.reports, '${{ steps.select.outputs.reports }}');
   assert.equal(
-    workflow.jobs.select.outputs?.mutationWorkspaces,
-    '${{ steps.select.outputs.mutationWorkspaces }}',
-  );
-  assert.equal(
-    workflow.jobs.select.outputs?.hasMutations,
-    '${{ steps.select.outputs.hasMutations }}',
-  );
-  assert.equal(
-    workflow.jobs['mutation-summary'].if,
-    "always() && needs.select.outputs.hasMutations == 'true' && " +
-      "(needs.reports.result == 'success' || needs.reports.result == 'failure')",
-  );
-  assert.deepEqual(workflow.jobs['mutation-summary'].strategy?.matrix, {
-    workspace: '${{ fromJSON(needs.select.outputs.mutationWorkspaces) }}',
-  });
-  assert.equal(
-    report.steps.find(({ name }) => name === 'Build shared packages')?.env?.QUALITY_WORKSPACE,
-    '${{ matrix.workspace }}',
-  );
-  assert.equal(
     report.steps.find(({ uses }) => uses === 'actions/upload-artifact@v6')?.with?.path,
-    "source/coverage/changes/${{ matrix.workspace }}/${{ matrix.task.check }}${{ matrix.task.check == 'mutation' && format('-{0}', matrix.task.shard) || '' }}/",
+    'source/coverage/changes/${{ matrix.workspace }}/risk/',
   );
+  assert.equal(
+    shards.steps.find(({ uses }) => uses === 'actions/upload-artifact@v6')?.with?.path,
+    'source/coverage/changes/${{ matrix.workspace }}/mutation-${{ matrix.task.shard }}/',
+  );
+  assert.equal(mutation.on.workflow_dispatch.inputs.static.default, 'off');
+  assert.equal(shards.env?.QUALITY_STATIC, "${{ inputs.static || 'off' }}");
+  assert.match(shardRunner.run!, /QUALITY_STATIC:-off/);
+});
+
+test('the merge decision waits on change risk only; mutation is advisory and runs elsewhere', () => {
+  // Nothing in Change Quality runs Stryker or waits for a mutation job.
+  const names = Object.values(workflow.jobs).map(({ name }) => name ?? '');
+  assert.ok(
+    names.every((name) => !/mutation/iu.test(name)),
+    names.join(', '),
+  );
+  const commands = Object.values(workflow.jobs).flatMap(({ steps }) =>
+    steps.map(({ run }) => run ?? ''),
+  );
+  assert.ok(commands.every((run) => !/--check (?!risk)|merge\.mts|--shard/u.test(run)));
+  assert.match(
+    workflow.jobs.select.steps.find(({ id }) => id === 'select')!.run!,
+    /--check risk$/u,
+  );
+  assert.equal(report.name, 'Change risk (${{ matrix.workspace }})');
+  assert.equal(report.env?.QUALITY_MUTATION_BUDGET_MINUTES, undefined);
+  assert.deepEqual(workflow.jobs.report.needs, ['request', 'select', 'reports']);
+  // The decision publisher follows Change Quality alone.
+  const publisher = load('quality-decision.yml') as Workflow & {
+    on: { workflow_run?: { workflows: string[] } };
+  };
+  assert.deepEqual(publisher.on.workflow_run?.workflows, ['Change Quality']);
+  // The advisory workflow never writes a status, and only its trusted publisher can comment.
+  assert.deepEqual(mutation.permissions, { contents: 'read' });
+  for (const [name, job] of Object.entries(mutation.jobs)) {
+    assert.equal(job.permissions?.statuses, undefined, name);
+    if (name !== 'publish') assert.equal(job.permissions, undefined, name);
+  }
+  const publish = mutation.jobs.publish;
+  assert.deepEqual(publish.permissions, {
+    contents: 'read',
+    issues: 'write',
+    'pull-requests': 'write',
+  });
+  assert.equal(checkouts(publish)[0].with?.['sparse-checkout'], 'scripts/quality');
+  assert.ok(publish.steps.every(({ run }) => !run?.includes('npm')));
+  assert.ok(publish.steps.some(({ run }) => run === 'node scripts/quality/advisory.mts'));
+  // A selection that fails before resolving commits still reports against the requested head.
+  const advisory = publish.steps.find(({ run }) => run === 'node scripts/quality/advisory.mts')!;
+  assert.equal(advisory.env?.QUALITY_HEAD, '${{ needs.select.outputs.head || env.QUALITY_HEAD }}');
+  assert.equal(advisory.env?.QUALITY_BASE, '${{ needs.select.outputs.base || env.QUALITY_BASE }}');
+  // The publisher reads only the findings file the trusted report step uploaded, by its id.
+  const fetched = publish.steps.filter(({ uses }) => uses?.startsWith('actions/download-artifact'));
+  assert.deepEqual(
+    fetched.map(({ with: options }) => options),
+    [
+      {
+        'artifact-ids': '${{ needs.summary.outputs.findings }}',
+        path: 'findings',
+        'merge-multiple': true,
+      },
+    ],
+  );
+  const summary = mutation.jobs.summary;
+  assert.equal(summary.outputs?.findings, '${{ steps.findings.outputs.artifact-id }}');
+  const upload = summary.steps.find(({ id }) => id === 'findings')!;
+  assert.equal(upload.with?.path, 'coverage/changes/data-schemas/mutation/findings.json');
+  assert.ok(summary.steps.every(({ run }) => !run || !run.includes('../')));
+  // After merge on dev, per data-schemas merge; or dispatched by `/quality mutation`.
+  assert.deepEqual(mutation.on.push, {
+    branches: ['dev'],
+    paths: ['packages/data-schemas/src/**'],
+  });
+  assert.deepEqual(Object.keys(mutation.on.workflow_dispatch.inputs), [
+    'base',
+    'head',
+    'pr',
+    'sample',
+    'static',
+  ]);
+  assert.equal(mutation.on.workflow_dispatch.inputs.sample.default, 'off');
+  assert.equal(mutation.on.workflow_dispatch.inputs.pr.default, '0');
+  // The full run keeps QUALITY_MUTATION_BUDGET_MINUTES; a PR sample is capped and shorter.
+  assert.equal(
+    shards.env?.QUALITY_MUTATION_BUDGET_MINUTES,
+    "${{ inputs.sample == 'on' && (vars.QUALITY_MUTATION_SAMPLE_BUDGET_MINUTES || '30') || vars.QUALITY_MUTATION_BUDGET_MINUTES }}",
+  );
+  assert.equal(
+    shards.env?.QUALITY_MUTATION_SAMPLE,
+    "${{ inputs.sample == 'on' && (vars.QUALITY_MUTATION_SAMPLE_SIZE || '120') || '' }}",
+  );
+  assert.equal(shards['timeout-minutes'], "${{ inputs.sample == 'on' && 45 || 240 }}");
+  assert.match(shardRunner.run!, /--sample "\$QUALITY_MUTATION_SAMPLE"/u);
+  // A newer sample replaces an older one for the same PR; after-merge runs never cancel.
+  assert.equal(
+    mutation.concurrency?.['cancel-in-progress'],
+    "${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' }}",
+  );
+  assert.match(mutation.jobs.select.if!, /github\.repository == 'LibreChat-AI\/LibreChat'/u);
 });
 
 test('PR updates retain PostgreSQL contracts without starting source quality reports', () => {
@@ -199,10 +289,7 @@ test('API risk coverage provisions pinned host Redis before executing source tes
   const tooling = report.steps.findIndex(({ name }) => name === 'Check out quality tooling');
   assert.ok(provision > node && provision > tooling, 'trusted provisioning needs Node and tooling');
   assert.ok(provision < report.steps.indexOf(runner), 'test fixtures need host Redis on PATH');
-  assert.equal(
-    report.steps[provision].if,
-    "matrix.workspace == 'api' && matrix.task.check == 'risk'",
-  );
+  assert.equal(report.steps[provision].if, "matrix.workspace == 'api'");
   assert.equal(report.steps[provision]['timeout-minutes'], 8);
   assert.ok(
     workflow.jobs.verify.steps.some(
@@ -234,23 +321,21 @@ test('comment publication is trusted and serialized while PR execution stays rea
   assert.deepEqual(workflow.on.issue_comment?.types, ['created']);
   assert.equal(workflow.jobs.request.permissions?.issues, 'write');
   assert.match(workflow['run-name']!, /Quality PR #\{0\} request \{1\}/);
-  for (const name of ['verify', 'select', 'reports', 'mutation-summary', 'report']) {
+  for (const name of ['verify', 'select', 'reports', 'report']) {
     assert.deepEqual(workflow.jobs[name].permissions ?? workflow.permissions, { contents: 'read' });
   }
-  for (const name of ['reports', 'mutation-summary']) {
-    const upload = workflow.jobs[name].steps.find(
-      ({ uses }) => uses === 'actions/upload-artifact@v6',
-    );
+  for (const job of [workflow.jobs.reports, mutation.jobs.shards]) {
+    const upload = job.steps.find(({ uses }) => uses === 'actions/upload-artifact@v6');
     assert.equal(upload?.with?.overwrite, true, 'reruns replace failed artifacts');
     // A failed run still uploads its record (`failure.json` for failing tests) for the bundle.
-    assert.equal(upload?.if, 'always()', `${name} uploads after a failed step`);
+    assert.equal(upload?.if, 'always()', `${job.name} uploads after a failed step`);
     // Intermediate data: never linked from the comment and kept only long enough to bundle.
     assert.match(String(upload?.with?.name), /^quality-internal-/u);
     assert.equal(upload?.with?.['retention-days'], 1);
   }
   const report = workflow.jobs.report;
   assert.equal(report.name, REPORT_JOB, 'comment.mts finds the report job by this name');
-  assert.deepEqual(report.needs, ['request', 'select', 'reports', 'mutation-summary']);
+  assert.deepEqual(report.needs, ['request', 'select', 'reports']);
   assert.ok(report.steps.every(({ run }) => !run?.includes('npm')));
   assert.equal(checkouts(report)[0].with?.['sparse-checkout'], 'scripts/quality');
   const downloads = report.steps.filter(({ uses }) =>
@@ -260,7 +345,6 @@ test('comment publication is trusted and serialized while PR execution stays rea
     'quality-internal-risk-data-schemas',
     'quality-internal-risk-api',
     'quality-internal-risk-server',
-    'quality-internal-mutation-data-schemas',
   ].map((name) => `${name}-\${{ env.QUALITY_HEAD }}`);
   // bundle.mts reads `<directory>/<artifact name>/`; a single pattern match extracts into `path`.
   assert.deepEqual(
@@ -538,6 +622,13 @@ for (const olderHead of [true, false]) {
     };
     const select = workflow.jobs.select.steps.find(({ id }) => id === 'select');
     assert.ok(select?.run);
+    const mutationSelect = mutation.jobs.select.steps.find(({ id }) => id === 'select');
+    assert.ok(mutationSelect?.run);
+    // The advisory workflow selects data-schemas mutation shards only.
+    const selected = run(mutationSelect.run, tooling, { QUALITY_BASE: base });
+    assert.match(selected, /"mutationWorkspaces": \[\s*"data-schemas"\s*\]/u);
+    assert.equal((selected.match(/"check": "mutation"/gu) ?? []).length, 4);
+    assert.doesNotMatch(selected, /"check": "risk"/u);
     for (const comparison of ['origin/dev', base]) {
       const output = run(select.run, tooling, {
         QUALITY_BASE: comparison,
@@ -546,6 +637,7 @@ for (const olderHead of [true, false]) {
       assert.match(output, new RegExp(`"head": "${head}"`));
       assert.match(output, new RegExp(`"base": "${olderHead ? original : base}"`));
       assert.match(output, /"data-schemas"/);
+      assert.doesNotMatch(output, /"check": "mutation"/u);
       if (!olderHead) assert.match(output, /PR tooling edit/);
     }
     // Dispatch measures github.sha itself, with either the default ref or an explicit base SHA.
@@ -564,11 +656,11 @@ for (const olderHead of [true, false]) {
     } of reportJobs(owners.map(({ name }) => name))) {
       const file = `${owners.find(({ name }) => name === workspace)!.path}/src/feature.js`;
       rmSync(marker, { force: true });
-      run(runner.run!, source, {
+      run(check === 'risk' ? runner.run! : shardRunner.run!, source, {
         QUALITY_BASE: check === 'risk' ? 'origin/dev' : base,
         QUALITY_WORKSPACE: workspace,
-        QUALITY_CHECK: check,
         QUALITY_SHARD: String(shard),
+        QUALITY_MUTATION_SAMPLE: '',
       });
       const output = join(
         source,
@@ -612,7 +704,7 @@ for (const olderHead of [true, false]) {
       assert.equal(git(['rev-parse', 'HEAD'], source).trim(), head);
       assert.equal(git(['diff', 'HEAD', '--', file], source), '');
     }
-    const combine = workflow.jobs['mutation-summary'].steps.find(
+    const combine = mutation.jobs.summary.steps.find(
       ({ name }) => name === 'Verify and combine mutation results',
     )!;
     // The real job sets QUALITY_BASE at job level, so give the combine step the same base SHA

@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import {
   Constants,
-  isAgentsEndpoint,
   isAssistantsEndpoint,
   DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
 } from 'librechat-data-provider';
@@ -187,7 +186,8 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
   const steerable = !isAssistantsEndpoint(endpoint);
   const hasRealConvoId =
     conversationId != null && conversationId !== '' && conversationId !== Constants.NEW_CONVO;
-  const serverQueueEnabled = isAgentsEndpoint(endpoint) && hasRealConvoId;
+  /** Saved-agent and model-only chats both queue durably; Assistants never do. */
+  const serverQueueEnabled = steerable && endpoint != null && hasRealConvoId;
   /** The primary composer, and any other whose chat runs the during-run machinery. */
   const enabled = steerable && duringRun;
   const queueKey = hasRealConvoId ? conversationId : Constants.NEW_CONVO;

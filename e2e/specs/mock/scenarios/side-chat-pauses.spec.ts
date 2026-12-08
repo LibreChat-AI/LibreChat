@@ -8,7 +8,13 @@ import {
   requestJson,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import {
+  cleanupAgent,
+  conversationIdFromUrl,
+  openAgentBuilder,
+  uniqueAgentName,
+  waitForDetachedSubagentsToSettle,
+} from '../agents.helpers';
 import { APPROVAL_PROMPT_MARKER, createApprovalAgent } from '../approvals.helpers';
 
 /**
@@ -148,8 +154,12 @@ test.describe('a pause inside a side chat', () => {
       expect(new URL(page.url()).pathname).toBe(parentPath);
       await expect(page.getByRole('main')).not.toContainText(question);
     } finally {
-      for (const agentId of createdAgentIds.reverse()) {
-        await cleanupAgent(page, agentId);
+      try {
+        await waitForDetachedSubagentsToSettle(page, conversationIdFromUrl(page));
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
       }
     }
   });
@@ -197,8 +207,12 @@ test.describe('a pause inside a side chat', () => {
         timeout: 30_000,
       });
     } finally {
-      for (const agentId of createdAgentIds.reverse()) {
-        await cleanupAgent(page, agentId);
+      try {
+        await waitForDetachedSubagentsToSettle(page, conversationIdFromUrl(page));
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
       }
     }
   });

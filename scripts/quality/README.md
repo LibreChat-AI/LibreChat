@@ -1,8 +1,12 @@
 # Pull request quality reports
 
 PR commands and manual runs report change risk for changed lines and added or edited
-functions in `packages/data-schemas`, `packages/api`, and the backend `api` folder.
-Mutation testing is experimental. It mutates changed code in `packages/data-schemas` only. Support for more scopes is planned.
+functions in `packages/data-schemas`, `packages/api`, and the backend `api` folder. The merge
+decision (`Quality decision`) uses change risk only.
+Mutation testing is experimental and advisory. It never holds the merge decision: it runs after
+each merge to `dev`, and a PR can ask for a capped advisory sample. See
+[Mutation testing after merge and on request](#mutation-testing-after-merge-and-on-request).
+It mutates changed code in `packages/data-schemas` only. Support for more scopes is planned.
 Only workspaces with changed source get report jobs. PR updates do not start source
 reports. PostgreSQL contract and readiness tests still run automatically for changes
 to their schema and lifecycle paths. Report jobs also provide PostgreSQL and provision
@@ -10,7 +14,8 @@ the MongoDB test binary before tests start. Changes to the quality tooling still
 Low scores do not fail a check. Failed tests, invalid reports, and tool errors do. A mutant with
 a `RuntimeError` or `CompileError` result does not fail the run: it is shown in the report as
 invalid and excluded from the scores.
-Mutation jobs have a 240-minute limit. Change-risk jobs have a 45-minute limit.
+Change-risk jobs have a 45-minute limit. Mutation shard jobs have a 240-minute limit (45 minutes
+for a PR sample); an execution budget stops Stryker before that.
 A workflow timeout is a failed run, not a quality score. A Stryker `Timeout` result
 means a mutated program timed out; Stryker counts that mutation as detected.
 
@@ -38,19 +43,25 @@ means a mutated program timed out; Stryker counts that mutation as detected.
    tests still run with per-test coverage. The exact-plan check includes ignored
    results; it never treats a missing result as an ignored mutant. Each shard plan
    records the static option. Shards with different options cannot be combined.
-   Four GitHub jobs run separate mutation ranges, with two Stryker workers per job.
-   The planner counts mutants before testing and assigns the largest ranges first
-   to the shard with the fewest mutants. Each original range stays intact: splitting
-   a block containing nested functions could remove its block-replacement mutation.
-   A large indivisible range can therefore make one shard slower than the others.
+   Four GitHub jobs share the planned mutants, with two Stryker workers per job. A PR sample
+   first keeps a capped number of the planned mutants, spread evenly over the change in plan
+   order (file, then position); every shard computes the same sample, and the `quality-shard`
+   checker skips the mutants it left out the same way it skips another shard's.
+   The planner counts mutants before testing and cuts each changed range at the gaps
+   between mutants, so a new file's top-level functions become separate groups. A
+   group one mutant spans (a factory function's emptied body spans every method it
+   defines) cannot be cut by position, so a group larger than an even share is planned
+   across several shards: each generates the whole group, and the `quality-shard`
+   checker (`checker.mts`) skips the mutants another shard tests. Those skipped mutants
+   leave the shard's results, progress, and JSON report. Groups are assigned largest
+   first to the shard with the fewest mutants, so each shard ends near an even share.
    Sharding reduces waiting time but repeats setup and baseline tests on each runner.
    It does not split or exclude the tests available to a mutation.
    Each shard artifact includes an HTML report and a JSON report with mutation locations.
    A shard summary counts the changed functions that its own ranges touch, and the files that
    hold them. Files whose mutated ranges are all outside functions are counted separately.
    A final job combines the JSON reports and calculates one score from mutant counts. It runs
-   only when the shard jobs succeeded or failed; when tooling verification fails or the run is
-   cancelled, the shards do not run and the final job is skipped.
+   only when the shard jobs succeeded or failed; when the run is cancelled, it is skipped.
    It checks the head, plan, source, and every expected mutation. Missing shards, duplicate
    mutations, or incomplete results prevent a combined score. A shard with runtime or compile
    errors still combines normally: those mutants are reported as invalid and excluded from
@@ -113,16 +124,17 @@ node scripts/quality/run.mts --base origin/dev --workspace data-schemas --check 
 node scripts/quality/run.mts --base origin/dev --workspace data-schemas --check mutation
 # Run one of the four CI shards (indices 1 through 4).
 node scripts/quality/run.mts --base origin/dev --workspace data-schemas --check mutation --shard 1
+# The same shard of a PR sample: 120 mutants spread over the change, about 30 per shard.
+node scripts/quality/run.mts --base origin/dev --workspace data-schemas --check mutation --shard 1 --sample 120
 node --test scripts/crap.test.mts scripts/quality/*.test.mts
 ```
 
 The default command scope is `all`: change risk for `data-schemas`, `api` (`packages/api`),
-and `server` (the backend `api` folder). A mixed change can run three risk jobs and
-four data-schemas mutation shards. API-only or backend-only changes run no mutation jobs.
-Manual `workflow_dispatch` runs can choose `risk`, `mutation`, or `both`, use `all`
-or a comma-separated scope list, and set static mutants on or off. Mutation testing
-stays limited to data-schemas in all cases. The selection summary
-lists risk workspaces, mutation workspaces, and workspaces outside the scope.
+and `server` (the backend `api` folder). A mixed change runs up to three change-risk jobs.
+Manual Change Quality dispatches take a base and `all` or a comma-separated scope list, and run
+change risk. Mutation Testing (`mutation.yml`) has its own manual dispatch with a base, a head,
+an optional PR, `sample`, and `static`; it stays limited to data-schemas. The selection summary
+lists the selected workspaces and those outside the scope.
 Related Jest tests supply coverage for the changed files. Coverage uses each
 workspace's existing worker count and memory recycling. API Redis integration
 suites run separately with Redis enabled, using the same groups and serial lanes
@@ -169,20 +181,20 @@ The bot adds an eyes reaction to valid commands from authorized users. This incl
 ignore and duplicate requests. If GitHub cannot add the reaction, processing continues.
 
 ```text
-/quality risk scopes=data-schemas,api,server
-/quality mutation scopes=data-schemas static=off
 /quality check-all
-/quality check-all scopes=data-schemas static=on
+/quality risk scopes=data-schemas,api,server
+/quality mutation static=off
 /quality ignore
 ```
 
-`scopes` defaults to `all`. `static` defaults to `off` and only affects mutation
-runs. `all` means the supported scopes for the chosen check. Risk supports
-`data-schemas`, `api` (`packages/api`), and `server` (the backend `api` folder).
-Mutation supports only `data-schemas`. A `check-all` request runs both checks. It uses the selected scopes
-for risk and includes mutation only when `data-schemas` is selected.
-`/quality both` remains an alias for `/quality check-all`. The manual workflow and
-local runner also default to static mutants off.
+`check-all` and `risk` request the merge decision, which runs change risk; `/quality both`
+remains an alias for `/quality check-all`. `scopes` defaults to `all`, meaning `data-schemas`,
+`api` (`packages/api`), and `server` (the backend `api` folder). `static` defaults to `off`; it
+is accepted on every command and only affects a mutation sample.
+`/quality mutation` asks for an advisory mutation sample of the PR head's `data-schemas` changes
+(see [Mutation testing after merge and on request](#mutation-testing-after-merge-and-on-request)).
+It accepts only `scopes=data-schemas` or `all`. It writes no request record and no status, so it
+neither starts nor replaces a decision run, and the decision never waits for it.
 Unknown scopes, duplicate options, and invalid values are rejected before work starts.
 
 One accepted request can run per PR. Repeating the same effective command for the
@@ -198,10 +210,9 @@ The bot records the exact PR head and base commits when it accepts a request.
 One bot comment, edited in place, holds the request and its report. It updates after selection
 and tooling verification, then again when the workflow ends. An ignore request shows only the
 verdict, commit, requester, and check. The comment layout is in
-[Report comment and artifact](#report-comment-and-artifact). Job rows show change risk, then
-mutation shards 1 to 4, then the mutation report, each in scope order (`data-schemas`, `api`,
-`server`). The comment footer states which outcomes close the gate. Mutation logs provide the
-detailed 30-second progress updates.
+[Report comment and artifact](#report-comment-and-artifact). Job rows show change risk in scope
+order (`data-schemas`, `api`, `server`). The comment footer states which outcomes close the gate.
+A request recorded before mutation left the decision still shows its mutation shards.
 A failed or cancelled workflow is shown as such. A new PR commit cancels old-commit work and marks earlier
 request comments outdated. The current request can be rerun with its original
 commit and options. Reruns of superseded requests or older commits are stopped.
@@ -214,11 +225,11 @@ commit owns the status:
 4. A selected run clears the gate only after the workflow succeeds. A successful
    empty selection also clears it. Low scores remain advisory.
 5. The gate stays closed unless the workflow, source selection, tooling verification, and
-   every report job succeed. A report job fails on a failed test in its workspace's own Jest
-   run, a tool error, a job timeout, or an incomplete mutation report, including a mutation
-   shard that reaches its execution budget. A cancelled workflow also keeps the gate closed.
+   every change-risk job succeed. A change-risk job fails on a failed test in its workspace's
+   own Jest run, a tool error, or a job timeout. A cancelled workflow also keeps the gate closed.
    A change-risk file marked incomplete or unavailable, for example by a failed `api/`
    source-alias suite, does not close the gate. Retry the run or make a new explicit decision.
+   Mutation results never close or delay the gate.
 6. `/quality ignore` cancels active quality work, then clears the gate and records
    who chose to skip the checks. An older run finishing cannot replace it.
 7. A new accepted run makes the gate wait again. A duplicate active command does
@@ -228,6 +239,36 @@ commit owns the status:
 Request admission and status publication share one queued concurrency group per PR. Each reads the latest
 head and decisions before it writes. This prevents an older result from reopening
 the gate after a newer request has made it pending.
+
+## Mutation testing after merge and on request
+
+`mutation.yml` (Mutation Testing) runs Stryker outside the merge decision. No job in it writes a
+commit status, and `quality-decision.yml` follows Change Quality alone.
+
+**After merge.** Each push to `dev` that changes `packages/data-schemas/src` (one squash merge)
+mutates the lines that push changed, compared with the previous `dev` tip. It plans every mutant
+across four shards. Each shard's Stryker run is bounded by `QUALITY_MUTATION_BUDGET_MINUTES`
+(see [Execution budget](#execution-budget)). A run with surviving mutants, changed lines no test
+executed, or unfinished mutants adds one comment to a rolling issue titled
+`Weak tests: surviving mutants after merge`, which the bot opens on first use and finds again by
+a marker it wrote. A clean run adds nothing. Close the issue to start a fresh one. Survivors are
+not confirmed bugs and block nothing. Forks that sync `dev` do not run this pass.
+
+**On request.** `/quality mutation` dispatches the same workflow for the PR head, against the
+base branch's current tip, with a capped sample. Running it is a deliberate choice; no PR
+runs it by default. The sample keeps `QUALITY_MUTATION_SAMPLE_SIZE` mutants (default 120, at
+most 1,000) spread evenly over the change, split across four shards, and each shard is bounded
+by `QUALITY_MUTATION_SAMPLE_BUDGET_MINUTES` (default 30). A change with fewer mutants runs whole.
+The result goes to one advisory PR comment, edited in place: queued when requested, then
+complete, incomplete when a shard ran out of time, unavailable with the reason, or a note that
+no `data-schemas` source changed. A newer request for the same PR cancels the older run.
+
+The publishing job runs only trusted default-branch code and never checks out the PR. It reads
+one `findings.json`, downloaded by the artifact id that the report job's own upload step
+returned, so an artifact a shard uploaded under any name cannot stand in for it. The file must
+match the run's repository, PR, base, and head, and is rendered with the same escaping as the
+decision comment. The full merged JSON and HTML reports are in the run's
+`quality-mutation-report` artifact (retention 14 days).
 
 ## Report comment and artifact
 
@@ -240,14 +281,12 @@ quality-report/
 ├── findings.json          # quality-findings/v2: every section, validated and byte-capped
 ├── report.md              # the full report: the comment sections with nothing cut
 ├── risk/<workspace>.json  # run.mts risk.json for each change-risk workspace
-├── risk/<workspace>.md    # the change-risk job summary
-└── mutation/data-schemas.{json,html,md}  # merged Stryker JSON, HTML viewer, mutation report
+└── risk/<workspace>.md    # the change-risk job summary
 ```
 
-Agents and scripts read `findings.json` first, then `report.md`, and open `risk/` or `mutation/`
-for full detail. The intermediate artifacts (`quality-internal-risk-*`,
-`quality-internal-mutation-*`, `quality-internal-findings`) are kept for 1 day and are not
-linked from the comment. A rerun of failed jobs more than one day later cannot reuse them.
+Agents and scripts read `findings.json` first, then `report.md`, and open `risk/` for full
+detail. The intermediate artifacts (`quality-internal-risk-*`, `quality-internal-findings`) are
+kept for 1 day and are not linked from the comment. A rerun of failed jobs more than one day later cannot reuse them.
 
 `findings.json` has one section per selected workspace. A missing or invalid workspace report
 becomes an `unavailable` section; the bundle does not fail for it. When a change-risk job fails
@@ -285,7 +324,9 @@ The comment shows, in this order:
    line counts the functions below the threshold (or cut for size), which are in `report.md`.
    For either variable, any other value logs a warning and uses the default. `report.md` folds
    every remaining function. The CRAP formula follows the table.
-3. **Mutation testing**: a one-line takeaway, one summary row with the status counts and scores,
+3. **Mutation testing**, in the advisory sample comment and the weak-tests issue rather than the
+   decision comment (a decision comment recorded before mutation left the decision still shows
+   it): a one-line takeaway, one summary row with the status counts and scores,
    then the survivors grouped by file and line. The takeaway gives the survivor total and the
    file with the most survivors; a partial or unavailable run, or survivors omitted from the
    findings file, makes it say the data is incomplete, and with no survivors it is left out.
@@ -327,8 +368,8 @@ the `Quality decision` outcome.
 
 ## Mutation report
 
-Each data-schemas mutation run produces a step summary and a mutation report
-(`mutation/data-schemas.md` in the `quality-report` artifact), built from the four shards'
+Each data-schemas mutation run produces a step summary and a mutation report (`report.md` in
+the Mutation Testing run's `quality-mutation-report` artifact), built from the four shards'
 merged JSON report. Both hold the same sections, in this order:
 
 1. **Test gaps on changed lines** — survivors first. A survivor is a mutation a passing test
@@ -386,24 +427,25 @@ mutation report carries every status.
 ### Execution budget
 
 The repository variable `QUALITY_MUTATION_BUDGET_MINUTES` caps the wall-clock time one
-mutation shard's Stryker run may take. It must be an integer from 1 to 230 minutes; an invalid value fails the run with a clear error instead of falling
-back to a default, because a silently wrong budget could hide a shard that is actually
-running far longer than intended. Unset defaults to 60. Stryker's JS API has no run
+after-merge mutation shard's Stryker run may take; it no longer affects any PR decision.
+`QUALITY_MUTATION_SAMPLE_BUDGET_MINUTES` (default 30) does the same for a PR sample's shards.
+Each must be an integer from 1 to 230 minutes; an invalid value fails the run with a clear error
+instead of falling back to a default, because a silently wrong budget could hide a shard that is
+actually running far longer than intended. Unset, the after-merge budget defaults to 60. Stryker's JS API has no run
 abort, so each shard runs as a supervised child process and is signalled (`SIGTERM`, then
 `SIGKILL` after a grace period) if it is still running when the budget elapses.
 
-A shard that hits its budget does not fail outright. It writes a `completion.json` with
+A shard that hits its budget does not fail; the job succeeds with a warning. It writes a `completion.json` with
 `status: 'partial'`, the mutant results already finished (from `progress.jsonl`, flushed as
 each result arrives), and the exact ids of the mutants that never ran. The merge step accepts
 a partial shard only when its finished and unfinished mutants together exactly cover that
 shard's planned set, with no mutant missing, duplicated, or unexpected; any other mismatch is
 rejected the same way a missing or malformed complete shard is. A merge that includes a
 partial shard sets the mutation section's `status` to `'partial'`, adds an "Execution budget
-reached" section to the report naming the unfinished mutants, and exits non-zero with the
-distinct message `incomplete: execution budget reached` — separate from a tooling failure, so
-a dashboard or future automation can tell "ran out of time" apart from "broke". The mutation
-artifact still uploads, because the upload step runs with `if: always()`, and the
-`Quality report` job still bundles it.
+reached" section to the report naming the unfinished mutants, and logs a warning with the
+distinct message `incomplete: execution budget reached`. It exits 0: the run reports itself
+incomplete instead of failing, while a tooling failure still fails the job, so "ran out of time"
+stays distinct from "broke". The PR comment or the weak-tests issue says the run is incomplete.
 
 ### Incremental reuse is not enabled
 
@@ -425,7 +467,10 @@ Each run stays a full run.
 The command and completion workflows must reach the repository default branch
 (`main`) before GitHub can run their `issue_comment` and `workflow_run` triggers.
 Merging this PR into `dev` alone does not activate those triggers. Follow the normal
-`dev` to `main` promotion; do not backport the workflows separately.
+`dev` to `main` promotion; do not backport the workflows separately. The after-merge mutation
+pass runs from `dev` itself, because a push runs the pushed revision's workflow. A
+`/quality mutation` request dispatches `mutation.yml` on the default branch, so it needs the
+same promotion.
 
 After live command tests pass, an administrator can add `Quality decision` as a
 required status in the target branch's protection rule or ruleset. Select GitHub

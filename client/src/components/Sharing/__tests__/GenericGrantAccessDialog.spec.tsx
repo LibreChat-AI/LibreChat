@@ -162,10 +162,12 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByTestId('public-toggle').parentElement).not.toHaveClass('border-t');
     expect(screen.getByTestId('admin-settings')).toBeInTheDocument();
     expect(dialog.firstElementChild).not.toHaveClass('border-b');
+    expect(dialog.firstElementChild).toHaveClass('pe-14');
+    expect(dialog.firstElementChild).not.toHaveClass('sm:px-6');
     const saveButton = screen.getByRole('button', { name: 'com_ui_save' });
-    const footer = saveButton.parentElement;
-    expect(footer).toHaveClass('bg-transparent');
-    expect(footer).not.toHaveClass('border-t');
+    const footerShell = saveButton.parentElement?.parentElement;
+    expect(footerShell).toHaveClass('bg-surface-dialog', 'border-t', 'border-border-light');
+    expect(dialog.querySelectorAll('[title]')).toHaveLength(0);
     expect(saveButton).toHaveClass('sm:w-auto');
     expect(saveButton).not.toHaveClass('min-w-[8.75rem]');
     expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();

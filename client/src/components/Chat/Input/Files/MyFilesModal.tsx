@@ -122,10 +122,30 @@ export function MyFilesModal({
     }
   }, [isQueryError, fetchNextPage, refetch, queryClient, queryParams]);
 
-  const onTrashed: OnTrashed = (ids, restore) => {
-    undo.reset();
-    setOffer({ ids, restore, retry: false });
-  };
+  const { reset: resetUndo } = undo;
+
+  const onTrashed = useCallback<OnTrashed>(
+    (ids, restore) => {
+      resetUndo();
+      setOffer({ ids, restore, retry: false });
+    },
+    [resetUndo],
+  );
+
+  const handleClearAllFilters = useCallback(() => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setSource(undefined);
+    setContext(undefined);
+  }, []);
+
+  const handleSortChange = useCallback(
+    (nextSortBy: FileListSortBy, nextSortOrder: FileListSortOrder) => {
+      setSortBy(nextSortBy);
+      setSortOrder(nextSortOrder);
+    },
+    [],
+  );
 
   async function restoreFiles() {
     if (!offer || undo.isLoading) return;
@@ -226,7 +246,7 @@ export function MyFilesModal({
       <OGDialogContent
         title={localize('com_nav_my_files')}
         onOpenAutoFocus={captureReturnFocus}
-        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
+        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden max-sm:px-3"
       >
         <OGDialogTitle className="sr-only" tabIndex={-1} ref={title}>
           {localize('com_nav_my_files')}
@@ -241,8 +261,6 @@ export function MyFilesModal({
           />
           {trash && (
             <div className="flex min-h-0 flex-1 flex-col">
-              {/* Reserve the Files toolbar slot across every Trash state. */}
-              <div aria-hidden="true" className="h-theme-button-sm mb-3 min-h-9 shrink-0" />
               <Trash />
             </div>
           )}
@@ -259,18 +277,10 @@ export function MyFilesModal({
                 context={context}
                 onSourceChange={setSource}
                 onContextChange={setContext}
-                onClearAllFilters={() => {
-                  setSearchInput('');
-                  setDebouncedSearch('');
-                  setSource(undefined);
-                  setContext(undefined);
-                }}
+                onClearAllFilters={handleClearAllFilters}
                 sortBy={sortBy}
                 sortOrder={sortOrder}
-                onSortChange={(nextSortBy, nextSortOrder) => {
-                  setSortBy(nextSortBy);
-                  setSortOrder(nextSortOrder);
-                }}
+                onSortChange={handleSortChange}
                 hasNextPage={Boolean(query.hasNextPage)}
                 isLoading={query.isLoading}
                 isFetching={query.isFetching}

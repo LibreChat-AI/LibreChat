@@ -19,7 +19,7 @@ function withHeadline(
 
   return (
     <ErrorBody>
-      <div>{headline}</div>
+      <div className="min-w-0 wrap-anywhere">{headline}</div>
       <ErrorDetails label={detail.label}>{detail.value}</ErrorDetails>
     </ErrorBody>
   );

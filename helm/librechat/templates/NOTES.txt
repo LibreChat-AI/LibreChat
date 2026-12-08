@@ -5,6 +5,13 @@ and LibreChat will fail to connect. Either set mongodb.auth.enabled=false to kee
 root user in the existing database first (see the chart readme, "Upgrading from an unauthenticated bundled MongoDB").
 
 {{ end -}}
+{{- $grace := .Values.terminationGracePeriodSeconds }}
+{{- if or (kindIs "invalid" $grace) (le (int64 $grace) 60) }}
+WARNING: terminationGracePeriodSeconds is {{ if kindIs "invalid" $grace }}unset (Kubernetes default 30){{ else }}{{ int64 $grace }}{{ end }}, which does not exceed LibreChat's 60 s shutdown budget.
+A pod killed before it finishes shutting down leaves its runs unclaimed until the stale reap and, without Redis,
+loses queued steers. Set it above 60 (the chart default is 75), plus the duration of any preStop hook.
+
+{{ end -}}
 1. Get the application URL by running these commands:
 {{- if .Values.ingress.enabled }}
 {{- $covered := list }}

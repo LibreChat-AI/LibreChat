@@ -182,9 +182,13 @@ test.describe('prompt row permissions', () => {
       ids.push(body.group?._id ?? '');
       await expect(page).toHaveURL(/[?&]promptId=/);
 
-      /** Same session, no reload: the batch map must already include the new group */
+      // The URL changes before the edit dialog mounts. Wait for the new dialog before dismissing it.
+      await expect(dialog.getByRole('heading', { name: 'Edit prompt', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog')).toBeHidden();
+      await expect(page).not.toHaveURL(/[?&]promptId=/);
+      await expect(dialog).toBeHidden();
+
+      /** Same session, no reload: the batch map must already include the new group */
       await openPanel(page, 'prompts', 'Prompts');
       await filterPanel(page, name);
       await expect(async () => {

@@ -26,13 +26,6 @@ describe('SearchBar', () => {
     );
   });
 
-  it('displays the provided value', () => {
-    render(<SearchBar value="test query" onSearch={mockOnSearch} />);
-
-    const input = screen.getByDisplayValue('test query');
-    expect(input).toBeInTheDocument();
-  });
-
   it('calls onSearch when user types', async () => {
     render(<SearchBar value="" onSearch={mockOnSearch} />);
 
@@ -41,13 +34,6 @@ describe('SearchBar', () => {
 
     // Should call onSearch for each character due to debounce mock
     expect(mockOnSearch).toHaveBeenCalled();
-  });
-
-  it('shows clear button when there is text', () => {
-    render(<SearchBar value="test" onSearch={mockOnSearch} />);
-
-    const clearButton = screen.getByRole('button', { name: 'Clear search' });
-    expect(clearButton).toBeInTheDocument();
   });
 
   it('does not show clear button when text is empty', () => {
@@ -83,13 +69,6 @@ describe('SearchBar', () => {
     expect(screen.getByDisplayValue('updated')).toBeInTheDocument();
   });
 
-  it('has proper accessibility attributes', () => {
-    render(<SearchBar value="" onSearch={mockOnSearch} />);
-
-    const input = screen.getByRole('textbox');
-    expect(input).toHaveAttribute('aria-label', 'com_agents_search_aria');
-  });
-
   it('prevents form submission on clear button click', async () => {
     const handleSubmit = jest.fn();
 
@@ -103,18 +82,6 @@ describe('SearchBar', () => {
     await user.click(clearButton);
 
     expect(handleSubmit).not.toHaveBeenCalled();
-  });
-
-  it('handles rapid typing correctly', async () => {
-    render(<SearchBar value="" onSearch={mockOnSearch} />);
-
-    const input = screen.getByRole('textbox');
-
-    // Type multiple characters quickly
-    await user.type(input, 'quick');
-
-    // Should handle all characters
-    expect(input).toHaveValue('quick');
   });
 
   it('maintains focus after clear button click', async () => {

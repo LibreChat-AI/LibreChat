@@ -8,6 +8,22 @@ name: Integration Tests
 # without this job they run nowhere and their regressions guard nothing. Selection is by
 # suffix, not folder, so a suite added anywhere under src is picked up.
 on:
+  # The post-merge net for these suites, as backend-review.yml's push is for jest: a merge that
+  # breaks one fails here on dev and names the commit. The mock Playwright lane used to rerun
+  # several of them through jest relays on every run; those relays are gone.
+  push:
+    branches:
+      - dev
+    paths:
+      - 'packages/api/src/**'
+      - 'packages/api/package.json'
+      - 'packages/data-provider/src/**'
+      - 'packages/data-provider/package.json'
+      - 'packages/data-schemas/src/**'
+      - 'packages/data-schemas/package.json'
+      - '.github/workflows/agents-integration-tests.yml'
+      - '.github/actions/mongodb-binary/**'
+      - '!**.md'
   pull_request:
     branches:
       - main
@@ -36,7 +52,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Pull request pushes supersede each other; every other event, dev pushes among them, gets a
+  # group per commit, so closely spaced merges do not cancel each other's runs.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

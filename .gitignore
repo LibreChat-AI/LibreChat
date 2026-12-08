@@ -143,6 +143,9 @@ helm/**/.values.yaml
 # SAML Idp cert
 *.cert
 
+# Git worktrees created inside the checkout (one per task lane)
+/.worktrees/
+
 # AI Assistants
 /.claude/
 /.codex/

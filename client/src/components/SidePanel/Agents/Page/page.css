@@ -13,21 +13,21 @@
 [data-agent-preview] {
   display: none;
   min-width: 0;
-  /* Clips its content while the column narrows, so putting the pane away reads as the
-     pane sliding off the edge rather than its rows squeezing. */
+  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
   overflow: hidden;
 }
 
 [data-agent-preview] > * {
-  /* Holds the pane's full width while its column tweens, so the rows travel instead of
-     rewrapping. The form's columns already end in a gutter, so the pane adds none at its
-     start: the gap before it matches the gap between the form's own columns. */
+  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
+     The form's columns already end in a gutter, so the pane adds none at its start: the
+     gap before it matches the gap between the form's own columns. */
   width: var(--agent-preview-width);
   box-sizing: border-box;
-  padding: 1.5rem var(--page-gutter) 1.5rem 0;
+  padding-block: 1.5rem;
+  padding-inline: 0 var(--page-gutter);
   transition:
-    opacity 200ms ease-out,
-    transform var(--resize-dur) var(--resize-ease);
+    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* The history pane sits beside the form from 64rem. */
@@ -100,13 +100,8 @@
     display: inline-flex;
   }
 
-  /* The column itself tweens, so the form widens in the same motion the pane leaves. */
-  [data-agent-page] [data-page-panes] {
-    transition: grid-template-columns var(--resize-dur) var(--resize-ease);
-  }
-
-  /* Put away: the pane's column closes and its content slides right and fades. Listed
-     after the width rules so it wins at every breakpoint. */
+  /* Put away: the pane's column snaps closed immediately while its content resets for the
+     next open slide. Listed after the width rules so it wins at every breakpoint. */
   [data-workspace]:has([data-agent-page][data-preview='open'][data-history='closed']) {
     --agent-preview: 0rem;
   }
@@ -114,6 +109,8 @@
   [data-agent-page][data-history='closed'] [data-agent-preview] > * {
     opacity: 0;
     transform: translateX(2rem);
+    /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
+    transition: none;
   }
 
   [dir='rtl'] [data-agent-page][data-history='closed'] [data-agent-preview] > * {
@@ -122,7 +119,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-agent-page] [data-page-panes],
   [data-agent-preview] > * {
     transition: none;
   }

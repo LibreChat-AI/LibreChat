@@ -25,6 +25,12 @@ function OwnedReview({
   const review = query.data;
   const readError = query.isError || (!query.isLoading && !review);
   const enabled = termsReady && !policyError && !readError;
+  const loadingReview = !review && query.isLoading;
+  const awaitingTerms = !policyError && requiresTerms && terms.data?.termsAccepted === false;
+  const policyPending = !policyError && !termsReady && !awaitingTerms;
+  const showInlineLoading =
+    !review && !readError && !policyError && (loadingReview || policyPending);
+  const showHeaderSpinner = !showInlineLoading && policyPending;
   const retry = () => {
     if (config.isError) void config.refetch();
     else if (requiresTerms && terms.isError) void terms.refetch();
@@ -37,8 +43,18 @@ function OwnedReview({
   if (running && review.oauth.length) statusLabel = 'com_ui_response_review_sign_in';
   if (review?.recovery) statusLabel = 'com_ui_response_review_recovery';
   return (
-    <main className="text-text-primary mx-auto max-w-lg space-y-4 p-6">
-      <h1 className="text-xl font-semibold">{localize('com_ui_response_review_title')}</h1>
+    <main
+      className="text-text-primary mx-auto max-w-lg space-y-4 p-6"
+      aria-busy={loadingReview || policyPending || undefined}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <h1 className="min-w-0 text-xl font-semibold break-words">
+          {localize('com_ui_response_review_title')}
+        </h1>
+        <span className="mt-1.5 inline-flex size-4 shrink-0 items-center justify-center">
+          {showHeaderSpinner && <Spinner className="size-4" />}
+        </span>
+      </div>
       {(readError || policyError) && (
         <div className="space-y-3" role="alert">
           <p>{localize('com_ui_response_review_unavailable')}</p>
@@ -50,12 +66,12 @@ function OwnedReview({
           </Button>
         </div>
       )}
-      {requiresTerms && terms.data?.termsAccepted === false && !policyError && (
-        <p role="status">{localize('com_ui_response_review_terms')}</p>
-      )}
-      {((!review && query.isLoading) ||
-        (!policyError && (!config.isSuccess || (requiresTerms && !terms.isSuccess)))) && (
-        <Spinner />
+      {awaitingTerms && <p role="status">{localize('com_ui_response_review_terms')}</p>}
+      {showInlineLoading && (
+        <div className="text-text-secondary flex items-center gap-2 text-sm">
+          <Spinner className="size-4" />
+          <span>{localize('com_ui_loading')}</span>
+        </div>
       )}
       {review && (
         <>
@@ -85,6 +101,7 @@ function OwnedReview({
                   userId={userId}
                   tenantId={tenantId}
                   refresh={query.refetch}
+                  pending={policyPending && !readError}
                 />
               )}
             </Controls>
@@ -102,11 +119,23 @@ function OwnedReview({
   );
 }
 
+function Loading() {
+  const localize = useLocalize();
+  return (
+    <main className="text-text-secondary mx-auto flex min-h-screen max-w-lg items-center justify-center p-6 text-sm">
+      <div role="status" className="flex items-center gap-2">
+        <Spinner className="size-4" />
+        <span>{localize('com_ui_loading')}</span>
+      </div>
+    </main>
+  );
+}
+
 function ResponseReview() {
   const { responseId = '' } = useParams();
   const { user, isAuthenticated, isAuthReady } = useAuthContext();
   const location = useLocation();
-  if (!isAuthReady) return <Spinner />;
+  if (!isAuthReady) return <Loading />;
   if (!isAuthenticated)
     return (
       <Navigate
@@ -114,7 +143,7 @@ function ResponseReview() {
         replace
       />
     );
-  if (!user?.id) return <Spinner />;
+  if (!user?.id) return <Loading />;
   return (
     <OwnedReview
       key={JSON.stringify([user.id, user.tenantId, responseId])}

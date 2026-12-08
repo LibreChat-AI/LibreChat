@@ -716,4 +716,25 @@ describe('PinnedSection unified list', () => {
       expect.anything(),
     );
   });
+
+  it('stays unmounted while favorites load on an account with no pinned items', () => {
+    mockFavoritesData.isLoading = true;
+    const { container } = renderSection([]);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('favorite-skeleton')).not.toBeInTheDocument();
+  });
+
+  it('rotates the collapsed disclosure chevron inward for both LTR and RTL', () => {
+    mockIsExpanded = false;
+    try {
+      renderSection([pinnedConvo('c1', 'Pinned Chat')]);
+      const headerButton = screen.getByRole('button', { name: 'com_ui_pinned' });
+
+      expect(headerButton).toHaveAttribute('aria-expanded', 'false');
+      const chevronWrapper = headerButton.querySelector('span[aria-hidden="true"]');
+      expect(chevronWrapper).toHaveClass('-rotate-90', 'rtl:rotate-90');
+    } finally {
+      mockIsExpanded = true;
+    }
+  });
 });

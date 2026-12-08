@@ -17,6 +17,8 @@ export default defineConfig({
   retries: process.env.CI ? 3 : 0,
   expect: { ...mockConfig.expect, timeout: 20_000 },
   testMatch: [
+    /assistant-replay\.spec\.ts/,
+    /calculator-replay\.spec\.ts/,
     /remote-sdk-recovery\.spec\.ts/,
     /completion\.spec\.ts/,
     /deferred-tools-hitl\.spec\.ts/,

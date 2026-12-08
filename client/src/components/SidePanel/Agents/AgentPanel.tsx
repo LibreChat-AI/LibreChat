@@ -67,10 +67,12 @@ import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import { agentHistoryOpenAtom } from './Page/state';
+import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
+import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
@@ -1151,6 +1153,7 @@ export default function AgentPanel() {
         canSchedules={canSchedules}
         canEvents={canUseEvents}
         canCreateEvents={canCreateEvents}
+        unavailable={startupConfig?.automationsUnavailable === 'clustered'}
       />
     ) : null;
 
@@ -1385,7 +1388,7 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
-                  capabilitiesAction={historyToggle}
+                  profileAction={historyToggle}
                 />
               )}
               {!canEditAgent && !loading && (
@@ -1448,6 +1451,7 @@ export default function AgentPanel() {
 
   return (
     <FormProvider {...methods}>
+      <Leaving onSaveAndLeave={saveThen} />
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
@@ -1516,30 +1520,32 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.model &&
-            modelPanel}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.builder && (
-              <AgentConfig
-                instructionsPromptStatus={instructionsPromptStatus}
-                onRetryInstructionsPrompt={retryInstructionsPrompt}
-                channels={channelsSection}
-                events={eventsSection}
-                providers={providers}
-              />
-            )}
-          {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-          {!canEditAgent && channelsSection}
-          {!canEditAgent && eventsSection}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.advanced && <AdvancedPanel />}
+          <PanelTransition id={activePanel ?? Panel.builder} skipInitial>
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.model &&
+              modelPanel}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.builder && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  events={eventsSection}
+                  providers={providers}
+                />
+              )}
+            {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
+            {!canEditAgent && channelsSection}
+            {!canEditAgent && eventsSection}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.advanced && <AdvancedPanel />}
+          </PanelTransition>
         </div>
         {footer}
       </form>
