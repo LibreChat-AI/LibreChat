@@ -24,6 +24,7 @@ const followed = (overrides: Partial<FollowedChat> = {}): FollowedChat => ({
   isLoading: false,
   isFollowing: false,
   isSettling: false,
+  isRunning: false,
   isUnattached: false,
   isLoadError: false,
   retry: () => undefined,
