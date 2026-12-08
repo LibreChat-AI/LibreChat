@@ -7078,6 +7078,10 @@ export enum SettingsTabValues {
    */
   PERSONALIZATION = 'personalization',
   /**
+   * Tab for saved Memories
+   */
+  MEMORIES = 'memories',
+  /**
    * Tab for About / Build Info
    */
   ABOUT = 'about',

@@ -20,7 +20,6 @@ const TRACKED_RAIL_IDS = [
   'nav-panel-skills',
   'nav-panel-automations',
   'nav-panel-prompts',
-  'nav-panel-memories',
   'nav-panel-bookmarks',
   'nav-panel-parameters',
   'nav-panel-mcp-builder',
