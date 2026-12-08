@@ -25,7 +25,12 @@ import type {
 import type { TranslationKeys } from '~/hooks';
 import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
 import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
-import { useGetStartupConfig, useInsightsQuery } from '~/data-provider';
+import {
+  useGetStartupConfig,
+  useInsightsQuery,
+  useInsightsConversationsQuery,
+} from '~/data-provider';
+import { insightsAvailable } from './available';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -773,16 +778,14 @@ export default function InsightsView() {
   const [pendingAgentIds, setPendingAgentIds] = useState<string[] | null>(null);
   const dateRangeSelectionTimeout = useRef<number>();
   const isSmallScreen = useDrawerViewport();
-  const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
+  const insightsFeatureEnabled = insightsAvailable(startupConfig, user?.role);
   const selectedAgentIds = useMemo(
     () => [...new Set(urlSearchParams.getAll('agentIds').filter(Boolean))].sort(),
     [urlSearchParams],
   );
   const insightsParams = useMemo<TInsightsParams>(() => {
     const params: TInsightsParams = {
-      page,
-      pageSize: 10,
-      search,
+      scope: 'agents',
       timeZone,
       ...(selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
     };
@@ -795,7 +798,7 @@ export default function InsightsView() {
       };
     }
     return { ...params, range };
-  }, [customDateRange, page, range, search, selectedAgentIds, timeZone]);
+  }, [customDateRange, range, selectedAgentIds, timeZone]);
   const displayDateRange = useMemo(
     () => customDateRange ?? getShortcutDateRange(range),
     [customDateRange, range],
@@ -804,6 +807,10 @@ export default function InsightsView() {
     enabled: !!user && insightsFeatureEnabled,
     retry: false,
   });
+  const latest = useInsightsConversationsQuery(
+    { ...insightsParams, page, pageSize: 10, search },
+    { enabled: !!user && insightsFeatureEnabled && insights.isSuccess, retry: false },
+  );
   const data = insights.data;
   const insightsStatus = responseStatus(insights.error);
   const isRecoveringAgentFilters = shouldRecoverAgentFilters(insightsStatus, selectedAgentIds);
@@ -871,25 +878,25 @@ export default function InsightsView() {
         title: localize('com_insights_total_conversations'),
         description: localize('com_insights_conversations_definition'),
         value: data.summary.totalConversations,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.conversations })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.conversations })),
       },
       {
         id: 'users',
         title: localize('com_insights_total_users'),
         value: data.summary.totalUsers,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.users })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.users })),
       },
       {
         id: 'messages',
         title: localize('com_insights_messages'),
         value: data.summary.totalMessages,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.messages })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.messages })),
       },
       {
         id: 'tokens',
         title: localize('com_insights_total_tokens'),
         value: data.summary.totalTokens,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.totalTokens })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.totalTokens })),
       },
     ];
   }, [data, localize]);
@@ -1112,18 +1119,29 @@ export default function InsightsView() {
                 <TopUsersTable rows={data.topUsers} localize={localize} locale={locale} />
                 <ChurnedUsersTable rows={data.churnedUsers} localize={localize} locale={locale} />
               </div>
-              <LatestConversations
-                rows={data.latest.conversations}
-                search={searchInput}
-                activeSearch={search}
-                page={data.latest.page}
-                pages={data.latest.pages}
-                isFetching={insights.isFetching}
-                setPage={setPage}
-                setSearch={setSearchInput}
-                localize={localize}
-                locale={locale}
-              />
+              {latest.data && (
+                <LatestConversations
+                  rows={latest.data.conversations}
+                  search={searchInput}
+                  activeSearch={search}
+                  page={latest.data.page}
+                  pages={latest.data.pages}
+                  isFetching={latest.isFetching}
+                  setPage={setPage}
+                  setSearch={setSearchInput}
+                  localize={localize}
+                  locale={locale}
+                />
+              )}
+              {!latest.data && latest.isError && (
+                <Panel className="flex items-center gap-2">
+                  <AlertCircle className="text-status-error size-4" />
+                  <span className="text-sm">{localize('com_insights_load_error')}</span>
+                </Panel>
+              )}
+              {!latest.data && !latest.isError && (
+                <LoadingState message={localize('com_insights_loading')} />
+              )}
             </>
           )}
         </div>

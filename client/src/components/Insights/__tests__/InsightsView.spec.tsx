@@ -2,11 +2,12 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { TInsightsConversationsParams } from 'librechat-data-provider';
 import translationEn from '~/locales/en/translation.json';
 import InsightsView from '../InsightsView';
 
-const insightsData: TInsightsResponse = {
+/** The dashboard and its conversation list in one fixture; the mocks below split them. */
+const insightsData = {
   agents: [
     { id: 'agent-1', name: 'Alpha' },
     { id: 'agent-2', name: 'Beta' },
@@ -19,17 +20,41 @@ const insightsData: TInsightsResponse = {
   churnedUsers: [],
 };
 
-const mockUseInsightsQuery = jest.fn((params: TInsightsParams) => ({
-  data: insightsData,
-  isLoading: false,
-  isFetching: false,
-  error: null,
-  params,
-}));
+type QueryResult = {
+  data?: Record<string, unknown>;
+  isLoading: boolean;
+  isFetching: boolean;
+  error: unknown;
+  params: TInsightsConversationsParams;
+};
+
+const mockUseInsightsQuery = jest.fn(
+  (params: TInsightsConversationsParams): QueryResult => ({
+    data: insightsData,
+    isLoading: false,
+    isFetching: false,
+    error: null,
+    params,
+  }),
+);
+
+type Fixture = { data?: { daily?: unknown[]; latest?: Record<string, unknown> } };
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { insightsEnabled: true }, isLoading: false }),
-  useInsightsQuery: (params: TInsightsParams) => mockUseInsightsQuery(params),
+  useInsightsQuery: (params: TInsightsConversationsParams) => {
+    const result = mockUseInsightsQuery(params) as Fixture;
+    return {
+      ...result,
+      isSuccess: true,
+      data: result.data && { ...result.data, timeline: result.data.daily ?? [] },
+    };
+  },
+  /** Called after the dashboard query, so the last recorded params carry the page. */
+  useInsightsConversationsQuery: (params: TInsightsConversationsParams) => {
+    const result = mockUseInsightsQuery(params) as Fixture;
+    return { ...result, isError: false, data: result.data?.latest };
+  },
 }));
 
 jest.mock('~/hooks', () => ({
@@ -59,7 +84,7 @@ jest.mock('~/components/ui', () => ({
   LocalizedDateRangePicker: () => null,
 }));
 
-function lastQueryParams(): TInsightsParams {
+function lastQueryParams(): TInsightsConversationsParams {
   return mockUseInsightsQuery.mock.calls[mockUseInsightsQuery.mock.calls.length - 1][0];
 }
 

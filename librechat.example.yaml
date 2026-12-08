@@ -455,6 +455,9 @@ interface:
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true
+  # Show administrators the Insights dashboard (default: true). false leaves Insights to the
+  # ENABLE_INSIGHTS environment variable, which opens it to everyone with agent access.
+  insights: true
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and
   # audio output belong to the machine the reader is sitting at. Sidebar unread dots and

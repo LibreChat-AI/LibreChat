@@ -702,6 +702,7 @@ export const skillFile = (id: string, relativePath: string) =>
 
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;
+export const insightsConversations = () => `${insights()}/conversations`;
 
 /* Conversation traces */
 export const conversationTrace = (conversationId: string) =>

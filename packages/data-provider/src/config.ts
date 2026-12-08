@@ -4382,6 +4382,9 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
+    /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
+     *  that opens it to everyone with agent access, as it was before. */
+    insights: z.boolean().optional(),
     currency: z
       .object({
         code: z.string(),
@@ -4646,6 +4649,7 @@ export const interfaceSchema = z
     sessionRail: true,
     sessionRailAutoOpen: true,
     feedback: true,
+    insights: true,
     peoplePicker: {
       users: true,
       groups: true,
