@@ -33,10 +33,27 @@ export interface HandoffForkFact {
   anchor: { sourceMessageId: string; messageId: string };
 }
 
+export interface HandoffTurn {
+  agentId: string;
+  conversationId: string;
+  parentMessageId: string;
+  clientRequestId: string;
+  userMessageId: string;
+  responseMessageId: string;
+  generationId: string;
+  generationCreatedAt: number;
+}
+
+interface Admission {
+  turn: HandoffTurn;
+  status: 'bound' | 'settled';
+}
+
 interface Entry {
   intent: HandoffIntent;
   /** The fork fact says nothing about execution admission. */
   fact?: HandoffForkFact;
+  admission?: Admission;
 }
 
 interface Row extends Entry {
@@ -51,6 +68,10 @@ export interface HandoffStore {
   read(scope: HandoffScope, id: string): Promise<Entry | null>;
   claim(scope: HandoffScope, id: string): Promise<string | null>;
   record(scope: HandoffScope, id: string, claim: string, fact: HandoffForkFact): Promise<boolean>;
+  /** Only this call's acknowledged write grants admission; a read never grants it. */
+  bind(scope: HandoffScope, id: string, inputDigest: string, turn: HandoffTurn): Promise<boolean>;
+  /** Record independently observed admission, not HTTP acknowledgment or turn completion. */
+  settle(scope: HandoffScope, id: string, turn: HandoffTurn): Promise<boolean>;
 }
 
 const writeConcern = { w: 'majority' as const };
@@ -75,6 +96,36 @@ function live(scope: HandoffScope, id: string): Filter<Row> {
   return { ...scoped(scope, id), 'intent.expiresAt': { $gt: new Date(Date.now()) } };
 }
 
+/** Canonical field order for exact Mongo subdocument matching, with no runtime state. */
+function snapshot({
+  agentId,
+  conversationId,
+  parentMessageId,
+  clientRequestId,
+  userMessageId,
+  responseMessageId,
+  generationId,
+  generationCreatedAt,
+}: HandoffTurn): HandoffTurn | null {
+  const ids = {
+    agentId,
+    conversationId,
+    parentMessageId,
+    clientRequestId,
+    userMessageId,
+    responseMessageId,
+    generationId,
+  };
+  if (
+    !Object.values(ids).every((id) => typeof id === 'string' && id.length > 0) ||
+    !Number.isSafeInteger(generationCreatedAt) ||
+    generationCreatedAt < 0
+  ) {
+    return null;
+  }
+  return { ...ids, generationCreatedAt };
+}
+
 /** Dark store. Expiry removes the row, never makes an existing ID claimable again. */
 export async function createHandoffStore(db: Db): Promise<HandoffStore> {
   const rows = db.collection<Row>('session_handoffs');
@@ -96,7 +147,7 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
     async read(scope, id) {
       if (!owns(scope) || typeof id !== 'string') return null;
       return rows.findOne<Entry>(live(scope, id), {
-        projection: { _id: 0, intent: 1, fact: 1 },
+        projection: { _id: 0, intent: 1, fact: 1, admission: 1 },
         readConcern: { level: 'majority' },
         readPreference: 'primary',
       });
@@ -121,6 +172,36 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
           fact: { $exists: false },
         },
         { $set: { fact } },
+        { writeConcern },
+      );
+      return result.modifiedCount === 1;
+    },
+    async bind(scope, id, inputDigest, resolved) {
+      if (!owns(scope) || typeof id !== 'string' || typeof inputDigest !== 'string') return false;
+      const turn = snapshot(resolved);
+      if (turn == null) return false;
+      const result = await rows.updateOne(
+        {
+          ...live(scope, id),
+          'intent.inputDigest': inputDigest,
+          'intent.targetAgent': turn.agentId,
+          'fact.status': 'copied',
+          'fact.conversationId': turn.conversationId,
+          'fact.anchor.messageId': turn.parentMessageId,
+          admission: { $exists: false },
+        },
+        { $set: { admission: { turn, status: 'bound' } } },
+        { writeConcern },
+      );
+      return result.modifiedCount === 1;
+    },
+    async settle(scope, id, observed) {
+      if (!owns(scope) || typeof id !== 'string') return false;
+      const turn = snapshot(observed);
+      if (turn == null) return false;
+      const result = await rows.updateOne(
+        { ...scoped(scope, id), 'admission.turn': turn, 'admission.status': 'bound' },
+        { $set: { 'admission.status': 'settled' } },
         { writeConcern },
       );
       return result.modifiedCount === 1;
