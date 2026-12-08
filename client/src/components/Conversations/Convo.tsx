@@ -36,6 +36,7 @@ import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
 import { areConversationRenderPropsEqual } from './utils';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { CONVERSATION_DRAG_TYPE } from './dnd';
 import ProjectBadge from './ProjectBadge';
@@ -287,7 +288,7 @@ function Conversation({
     if (ctrlOrMetaKey && !isGenerating) {
       toggleNav();
       const baseUrl = window.location.origin;
-      const path = `/c/${conversationId}`;
+      const path = withBasePath(`/c/${conversationId}`);
       window.open(baseUrl + path, '_blank');
       return;
     }

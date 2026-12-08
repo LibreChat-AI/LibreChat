@@ -21,6 +21,7 @@ import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
+import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
@@ -75,7 +76,7 @@ const NewChatButton = memo(function NewChatButton({
           className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 shrink-0'}
         >
           <a
-            href="/c/new"
+            href={withBasePath('/c/new')}
             data-testid="new-chat-button"
             aria-label={localize('com_ui_new_chat')}
             aria-keyshortcuts={ariaKey}

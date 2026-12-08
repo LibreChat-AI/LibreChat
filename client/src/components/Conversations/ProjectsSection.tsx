@@ -53,6 +53,7 @@ import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { getSessionPrincipal } from '~/utils/session';
+import { withBasePath } from '~/utils/redirect';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
@@ -542,7 +543,7 @@ const ProjectItem = memo(
               description={localize('com_ui_new_chat_in_project', { name: project.name })}
               render={
                 <a
-                  href={projectChatPath}
+                  href={withBasePath(projectChatPath)}
                   aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
                   className={rowActionClasses({ visible: isMenuOpen })}
                   onClick={startChat}
