@@ -21,6 +21,8 @@ describe('workspace presentation', () => {
     ['/prompts/abc', 'prompts'],
     ['/workspace/automations/activity', 'automations'],
     ['/workspace/projects/abc', 'projects'],
+    ['/workspace/marketplace', undefined],
+    ['/workspace/insights', 'insights'],
     ['/c/new', undefined],
     ['/workspace/agents/invalid', undefined],
     ['/skills-other', undefined],

@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
-import { ACTIVITY_PATH, isPagePath } from './paths';
+import { ACTIVITY_PATH, MARKETPLACE_PATH, isPagePath } from './paths';
 
 /** Lets the existing feature components render their page presentation without duplicating state. */
 export const WorkspaceContext = createContext(false);
@@ -36,6 +36,10 @@ export function isWorkspaceRoute(pathname: string): boolean {
 }
 
 export function workspacePanel(pathname: string): string | undefined {
+  /* The marketplace is a page of its own, not a section, so no rail item is selected on it. */
+  if (isPagePath(pathname, MARKETPLACE_PATH)) {
+    return undefined;
+  }
   const match = WORKSPACE_ROUTE_PATTERN.exec(pathname);
   if (match) {
     return match[1];

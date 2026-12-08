@@ -422,7 +422,7 @@ describe('ExpandedPanel', () => {
       const renderWithAuth = () => (
         <harness.Wrapper>
           <AuthContext.Provider value={authValue}>
-            <MemoryRouter initialEntries={['/insights']}>
+            <MemoryRouter initialEntries={['/workspace/insights']}>
               <ActivePanelProvider>
                 <ExpandedPanel
                   links={links}
