@@ -485,16 +485,21 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       ...match,
       'messages.0': { $exists: false },
     });
-    const recovered =
+    /** A conversation id is unique per owner, not per tenant, so a recovered conversation is
+     *  the pair: another person's messages under the same id never vouch for this one. */
+    const recovered: { _id: { conversationId: string; user: string } }[] =
       bare.length > 0
-        ? await Message.distinct('conversationId', {
-            ...tenantMatch(tenantId),
-            conversationId: { $in: bare },
-          })
+        ? await Message.aggregate([
+            { $match: { ...tenantMatch(tenantId), conversationId: { $in: bare } } },
+            { $group: { _id: { conversationId: '$conversationId', user: '$user' } } },
+          ])
         : [];
     return recovered.length > 0
       ? /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
-        { ...match, $and: [{ $or: [withMessages, { conversationId: { $in: recovered } }] }] }
+        {
+          ...match,
+          $and: [{ $or: [withMessages, ...recovered.map(({ _id }) => _id)] }],
+        }
       : { ...match, ...withMessages };
   }
 

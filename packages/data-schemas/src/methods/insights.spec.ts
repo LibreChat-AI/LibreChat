@@ -1199,13 +1199,22 @@ describe('Insights methods', () => {
         ...(imported ? {} : written()),
       })),
     );
-    /** Nobody wrote in this one, so it is no conversation at all. */
-    await mongoose.models.Conversation.collection.insertOne({
-      conversationId: 'empty',
-      user: recent.toString(),
-      endpoint: 'google',
-      createdAt: at('2026-02-11T09:00:00Z'),
-    });
+    /** Nobody wrote in these, so they are no conversations at all; the second shares the
+     *  import's id, which only its owner's messages may vouch for. */
+    await mongoose.models.Conversation.collection.insertMany([
+      {
+        conversationId: 'empty',
+        user: recent.toString(),
+        endpoint: 'google',
+        createdAt: at('2026-02-11T09:00:00Z'),
+      },
+      {
+        conversationId: 'before',
+        user: earlier.toString(),
+        endpoint: 'google',
+        createdAt: at('2026-02-04T10:00:00Z'),
+      },
+    ]);
     const message = (
       id: string,
       conversationId: string,
