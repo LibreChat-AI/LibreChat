@@ -21,6 +21,7 @@ import dashboardRoutes from './Dashboard';
 import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
+import Moved from './Moved';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -208,6 +209,14 @@ export const router = createBrowserRouter(
                   lazy: loadSearch,
                 },
                 {
+                  path: 'workspace/projects',
+                  lazy: loadProjectsView,
+                },
+                {
+                  path: 'workspace/projects/:projectId',
+                  lazy: loadProjectWorkspace,
+                },
+                {
                   path: 'workspace/:section',
                   lazy: loadWorkspace,
                 },
@@ -249,11 +258,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'projects',
-                  lazy: loadProjectsView,
+                  element: <Moved to="/workspace/projects" />,
                 },
                 {
                   path: 'projects/:projectId',
-                  lazy: loadProjectWorkspace,
+                  element: <Moved to="/workspace/projects/:projectId" />,
                 },
                 {
                   path: 'agents',

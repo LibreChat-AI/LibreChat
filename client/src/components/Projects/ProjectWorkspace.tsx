@@ -47,6 +47,7 @@ import ProjectChatList from './ProjectChatList';
 import { clearMessagesCache } from '~/utils';
 import { ErrorCard } from '~/components/ui';
 import ProjectEditor from './ProjectEditor';
+import { PROJECTS_PATH } from './links';
 import store from '~/store';
 
 type ChatSortField = 'updatedAt' | 'createdAt';
@@ -302,7 +303,7 @@ export default function ProjectWorkspace() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => navigate('/projects')}
+                  onClick={() => navigate(PROJECTS_PATH)}
                 >
                   {localize('com_ui_all_projects')}
                 </Button>
@@ -316,7 +317,7 @@ export default function ProjectWorkspace() {
     return (
       <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
         <p className="text-text-secondary text-sm">{localize('com_ui_project_not_found')}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => navigate('/projects')}>
+        <Button type="button" variant="outline" size="sm" onClick={() => navigate(PROJECTS_PATH)}>
           {localize('com_ui_all_projects')}
         </Button>
       </div>
@@ -559,7 +560,7 @@ export default function ProjectWorkspace() {
             type="button"
             variant="section-action"
             size="sm"
-            onClick={() => navigate('/projects')}
+            onClick={() => navigate(PROJECTS_PATH)}
             className="-ms-1.5"
           >
             <ArrowLeft className="size-theme-icon rtl:-scale-x-100" aria-hidden="true" />

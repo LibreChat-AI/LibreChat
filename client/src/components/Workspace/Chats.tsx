@@ -17,6 +17,7 @@ import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversation
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
+import { PROJECTS_PATH } from '~/components/Projects/links';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import ChatList from './ChatList';
 
@@ -130,7 +131,7 @@ export default function Chats() {
               className="size-8 shrink-0"
               aria-label={localize('com_ui_projects')}
             >
-              <Link to="/projects">
+              <Link to={PROJECTS_PATH}>
                 <Folder className="size-4" aria-hidden="true" />
               </Link>
             </Button>

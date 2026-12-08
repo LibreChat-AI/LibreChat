@@ -14,8 +14,8 @@ const renderAt = (path: string) =>
   render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/projects" element={<ProjectsRoute />} />
-        <Route path="/projects/:projectId" element={<ProjectWorkspaceRoute />} />
+        <Route path="/workspace/projects" element={<ProjectsRoute />} />
+        <Route path="/workspace/projects/:projectId" element={<ProjectWorkspaceRoute />} />
         <Route path="/c/new" element={<div data-testid="new-chat" />} />
       </Routes>
     </MemoryRouter>,
@@ -27,11 +27,11 @@ describe('ProjectsGate', () => {
   });
 
   it('shows the projects pages to a role that may use them', () => {
-    renderAt('/projects');
+    renderAt('/workspace/projects');
     expect(screen.getByTestId('projects-page')).toBeInTheDocument();
   });
 
-  it.each(['/projects', '/projects/abc'])('sends %s to a new chat without PROJECTS.USE', (path) => {
+  it.each(['/workspace/projects', '/workspace/projects/abc'])('sends %s to a new chat without PROJECTS.USE', (path) => {
     mockAccess.current = { loaded: true, canUse: false, canCreate: false };
     renderAt(path);
     expect(screen.getByTestId('new-chat')).toBeInTheDocument();
@@ -41,7 +41,7 @@ describe('ProjectsGate', () => {
 
   it('waits for the role instead of redirecting a deep link early', () => {
     mockAccess.current = { loaded: false, canUse: false, canCreate: false };
-    renderAt('/projects/abc');
+    renderAt('/workspace/projects/abc');
     expect(screen.queryByTestId('new-chat')).not.toBeInTheDocument();
     expect(screen.queryByTestId('project-workspace')).not.toBeInTheDocument();
   });

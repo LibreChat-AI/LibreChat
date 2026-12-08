@@ -26,6 +26,7 @@ import ProjectDeleteDialog from './ProjectDeleteDialog';
 import ProjectEditDialog from './ProjectEditDialog';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import ProjectsNavBar from './ProjectsNavBar';
+import { projectPath } from './links';
 import { cn } from '~/utils';
 
 /** Estimated height of a project card row (`min-h-[8.5rem]` + gap) before measurement. */
@@ -300,7 +301,7 @@ export default function ProjectsView() {
 
   const openProject = useCallback(
     (projectId: string) => {
-      navigate(`/projects/${projectId}`);
+      navigate(projectPath(projectId));
     },
     [navigate],
   );
@@ -411,7 +412,7 @@ export default function ProjectsView() {
         <ProjectCreateDialog
           open={isCreating && canCreate}
           onOpenChange={handleCreateDialogChange}
-          onCreated={(project) => navigate(`/projects/${project._id}`)}
+          onCreated={(project) => navigate(projectPath(project._id))}
         />
 
         {dialog?.kind === 'edit' && activeDialogProject != null ? (
