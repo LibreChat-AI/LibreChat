@@ -1,6 +1,7 @@
 import { useId, useRef, useEffect } from 'react';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
-import { Alert, Radio, Button, TextareaAutosize, useLocalize } from '@librechat/client';
+import { Alert, Radio, Button, TextareaAutosize } from '@librechat/client';
+import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 export type Draft = { role: 'user' | 'assistant'; text: string };

@@ -2,13 +2,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { useBeforeUnload } from 'react-router-dom';
 import { useAtom, useStore, useSetAtom } from 'jotai';
-import { Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
+import { Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { BlockerFunction } from 'react-router-dom';
 import { LeaveHistoryGuard, useRegisterRouterBlocker } from '~/components/Workspace/Page/guard';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
 import { useLiveAnnouncer } from '~/Providers';
 import HeaderChip from '../Input/HeaderChip';
+import { useLocalize } from '~/hooks';
 
 function Bar({ conversationId }: { conversationId?: string | null }) {
   const localize = useLocalize();

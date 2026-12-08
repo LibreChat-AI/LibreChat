@@ -4,10 +4,7 @@ import type { PlaygroundSession } from './state';
 import { playgroundSession } from './state';
 import Orphan from './Orphan';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 
 const draft = { role: 'user' as const, text: 'Keep me' };
 
