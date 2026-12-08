@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { BarChart3, MessagesSquare } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { BarChart3, Folder, MessagesSquare } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
 import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
@@ -16,10 +16,10 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
+import { useAuthContext, useProjectsAccess } from '~/hooks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getRoutePanelLinks } from './routePanels';
-import { useAuthContext } from '~/hooks';
 import store from '~/store';
 
 const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Chats'));
@@ -36,6 +36,7 @@ export default function useUnifiedSidebarLinks() {
   const location = useLocation();
   const guard = useAtomValue(leaveGuardAtom);
   const { user } = useAuthContext();
+  const { canUse: canUseProjects } = useProjectsAccess();
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
   const endpoint = useRecoilValue(store.conversationEndpointByIndex(0)) ?? undefined;
@@ -103,11 +104,27 @@ export default function useUnifiedSidebarLinks() {
       Component: presentation === 'workspace' ? WorkspaceChats : ConversationsSection,
     };
 
+    /** Chat Projects is a routed page, so its link opens it as Insights does. A role without
+     *  the permission never sees it: `/api/projects` would refuse everything behind it. */
+    const projectsLink: NavLink = {
+      title: 'com_ui_projects',
+      label: '',
+      icon: Folder,
+      id: 'projects',
+      navigates: true,
+      onClick: () => {
+        if (!location.pathname.startsWith('/projects')) {
+          navigate('/projects');
+        }
+      },
+    };
+    const head = canUseProjects ? [conversationLink, projectsLink] : [conversationLink];
+
     if (
       !insightsFeatureEnabled ||
       (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
     ) {
-      return [conversationLink, ...sideNavLinks];
+      return [...head, ...sideNavLinks];
     }
 
     const insightsLink: NavLink = {
@@ -127,8 +144,9 @@ export default function useUnifiedSidebarLinks() {
     const nextLinks = [...sideNavLinks];
     nextLinks.splice(mcpIndex >= 0 ? mcpIndex + 1 : nextLinks.length, 0, insightsLink);
 
-    return [conversationLink, ...nextLinks];
+    return [...head, ...nextLinks];
   }, [
+    canUseProjects,
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,

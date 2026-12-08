@@ -87,7 +87,7 @@ async function expectAuthorOnlyAnnounced(row: Locator, name?: string) {
 }
 
 const sectionHeading = (page: Page, name: string) =>
-  page.getByRole('button', { name, exact: true }).first();
+  page.getByRole('button', { name, exact: true }).and(page.locator('[aria-expanded]')).first();
 
 const textLeft = (page: Page, selector: string, text: string) =>
   page.evaluate(
