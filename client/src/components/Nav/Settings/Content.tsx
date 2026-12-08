@@ -11,24 +11,31 @@ interface ContentProps {
   query: string;
   ctx: SettingsContextValue;
   initialSection?: SectionId;
+  scrollKey?: number;
 }
 
 function visible(entry: SettingEntry, ctx: SettingsContextValue): boolean {
   return !entry.show || entry.show(ctx);
 }
 
-export default function Content({ activeTab, query, ctx, initialSection }: ContentProps) {
+export default function Content({
+  activeTab,
+  query,
+  ctx,
+  initialSection,
+  scrollKey = 0,
+}: ContentProps) {
   const localize = useLocalize();
   const tab = TABS.find((t) => t.id === activeTab)!;
   const targetRef = useRef<HTMLElement>(null);
-  const didScroll = useRef(false);
+  const scrolledKeyRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
-    if (!didScroll.current && targetRef.current != null) {
+    if (scrolledKeyRef.current !== scrollKey && targetRef.current != null) {
       targetRef.current.scrollIntoView({ block: 'start' });
-      didScroll.current = true;
+      scrolledKeyRef.current = scrollKey;
     }
-  }, [activeTab, initialSection, query, ctx]);
+  }, [activeTab, initialSection, query, ctx, scrollKey]);
 
   const results = useMemo(
     () => (query.trim() ? filterSettings(registry, query, ctx, localize) : null),

@@ -31,6 +31,7 @@ import type {
   Agent,
   TUser,
   TurnFileConsumers,
+  RepositoryInstructionMode,
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
@@ -49,6 +50,7 @@ import type {
 import type {
   ResolvedManualSkill,
   ResolvedAlwaysApplySkill,
+  ResolvedSkillPrime,
   ResolvedSkillCatalog,
   TListSkillsByAccess,
   TGetSkillByName,
@@ -60,11 +62,14 @@ import type {
   EndpointTokenConfig,
   InitializeResultBase,
 } from '~/types';
+import type {
+  RepositoryInstructionPrefetch,
+  RepositoryInstructionSource,
+} from '../code/instructions';
 import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instructions/linked';
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
-import type { RepositoryInstructionSource } from '../code/instructions';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
@@ -132,8 +137,11 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
+import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
+import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
@@ -151,6 +159,7 @@ import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
+import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
@@ -1008,6 +1017,9 @@ export interface InitializeAgentParams {
     model: string | null;
     tool_options: AgentToolOptions | undefined;
     tool_resources: AgentToolResources | undefined;
+    /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
+    repositoryInstructions?: RepositoryInstructionMode;
+    prefetchRepositoryInstructions?: RepositoryInstructionPrefetch;
     requestBody?: RequestBody;
     /** Trusted endpoint/profile resolved for this agent before any code-file priming. */
     codeExecutionContext: CodeExecutionContext;
@@ -1031,6 +1043,8 @@ export interface InitializeAgentParams {
     hasDeferredTools?: boolean;
     /** Whether the `deferred_tools` capability is enabled for this agent's run. */
     deferredToolsEnabled?: boolean;
+    /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
+    agentBuilderEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
@@ -1144,12 +1158,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
    * operator-config names.
    */
   getAccessibleMcpServerNames?: (userId?: string, role?: string) => Promise<string[]>;
-  /** Update usage tracking for multiple files */
-  updateFilesUsage: (
-    files: Array<{ file_id: string }>,
-    fileIds?: string[],
-    options?: { user?: string; tenantId?: string | null },
-  ) => Promise<unknown[]>;
+  /** Record usage without rehydrating the inspected file snapshot. */
+  recordFilesUsage: (files: readonly { file_id: string }[], owner: FileOwnerScope) => Promise<void>;
   /** Get owner-scoped project files with optional content. */
   getProjectFiles: GetProjectFiles;
   /** Get files from database */
@@ -1682,9 +1692,16 @@ export async function initializeAgent(
   }
   const tokensModel =
     agent.provider === EModelEndpoint.azureOpenAI ? agent.model : (llmConfig?.model as string);
+  /** GPT-5+ configs move `maxTokens` into `modelKwargs` (see `getOpenAILLMConfig`) */
+  const modelKwargs = llmConfig?.modelKwargs as
+    | { max_output_tokens?: number; max_completion_tokens?: number }
+    | undefined;
+  const useResponsesApi = llmConfig?.useResponsesApi === true;
   const maxOutputTokens = optionalChainWithEmptyCheck(
     llmConfig?.maxOutputTokens as number | undefined,
     llmConfig?.maxTokens as number | undefined,
+    useResponsesApi ? modelKwargs?.max_output_tokens : modelKwargs?.max_completion_tokens,
+    useResponsesApi ? modelKwargs?.max_completion_tokens : modelKwargs?.max_output_tokens,
     0,
   );
   const modelContextTokens = getModelMaxTokens(
@@ -2204,20 +2221,14 @@ export async function initializeAgent(
   /**
    * Usage accounting is the first file mutation. It runs only after every
    * hydrated file in the exact snapshot above has passed endpoint filtering
-   * and current content policy checks. Ignore returned rows so priming cannot
-   * observe a different post-inspection snapshot.
+   * and current content policy checks. Keep both batches awaited and separate
+   * so a failed request batch never starts historical accounting or priming.
    */
-  if (requestFileOwnerId && requestUsageFiles.length > 0) {
-    await db.updateFilesUsage(requestUsageFiles, undefined, {
-      user: requestFileOwnerId,
-      tenantId: user?.tenantId,
-    });
+  if (requestFileOwnerScope && requestUsageFiles.length > 0) {
+    await db.recordFilesUsage(requestUsageFiles, requestFileOwnerScope);
   }
-  if (requestFileOwnerId && toolUsageFiles.length > 0) {
-    await db.updateFilesUsage(toolUsageFiles, undefined, {
-      user: requestFileOwnerId,
-      tenantId: user?.tenantId,
-    });
+  if (requestFileOwnerScope && toolUsageFiles.length > 0) {
+    await db.recordFilesUsage(toolUsageFiles, requestFileOwnerScope);
   }
 
   let runtimeToolResources = agent.tool_resources;
@@ -2376,6 +2387,7 @@ export async function initializeAgent(
    * the retry-without-extras also fails, propagate / fall through with
    * the empty fallback — the agent's own tools are the problem.
    */
+  const prefetchRepositoryInstructions = createRepositoryInstructionPrefetch();
   const callLoadTools = async (tools: string[]) =>
     loadTools?.({
       provider,
@@ -2385,6 +2397,8 @@ export async function initializeAgent(
       model: agent.model,
       tool_options: agent.tool_options,
       tool_resources: runtimeToolResources,
+      repositoryInstructions: agent.repositoryInstructions,
+      prefetchRepositoryInstructions,
       requestBody,
       codeExecutionContext,
       attachedEnvironmentOptOut,
@@ -2441,6 +2455,7 @@ export async function initializeAgent(
     requestScopedConnections,
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
+    agentBuilderEnabled,
     mcpToolAliases,
     actionsEnabled,
     oauthActionToolNames,
@@ -2594,7 +2609,18 @@ export async function initializeAgent(
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
-    recordCapabilityToolNames(AgentCapabilities.execute_code, codeExecResult.toolNames);
+    const names = [...codeExecResult.toolNames];
+    for (const definition of workspaceLifecycleDefinitions(trustedCodeExecutionContext)) {
+      if (
+        toolRegistry?.has(definition.name) ||
+        toolDefinitions?.some(({ name }) => name === definition.name)
+      )
+        continue;
+      toolRegistry?.set(definition.name, definition);
+      toolDefinitions = [...(toolDefinitions ?? []), definition];
+      names.push(definition.name);
+    }
+    recordCapabilityToolNames(AgentCapabilities.execute_code, names);
   } else if (agentRequestsCodeExec) {
     /**
      * Agent asked for `execute_code` but the admin-level gate is off —
@@ -2631,6 +2657,25 @@ export async function initializeAgent(
     logger.debug(
       `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}; skipping set_memory + delete_memory registration.`,
     );
+  }
+
+  if (agentBuilderEnabled === true) {
+    const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+    const builderConfig = agentsConfig?.builder;
+    const builderResult = registerAgentBuilderTools({
+      toolRegistry,
+      toolDefinitions,
+      config: builderConfig,
+      writes: await resolveAgentBuilderWrites({
+        config: builderConfig,
+        toolApproval: agentsConfig?.toolApproval,
+        req: params.req as Request | undefined,
+        user,
+        getRoleByName: db.getRoleByName,
+      }),
+    });
+    toolDefinitions = builderResult.toolDefinitions;
+    recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {
@@ -2831,10 +2876,8 @@ export async function initializeAgent(
 
   const repositoryInstructionBlock = repositoryInstructionSource
     ? await repositoryInstructionSource.load({
-        ...repositoryInstructionSource,
         mode: agent.repositoryInstructions,
         signal: params.signal,
-        timeoutMs: appConfig?.endpoints?.agents?.repositoryInstructions?.timeoutMs,
         assertContent: (content) =>
           assertModelBoundContent({
             filters: appConfig?.filters,
@@ -3120,6 +3163,14 @@ export async function initializeAgent(
       .map((toolDefinition) => toolDefinition.name),
   );
 
+  const skillCodeFileLocation = getCodeFileLocation(trustedCodeExecutionContext);
+  const tagPrimeLocation = <T extends ResolvedSkillPrime>(
+    primes: T[] | undefined,
+  ): T[] | undefined =>
+    skillCodeFileLocation === 'sandbox' || primes == null
+      ? primes
+      : primes.map((prime) => ({ ...prime, codeFileLocation: skillCodeFileLocation }));
+
   const initializedAgent: InitializedAgent = {
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities ?? []),
@@ -3157,8 +3208,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    manualSkillPrimes,
-    alwaysApplySkillPrimes,
+    manualSkillPrimes: tagPrimeLocation(manualSkillPrimes),
+    alwaysApplySkillPrimes: tagPrimeLocation(alwaysApplySkillPrimes),
     attachments: compatibilityAttachments,
     requestAttachments,
     currentRequestAttachments,

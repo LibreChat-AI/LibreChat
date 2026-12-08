@@ -141,6 +141,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     admissionOnly: {
       type: Boolean,
     },
+    manualAdmitted: {
+      type: Boolean,
+    },
     /** When an abort was requested. The run keeps holding its capacity slot until the
      *  generation owner confirms settlement, so capacity is never freed early. */
     abortRequestedAt: {
@@ -173,6 +176,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       type: Boolean,
     },
     /** A person asked the item an event subscription's run answers to stop, while it ran. */
+    stopItem: { type: String, maxlength: 256 },
     stopRequested: { type: Boolean },
     stopRequestedAt: { type: Date },
     /** Where an event subscription's run posts its answer back, and how that went. */
@@ -209,6 +213,10 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
 scheduleRunSchema.index(
   { 'reply.item': 1, status: 1 },
   { name: 'reply_item', partialFilterExpression: { 'reply.item': { $exists: true } } },
+);
+scheduleRunSchema.index(
+  { stopItem: 1, status: 1 },
+  { name: 'stop_item', partialFilterExpression: { stopItem: { $exists: true } } },
 );
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },

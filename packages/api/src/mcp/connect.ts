@@ -9,11 +9,11 @@ import type { AuthIdentityContext } from '~/utils/identity';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { ParsedServerConfig } from './types';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from './errors';
+import { setMCPOAuthCsrfCookieFromUrl } from './oauth/callback';
 import { resolveMCPReinitializeConfig } from './reinitialize';
 import { createAuthIdentityContext } from '~/utils/identity';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { setOAuthCsrfCookie } from '~/oauth/csrf';
 import { createSafeUser } from '~/utils/env';
 import { getUserMCPAuthMap } from './auth';
 
@@ -83,7 +83,6 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
     createOpenIDSessionTokenProvider,
     reinitMCPServer,
   } = deps;
-  const OAUTH_CSRF_COOKIE_PATH = '/api/mcp';
   return async (request, res, next) => {
     const req = request as ReinitializeRequest;
     const controller = new AbortController();
@@ -218,7 +217,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       let flowId;
       if (oauthRequired) {
         flowId = getOAuthFlowId(user.id, serverName);
-        setOAuthCsrfCookie(res, flowId, OAUTH_CSRF_COOKIE_PATH);
+        setMCPOAuthCsrfCookieFromUrl(res, flowId, oauthUrl);
       }
 
       res.json({

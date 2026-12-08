@@ -21,6 +21,7 @@ const mockStripActivityLabelParts = jest.fn((payload) =>
 );
 
 const { Providers } = require('@librechat/agents');
+const { getTenantId, tenantStorage } = require('@librechat/data-schemas');
 const { Constants, ContentTypes, EModelEndpoint, ErrorTypes } = require('librechat-data-provider');
 const {
   GenerationJobManager,
@@ -31,6 +32,7 @@ const {
   getPluginHookSource,
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
+  buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
@@ -394,7 +396,8 @@ describe('AgentClient - event actor history adapter', () => {
         source: 'skill',
         messages: [
           expect.objectContaining({
-            content: 'Analyze carefully.',
+            content: buildSkillPrimeMessage({ name: 'analysis', body: 'Analyze carefully.' })
+              .content,
             additional_kwargs: expect.objectContaining({
               source: 'skill',
               skillName: 'analysis',
@@ -464,6 +467,144 @@ describe('AgentClient - event actor history adapter', () => {
     });
   });
 
+  it('does not double-prefix already formatted skill bodies returned by primeInvokedSkills', async () => {
+    const formattedBody = buildSkillPrimeMessage({
+      name: 'analysis',
+      body: 'Analyze carefully.',
+    }).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const primeInvokedSkills = jest.fn().mockResolvedValue({
+      skillManifest,
+      skills: new Map([['analysis', formattedBody]]),
+    });
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills,
+    };
+    client.getEventActorContext = jest.fn().mockResolvedValue({
+      fingerprint,
+      skillManifest,
+    });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: formattedBody,
+        additional_kwargs: expect.objectContaining({
+          source: 'skill',
+          skillName: 'analysis',
+        }),
+      }),
+    ]);
+  });
+
+  it('formats event-actor root Skill primes under $LIBRECHAT_CODE_DATA_DIR on an attached workspace', async () => {
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      agent: {
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint });
+
+    const context = await client.prepareEventActorContext({ contextFingerprint: fingerprint });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: buildSkillPrimeMessage(
+          { name: 'root-skill', body: 'Root instructions.' },
+          'programmatic',
+        ).content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
+  it('preserves mixed-route skill paths in event-actor overlays when reachable agents span attached and sandbox routes', async () => {
+    const mixedHistorical = buildSkillPrimeMessage(
+      { name: 'analysis', body: 'Analyze carefully.' },
+      'mixed',
+    ).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills: jest.fn().mockResolvedValue({
+        skillManifest,
+        skills: new Map([['analysis', mixedHistorical]]),
+      }),
+      agent: {
+        id: 'root-agent',
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.agentConfigs = new Map([
+      [
+        'sandbox-handoff',
+        {
+          id: 'sandbox-handoff',
+          codeEnvAvailable: true,
+          codeExecutionContext: { environmentType: 'managed' },
+        },
+      ],
+    ]);
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint, skillManifest });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: mixedHistorical,
+        additional_kwargs: expect.objectContaining({ skillName: 'analysis' }),
+      }),
+      expect.objectContaining({
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }, 'mixed')
+          .content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
   it('replays only root Skill primes into the global checkpoint overlay', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };
@@ -487,7 +628,7 @@ describe('AgentClient - event actor history adapter', () => {
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
-        content: 'Root instructions.',
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }).content,
         additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
       }),
     ]);
@@ -888,6 +1029,7 @@ describe('AgentClient - subagent parent persistence', () => {
     expect(registerParentPersistence).toHaveBeenCalledWith(
       'trusted-parent-scope',
       userMessagePromise,
+      undefined,
     );
     baseSend.mockRestore();
   });
@@ -1275,6 +1417,69 @@ describe('AgentClient - interrupt discovery persistence', () => {
     expect(stored).not.toContain('private-bridge');
     expect(stored).not.toContain('private-worker');
     expect(stored).not.toContain('private-session');
+  });
+
+  it('does not offer Always allow for a builder write that asks on each call', async () => {
+    const streamId = 'conversation-builder-allow-always';
+    const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: {
+              toolApproval: { enabled: true, allowAlways: true },
+              builder: { create: { fields: ['name', 'provider', 'model'] } },
+            },
+          },
+        },
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+      },
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = 'response-builder-allow-always';
+    client.jobCreatedAt = job.createdAt;
+
+    const names = ['create_agent', 'search_mcp_github'];
+    await client.handleRunInterrupt(
+      {
+        getInterrupt: () => ({
+          interruptId: 'builder-interrupt',
+          threadId: streamId,
+          payload: {
+            type: 'tool_approval',
+            action_requests: names.map((name, i) => ({
+              name,
+              arguments: {},
+              tool_call_id: `tc${i}`,
+            })),
+            review_configs: names.map((name, i) => ({
+              action_name: name,
+              tool_call_id: `tc${i}`,
+              allowed_decisions: ['approve', 'reject'],
+            })),
+          },
+        }),
+        getDiscoveredTools: () => [],
+        getRunMessages: () => [],
+      },
+      streamId,
+    );
+
+    const paused = await GenerationJobManager.getJob(streamId);
+    expect(
+      paused?.metadata.pendingAction.payload.review_configs.map((config) => config.allow_always),
+    ).toEqual([undefined, true]);
   });
 
   it('makes the run context meta durable when the run pauses', async () => {
@@ -2114,6 +2319,7 @@ jest.mock('~/models', () => ({
   getMultiplier: jest.fn(),
   getFiles: jest.fn(),
   getMessages: jest.fn(),
+  saveMessage: jest.fn(),
   getRoleByName: jest.fn(),
   getUserMemories: jest.fn(),
   getFormattedMemories: jest.fn(),
@@ -4391,6 +4597,147 @@ describe('AgentClient - startup telemetry', () => {
   });
 });
 
+describe('AgentClient - protected completion without model admission', () => {
+  it.each(['success', 'policy denial', 'halt', 'stream error', 'hidden error', 'abort'])(
+    'settles private-text persistence after %s',
+    async (outcome) => {
+      const api = jest.requireActual('@librechat/api');
+      const { getFiles, saveMessage } = require('~/models');
+      const original = 'Contact fixture@example.invalid';
+      const filters = {
+        messages: {
+          pii: {
+            action: 'redact',
+            fields: ['text'],
+            starterPatterns: [],
+            customPatterns: [
+              {
+                id: 'fixture',
+                label: 'Fixture',
+                regex: 'fixture@example[.]invalid',
+                category: 'email',
+              },
+            ],
+          },
+        },
+      };
+      const req = {
+        path: '/',
+        user: { id: 'user-123' },
+        body: { text: original, clientRequestId: 'protected-completion' },
+        config: { filters, memory: { disabled: true } },
+      };
+      const next = jest.fn();
+      api.createPrivateTextIngress({
+        getFilters: () => filters,
+        getLegacyPii: () => undefined,
+        getKey: () => 'ab'.repeat(32),
+      })(req, { status: jest.fn().mockReturnThis(), json: jest.fn() }, next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(req.body.text).not.toContain('fixture@example.invalid');
+
+      const contentParts = [];
+      const client = new AgentClient({
+        req,
+        res: {},
+        endpoint: EModelEndpoint.agents,
+        agent: {
+          id: 'agent-123',
+          provider: Providers.OPENAI,
+          model_parameters: { model: 'gpt-4' },
+          hide_sequential_outputs: true,
+        },
+        contentParts,
+        eventHandlers: {},
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.skipSaveConvo = true;
+      client.shouldSummarize = false;
+      client.maxContextTokens = 4096;
+      client.loadHistory = jest.fn().mockResolvedValue([]);
+      getFiles.mockResolvedValue([]);
+      mockFormatInstructions.mockResolvedValue('');
+      mockIsHITLEnabled.mockReturnValue(false);
+      saveMessage.mockReset().mockImplementation(async (_ctx, message, metadata) => ({
+        ...message,
+        privacyRevision: metadata?.privateText?.revision,
+      }));
+
+      const controller = new AbortController();
+      const onStart = jest.fn();
+      const sideEffect = jest.fn();
+      const auxiliary = api.requirePrivateTextAdmission(req).then(sideEffect, () => {});
+      const processStream = jest.fn(async (_input, config) => {
+        expect(saveMessage).not.toHaveBeenCalled();
+        expect(onStart).not.toHaveBeenCalled();
+        if (outcome === 'policy denial') {
+          // Exercise the real pre-model admission rejection, even if the stream resolves.
+          config.callbacks[0].reject();
+        } else if (outcome === 'stream error') {
+          throw new Error('Fixture stream failure');
+        } else if (outcome === 'hidden error') {
+          contentParts.push({ type: ContentTypes.ERROR, error: 'Fixture stream error' });
+        } else if (outcome === 'abort') {
+          controller.abort();
+        }
+        contentParts.push({ type: ContentTypes.TEXT, text: 'Local response' });
+      });
+      mockCreateRun.mockResolvedValueOnce({
+        processStream,
+        getHaltReason: () => (outcome === 'halt' ? 'prompt_denied' : undefined),
+      });
+      const getReqData = jest.fn();
+      const result = client.sendMessage(req.body.text, {
+        user: req.user.id,
+        parentMessageId: Constants.NO_PARENT,
+        abortController: controller,
+        getReqData,
+        onStart,
+      });
+
+      if (outcome === 'success') {
+        await expect(result).resolves.toMatchObject({ isCreatedByUser: false });
+        const writes = saveMessage.mock.calls.filter(([, message]) => message.isCreatedByUser);
+        expect(writes).toHaveLength(1);
+        const [, message, metadata] = writes[0];
+        expect(message.text).toBe(req.body.text);
+        expect(metadata.privateText).toEqual({
+          envelope: expect.stringMatching(/^v1:/),
+          revision: expect.any(String),
+        });
+        expect(JSON.stringify(writes)).not.toContain('fixture@example.invalid');
+        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(onStart).toHaveBeenCalledWith(
+          expect.objectContaining({ privacyRevision: metadata.privateText.revision }),
+          expect.any(String),
+          true,
+        );
+        expect(saveMessage.mock.invocationCallOrder[0]).toBeLessThan(
+          onStart.mock.invocationCallOrder[0],
+        );
+        await expect(api.requirePrivateTextAdmission(req)).rejects.toMatchObject({
+          code: 'content_filter_block',
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'content_filter_block' });
+        expect(saveMessage).not.toHaveBeenCalled();
+        expect(onStart).not.toHaveBeenCalled();
+        const [{ userMessagePromise }] = getReqData.mock.calls.find(
+          ([data]) => data.userMessagePromise,
+        );
+        await expect(userMessagePromise).resolves.toEqual({});
+        const recovery = jest.fn();
+        await api.savePrivateTextErrorTurn(req, new Error('Fixture recovery'), recovery);
+        expect(recovery).not.toHaveBeenCalled();
+      }
+      expect(processStream).toHaveBeenCalledTimes(1);
+      await auxiliary;
+      expect(sideEffect).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('AgentClient - titleConvo', () => {
   let client;
   let mockRun;
@@ -4772,7 +5119,49 @@ describe('AgentClient - titleConvo', () => {
           enabled: true,
         },
         messageId: 'response-123',
+        endpointTokenConfig: undefined,
+        crossEndpoint: true,
       });
+    });
+
+    it('should forward the title endpoint token config with crossEndpoint: true when titleEndpoint is freeOfCharge', async () => {
+      mockReq.config = {
+        endpoints: {
+          [EModelEndpoint.openAI]: {
+            titleEndpoint: 'FreeTitles',
+            titleModel: 'llama3-small',
+          },
+          [EModelEndpoint.custom]: [
+            {
+              name: 'FreeTitles',
+              apiKey: 'ollama',
+              baseURL: 'http://localhost:11434/v1',
+              models: { default: ['llama3-small'] },
+              freeOfCharge: true,
+            },
+          ],
+        },
+      };
+
+      const text = 'Test conversation text';
+      const abortController = new AbortController();
+
+      await client.titleConvo({ text, abortController });
+
+      expect(client.recordCollectedUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          context: 'title',
+          crossEndpoint: true,
+          endpointTokenConfig: expect.objectContaining({
+            '*': expect.objectContaining({
+              prompt: 0,
+              completion: 0,
+              write: 0,
+              read: 0,
+            }),
+          }),
+        }),
+      );
     });
 
     it('should return the generated title', async () => {
@@ -6091,6 +6480,60 @@ describe('AgentClient - titleConvo', () => {
       expect(client.options.attachments).toEqual([requestFile]);
     });
 
+    it.each([
+      ['plain', false, false, [0, 0]],
+      ['MCP', true, true, [1, 1]],
+      ['late MCP', false, true, [0, 1]],
+    ])('resolves the config once on demand for %s', async (_name, initial, late, counts) => {
+      if (!initial) {
+        mockAgent.tools = [];
+      }
+      const config = { server3: { serverInstructions: 'Config override' } };
+      const resolve = jest.fn(async () => config);
+      if (late) {
+        resolveConfigServers.mockImplementationOnce((req) => resolve(req, getTenantId()));
+      }
+      const connections = new Map();
+      const children = ['child-a', 'child-b'].map((id) => ({
+        id,
+        instructions: 'Child instructions',
+        requestScopedConnections: connections,
+        toolDefinitions: late
+          ? [{ name: `search${Constants.mcp_delimiter}alias`, serverName: 'server3' }]
+          : [],
+      }));
+      const descriptors = children.map((agent) => ({
+        id: agent.id,
+        resolve: jest.fn().mockResolvedValue(agent),
+      }));
+      mockAgent.lazySubagentConfigs = descriptors;
+      await tenantStorage.run({ tenantId: 'request-tenant' }, () =>
+        client.buildMessages(
+          [{ messageId: 'msg', parentMessageId: null, text: 'Hello', isCreatedByUser: true }],
+          null,
+          {},
+        ),
+      );
+      const before = resolveConfigServers.mock.calls.length;
+      await tenantStorage.run({ tenantId: 'runtime-tenant' }, () =>
+        Promise.all(descriptors.map((descriptor) => descriptor.resolve({}))),
+      );
+      const after = resolveConfigServers.mock.calls.length;
+      expect([before, after]).toEqual(counts);
+      if (!late) {
+        expect(mockFormatInstructions).not.toHaveBeenCalled();
+        return;
+      }
+      expect(resolve).toHaveBeenCalledWith(mockReq, 'request-tenant');
+      for (const agent of children) {
+        expect(mockFormatInstructions).toHaveBeenCalledWith(['server3'], config, mockReq.user, {
+          agentId: agent.id,
+          requestScopedConnections: connections,
+        });
+        expect(agent.instructions).toContain('Test MCP instructions here');
+      }
+    });
+
     it('should await MCP instructions and not include [object Promise] in agent instructions', async () => {
       // Set specific return value for this test
       mockFormatInstructions.mockResolvedValue(
@@ -7150,6 +7593,141 @@ describe('AgentClient - titleConvo', () => {
         expect.objectContaining({ prompt: expect.any(Array) }),
       );
     });
+
+    it.each([
+      ['text-only wakeup', true, [], ['retained']],
+      ['new upload', true, ['fresh'], ['retained', 'fresh']],
+      ['explicit reattachment', true, ['covered'], ['retained', 'covered']],
+      ['visual follow-up before compaction', false, [], ['covered', 'retained']],
+    ])(
+      'keeps screenshot provenance on the Responses wire: %s',
+      async (text, compacted, named, expectedIds) => {
+        const { selectChatMessageAttachments } = require('@librechat/api');
+        const { formatAgentMessages, initializeModel } = jest.requireActual('@librechat/agents');
+        const screenshot = (id) => ({
+          ...makeUploadedFile(id, `${id}.png`, 'image/png'),
+          filepath: `https://fixture.invalid/${id}.png`,
+          llmDeliveryPath: 'provider',
+          metadata: { codeEnvRef: { kind: 'user', id: 'user-123', file_id: id } },
+        });
+        const covered = screenshot('covered');
+        const retained = screenshot('retained');
+        const fresh = screenshot('fresh');
+        const requested = [covered, retained, fresh].filter((file) => named.includes(file.file_id));
+        const mixed = [...new Set([...requested, covered, retained])];
+        client.options.resendFiles = true;
+        Object.assign(
+          client.options,
+          selectChatMessageAttachments({
+            requestAttachments: mixed,
+            currentRequestAttachments: requested,
+          }),
+        );
+        client.options.currentRequestAttachments = requested;
+        require('~/models').getFiles.mockResolvedValue([covered, retained]);
+        client.addImageURLs = jest.fn(async (message, files) => {
+          message.image_urls = files.map((file) => ({
+            type: 'image_url',
+            image_url: { url: file.filepath },
+          }));
+          return files;
+        });
+
+        const source = (file, parentMessageId) => ({
+          messageId: file.file_id,
+          parentMessageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text: `Original ${file.file_id}`,
+          files: [{ file_id: file.file_id }],
+        });
+        const checkpoint = {
+          messageId: 'checkpoint',
+          parentMessageId: retained.file_id,
+          sender: 'Assistant',
+          isCreatedByUser: false,
+          content: [
+            ...(compacted
+              ? [
+                  {
+                    type: ContentTypes.SUMMARY,
+                    content: [{ type: ContentTypes.TEXT, text: 'Earlier context.' }],
+                    tokenCount: 6,
+                    boundary: { stepId: 'summary-step', stepIndex: 0 },
+                    coverage: { retainedFromMessageId: retained.file_id },
+                  },
+                ]
+              : []),
+            { type: ContentTypes.TEXT, text: 'Previous reply.' },
+          ],
+        };
+        const history = await client.addPreviousAttachments([
+          source(covered, Constants.NO_PARENT),
+          source(retained, covered.file_id),
+          checkpoint,
+        ]);
+        history.push({
+          messageId: 'latest',
+          parentMessageId: checkpoint.messageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text,
+        });
+        const { prompt } = await client.buildMessages(history, 'latest', {});
+        const { messages, summary } = formatAgentMessages(prompt);
+        expect(summary?.text).toBe(compacted ? 'Earlier context.' : undefined);
+
+        const fetch = jest.fn(async (url, init) => {
+          expect(new URL(url).pathname).toBe('/v1/responses');
+          const { input } = JSON.parse(init.body);
+          const placement = input.flatMap(({ content }) => {
+            if (!Array.isArray(content)) return [];
+            const labels = content
+              .filter(({ type }) => type === 'input_text')
+              .map(({ text }) => text);
+            return content
+              .filter(({ type }) => type === 'input_image')
+              .map(({ image_url }) => ({
+                id: new URL(image_url).pathname.slice(1, -4),
+                text: labels[0],
+              }));
+          });
+          expect(placement).toEqual(
+            expectedIds.map((id) => ({
+              id,
+              text: named.includes(id) ? text : `Original ${id}`,
+            })),
+          );
+          return Response.json({
+            id: 'resp_test',
+            object: 'response',
+            status: 'completed',
+            output: [],
+          });
+        });
+        const llm = initializeModel({
+          provider: Providers.OPENAI,
+          clientOptions: {
+            model: 'gpt-5',
+            apiKey: 'test-key',
+            streaming: false,
+            maxRetries: 0,
+            useResponsesApi: true,
+            configuration: { fetch },
+          },
+        });
+        await llm.invoke(messages);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(
+          client.getTurnConversationFields(
+            client.options,
+            client.conversationId,
+            { files: named },
+            'test',
+          ).endpointOptions.files,
+        ).toEqual([...new Set([...named, 'covered', 'retained'])]);
+      },
+    );
 
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
@@ -11229,6 +11807,32 @@ describe('AgentClient - resumeCompletion content protection', () => {
     require('~/models').getFiles.mockReset().mockResolvedValue([]);
   });
 
+  it('rebuilds cyclic handoffs without promoting subagents to graph roots', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: { channel_values: { messages: [] } },
+      }),
+    });
+    const resume = jest.fn().mockResolvedValue(undefined);
+    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    const context = makeContext(undefined);
+    const primary = context.options.agent;
+    const handoff = { ...primary, id: 'agent-handoff' };
+    primary.edges = [
+      { from: primary.id, to: handoff.id },
+      { from: handoff.id, to: primary.id },
+    ];
+    primary.subagentAgentConfigs = [{ ...handoff, id: 'agent-subagent' }];
+    context.agentConfigs.set(handoff.id, handoff);
+
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+
+    const { agents } = mockCreateRun.mock.calls[0][0];
+    expect(agents.map(({ id }) => id)).toEqual([primary.id, handoff.id]);
+    expect(AgentClient.getStartingAgentIds(agents)).toEqual([primary.id]);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks checkpoint user content before rebuilding the run', async () => {
     mockGetAgentCheckpointer.mockResolvedValue({
       getTuple: jest.fn().mockResolvedValue({
@@ -12131,6 +12735,50 @@ describe('AgentClient - resumeCompletion content protection', () => {
     lateScopedContext.resolve(new Map([['lazy-secondary', '']]));
     await expect(resumePromise).resolves.toBeUndefined();
   });
+
+  it.each([false, true])(
+    'resolves MCP config for a lazy resumed agent (root MCP: %s)',
+    async (rootMCP) => {
+      mockGetAgentCheckpointer.mockResolvedValue({
+        getTuple: jest.fn().mockResolvedValue({
+          checkpoint: { channel_values: { messages: [] } },
+        }),
+      });
+      const context = makeContext(undefined);
+      const config = { child: { serverInstructions: 'Child config instruction' } };
+      resolveConfigServers.mockResolvedValueOnce(config);
+      mockFormatInstructions.mockResolvedValue('MCP instructions');
+      if (rootMCP) {
+        context.options.agent.toolDefinitions = [{ name: `search${Constants.mcp_delimiter}root` }];
+      }
+      const child = {
+        id: 'lazy-secondary',
+        toolDefinitions: [{ name: `search${Constants.mcp_delimiter}child` }],
+      };
+      const descriptor = { id: child.id, resolve: jest.fn().mockResolvedValue(child) };
+      context.options.agent.lazySubagentConfigs = [descriptor];
+      let before;
+      mockCreateRun.mockResolvedValue({
+        resume: jest.fn(async () => {
+          before = resolveConfigServers.mock.calls.length;
+          await descriptor.resolve({});
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+
+      await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+
+      expect(before).toBe(rootMCP ? 1 : 0);
+      expect(resolveConfigServers).toHaveBeenCalledTimes(1);
+      expect(resolveConfigServers).toHaveBeenCalledWith(context.options.req);
+      expect(mockFormatInstructions).toHaveBeenCalledWith(
+        ['child'],
+        config,
+        context.options.req.user,
+      );
+      expect(child.instructions).toBe('MCP instructions');
+    },
+  );
 
   it('restores scoped file context after a lazy resume agent resolves', async () => {
     mockGetAgentCheckpointer.mockResolvedValue({

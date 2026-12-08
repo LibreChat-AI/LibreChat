@@ -129,6 +129,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
     ...jest.requireActual('../../../../packages/api/src/storage/discard'),
     ...jest.requireActual('../../../../packages/api/src/files/ocr'),
+    ...jest.requireActual('../../../../packages/api/src/files/mime'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
@@ -1593,6 +1594,90 @@ describe('processAgentFileUpload', () => {
 
       expect(codeEnvUpload).toHaveBeenCalledWith(
         expect.objectContaining({ filename: 'photo.webp', stream: convertedStream }),
+      );
+    });
+
+    it('uploads an SVG to the code environment as-is, without rasterizing it', async () => {
+      const codeEnvUpload = jest
+        .fn()
+        .mockResolvedValue({ storage_session_id: 'sess-svg', file_id: 'fid-svg' });
+      const handleImageUpload = jest.fn();
+      const handleFileUpload = jest.fn().mockResolvedValue({
+        bytes: 3,
+        filename: 'logo.svg',
+        filepath: '/uploads/logo.svg',
+      });
+      const storedStream = Readable.from(Buffer.from('<svg/>'));
+      getStrategyFunctions.mockImplementation((src) =>
+        src === FileSources.execute_code
+          ? { handleFileUpload: codeEnvUpload }
+          : {
+              handleImageUpload,
+              handleFileUpload,
+              getDownloadStream: jest.fn().mockResolvedValue(storedStream),
+            },
+      );
+      const req = makeReq({ mimetype: 'image/svg+xml', ocrConfig: null });
+      req.file.originalname = 'logo.svg';
+      req.body.endpoint = EModelEndpoint.agents;
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: {
+          agent_id: 'agent-abc',
+          tool_resource: EToolResources.execute_code,
+          file_id: 'file-svg',
+        },
+      });
+
+      expect(handleImageUpload).not.toHaveBeenCalled();
+      expect(handleFileUpload).toHaveBeenCalledWith(
+        expect.objectContaining({ basePath: 'uploads' }),
+      );
+      expect(codeEnvUpload).toHaveBeenCalledWith(
+        expect.objectContaining({ filename: 'logo.svg', stream: storedStream }),
+      );
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'image/svg+xml' }),
+        true,
+      );
+    });
+
+    it('still rasterizes an SVG when no explicit execute_code destination was chosen', async () => {
+      const handleImageUpload = jest.fn().mockResolvedValue({
+        filepath: '/images/user-123/logo.webp',
+        bytes: 120,
+        width: 64,
+        height: 64,
+      });
+      const handleFileUpload = jest.fn();
+      getStrategyFunctions.mockImplementation(() => ({
+        handleImageUpload,
+        handleFileUpload,
+      }));
+      const req = makeReq({ mimetype: 'image/svg+xml', ocrConfig: null });
+      req.file.originalname = 'logo.svg';
+      req.body.endpoint = EModelEndpoint.agents;
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: {
+          agent_id: 'agent-abc',
+          message_file: 'true',
+          file_id: 'file-svg-inferred',
+        },
+      });
+
+      expect(handleImageUpload).toHaveBeenCalledTimes(1);
+      expect(handleFileUpload).not.toHaveBeenCalled();
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'image/webp',
+          metadata: expect.objectContaining({ routingMimeType: 'image/svg+xml' }),
+        }),
+        true,
       );
     });
 

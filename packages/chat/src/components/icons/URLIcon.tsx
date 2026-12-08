@@ -1,6 +1,6 @@
-import { memo, useState } from 'react';
+import { memo } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { cn, pxToRem, ProviderIcon } from '@librechat/client';
+import { cn, pxToRem, ProviderIcon, useImageLoad } from '@librechat/client';
 import type { CSSProperties, NamedExoticComponent, ReactNode } from 'react';
 import type { ProviderId } from 'librechat-data-provider';
 
@@ -33,22 +33,18 @@ export const URLIcon: NamedExoticComponent<URLIconProps> = memo(
     className = 'icon-md me-1 shrink-0 overflow-hidden rounded-full',
     provider,
   }: URLIconProps): ReactNode => {
-    const [imageError, setImageError] = useState(false);
+    const { src, hasError, imgRef, onLoad, onError } = useImageLoad(iconURL);
 
-    const handleImageError = () => {
-      setImageError(true);
-    };
-
-    if (imageError || !iconURL) {
+    if (hasError || src == null) {
       return (
         <div
-          className={cn('relative m-0.5', SIZED)}
+          className={cn('relative m-0.5 shrink-0', SIZED)}
           style={{ '--url-icon-size': size } as CSSProperties}
         >
           <div className={className}>
             <ProviderIcon provider={provider} className="h-full w-full" />
           </div>
-          {imageError && iconURL && (
+          {hasError && src != null && (
             <div
               className="bg-status-error-strong absolute inset-e-0 top-0 flex items-center justify-center rounded-full"
               style={{ width: pxToRem(14), height: pxToRem(14) }}
@@ -60,13 +56,22 @@ export const URLIcon: NamedExoticComponent<URLIconProps> = memo(
       );
     }
 
+    const alt = altName ?? 'Icon';
+
     return (
-      <div className={cn(className, SIZED)} style={{ '--url-icon-size': size } as CSSProperties}>
+      <div
+        className={cn('shrink-0', className, SIZED)}
+        style={{ '--url-icon-size': size } as CSSProperties}
+      >
         <img
-          src={iconURL}
-          alt={altName ?? 'Icon'}
+          key={src}
+          ref={imgRef}
+          src={src}
+          alt={alt}
+          aria-hidden={alt === '' ? true : undefined}
           className="h-full w-full object-cover"
-          onError={handleImageError}
+          onLoad={onLoad}
+          onError={onError}
           loading="lazy"
           decoding="async"
           width={FALLBACK_ICON_PX}

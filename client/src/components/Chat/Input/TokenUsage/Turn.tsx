@@ -101,9 +101,7 @@ export default function Turn({ message, conversationId, isLast, children }: Mess
         testId="message-usage-button"
         className="w-max max-w-[min(18rem,92vw)] min-w-56"
       >
-        <div className="p-2" data-usage-stage="details">
-          {details}
-        </div>
+        <div className="p-2">{details}</div>
       </Flyout>
     );
   }
@@ -117,9 +115,7 @@ export default function Turn({ message, conversationId, isLast, children }: Mess
       testId="message-usage-button"
       trigger={() => icon}
     >
-      <div className="w-72 max-w-full" data-usage-stage="details">
-        {details}
-      </div>
+      <div className="w-72 max-w-full">{details}</div>
     </UsagePopover>
   );
 }

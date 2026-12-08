@@ -23,6 +23,7 @@ it('persists the browser preference through keyboard interaction', async () => {
   );
   const control = screen.getByRole('switch', { name: 'com_nav_sidebar_content' });
   expect(control).not.toBeChecked();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
   await user.tab();
   expect(control).toHaveFocus();
   await user.keyboard(' ');
@@ -43,6 +44,7 @@ it.each(['panel', 'workspace'] as const)(
     );
     const control = screen.getByRole('switch');
     expect(control).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_nav_sidebar_enforced' })).toBeInTheDocument();
     expect(control).toHaveAttribute('aria-checked', String(configured === 'workspace'));
     await userEvent.click(control);
     expect(store.get(sidebarPresentationAtom)).toBe(configured === 'panel' ? 'workspace' : 'panel');

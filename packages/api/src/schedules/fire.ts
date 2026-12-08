@@ -101,6 +101,7 @@ function buildScheduleTriggerEnvelope(
       ...(triggerFiles.length > 0 && { files: triggerFiles }),
       metadata: {
         manual,
+        ...(schedule.codeWorkspaces != null && { workspaceDefaults: true }),
         ...(typeof schedule.configRevision === 'number' && {
           configRevision: schedule.configRevision,
         }),
@@ -186,6 +187,7 @@ export async function fireSchedule(
   // worker (lease expired + re-claimed, or the schedule edited/re-enabled/deleted
   // — all of which rotate the token) cannot clobber the newer authoritative state.
   const claimToken = schedule.claimToken;
+  const requiresEnabled = !options?.manual || schedule.codeWorkspaces != null;
 
   /**
    * Rolls back the `started` row this fire reserved. Fenced on the conversation id it
@@ -268,6 +270,11 @@ export async function fireSchedule(
     }
     return { fired: false, skipped: 'superseded' as const };
   };
+
+  if (options?.manual && !schedule.enabled && schedule.codeWorkspaces != null) {
+    await releaseManualLease();
+    return { fired: false, skipped: 'workspace_enable_required' };
+  }
 
   if (nextRunAt == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
@@ -418,7 +425,7 @@ export async function fireSchedule(
       // branch that returns before ever reaching it.
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
@@ -473,7 +480,7 @@ export async function fireSchedule(
     // here, so a superseded fire simply steps aside.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       return stepAsideSuperseded();
     }
@@ -515,7 +522,7 @@ export async function fireSchedule(
       }
       if (
         claimToken != null &&
-        !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
       ) {
         return stepAsideSuperseded();
       }
@@ -747,7 +754,7 @@ export async function fireSchedule(
     // user explicitly triggered it.
     if (
       claimToken != null &&
-      !(await methods.revalidateClaim(schedule.id, claimToken, !options?.manual))
+      !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
       await rollbackReservation(conversationId);
       return stepAsideSuperseded();

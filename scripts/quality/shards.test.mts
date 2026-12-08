@@ -15,6 +15,7 @@ import {
   isReconstructedShardComplete,
   mutantKey,
   mutatedScope,
+  sampleKeys,
 } from './shards.mts';
 import { mutationTarget } from './risk.mts';
 
@@ -43,6 +44,7 @@ assert.equal(subject.enabled, true);\n`,
   const script = `import { Stryker } from ${JSON.stringify(import.meta.resolve('@stryker-mutator/core'))};
 import { mutationTarget } from ${JSON.stringify(new URL('./risk.mts', import.meta.url).href)};
 import { planShards, mutantKey, assertMutants, mutationPatterns } from ${JSON.stringify(new URL('./shards.mts', import.meta.url).href)};
+import { assignment, CHECKER_NAME, dropForeign } from ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)};
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const source = readFileSync('subject[one].js', 'utf8');
 const target = mutationTarget('subject[one].js', source, [{start: 1, count: 6}]);
@@ -51,18 +53,23 @@ writeFileSync('plan.json', JSON.stringify(plan));
 for (const index of [0,1,2,3,4]) {
   const shard = plan.shards[index - 1];
   const targets = shard?.targets ?? [target];
-  const output = 'report-' + index;
+  const output = process.cwd() + '/report-' + index;
   mkdirSync(output);
   writeFileSync(output + '/functions.json', JSON.stringify(targets));
   if (shard?.expected.length === 0) continue;
-  const results = await new Stryker({
-    plugins: [${JSON.stringify(new URL('./progress.mts', import.meta.url).href)}],
+  // As run.mts does: the checker skips, and the results and JSON report drop, other shards' mutants.
+  const foreign = new Set(shard ? assignment(plan, index, process.cwd()).foreign : []);
+  if (shard) writeFileSync(output + '/assignment.json', JSON.stringify(assignment(plan, index, process.cwd())));
+  const results = (await new Stryker({
+    plugins: [${JSON.stringify(new URL('./progress.mts', import.meta.url).href)}, ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)}],
+    checkers: shard ? [CHECKER_NAME] : [],
     testRunner: 'command', commandRunner: { command: ${JSON.stringify(JSON.stringify(process.execPath) + ' test.cjs')} },
     ignorePatterns: ['**', '!subject[[]one].js', '!test.cjs'],
     mutate: mutationPatterns(targets), reporters: ['function-progress', 'json'],
     jsonReporter: {fileName: output + '/mutation.json'},
     coverageAnalysis: 'off', concurrency: 1, timeoutMS: 1000, thresholds: {break: 0},
-  }).runMutationTest();
+  }).runMutationTest()).filter((m) => !foreign.has(mutantKey('subject[one].js', m)));
+  writeFileSync(output + '/mutation.json', JSON.stringify(dropForeign(JSON.parse(readFileSync(output + '/mutation.json', 'utf8')), foreign)));
   if (shard) assertMutants(shard.expected, results.map(m => mutantKey('subject[one].js', m)));
 }`;
   writeFileSync(join(directory, 'run.mjs'), script);
@@ -131,6 +138,148 @@ for (const index of [0,1,2,3,4]) {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+for (const sample of [undefined, 8]) {
+  test(`a range one mutant spans splits evenly, and the shards still test exactly its ${sample ? 'sampled ' : ''}mutants`, () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'quality-split-')));
+    // A data-schemas methods file: one factory whose emptied body spans every method it defines.
+    const source = `function factory() {
+  function a(value) { return value > 0; }
+  function b(value) { return value < 0; }
+  function c(value) { return value === 0; }
+  function d(value) { return value !== 1; }
+  return { a, b, c, d };
+}
+module.exports = factory();\n`;
+    writeFileSync(join(directory, 'subject.js'), source);
+    writeFileSync(join(directory, 'package-lock.json'), '{}');
+    writeFileSync(
+      join(directory, 'test.cjs'),
+      `const assert = require('node:assert/strict');
+const subject = require('./subject.js');
+assert.equal(subject.a(1), true);
+assert.equal(subject.b(-1), true);
+assert.equal(subject.c(0), true);
+assert.equal(subject.d(3), true);\n`,
+    );
+    const script = `import { Stryker } from ${JSON.stringify(import.meta.resolve('@stryker-mutator/core'))};
+import { mutationTarget } from ${JSON.stringify(new URL('./risk.mts', import.meta.url).href)};
+import { planShards, mutantKey, assertMutants, mutationPatterns } from ${JSON.stringify(new URL('./shards.mts', import.meta.url).href)};
+import { assignment, CHECKER_NAME, dropForeign } from ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)};
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const source = readFileSync('subject.js', 'utf8');
+const target = mutationTarget('subject.js', source, [{start: 1, count: 7}]);
+const sample = process.env.QUALITY_SAMPLE ? Number(process.env.QUALITY_SAMPLE) : undefined;
+const plan = await planShards([target], 'base', 'head', 'fixture', 4, true, sample);
+writeFileSync('plan.json', JSON.stringify(plan));
+for (const index of [0,1,2,3,4]) {
+  const shard = plan.shards[index - 1];
+  const targets = shard?.targets ?? [target];
+  const output = process.cwd() + '/report-' + index;
+  mkdirSync(output);
+  writeFileSync(output + '/functions.json', JSON.stringify(targets));
+  if (shard?.expected.length === 0) continue;
+  const foreign = new Set(shard ? assignment(plan, index, process.cwd()).foreign : []);
+  if (shard) writeFileSync(output + '/assignment.json', JSON.stringify(assignment(plan, index, process.cwd())));
+  const results = (await new Stryker({
+    plugins: [${JSON.stringify(new URL('./progress.mts', import.meta.url).href)}, ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)}],
+    checkers: shard ? [CHECKER_NAME] : [],
+    testRunner: 'command', commandRunner: { command: ${JSON.stringify(JSON.stringify(process.execPath) + ' test.cjs')} },
+    ignorePatterns: ['**', '!subject.js', '!test.cjs'],
+    mutate: mutationPatterns(targets), reporters: ['function-progress', 'json'],
+    jsonReporter: {fileName: output + '/mutation.json'},
+    coverageAnalysis: 'off', concurrency: 2, timeoutMS: 1000, thresholds: {break: 0},
+  }).runMutationTest()).filter((m) => !foreign.has(mutantKey('subject.js', m)));
+  writeFileSync(output + '/mutation.json', JSON.stringify(dropForeign(JSON.parse(readFileSync(output + '/mutation.json', 'utf8')), foreign)));
+  if (shard) assertMutants(shard.expected, results.map(m => mutantKey('subject.js', m)));
+  writeFileSync(output + '/count.json', JSON.stringify(results.length));
+}`;
+    writeFileSync(join(directory, 'run.mjs'), script);
+    try {
+      const run = spawnSync(process.execPath, ['run.mjs'], {
+        cwd: directory,
+        encoding: 'utf8',
+        timeout: 240000,
+        env: { ...process.env, QUALITY_SAMPLE: sample ? String(sample) : '' },
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      const plan: ShardPlan = JSON.parse(readFileSync(join(directory, 'plan.json'), 'utf8'));
+      const sizes = plan.shards.map((shard) => shard.expected.length);
+      // Before the split, the factory's one range put every mutant on a single shard.
+      assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `uneven shards: ${sizes}`);
+      assert.ok(plan.shards.every((shard) => shard.targets[0]?.mutate.length === 1));
+      const baseline: MutationReport = JSON.parse(
+        readFileSync(join(directory, 'report-0/mutation.json'), 'utf8'),
+      );
+      const results: ShardResult[] = plan.shards.map((shard) => ({
+        plan,
+        completion: {
+          digest: plan.digest,
+          index: shard.index,
+          complete: true,
+          total: shard.expected.length,
+        },
+        report: JSON.parse(
+          readFileSync(join(directory, `report-${shard.index}/mutation.json`), 'utf8'),
+        ),
+      }));
+      const merged = mergeReports(results);
+      const keys = (report: MutationReport) =>
+        Object.entries(report.files).flatMap(([file, value]) =>
+          value.mutants.map((mutant) =>
+            mutantKey(file, { ...mutant, replacement: mutant.replacement! }),
+          ),
+        );
+      const planned = plan.shards.flatMap((shard) => shard.expected);
+      if (sample) {
+        // The sample is spread over the change, and every left-out mutant is accounted for once.
+        assert.equal(planned.length, sample);
+        assert.equal(plan.sample?.total, keys(baseline).length);
+        assertMutants(keys(baseline), [...planned, ...plan.sample!.skipped]);
+      } else assert.equal(plan.sample, undefined);
+      assertMutants(sample ? planned : keys(baseline), keys(merged));
+      // A sampled mutant gets the same result it gets in the full run.
+      const statuses = new Map(
+        Object.entries(baseline.files).flatMap(([file, value]) =>
+          value.mutants.map((mutant) => [
+            mutantKey(file, { ...mutant, replacement: mutant.replacement! }),
+            mutant.status,
+          ]),
+        ),
+      );
+      for (const [file, value] of Object.entries(merged.files))
+        for (const mutant of value.mutants)
+          assert.equal(
+            mutant.status,
+            statuses.get(mutantKey(file, { ...mutant, replacement: mutant.replacement! })),
+          );
+      // The shards skipped, not tested, each other's mutants: none ends as a compile error.
+      assert.ok(
+        Object.values(merged.files)
+          .flatMap((file) => file.mutants)
+          .every((mutant) => mutant.status !== 'CompileError'),
+      );
+      for (const shard of plan.shards) {
+        const progress = JSON.parse(
+          readFileSync(join(directory, `report-${shard.index}/progress.json`), 'utf8'),
+        );
+        assert.equal(progress.complete, true);
+        assert.equal(progress.total, shard.expected.length);
+        assert.equal(progress.completed, shard.expected.length);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a sample spreads evenly over the planned order and is the same on every shard', () => {
+  const keys = Array.from({ length: 10 }, (_, index) => `k${String(index).padStart(2, '0')}`);
+  assert.deepEqual([...sampleKeys(keys, 4)], ['k00', 'k02', 'k05', 'k07']);
+  assert.deepEqual([...sampleKeys(keys, 4)], [...sampleKeys(keys, 4)]);
+  assert.deepEqual([...sampleKeys(keys, 20)], keys, 'a change smaller than the cap runs whole');
+  assert.equal(sampleKeys(keys, 10).size, 10);
 });
 
 test('combined scores use mutant counts and reject duplicates', () => {

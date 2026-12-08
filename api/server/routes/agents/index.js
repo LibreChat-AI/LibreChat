@@ -14,8 +14,6 @@ const {
   getGenerationElapsedMs,
   isTemporaryGeneration,
   getJoblessStatus,
-  deleteAgentCheckpoint,
-  captureAgentCheckpointGeneration,
   createMessageFilterPii,
   createPrivateTextIngress,
   isPrivateTextChatSubmission,
@@ -29,6 +27,7 @@ const {
   generationRetryProbeLimiter,
   generationRetryLimiter,
   startSseKeepalive,
+  rejectBatchedAssistantSteer,
   omitProviderItemsFromEvent,
   toClientResumeState,
 } = require('@librechat/api');
@@ -59,19 +58,8 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const {
-  getFiles,
-  getMessages,
-  saveMessage,
-  saveConvo,
-  getPersistedPrivateTextId,
-  getPrivateMessageTexts,
-} = require('~/models');
-const {
-  recordScheduleOutcome,
-  beginScheduledStop,
-  acknowledgeScheduledStopPersistence,
-} = require('~/server/services/Schedules');
+const { getFiles } = require('~/models');
+const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const {
   reviewBackgroundResponse,
@@ -736,20 +724,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           interfaceConfig: req.config?.interfaceConfig,
           isTemporary: req.body?.isTemporary,
         },
-        {
-          jobs: GenerationJobManager,
-          messages: { getMessages, saveMessage, getPersistedPrivateTextId, getPrivateMessageTexts },
-          saveConvo,
-          checkpoints: {
-            capture: captureAgentCheckpointGeneration,
-            remove: deleteAgentCheckpoint,
-          },
-          schedules: {
-            beginScheduledStop,
-            acknowledgeScheduledStopPersistence,
-            recordScheduleOutcome,
-          },
-        },
+        { ...stop, jobs: GenerationJobManager },
       );
       const { status, body, retryAfter } = toStopResponse(stopped, {
         streamId: jobStreamId,
@@ -803,6 +778,7 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
 router.post(
   '/chat/compact',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   requireTermsAcceptance,
   ...steerLimiters,
   (req, res) =>
@@ -817,6 +793,7 @@ router.post(
 router.post(
   '/chat/steer',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -838,6 +815,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -871,6 +849,7 @@ router.post(
 router.post(
   '/chat/steer/arm',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   SteerController.SteerArmController,
 );

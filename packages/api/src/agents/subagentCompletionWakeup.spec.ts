@@ -4,14 +4,15 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { SubagentTaskWakeupRegistration } from './subagentThreads';
 import type { EnqueueAgentTrigger } from './subagentCompletionWakeup';
 import {
+  createSubagentCompletionWakeupHandler,
+  createSubagentCompletionWakeupResolver,
+  subagentCompletionLane,
+} from './subagentCompletionWakeup';
+import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
 } from './triggers/envelope';
-import {
-  createSubagentCompletionWakeupHandler,
-  createSubagentCompletionWakeupResolver,
-} from './subagentCompletionWakeup';
 
 const NOW = 1_775_000_000_000;
 
@@ -87,9 +88,26 @@ describe('createSubagentCompletionWakeupHandler', () => {
     });
     expect(envelope.input).toContain('waiting to complete');
     expect(options).toEqual({
-      orderingKey: 'subagent-completion:conversation-1',
+      orderingKey: 'subagent-completion:conversation-1:task-1',
       availableAt: new Date(NOW + 250),
     });
+  });
+
+  it('gives each child task its own lane, bounded for the queue', async () => {
+    const enqueue = enqueueMock();
+    const notify = createSubagentCompletionWakeupHandler(enqueue);
+    const long = 't'.repeat(256);
+
+    await notify(registration({ taskId: 'task-2' }));
+    await notify(registration({ taskId: long }));
+    await notify(registration({ taskId: long, parentConversationId: 'conversation-2' }));
+
+    const [sibling, bounded, other] = enqueue.mock.calls.map(([, options]) => options?.orderingKey);
+    expect(sibling).toBe('subagent-completion:conversation-1:task-2');
+    expect(bounded).toMatch(/^subagent-completion:[0-9a-f]{64}$/);
+    expect(other).toMatch(/^subagent-completion:[0-9a-f]{64}$/);
+    expect(other).not.toBe(bounded);
+    expect(subagentCompletionLane('conversation-1', long)).toBe(bounded);
   });
 
   it('keeps one idempotency identity across duplicate registration callbacks', async () => {
@@ -271,6 +289,33 @@ function orchestrationSnapshot(
 }
 
 describe('createSubagentCompletionWakeupResolver', () => {
+  it('leaves the result unclaimed when the target would create a persisted fork', async () => {
+    const { methods } = resolverMethods();
+    const read = methods.getMessages.getMockImplementation()!;
+    methods.getMessages.mockImplementation(async (filter) =>
+      filter.conversationId === 'conversation-1'
+        ? [
+            ...(await read(filter)).filter((row) => 'createdAt' in row && 'parentMessageId' in row),
+            {
+              messageId: 'user-only',
+              parentMessageId: 'wakeup-response',
+              isCreatedByUser: true,
+              createdAt: new Date(NOW),
+            },
+          ]
+        : read(filter),
+    );
+    const resolve = createSubagentCompletionWakeupResolver({
+      methods: methods as never,
+      getGenerationJob: async () => null,
+      getGenerationEpoch: async () => 123,
+    });
+    await expect(resolve(wakeupEnvelope(), { idempotencyKey: 'delivery-1' })).resolves.toEqual({
+      status: 'settled',
+    });
+    expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'inherits parent approval mode %s rather than child or event permissions',
     async (mode) => {

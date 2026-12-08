@@ -181,7 +181,9 @@ async function isBoundEventContinuation(
   ) {
     return null;
   }
-  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId);
+  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId, {
+    omitMessages: true,
+  });
   if (
     parent == null ||
     parent.subagentThread != null ||
@@ -212,7 +214,7 @@ async function resolveSubagentThreadWrite(
   const readConversation = (): Promise<IConversation | null> =>
     target.conversation !== undefined
       ? Promise.resolve(target.conversation)
-      : getConvo(userId, conversationId);
+      : getConvo(userId, conversationId, { omitMessages: true });
   /** New child IDs are returned synchronously by the SDK before Mongo creation can
    * finish. Their reserved UUID namespace closes that brief window on every replica. */
   if (isReservedSubagentThreadId(conversationId)) {
@@ -289,7 +291,9 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
           ...(tenantId == null ? {} : { tenantId }),
         }))
       ) {
-        const parent = await deps.getConvo(userId, lineage.parentConversationId);
+        const parent = await deps.getConvo(userId, lineage.parentConversationId, {
+          omitMessages: true,
+        });
         if (
           parent != null &&
           parent.subagentThread == null &&

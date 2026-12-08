@@ -430,6 +430,20 @@ endpoints:
         topP: 0.95
         presencePenalty: 0.5
 
+    # Dedicated custom endpoint for custom modelLabels acceptance tests.
+    # No modelDisplayLabel so message attribution hover labels are also exercised.
+    - name: 'Mock Labelled'
+      apiKey: 'e2e-mock-key-labelled'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default:
+          - 'mock-labelled-opus'
+          - 'mock-unlabelled-sonnet'
+        fetch: false
+      modelLabels:
+        mock-labelled-opus: 'Opus 4.8 Friendly'
+      titleConvo: false
+
 modelSpecs:
   prioritize: true
   # Enforcement would reject sends from the non-spec paths addedEndpoints
@@ -446,6 +460,7 @@ modelSpecs:
     - 'Mock Provider E'
     - 'Mock Provider F'
     - 'Mock Gemini'
+    - 'Mock Labelled'
     - 'agents'
   list:
     - name: 'e2e-handoff-specialist'

@@ -33,6 +33,7 @@ import { updateConversationTag } from '~/utils/conversationTags';
 import { invalidateAssistantDetails } from './Assistants/cache';
 import { isTemporaryConversation } from '~/utils/conversation';
 import { markTitleGenerationProcessed } from './SSE/queries';
+import { mergeDraftApproval } from '~/utils/draftApproval';
 import { useConversationTagsQuery } from './queries';
 
 export const useUpdateConversationMutation = (
@@ -77,7 +78,14 @@ export const useUpdateConversationMutation = (
             updatedAt: updatedConvo.updatedAt,
           };
         };
-        queryClient.setQueryData<t.TConversation>([QueryKeys.conversation, targetId], applyRename);
+        queryClient.setQueryData<t.TConversation>([QueryKeys.conversation, targetId], (previous) =>
+          applyRename(
+            previous ??
+              (updatedConvo.conversationId === targetId
+                ? mergeDraftApproval(queryClient, updatedConvo)
+                : updatedConvo),
+          ),
+        );
         updateConvoInAllQueries(queryClient, targetId, applyRename);
         /* A title-keyset cursor encodes the old ordering; patching loaded rows
          * cannot repair boundaries that have not been fetched yet. */
@@ -163,9 +171,13 @@ export const useArchiveConvoMutation = (
           }
         }
 
+        const restored =
+          !isArchived && _data.conversationId === vars.conversationId
+            ? mergeDraftApproval(queryClient, _data)
+            : _data;
         queryClient.setQueryData(
           [QueryKeys.conversation, vars.conversationId],
-          isArchived ? null : _data,
+          isArchived ? null : restored,
         );
         if (isArchived) {
           clearNewConversationAlias(queryClient, vars.conversationId);

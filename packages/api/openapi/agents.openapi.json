@@ -103,11 +103,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "A referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }
@@ -511,11 +518,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "The agent changed during the write, a referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }

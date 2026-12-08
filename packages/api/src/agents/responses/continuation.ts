@@ -22,36 +22,55 @@ export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
 ): ReturnType<typeof formatAgentMessages> {
-  if (!payload.some((message) => message.clientToolOrigin))
-    return formatAgentMessages(payload, {}, tools);
-  const names = new Map<string, string>();
-  const prefix = `client_${randomUUID().replaceAll('-', '')}_`;
+  const aliases = new Map<string, { name: string; itemId?: string }>();
+  let prefix: string | undefined;
   const history = payload.map((message) => {
-    if (!message.clientToolOrigin || !Array.isArray(message.content)) return message;
-    const ids = new Set(message.clientToolOrigin.callIds);
-    const content = message.content.map((part) => {
-      if (
-        part.type !== ContentTypes.TOOL_CALL ||
-        !('tool_call' in part) ||
-        !ids.has(part.tool_call.id)
-      )
-        return part;
-      const alias = `${prefix}${names.size}`;
-      names.set(alias, part.tool_call.name);
-      return { ...part, tool_call: { ...part.tool_call, name: alias } };
-    });
-    return { ...message, content };
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
+    const ids = message.clientToolOrigin && new Set(message.clientToolOrigin.callIds);
+    let content: typeof message.content | undefined;
+    for (let index = 0; index < message.content.length; index++) {
+      const part = message.content[index];
+      if (part.type !== ContentTypes.TOOL_CALL || !('tool_call' in part) || !part.tool_call) {
+        continue;
+      }
+      const { responseItemId } = part;
+      const { id, name } = part.tool_call;
+      if (!ids?.has(id) && !(responseItemId && tools.has(name))) continue;
+      prefix ??= `client_${randomUUID().replaceAll('-', '')}_`;
+      const alias = `${prefix}${aliases.size}`;
+      aliases.set(alias, { name, itemId: responseItemId });
+      (content ??= message.content.slice())[index] = {
+        ...part,
+        tool_call: { ...part.tool_call, name: alias },
+      };
+    }
+    return content ? { ...message, content } : message;
   });
-  if (names.size === 0) return formatAgentMessages(payload, {}, tools);
-  const formatted = formatAgentMessages(history, {}, new Set([...tools, ...names.keys()]));
+  if (aliases.size === 0) return formatAgentMessages(payload, {}, tools);
+  const formatted = formatAgentMessages(history, {}, new Set([...tools, ...aliases.keys()]));
   for (const message of formatted.messages) {
     if ('tool_calls' in message) {
-      for (const call of message.tool_calls ?? []) call.name = names.get(call.name) ?? call.name;
+      const items: Array<[string, string]> = [];
+      for (const call of message.tool_calls ?? []) {
+        const alias = aliases.get(call.name);
+        if (!alias) continue;
+        call.name = alias.name;
+        if (call.id && alias.itemId) items.push([call.id, alias.itemId]);
+      }
+      if (items.length > 0) {
+        // LangChain's Responses serializer keeps item IDs separate from tool call IDs.
+        const key = '__openai_function_call_ids__';
+        message.additional_kwargs[key] = {
+          ...(message.additional_kwargs[key] as Record<string, string> | undefined),
+          ...Object.fromEntries(items),
+        };
+      }
     }
-    if (message.role === 'tool' && message.name && names.has(message.name)) {
-      const name = names.get(message.name)!;
-      message.name = name;
-      message.lc_kwargs.name = name;
+    if (message.role !== 'tool' || !message.name) continue;
+    const alias = aliases.get(message.name);
+    if (alias) {
+      message.name = alias.name;
+      message.lc_kwargs.name = alias.name;
     }
   }
   return formatted;

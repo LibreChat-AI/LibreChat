@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
 import { loginPage } from 'librechat-data-provider';
-import { Spinner, Button, Alert, Input } from '@librechat/client';
 import { useRequestPasswordResetMutation } from 'librechat-data-provider/react-query';
+import { FieldMessage, Spinner, Button, Alert, Input, floatingLabel } from '@librechat/client';
 import type { TRequestPasswordReset } from 'librechat-data-provider';
 import type { FC, ReactNode } from 'react';
 import type { TLoginLayoutContext } from '~/common';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
 import { useLocalize } from '~/hooks';
+import cn from '~/utils/cn';
 
 const BodyTextWrapper: FC<{ children: ReactNode; unavailable?: boolean }> = ({
   children,
@@ -96,7 +98,7 @@ function RequestPasswordReset() {
       method="POST"
       onSubmit={handleSubmit(onSubmit)}
     >
-      <div className="space-y-2">
+      <div className="space-y-1">
         <div className="relative">
           <Input
             colorTransition
@@ -111,8 +113,8 @@ function RequestPasswordReset() {
                 message: localize('com_auth_email_min_length'),
               },
               maxLength: {
-                value: 120,
-                message: localize('com_auth_email_max_length'),
+                value: AUTH_EMAIL_MAX_LENGTH,
+                message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
               },
               pattern: {
                 value: /\S+@\S+\.\S+/,
@@ -120,21 +122,21 @@ function RequestPasswordReset() {
               },
             })}
             aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'email-error' : undefined}
             variant="floating"
             placeholder=" "
           />
           <label
             htmlFor="email"
-            className="bg-surface-primary theme-field-fill:bg-transparent theme-field-fill:bg-linear-to-b theme-field-fill:from-transparent theme-field-fill:from-38% theme-field-fill:to-field-fill theme-field-fill:to-38% text-text-secondary peer-placeholder-shown:text-text-tertiary peer-focus:text-accent-primary peer-placeholder-shown:top-theme-auth-label-rest absolute inset-s-2 -top-2 z-10 px-2 text-sm transition-all peer-placeholder-shown:text-base peer-focus:-top-2 peer-focus:text-sm"
+            className={cn(
+              floatingLabel,
+              'text-text-secondary peer-placeholder-shown:text-text-tertiary start-2 scale-90 text-base peer-focus:scale-90',
+            )}
           >
             {localize('com_auth_email_address')}
           </label>
         </div>
-        {errors.email && (
-          <p role="alert" className="text-text-destructive text-sm font-medium">
-            {errors.email.message}
-          </p>
-        )}
+        <FieldMessage id="email-error" message={errors.email?.message} className="mt-1" />
       </div>
       <div className="space-y-4">
         <Button

@@ -4,6 +4,7 @@ import { ResizablePanel, ResizablePanelGroup } from '@librechat/client';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import useDirection from '~/hooks/Nav/useDirection';
+import { PanelTransition } from '~/components/ui';
 import ArtifactsPanel from './ArtifactsPanel';
 
 const PANEL_IDS_SINGLE = ['messages-view'];
@@ -76,7 +77,11 @@ const SidePanelGroup = memo(({ panel, children }: SidePanelProps) => {
           {reversed ? panels.reverse() : panels}
         </ResizablePanelGroup>
       </div>
-      {panel != null && isSmallScreen && <div className="fixed inset-0 z-[100]">{panel}</div>}
+      {panel != null && isSmallScreen && (
+        <PanelTransition id="sheet" from="end" className="fixed inset-0 z-[100]">
+          {panel}
+        </PanelTransition>
+      )}
     </>
   );
 });

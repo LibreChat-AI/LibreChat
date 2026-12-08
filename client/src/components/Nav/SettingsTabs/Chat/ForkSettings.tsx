@@ -17,8 +17,8 @@ export const ForkSettings = () => {
   ];
 
   return (
-    <>
-      <div className="pb-3">
+    <div className="flex flex-col gap-6">
+      <div>
         <div className="flex items-center justify-between">
           <div id="remember-default-fork-label"> {localize('com_ui_fork_default')} </div>
           <Switch
@@ -32,7 +32,7 @@ export const ForkSettings = () => {
         </div>
       </div>
       {remember && (
-        <div className="pb-3">
+        <div>
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-2">
               <div id="fork-change-default-label">{localize('com_ui_fork_change_default')}</div>
@@ -53,7 +53,7 @@ export const ForkSettings = () => {
           </div>
         </div>
       )}
-      <div className="pb-3">
+      <div>
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <div id="split-at-target-label">{localize('com_ui_fork_split_target_setting')}</div>
@@ -72,6 +72,6 @@ export const ForkSettings = () => {
           />
         </div>
       </div>
-    </>
+    </div>
   );
 };

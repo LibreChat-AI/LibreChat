@@ -193,6 +193,11 @@ export abstract class UserConnectionManager {
     return this.toolConfigGenerations.get(connection);
   }
 
+  /** Whether distributed lease renewal marked this durable connection as superseded. */
+  protected hasLostToolPublicationLease(connection: MCPConnection): boolean {
+    return this.lostToolPublicationLeases.has(connection);
+  }
+
   protected getSuppliedConnectionTarget({
     connectionTarget,
     serverConfig,

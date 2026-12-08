@@ -147,7 +147,7 @@ export const SegmentedMeter: React.ForwardRefExoticComponent<
               key={segment.id}
               aria-hidden="true"
               className={cn(
-                'h-full transition-[width,opacity] duration-300 motion-reduce:transition-none',
+                'h-full transition-opacity duration-150 motion-reduce:transition-none',
                 seriesSwatchClass(segment),
                 highlightId != null && segment.id !== highlightId && 'opacity-40',
               )}

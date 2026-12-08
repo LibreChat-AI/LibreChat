@@ -1234,6 +1234,34 @@ export interface GetAgent {
   ): Promise<IAgent | null>;
 }
 
+type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
+
+type UpdateAgentOptions = {
+  updatingUserId?: string | null;
+  forceVersion?: boolean;
+  skipVersioning?: boolean;
+  /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
+  preserveMCPAccess?: boolean;
+  expectedMCPAccess?: ExpectedMCPAccess;
+  /** The tool list the caller read; the write lands only while the stored list equals it. */
+  expectedTools?: string[];
+};
+
+/** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
+ *  so the result is never null. */
+export interface UpdateAgent {
+  (
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  (
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options?: UpdateAgentOptions,
+  ): Promise<IAgent | null>;
+}
+
 export function createAgentMethods(
   mongoose: typeof import('mongoose'),
   deps: AgentDeps,
@@ -1264,18 +1292,7 @@ export function createAgentMethods(
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
-  updateAgent: (
-    searchParameter: FilterQuery<IAgent>,
-    updateData: Record<string, unknown>,
-    options?: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    },
-  ) => Promise<IAgent | null>;
+  updateAgent: UpdateAgent;
   updateAgentAvatar: (params: {
     id: string;
     avatar: { filepath: string; source: string };
@@ -1550,6 +1567,8 @@ export function createAgentMethods(
   /**
    * Get an agent document with a `version` count, excluding the heavy `versions` array.
    * Used when loading the editor so large version histories aren't transferred eagerly.
+   * An aggregate ignores the schema's `select: false`, so the favorite counters are
+   * excluded here.
    */
   async function getAgentWithVersionCount(
     searchParameter: FilterQuery<IAgent>,
@@ -1558,7 +1577,7 @@ export function createAgentMethods(
     const [agent] = await Agent.aggregate<IAgent & { version: number }>([
       { $match: searchParameter },
       { $addFields: { version: { $size: { $ifNull: ['$versions', []] } } } },
-      { $project: { versions: 0 } },
+      { $project: { versions: 0, favoriteCount: 0, favoriteRaisedAt: 0 } },
     ]);
     return agent ?? null;
   }
@@ -1709,17 +1728,20 @@ export function createAgentMethods(
    * or create a new agent if it doesn't exist.
    * When an agent is updated, a copy of the current state will be saved to the versions array.
    */
+  function updateAgent(
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  function updateAgent(
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options?: UpdateAgentOptions,
+  ): Promise<IAgent | null>;
   async function updateAgent(
     searchParameter: FilterQuery<IAgent>,
     updateData: Record<string, unknown>,
-    options: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    } = {},
+    options: UpdateAgentOptions = {},
   ): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const { updatingUserId = null, forceVersion = false, skipVersioning = false } = options;
@@ -1729,10 +1751,11 @@ export function createAgentMethods(
     let suppressedVersionEntry = false;
 
     const currentAgent = await Agent.findOne(searchParameter);
-    if (!currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess)) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    const fenced = Boolean(
+      options.preserveMCPAccess || options.expectedMCPAccess || options.expectedTools,
+    );
+    if (!currentAgent && fenced) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
@@ -1931,6 +1954,16 @@ export function createAgentMethods(
         ],
       };
     }
+    if (options.expectedTools) {
+      /** Two saves in one millisecond pass the `updatedAt` check; the tool list does not. */
+      const tools = options.expectedTools;
+      updateFilter = {
+        $and: [
+          updateFilter,
+          tools.length > 0 ? { tools } : { $or: [{ tools: [] }, { tools: null }] },
+        ],
+      };
+    }
     if (currentAgent?.author != null) {
       await holdFiles(
         mongoose,
@@ -1960,10 +1993,8 @@ export function createAgentMethods(
       },
     );
 
-    if (currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess) && !updatedAgent) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    if (currentAgent && fenced && !updatedAgent) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
 
     /** `version` is a response-only field holding the count of `versions`. It is reported

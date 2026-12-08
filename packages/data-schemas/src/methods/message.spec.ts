@@ -4146,6 +4146,36 @@ describe('Message Operations', () => {
       expect(messages[0].text).toBe('First message');
       expect(messages[1].text).toBe('Second message');
     });
+
+    it('loads a history longer than the default first batch in one round trip', async () => {
+      /* The driver's first batch holds 101 rows, so every chat longer than that cost an
+         extra getMore round trip even though the whole history is always read. */
+      const conversationId = uuidv4();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Message.collection.insertMany(
+        Array.from({ length: 150 }, (_, i) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: `Message ${i}`,
+          isCreatedByUser: i % 2 === 0,
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const messages = await getMessages({ conversationId, user: 'user123' });
+      await db.command({ profile: 0 });
+      const getMores = await db
+        .collection('system.profile')
+        .countDocuments({ ns: `${db.databaseName}.messages`, op: 'getmore' });
+      await db.collection('system.profile').drop();
+
+      expect(messages).toHaveLength(150);
+      expect(getMores).toBe(0);
+    });
   });
 
   describe('getMessagesForSubagentThreadView', () => {

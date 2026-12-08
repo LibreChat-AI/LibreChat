@@ -611,7 +611,7 @@ function DataTable<TData extends Record<string, unknown>, TValue>({
       )}
       <div
         ref={tableContainerRef}
-        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain will-change-scroll"
+        className="relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain"
         style={
           {
             /** Inherited by memoized cells and skeletons so one scaled breakpoint

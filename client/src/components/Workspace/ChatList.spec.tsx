@@ -212,4 +212,34 @@ describe('workspace chat list', () => {
     renderList({ scrollKey: 'restore-b' });
     expect((scroller() as HTMLElement).scrollTop).toBe(0);
   });
+
+  /** The virtualizer scrolls the container to the offset it holds as it attaches. A browser does
+   *  that, and jsdom has no `scrollTo`, so the test gives it one that moves the container. The
+   *  grid also finds its container by the `overflow-y` it computes, which jsdom only knows from a
+   *  stylesheet. */
+  it('keeps the restored place when the grid attaches to the list', () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      writable: true,
+      value(this: HTMLElement, options: ScrollToOptions) {
+        this.scrollTop = options.top ?? 0;
+      },
+    });
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = '.overflow-y-auto { overflow-y: auto; }';
+    try {
+      const view = renderList({ scrollKey: 'attach-a' });
+      const scroller = () =>
+        screen.getByRole('list', { name: 'com_ui_chats' }).parentElement as HTMLElement;
+      scroller().scrollTop = 120;
+      fireEvent.scroll(scroller());
+      view.unmount();
+
+      renderList({ scrollKey: 'attach-a' });
+      expect(scroller().scrollTop).toBe(120);
+    } finally {
+      style.remove();
+      delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+    }
+  });
 });

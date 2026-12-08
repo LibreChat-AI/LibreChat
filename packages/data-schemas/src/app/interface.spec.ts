@@ -550,7 +550,7 @@ describe('loadDefaultInterface', () => {
 
 describe('playground deployment gate', () => {
   it.each([
-    [undefined, false],
+    [undefined, true],
     [false, false],
     [true, true],
   ])('resolves playground %s to %s', async (configured, expected) => {

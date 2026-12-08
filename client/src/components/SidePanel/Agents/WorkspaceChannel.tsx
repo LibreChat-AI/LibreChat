@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Trans } from 'react-i18next';
-import { ExternalLink, Info, Plus } from 'lucide-react';
+import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -232,9 +232,7 @@ export default function WorkspaceChannel({
                 localize('com_ui_channels_slack_connection')}
             </span>
             {unavailable && (
-              <InfoHoverCard text={localize('com_ui_channels_workspace_reconnect_help')}>
-                <Info className="text-text-tertiary size-4" aria-hidden="true" />
-              </InfoHoverCard>
+              <InfoHoverCard text={localize('com_ui_channels_workspace_reconnect_help')} />
             )}
           </div>
           {unavailable && (

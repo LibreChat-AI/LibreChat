@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { memo, useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { Folder } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { flexRender, useReactTable, getCoreRowModel } from '@tanstack/react-table';
@@ -23,9 +23,10 @@ import type {
   FileListSortOrder,
   TFile,
 } from 'librechat-data-provider';
-import type { RowSelectionState, SortingState } from '@tanstack/react-table';
+import type { RowSelectionState, SortingState, Updater } from '@tanstack/react-table';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
+import type { RowToggleHandler } from './Columns';
 import { useDeleteFilesFromTable } from '~/hooks/Files';
 import { useColumns } from './Columns';
 import { Controls } from './Controls';
@@ -38,9 +39,23 @@ import { cn } from '~/utils';
 const sortLabels = { asc: 'ascending', desc: 'descending', none: undefined } as const;
 const ESTIMATED_ROW_HEIGHT = 60;
 const KEYBOARD_PAGE_STEP = 10;
+const EMPTY_FILES: TFile[] = [];
+const getFileRowId = (file: TFile) => file.file_id;
+const DEFAULT_COLUMN = {
+  minSize: 0,
+  size: Number.MAX_SAFE_INTEGER,
+  maxSize: Number.MAX_SAFE_INTEGER,
+};
 
-function columnWidth(id: string, size: number) {
-  if (id === 'actions') return 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
+function columnWidth(id: string, size: number, narrow: boolean) {
+  if (id === 'actions') {
+    return narrow
+      ? 'calc(var(--theme-button-height-xs, 1.75rem) + 1rem)'
+      : 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
+  }
+  if (id === 'select' && narrow) {
+    return 'calc(var(--theme-checkbox-size, 1rem) + 1rem)';
+  }
   return size === Number.MAX_SAFE_INTEGER ? 'auto' : size;
 }
 
@@ -61,6 +76,365 @@ function focusRowControl(container: HTMLElement | null, rowIndex: number, col?: 
   target.focus({ preventScroll: true });
   return true;
 }
+
+const FilesGrid = memo(function FilesGrid({
+  data,
+  total,
+  hasActiveFilters,
+  sortBy,
+  sortOrder,
+  hasNextPage,
+  isLoading,
+  isFetching,
+  isFetchingNextPage,
+  isError,
+  onFetchNextPage,
+  onRetry,
+  onClearAllFilters,
+  pagesLoaded,
+  isSmallScreen,
+  rowSelection,
+  onRowSelectionChange,
+  onToggleRow,
+  onToggleAll,
+  onDelete,
+  isDeleting,
+  scrollRef,
+  pendingFocusRef,
+  rowsRef,
+}: {
+  data: TFile[];
+  total?: number;
+  hasActiveFilters: boolean;
+  sortBy: FileListSortBy;
+  sortOrder: FileListSortOrder;
+  hasNextPage: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+  isFetchingNextPage: boolean;
+  isError: boolean;
+  onFetchNextPage: () => void;
+  onRetry: () => void;
+  onClearAllFilters: () => void;
+  pagesLoaded: number;
+  isSmallScreen: boolean;
+  rowSelection: RowSelectionState;
+  onRowSelectionChange: (updater: Updater<RowSelectionState>) => void;
+  onToggleRow: RowToggleHandler;
+  onToggleAll: (checked: boolean) => void;
+  onDelete: (files: TFile[]) => Promise<void>;
+  isDeleting: boolean;
+  scrollRef: React.RefObject<HTMLDivElement>;
+  pendingFocusRef: React.MutableRefObject<{ index: number; col?: string } | null>;
+  rowsRef: React.MutableRefObject<Array<{ id: string }>>;
+}) {
+  const localize = useLocalize();
+  const sorting = useMemo<SortingState>(
+    () => [{ id: sortBy, desc: sortOrder === 'desc' }],
+    [sortBy, sortOrder],
+  );
+  const columnVisibility = useMemo(
+    () => ({
+      source: false,
+      context: false,
+      updatedAt: !isSmallScreen,
+      bytes: !isSmallScreen,
+    }),
+    [isSmallScreen],
+  );
+
+  const columns = useColumns(isSmallScreen, onToggleRow, onToggleAll, hasNextPage);
+
+  const table = useReactTable({
+    getRowId: getFileRowId,
+    data,
+    columns,
+    manualSorting: true,
+    manualFiltering: true,
+    autoResetPageIndex: false,
+    defaultColumn: DEFAULT_COLUMN,
+    getCoreRowModel: getCoreRowModel(),
+    onRowSelectionChange,
+    state: {
+      sorting,
+      columnVisibility,
+      rowSelection,
+    },
+  });
+
+  const { rows } = table.getRowModel();
+  rowsRef.current = rows;
+
+  const estimateSize = useCallback(() => ESTIMATED_ROW_HEIGHT, []);
+  const getItemKey = useCallback((index: number) => rows[index]?.id ?? index, [rows]);
+  const getScrollElement = useCallback(() => scrollRef.current, [scrollRef]);
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement,
+    estimateSize,
+    getItemKey,
+    overscan: 8,
+    initialRect: { width: 640, height: 480 },
+  });
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const lastVirtualIndex = virtualRows[virtualRows.length - 1]?.index ?? -1;
+
+  useEffect(() => {
+    if (
+      hasNextPage &&
+      !isFetching &&
+      !isError &&
+      rows.length > 0 &&
+      lastVirtualIndex >= rows.length - 8
+    ) {
+      onFetchNextPage();
+    }
+  }, [hasNextPage, isFetching, isError, rows.length, lastVirtualIndex, onFetchNextPage]);
+
+  // Complete deferred focus once a virtualized row scrolled into view via keyboard mounts.
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    if (rows.length === 0 || pending.index >= rows.length) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    if (focusRowControl(scrollRef.current, pending.index, pending.col)) {
+      pendingFocusRef.current = null;
+    }
+  }, [virtualRows, rows.length, pendingFocusRef, scrollRef]);
+
+  const handleBodyKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLTableSectionElement>) => {
+      if (event.defaultPrevented || rows.length === 0) return;
+      const target = event.target as HTMLElement | null;
+      if (!target || target.closest('[role="menu"], [aria-haspopup]') != null) return;
+      const rowElement = target.closest<HTMLElement>('tr[data-index]');
+      if (!rowElement) return;
+      const currentIndex = Number(rowElement.getAttribute('data-index'));
+      if (!Number.isInteger(currentIndex)) return;
+
+      let nextIndex: number | null = null;
+      if (event.key === 'ArrowDown') {
+        nextIndex = Math.min(rows.length - 1, currentIndex + 1);
+      } else if (event.key === 'ArrowUp') {
+        nextIndex = Math.max(0, currentIndex - 1);
+      } else if (event.key === 'PageDown') {
+        nextIndex = Math.min(rows.length - 1, currentIndex + KEYBOARD_PAGE_STEP);
+      } else if (event.key === 'PageUp') {
+        nextIndex = Math.max(0, currentIndex - KEYBOARD_PAGE_STEP);
+      } else if (event.key === 'Home') {
+        nextIndex = 0;
+      } else if (event.key === 'End') {
+        nextIndex = rows.length - 1;
+      }
+
+      if (nextIndex == null || nextIndex === currentIndex) return;
+      event.preventDefault();
+
+      const col =
+        target.closest<HTMLElement>('td[data-col]')?.getAttribute('data-col') ?? undefined;
+      pendingFocusRef.current = { index: nextIndex, col };
+      rowVirtualizer.scrollToIndex(nextIndex, { align: 'auto' });
+      if (focusRowControl(scrollRef.current, nextIndex, col)) {
+        pendingFocusRef.current = null;
+      }
+      if (hasNextPage && !isFetching && !isError && nextIndex >= rows.length - 8) {
+        onFetchNextPage();
+      }
+    },
+    [
+      rows.length,
+      rowVirtualizer,
+      hasNextPage,
+      isFetching,
+      isError,
+      onFetchNextPage,
+      pendingFocusRef,
+      scrollRef,
+    ],
+  );
+
+  const paddingTop = virtualRows[0]?.start ?? 0;
+  const paddingBottom =
+    virtualRows.length > 0
+      ? rowVirtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1]?.end ?? 0)
+      : 0;
+  const visibleColumnCount = table.getVisibleLeafColumns().length;
+
+  let ariaRowCount: number | undefined;
+  if (rows.length > 0) {
+    if (total != null) {
+      ariaRowCount = Math.max(total, rows.length) + 1;
+    } else if (hasNextPage) {
+      ariaRowCount = -1;
+    } else {
+      ariaRowCount = rows.length + 1;
+    }
+  }
+
+  if (isError && rows.length === 0) {
+    return (
+      <Alert variant="error">
+        {localize('com_files_load_error')}{' '}
+        <Button variant="outline" onClick={onRetry}>
+          {localize('com_ui_retry')}
+        </Button>
+      </Alert>
+    );
+  }
+
+  return (
+    <div
+      ref={scrollRef}
+      id="my-files-list"
+      tabIndex={-1}
+      role="region"
+      aria-label={localize('com_nav_my_files')}
+      className="border-border-light relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto rounded-md border"
+    >
+      {isLoading && rows.length === 0 ? (
+        <Loading />
+      ) : (
+        <>
+          {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
+              must not add its own scrolling wrapper inside it. */}
+          <Table
+            unwrapped
+            aria-rowcount={ariaRowCount}
+            className={cn('w-full table-fixed', rows.length === 0 && 'h-full')}
+          >
+            <TableHeader sticky>
+              {table.getHeaderGroups().map((headerGroup) => (
+                <TableRow key={headerGroup.id} aria-rowindex={1}>
+                  {headerGroup.headers.map((header) => (
+                    <TableHead
+                      key={header.id}
+                      aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
+                      size="sm"
+                      className="whitespace-nowrap"
+                      style={{
+                        width: columnWidth(header.column.id, header.getSize(), isSmallScreen),
+                      }}
+                    >
+                      {header.isPlaceholder
+                        ? null
+                        : flexRender(header.column.columnDef.header, header.getContext())}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              ))}
+            </TableHeader>
+            <TableBody
+              className="w-full"
+              onKeyDown={handleBodyKeyDown}
+              onMouseDown={() => {
+                pendingFocusRef.current = null;
+              }}
+            >
+              {rows.length > 0 ? (
+                <>
+                  {paddingTop > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
+                    </tr>
+                  )}
+                  {virtualRows.map((virtualRow) => {
+                    const row = rows[virtualRow.index];
+                    if (!row) {
+                      return null;
+                    }
+                    return (
+                      <TableRow
+                        selectable
+                        key={virtualRow.key}
+                        ref={rowVirtualizer.measureElement}
+                        data-index={virtualRow.index}
+                        aria-rowindex={virtualRow.index + 2}
+                        data-state={row.getIsSelected() && 'selected'}
+                      >
+                        {row.getVisibleCells().map((cell) => (
+                          <TableCell
+                            key={cell.id}
+                            data-col={cell.column.id}
+                            size="compact"
+                            className={cn(
+                              cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
+                            )}
+                          >
+                            {cell.column.id === 'actions' ? (
+                              <Actions
+                                file={row.original}
+                                onDelete={onDelete}
+                                deleting={isDeleting}
+                              />
+                            ) : (
+                              flexRender(cell.column.columnDef.cell, cell.getContext())
+                            )}
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    );
+                  })}
+                  {paddingBottom > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
+                    </tr>
+                  )}
+                </>
+              ) : (
+                <TableRow interactive={false}>
+                  <TableCell
+                    colSpan={visibleColumnCount}
+                    className="h-full text-center align-middle"
+                  >
+                    <EmptyState
+                      icon={Folder}
+                      title={
+                        hasActiveFilters
+                          ? localize('com_files_no_results')
+                          : localize('com_files_empty_library')
+                      }
+                      action={
+                        hasActiveFilters ? (
+                          <Button variant="link" onClick={onClearAllFilters}>
+                            {localize('com_ui_clear_filters')}
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+          <span role="status" aria-live="polite" className="sr-only">
+            {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
+          </span>
+          {isError && rows.length > 0 && (
+            <div className="p-2">
+              <Alert variant="error">{localize('com_files_load_error')}</Alert>
+            </div>
+          )}
+          {(hasNextPage || (isError && rows.length > 0)) && (
+            <div className="flex justify-center py-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isFetching}
+                onClick={isError ? onRetry : onFetchNextPage}
+              >
+                {isFetchingNextPage && <Spinner className="me-2 size-3.5" />}
+                {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
 
 export default function DataTable({
   data,
@@ -119,44 +493,38 @@ export default function DataTable({
   const bulkTrigger = useRef<HTMLButtonElement>(null);
   const [hasFailure, setHasFailure] = useState(false);
   const { deleteFiles } = useDeleteFilesFromTable(onTrashed, capture);
+  const deleteFilesRef = useRef(deleteFiles);
+  deleteFilesRef.current = deleteFiles;
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const anchorRowIdRef = useRef<string | null>(null);
   const pendingFocusRef = useRef<{ index: number; col?: string } | null>(null);
   const rowsRef = useRef<Array<{ id: string }>>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  const remove = useCallback(
-    async (files: TFile[]) => {
-      setIsDeleting(true);
-      setHasFailure(false);
-      try {
-        const failed = await deleteFiles(files);
-        setHasFailure(failed.size > 0);
-        setRowSelection((current) => {
-          const next = { ...current };
-          for (const file of files) {
-            if (failed.has(file.file_id)) {
-              next[file.file_id] = true;
-            } else {
-              delete next[file.file_id];
-            }
+  const remove = useCallback(async (files: TFile[]) => {
+    setIsDeleting(true);
+    setHasFailure(false);
+    try {
+      const failed = await deleteFilesRef.current(files);
+      setHasFailure(failed.size > 0);
+      setRowSelection((current) => {
+        const next = { ...current };
+        for (const file of files) {
+          if (failed.has(file.file_id)) {
+            next[file.file_id] = true;
+          } else {
+            delete next[file.file_id];
           }
-          return next;
-        });
-      } finally {
-        setIsDeleting(false);
-      }
-    },
-    [deleteFiles],
-  );
+        }
+        return next;
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  }, []);
 
   const isSmallScreen = useMediaQuery('(max-width: 639px)');
-  const sorting = useMemo<SortingState>(
-    () => [{ id: sortBy, desc: sortOrder === 'desc' }],
-    [sortBy, sortOrder],
-  );
-
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   const handleToggleRow = useCallback(
     (rowIndex: number, fileId: string, nextChecked: boolean, shiftKey: boolean) => {
@@ -200,7 +568,7 @@ export default function DataTable({
   const handleToggleAll = useCallback((checked: boolean) => {
     anchorRowIdRef.current = null;
     if (!checked) {
-      setRowSelection({});
+      setRowSelection((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       return;
     }
     const next: RowSelectionState = {};
@@ -210,151 +578,32 @@ export default function DataTable({
     setRowSelection(next);
   }, []);
 
-  const columns = useColumns(isSmallScreen, handleToggleRow, handleToggleAll, hasNextPage);
-
-  const table = useReactTable({
-    getRowId: (file) => file.file_id,
-    data,
-    columns,
-    manualSorting: true,
-    manualFiltering: true,
-    autoResetPageIndex: false,
-    defaultColumn: {
-      minSize: 0,
-      size: Number.MAX_SAFE_INTEGER,
-      maxSize: Number.MAX_SAFE_INTEGER,
-    },
-    getCoreRowModel: getCoreRowModel(),
-    onRowSelectionChange: setRowSelection,
-    state: {
-      sorting,
-      columnVisibility: {
-        source: false,
-        context: false,
-        updatedAt: !isSmallScreen,
-        bytes: !isSmallScreen,
-      },
-      rowSelection,
-    },
-  });
-
-  const { rows } = table.getRowModel();
-  rowsRef.current = rows;
-
-  const estimateSize = useCallback(() => ESTIMATED_ROW_HEIGHT, []);
-  const getItemKey = useCallback((index: number) => rows[index]?.id ?? index, [rows]);
-  const rowVirtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize,
-    getItemKey,
-    overscan: 8,
-    initialRect: { width: 640, height: 480 },
-  });
-
   // Changing search, filters, or sort resets scroll position and clears selection so
   // hidden items from a previous query cannot be deleted accidentally.
   useEffect(() => {
-    setRowSelection({});
+    setRowSelection((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     anchorRowIdRef.current = null;
     pendingFocusRef.current = null;
-    if (scrollRef.current) {
+    if (scrollRef.current && scrollRef.current.scrollTop !== 0) {
       scrollRef.current.scrollTop = 0;
     }
   }, [search, activeSearch, source, context, sortBy, sortOrder]);
 
-  const virtualRows = rowVirtualizer.getVirtualItems();
-  const lastVirtualIndex = virtualRows[virtualRows.length - 1]?.index ?? -1;
+  const handleClearToolbarFilters = useCallback(() => {
+    onSourceChange(undefined);
+    onContextChange(undefined);
+  }, [onSourceChange, onContextChange]);
 
-  useEffect(() => {
-    if (
-      hasNextPage &&
-      !isFetching &&
-      !isError &&
-      rows.length > 0 &&
-      lastVirtualIndex >= rows.length - 8
-    ) {
-      onFetchNextPage();
+  const selectedFiles = useMemo(() => {
+    if (Object.keys(rowSelection).length === 0) {
+      return EMPTY_FILES;
     }
-  }, [hasNextPage, isFetching, isError, rows.length, lastVirtualIndex, onFetchNextPage]);
+    return data.filter((file) => Boolean(rowSelection[file.file_id]));
+  }, [data, rowSelection]);
 
-  // Complete deferred focus once a virtualized row scrolled into view via keyboard mounts.
-  useEffect(() => {
-    const pending = pendingFocusRef.current;
-    if (!pending) return;
-    if (rows.length === 0 || pending.index >= rows.length) {
-      pendingFocusRef.current = null;
-      return;
-    }
-    if (focusRowControl(scrollRef.current, pending.index, pending.col)) {
-      pendingFocusRef.current = null;
-    }
-  }, [virtualRows, rows.length]);
-
-  const handleBodyKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLTableSectionElement>) => {
-      if (event.defaultPrevented || rows.length === 0) return;
-      const target = event.target as HTMLElement | null;
-      if (!target || target.closest('[role="menu"], [aria-haspopup]') != null) return;
-      const rowElement = target.closest<HTMLElement>('tr[data-index]');
-      if (!rowElement) return;
-      const currentIndex = Number(rowElement.getAttribute('data-index'));
-      if (!Number.isInteger(currentIndex)) return;
-
-      let nextIndex: number | null = null;
-      if (event.key === 'ArrowDown') {
-        nextIndex = Math.min(rows.length - 1, currentIndex + 1);
-      } else if (event.key === 'ArrowUp') {
-        nextIndex = Math.max(0, currentIndex - 1);
-      } else if (event.key === 'PageDown') {
-        nextIndex = Math.min(rows.length - 1, currentIndex + KEYBOARD_PAGE_STEP);
-      } else if (event.key === 'PageUp') {
-        nextIndex = Math.max(0, currentIndex - KEYBOARD_PAGE_STEP);
-      } else if (event.key === 'Home') {
-        nextIndex = 0;
-      } else if (event.key === 'End') {
-        nextIndex = rows.length - 1;
-      }
-
-      if (nextIndex == null || nextIndex === currentIndex) return;
-      event.preventDefault();
-
-      const col =
-        target.closest<HTMLElement>('td[data-col]')?.getAttribute('data-col') ?? undefined;
-      pendingFocusRef.current = { index: nextIndex, col };
-      rowVirtualizer.scrollToIndex(nextIndex, { align: 'auto' });
-      if (focusRowControl(scrollRef.current, nextIndex, col)) {
-        pendingFocusRef.current = null;
-      }
-      if (hasNextPage && !isFetching && !isError && nextIndex >= rows.length - 8) {
-        onFetchNextPage();
-      }
-    },
-    [rows.length, rowVirtualizer, hasNextPage, isFetching, isError, onFetchNextPage],
-  );
-
-  const paddingTop = virtualRows[0]?.start ?? 0;
-  const paddingBottom =
-    virtualRows.length > 0
-      ? rowVirtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1]?.end ?? 0)
-      : 0;
-  const visibleColumnCount = table.getVisibleLeafColumns().length;
-
-  const selectedRows = table.getSelectedRowModel().rows;
-  const selected = selectedRows.length;
+  const selected = selectedFiles.length;
   const bulk = selected > 0 || snapshot.length > 0 || isDeleting;
   const hasActiveFilters = Boolean(search || source || context);
-
-  let ariaRowCount: number | undefined;
-  if (rows.length > 0) {
-    if (total != null) {
-      ariaRowCount = Math.max(total, rows.length) + 1;
-    } else if (hasNextPage) {
-      ariaRowCount = -1;
-    } else {
-      ariaRowCount = rows.length + 1;
-    }
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -383,10 +632,7 @@ export default function DataTable({
               context={context}
               onSourceChange={onSourceChange}
               onContextChange={onContextChange}
-              onClearFilters={() => {
-                onSourceChange(undefined);
-                onContextChange(undefined);
-              }}
+              onClearFilters={handleClearToolbarFilters}
               sortBy={sortBy}
               sortOrder={sortOrder}
               onSortChange={onSortChange}
@@ -407,7 +653,7 @@ export default function DataTable({
               variant="ghost"
               size="sm"
               onClick={() => {
-                setRowSelection({});
+                setRowSelection((prev) => (Object.keys(prev).length === 0 ? prev : {}));
                 anchorRowIdRef.current = null;
                 document.getElementById('files-filter')?.focus({ preventScroll: true });
               }}
@@ -421,7 +667,7 @@ export default function DataTable({
               aria-label={localize('com_ui_delete')}
               aria-haspopup="dialog"
               disabled={!selected || isDeleting}
-              onClick={() => setSnapshot(selectedRows.map((row) => row.original))}
+              onClick={() => setSnapshot(selectedFiles)}
             >
               {isDeleting ? (
                 <Spinner className="size-3.5 sm:size-4" />
@@ -442,155 +688,32 @@ export default function DataTable({
         </div>
       </div>
       {hasFailure && <Alert variant="error">{localize('com_ui_delete_partial_failure')}</Alert>}
-      {isError && rows.length === 0 ? (
-        <Alert variant="error">
-          {localize('com_files_load_error')}{' '}
-          <Button variant="outline" onClick={onRetry}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
-      ) : (
-        <div
-          ref={scrollRef}
-          id="my-files-list"
-          tabIndex={-1}
-          role="region"
-          aria-label={localize('com_nav_my_files')}
-          className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
-        >
-          {isLoading && rows.length === 0 ? (
-            <Loading />
-          ) : (
-            <>
-              {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
-                  must not add its own scrolling wrapper inside it. */}
-              <Table unwrapped aria-rowcount={ariaRowCount} className="w-full table-fixed">
-                <TableHeader sticky>
-                  {table.getHeaderGroups().map((headerGroup) => (
-                    <TableRow key={headerGroup.id} aria-rowindex={1}>
-                      {headerGroup.headers.map((header) => (
-                        <TableHead
-                          key={header.id}
-                          aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
-                          size="sm"
-                          className="whitespace-nowrap"
-                          style={{
-                            width: columnWidth(header.column.id, header.getSize()),
-                          }}
-                        >
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(header.column.columnDef.header, header.getContext())}
-                        </TableHead>
-                      ))}
-                    </TableRow>
-                  ))}
-                </TableHeader>
-                <TableBody
-                  className="w-full"
-                  onKeyDown={handleBodyKeyDown}
-                  onMouseDown={() => {
-                    pendingFocusRef.current = null;
-                  }}
-                >
-                  {rows.length ? (
-                    <>
-                      {paddingTop > 0 && (
-                        <tr aria-hidden="true">
-                          <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
-                        </tr>
-                      )}
-                      {virtualRows.map((virtualRow) => {
-                        const row = rows[virtualRow.index];
-                        if (!row) {
-                          return null;
-                        }
-                        return (
-                          <TableRow
-                            selectable
-                            key={virtualRow.key}
-                            ref={rowVirtualizer.measureElement}
-                            data-index={virtualRow.index}
-                            aria-rowindex={virtualRow.index + 2}
-                            data-state={row.getIsSelected() && 'selected'}
-                          >
-                            {row.getVisibleCells().map((cell) => (
-                              <TableCell
-                                key={cell.id}
-                                data-col={cell.column.id}
-                                size="compact"
-                                className={cn(
-                                  cell.column.id === 'select'
-                                    ? 'overflow-visible'
-                                    : 'overflow-hidden',
-                                )}
-                              >
-                                {cell.column.id === 'actions' ? (
-                                  <Actions
-                                    file={row.original}
-                                    onDelete={remove}
-                                    deleting={isDeleting}
-                                  />
-                                ) : (
-                                  flexRender(cell.column.columnDef.cell, cell.getContext())
-                                )}
-                              </TableCell>
-                            ))}
-                          </TableRow>
-                        );
-                      })}
-                      {paddingBottom > 0 && (
-                        <tr aria-hidden="true">
-                          <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
-                        </tr>
-                      )}
-                    </>
-                  ) : (
-                    <TableRow>
-                      <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
-                        <EmptyState
-                          icon={Folder}
-                          title={
-                            hasActiveFilters
-                              ? localize('com_files_no_results')
-                              : localize('com_files_empty_library')
-                          }
-                        />
-                        {hasActiveFilters && (
-                          <Button variant="link" onClick={onClearAllFilters}>
-                            {localize('com_ui_clear_filters')}
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-              <span role="status" aria-live="polite" className="sr-only">
-                {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
-              </span>
-              {isError && rows.length > 0 && (
-                <div className="p-2">
-                  <Alert variant="error">{localize('com_files_load_error')}</Alert>
-                </div>
-              )}
-              {(hasNextPage || (isError && rows.length > 0)) && (
-                <div className="flex justify-center py-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={isFetching}
-                    onClick={isError ? onRetry : onFetchNextPage}
-                  >
-                    {isFetchingNextPage && <Spinner className="me-2 size-3.5" />}
-                    {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
-                  </Button>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
+      <FilesGrid
+        data={data}
+        total={total}
+        hasActiveFilters={hasActiveFilters}
+        sortBy={sortBy}
+        sortOrder={sortOrder}
+        hasNextPage={hasNextPage}
+        isLoading={isLoading}
+        isFetching={isFetching}
+        isFetchingNextPage={isFetchingNextPage}
+        isError={isError}
+        onFetchNextPage={onFetchNextPage}
+        onRetry={onRetry}
+        onClearAllFilters={onClearAllFilters}
+        pagesLoaded={pagesLoaded}
+        isSmallScreen={isSmallScreen}
+        rowSelection={rowSelection}
+        onRowSelectionChange={setRowSelection}
+        onToggleRow={handleToggleRow}
+        onToggleAll={handleToggleAll}
+        onDelete={remove}
+        isDeleting={isDeleting}
+        scrollRef={scrollRef}
+        pendingFocusRef={pendingFocusRef}
+        rowsRef={rowsRef}
+      />
     </div>
   );
 }

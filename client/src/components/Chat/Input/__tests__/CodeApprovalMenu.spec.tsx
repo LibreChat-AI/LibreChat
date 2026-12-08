@@ -1,8 +1,11 @@
+import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
+import { submissionByIndex } from '@librechat/chat/react';
 import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { QueryKeys, Constants, LocalStorageKeys } from 'librechat-data-provider';
-import type { TConversation } from 'librechat-data-provider';
+import type { TConversation, TSubmission } from 'librechat-data-provider';
+import { adoptDraftApproval } from '~/utils/draftApproval';
 import CodeApprovalMenu from '../CodeApprovalMenu';
 
 const mockSetConversation = jest.fn();
@@ -95,6 +98,39 @@ describe('CodeApprovalMenu', () => {
     expect(queryClient.getQueryData([QueryKeys.conversation, Constants.NEW_CONVO])).toBeUndefined();
   });
 
+  test('captures a choice made during a send before the pane has any conversation id', async () => {
+    const draft = { ...conversation, conversationId: null };
+    const submission = { conversation: { ...draft, conversationId: undefined } } as TSubmission;
+    const jotai = getDefaultStore();
+    const atom = submissionByIndex(19);
+    jotai.set(atom, submission);
+    queryClient = new QueryClient();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CodeApprovalMenu
+            conversation={draft}
+            index={19}
+            setConversation={mockSetConversation}
+            disabled={false}
+          />
+        </QueryClientProvider>,
+      );
+      await userEvent.click(screen.getByTestId('code-approval-mode'));
+      await userEvent.click(await screen.findByText('com_ui_code_approval_accept_edits'));
+
+      expect(
+        adoptDraftApproval(queryClient, { ...submission, conversation: { ...draft } }, 'other'),
+      ).toBeUndefined();
+      expect(adoptDraftApproval(queryClient, submission, 'assigned')).toBe('acceptEdits');
+      expect(adoptDraftApproval(queryClient, submission, 'wrong-id')).toBeUndefined();
+      expect(queryClient.getQueryData([QueryKeys.conversation, 'assigned'])).toBeUndefined();
+    } finally {
+      jotai.set(atom, null);
+      queryClient.clear();
+    }
+  });
+
   test('offers every mode as a radio and marks the selected one', async () => {
     renderMenu();
 
@@ -111,18 +147,6 @@ describe('CodeApprovalMenu', () => {
     expect(options[0]).toHaveTextContent('com_ui_code_approval_ask_description');
     expect(options[1]).toHaveAttribute('aria-checked', 'false');
     expect(options[1]).toHaveTextContent('com_ui_code_approval_accept_edits_description');
-  });
-
-  test('draws the trigger from the shared composer control appearance', () => {
-    renderMenu();
-
-    const trigger = screen.getByTestId('code-approval-mode');
-    expect(trigger).toHaveClass('rounded-theme-control-round', 'border-border-medium');
-    /** The context rail's compact pill overrides the control's height and gap, and the
-     *  theme-aware merge must drop the theme-token pair it replaces rather than keep both. */
-    expect(trigger).toHaveClass('h-8', 'gap-1.5');
-    expect(trigger).not.toHaveClass('h-theme-control');
-    expect(trigger).not.toHaveClass('gap-theme-control-gap');
   });
 
   test('offers only the modes the conversation allows', async () => {

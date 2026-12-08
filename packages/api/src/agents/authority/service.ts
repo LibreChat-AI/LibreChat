@@ -1,12 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   Constants,
+  Tools,
+  canonicalizeCodeWorkspaceSelections,
   grantLifetime,
+  codeWorkspaceDefaultsSchema,
   runGrantTargetSchema,
   splitMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
 import type {
+  CodeWorkspaceSelection,
   RunGrantConsent,
   RunGrantIdentity,
   RunGrant,
@@ -364,6 +368,7 @@ function offerDigest(
   targets: readonly RunGrantTarget[],
   changed: Record<string, string[]>,
   tools: readonly RunGrantToolSelection[],
+  workspaces?: string,
 ): string {
   return createHash('sha256')
     .update(
@@ -375,15 +380,40 @@ function offerDigest(
         ...(Object.keys(changed).length > 0 && { changed }),
         // Likewise for an offer with no other tools to choose from.
         ...(tools.length > 0 && { tools }),
+        ...(workspaces !== undefined && { workspaces }),
       }),
     )
     .digest('hex');
 }
 
+export type GrantOfferOptions = {
+  signal?: AbortSignal;
+  /** Proposed schedule roots. Undefined means use the stored scope, if any. */
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
+};
+
+export function grantWorkspaceDigest(selections: CodeWorkspaceSelection[] | null): string {
+  return createHash('sha256')
+    .update(JSON.stringify(selections && canonicalizeCodeWorkspaceSelections(selections)))
+    .digest('hex');
+}
+
+function workspaceScope(
+  proposed: GrantOfferOptions['codeWorkspaces'],
+  stored?: GrantOfferOptions['codeWorkspaces'],
+): string | undefined {
+  const selections = proposed === undefined ? stored : proposed;
+  if (selections === undefined || selections === null)
+    return selections === null ? grantWorkspaceDigest(null) : undefined;
+  const parsed = codeWorkspaceDefaultsSchema.safeParse(selections);
+  if (!parsed.success) throw new RunGrantError('consent_invalid');
+  return grantWorkspaceDigest(parsed.data);
+}
+
 export interface RunGrantService<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
-  view: (identity: Identity, options?: { signal?: AbortSignal }) => Promise<RunGrantView>;
+  view: (identity: Identity, options?: GrantOfferOptions) => Promise<RunGrantView>;
   /** The offer for a subject that is not stored yet. */
-  draft: (identity: Identity, options?: { signal?: AbortSignal }) => Promise<RunGrantView>;
+  draft: (identity: Identity, options?: GrantOfferOptions) => Promise<RunGrantView>;
   /**
    * The grant for a subject about to be created, or for a stored one that an edit is moving
    * to another agent: either way it is chosen from the offer for the agent alone. Stores
@@ -393,7 +423,7 @@ export interface RunGrantService<Identity extends RunGrantIdentity = ScheduledMC
   grant: (
     identity: Identity,
     input: ScheduleAuthorization,
-    options?: { signal?: AbortSignal; revision?: number },
+    options?: GrantOfferOptions & { revision?: number },
   ) => Promise<RunGrant<Identity>>;
   /**
    * The grant an edit of a stored subject carries, chosen from the subject's own offer like
@@ -404,7 +434,7 @@ export interface RunGrantService<Identity extends RunGrantIdentity = ScheduledMC
     identity: Identity,
     input: ConfirmRunGrant,
     revision: number,
-    options?: { signal?: AbortSignal },
+    options?: GrantOfferOptions,
   ) => Promise<{
     enrollment: RunGrant<Identity>;
     /**
@@ -456,10 +486,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     { others: readonly RunGrantToolSelection[]; servers: readonly RunGrantTarget[] }
   >();
 
-  async function view(
-    identity: Identity,
-    options: { signal?: AbortSignal } = {},
-  ): Promise<RunGrantView> {
+  async function view(identity: Identity, options: GrantOfferOptions = {}): Promise<RunGrantView> {
     options.signal?.throwIfAborted();
     const [snapshot, limits, allowed, approval] = await Promise.all([
       deps.storage.readRunGrant(identity),
@@ -470,6 +497,9 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     if (!snapshot) throw new RunGrantError('consent_not_found');
     if (snapshot.agentId !== identity.agentId) throw new RunGrantError('consent_changed');
     const enrollment = snapshot.enrollment;
+    const selections =
+      options.codeWorkspaces === undefined ? snapshot.codeWorkspaces : options.codeWorkspaces;
+    const scope = workspaceScope(selections);
     const whole = enrollment?.everything === true;
     const lifetime = enrollment ? grantLifetime(enrollment) : null;
     const expiresAtMs = lifetime ? lifetime.expiresAtMs : null;
@@ -479,6 +509,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     else if (expiresAtMs! <= now()) state = 'expired';
     else if (
       enrollment.scheduleRevision !== snapshot.configRevision ||
+      (enrollment.version === 2 ? enrollment.workspaceDigest : undefined) !== scope ||
       enrollment.consents.some((c) => !identityMatches(c.identity, identity))
     )
       state = 'changed';
@@ -571,9 +602,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         targets,
         changedByServer,
         offeredOther,
+        scope,
       );
       offer = {
         digest,
+        ...(scope !== undefined && { workspaceDigest: scope }),
         maxLifetimeHours: limits.maxLifetimeHours,
         ...(standing && { everything: true as const }),
       };
@@ -624,6 +657,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       required,
       requireAfterMs,
       offer,
+      ...(selections !== undefined && { codeWorkspaces: selections }),
     };
     offers.set(result, {
       others: offeredOther,
@@ -643,12 +677,15 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     prior?: readonly RunGrantConsent<Identity>[];
     /** The whole agent: `chosen` is every server on offer, and nothing else is listed. */
     everything?: boolean;
+    workspaceDigest?: string;
   }): RunGrant<Identity> {
     const grantedAtMs = now();
     const absoluteExpiresAtMs = grantedAtMs + input.lifetimeHours * 3_600_000;
     const revision = randomUUID();
     return {
-      version: 1,
+      ...(input.workspaceDigest === undefined
+        ? { version: 1 as const }
+        : { version: 2 as const, workspaceDigest: input.workspaceDigest }),
       revision,
       scheduleRevision: input.configRevision,
       consents: input.chosen.map((target) => ({
@@ -686,10 +723,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
    * What the owner could allow a schedule that is not stored yet. There is no grant, edit or
    * mark to read, so the offer is bound to the owner and the agent alone.
    */
-  async function draft(
-    identity: Identity,
-    options: { signal?: AbortSignal } = {},
-  ): Promise<RunGrantView> {
+  async function draft(identity: Identity, options: GrantOfferOptions = {}): Promise<RunGrantView> {
     options.signal?.throwIfAborted();
     const [limits, allowed, approval] = await Promise.all([
       deps.getLimits(identity),
@@ -726,9 +760,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       tenantId: identity.tenantId,
       agentId: identity.agentId,
     };
+    const scope = workspaceScope(options.codeWorkspaces);
     const result: RunGrantView = {
       ...none,
       state: 'missing',
+      ...(options.codeWorkspaces !== undefined && { codeWorkspaces: options.codeWorkspaces }),
       targets,
       tools: {
         offered: toolNames(others),
@@ -736,7 +772,8 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         ...(used.length > 0 && { servers: [...used] }),
       },
       offer: {
-        digest: offerDigest(subject, 0, targets, {}, others),
+        digest: offerDigest(subject, 0, targets, {}, others, scope),
+        ...(scope !== undefined && { workspaceDigest: scope }),
         maxLifetimeHours: limits.maxLifetimeHours,
         ...(standing && { everything: true as const }),
       },
@@ -752,11 +789,15 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
   async function grant(
     identity: Identity,
     input: ScheduleAuthorization,
-    options: { signal?: AbortSignal; revision?: number } = {},
+    options: GrantOfferOptions & { revision?: number } = {},
   ): Promise<RunGrant<Identity>> {
     const current = await draft(identity, options);
     if (!current.offer) throw new RunGrantError('consent_unavailable');
-    if (input.offerDigest !== current.offer.digest) throw new RunGrantError('consent_changed');
+    if (
+      input.offerDigest !== current.offer.digest ||
+      input.workspaceDigest !== current.offer.workspaceDigest
+    )
+      throw new RunGrantError('consent_changed');
     if (!validLifetime(input.lifetimeHours, current.offer.maxLifetimeHours))
       throw new RunGrantError('consent_invalid');
     const everything = input.everything === true;
@@ -766,6 +807,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       ? (offered?.servers ?? [])
       : selectAllowed(current.targets, input.allow);
     const others = everything ? [] : selectTools(offered?.others ?? [], input.tools ?? []);
+    if (
+      options.codeWorkspaces != null &&
+      !(everything || others.some(({ tools }) => tools.includes(Tools.execute_code)))
+    )
+      throw new RunGrantError('consent_invalid');
     const asking = selectAsking(chosen, input.ask ?? {}, {}, everything);
     // Something must be allowed, and a tool nobody can approve would only ever be refused.
     if (
@@ -777,6 +823,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     return build({
       identity,
       configRevision: options.revision ?? 0,
+      workspaceDigest: workspaceScope(options.codeWorkspaces),
       lifetimeHours: input.lifetimeHours,
       chosen,
       others,
@@ -789,7 +836,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
   async function decide(
     identity: Identity,
     input: ConfirmRunGrant,
-    options: { signal?: AbortSignal } = {},
+    options: GrantOfferOptions = {},
   ): Promise<{
     enrollment: RunGrant<Identity>;
     snapshot: NonNullable<Awaited<ReturnType<RunGrantStorage<Identity>['readRunGrant']>>>;
@@ -797,7 +844,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     if (!(await deps.canUse(identity, options))) throw new RunGrantError('consent_forbidden');
     const current = await view(identity, options);
     if (!current.offer) throw new RunGrantError('consent_unavailable');
-    if (input.offerDigest !== current.offer.digest || input.expectedRevision !== current.revision)
+    if (
+      input.offerDigest !== current.offer.digest ||
+      input.workspaceDigest !== current.offer.workspaceDigest ||
+      input.expectedRevision !== current.revision
+    )
       throw new RunGrantError('consent_changed');
     if (!validLifetime(input.lifetimeHours, current.offer.maxLifetimeHours))
       throw new RunGrantError('consent_invalid');
@@ -810,12 +861,14 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       throw new RunGrantError('consent_changed');
     const { others: offered = [], servers = [] } = offers.get(current) ?? {};
     // Recompute the digest with the final observed row so an edit cannot reuse an old offer.
+    const scope = workspaceScope(options.codeWorkspaces, snapshot.codeWorkspaces);
     const digest = offerDigest(
       identity,
       snapshot.configRevision,
       current.targets,
       changedTools(snapshot.enrollment?.consents ?? []),
       offered,
+      scope,
     );
     if (digest !== input.offerDigest) throw new RunGrantError('consent_changed');
     const everything = input.everything === true;
@@ -824,6 +877,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     const others = everything ? [] : selectTools(offered, input.tools, snapshot.enrollment?.tools);
     // A grant allows something: the whole agent, an MCP tool, or one of the other tools.
     if (!everything && chosen.length === 0 && others.length === 0)
+      throw new RunGrantError('consent_invalid');
+    if (
+      current.codeWorkspaces != null &&
+      !(everything || others.some(({ tools }) => tools.includes(Tools.execute_code)))
+    )
       throw new RunGrantError('consent_invalid');
     const stored = askingTools(snapshot.enrollment?.consents ?? []);
     const asking = selectAsking(chosen, input.ask, stored, everything);
@@ -841,6 +899,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     const enrollment = build({
       identity,
       configRevision: snapshot.configRevision,
+      workspaceDigest: scope,
       lifetimeHours: input.lifetimeHours,
       chosen,
       others,
@@ -873,7 +932,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     identity: Identity,
     input: ConfirmRunGrant,
     revision: number,
-    options: { signal?: AbortSignal } = {},
+    options: GrantOfferOptions = {},
   ): Promise<{
     enrollment: RunGrant<Identity>;
     basis: RunGrant<Identity> | null;

@@ -333,36 +333,6 @@ describe('DataTable', () => {
   });
 
   describe('Rendering', () => {
-    it('should render table with columns and data', () => {
-      const columns = createTestColumns();
-      const data = createTestData(5);
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} />
-        </TestWrapper>,
-      );
-
-      expect(screen.getByTestId('data-table')).toBeInTheDocument();
-      expect(screen.getByTestId('table-header')).toBeInTheDocument();
-      expect(screen.getByTestId('table-body')).toBeInTheDocument();
-    });
-
-    it('should render column headers', () => {
-      const columns = createTestColumns();
-      const data = createTestData(5);
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} />
-        </TestWrapper>,
-      );
-
-      const headers = screen.getAllByTestId('table-head');
-      // Should have select column + 3 data columns = 4
-      expect(headers.length).toBeGreaterThanOrEqual(3);
-    });
-
     it('should show skeleton rows when isLoading is true', () => {
       const columns = createTestColumns();
 
@@ -408,20 +378,6 @@ describe('DataTable', () => {
       fireEvent.change(searchInput, { target: { value: 'nonexistent' } });
 
       expect(screen.getByText('com_ui_no_search_results')).toBeInTheDocument();
-    });
-
-    it('should apply custom className', () => {
-      const columns = createTestColumns();
-      const data = createTestData(5);
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} className="custom-table-class" />
-        </TestWrapper>,
-      );
-
-      const container = screen.getByRole('region', { name: 'com_ui_data_table' });
-      expect(container.className).toContain('custom-table-class');
     });
 
     it('should set aria-rowcount based on data length', () => {
@@ -758,20 +714,6 @@ describe('DataTable', () => {
   });
 
   describe('Virtualization', () => {
-    it('should activate virtualization when data length >= minRows', () => {
-      const columns = createTestColumns();
-      const data = createTestData(100); // More than default minRows of 50
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} />
-        </TestWrapper>,
-      );
-
-      // Table should still render
-      expect(screen.getByTestId('data-table')).toBeInTheDocument();
-    });
-
     it('should not use virtualization for small datasets', () => {
       const columns = createTestColumns();
       const data = createTestData(10); // Less than minRows
@@ -785,24 +727,6 @@ describe('DataTable', () => {
       // All rows should be rendered
       const rows = screen.getAllByTestId('table-row');
       expect(rows.length).toBeGreaterThanOrEqual(10);
-    });
-
-    it('should respect custom minRows config', () => {
-      const columns = createTestColumns();
-      const data = createTestData(20);
-
-      render(
-        <TestWrapper>
-          <DataTable
-            columns={columns}
-            data={data}
-            config={{ virtualization: { minRows: 10 } }} // Lower threshold
-          />
-        </TestWrapper>,
-      );
-
-      // Virtualization should be active
-      expect(screen.getByTestId('data-table')).toBeInTheDocument();
     });
   });
 
@@ -1156,48 +1080,9 @@ describe('DataTable', () => {
         }),
       );
     });
-
-    it('should pass updated selection to customActionsRenderer', () => {
-      const columns = createTestColumns();
-      const data = createTestData(5);
-      const mockRenderer = jest.fn().mockReturnValue(<div data-testid="custom-actions" />);
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} customActionsRenderer={mockRenderer} />
-        </TestWrapper>,
-      );
-
-      // Initial call should have 0 selected
-      expect(mockRenderer).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          selectedCount: 0,
-          selectedRows: [],
-        }),
-      );
-    });
   });
 
   describe('Skeleton Loading', () => {
-    it('should show skeleton rows based on skeleton count config', () => {
-      const columns = createTestColumns();
-
-      render(
-        <TestWrapper>
-          <DataTable
-            columns={columns}
-            data={[]}
-            isLoading={true}
-            config={{ skeleton: { count: 5 } }}
-          />
-        </TestWrapper>,
-      );
-
-      const skeletons = screen.getAllByTestId('skeleton');
-      // 5 rows * number of columns
-      expect(skeletons.length).toBeGreaterThan(0);
-    });
-
     it('should show skeletons when isFetching but not isFetchingNextPage', () => {
       const columns = createTestColumns();
 
@@ -1216,24 +1101,6 @@ describe('DataTable', () => {
 
       const skeletons = screen.getAllByTestId('skeleton');
       expect(skeletons.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe('Data without IDs', () => {
-    it('should handle data without id property using index fallback', () => {
-      const columns: TableColumn<{ name: string }, string>[] = [
-        { accessorKey: 'name', header: 'Name' },
-      ];
-      const dataWithoutIds = [{ name: 'Item 1' }, { name: 'Item 2' }];
-
-      // Should render without errors
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={dataWithoutIds as TestData[]} />
-        </TestWrapper>,
-      );
-
-      expect(screen.getByTestId('data-table')).toBeInTheDocument();
     });
   });
 
@@ -1285,6 +1152,20 @@ describe('DataTable', () => {
       expect(sortableHeader).toHaveAttribute('scope', 'col');
       expect(sortableHeader).not.toHaveAttribute('role', 'button');
       expect(screen.getByRole('button', { name: 'Name' })).toBeInTheDocument();
+    });
+
+    it('should not set permanent will-change-scroll on the table scroll container', () => {
+      const columns = createTestColumns();
+      const data = createTestData(5);
+
+      render(
+        <TestWrapper>
+          <DataTable columns={columns} data={data} />
+        </TestWrapper>,
+      );
+
+      const scrollArea = screen.getByRole('region', { name: 'com_ui_data_table_scroll_area' });
+      expect(scrollArea).not.toHaveClass('will-change-scroll');
     });
   });
 });

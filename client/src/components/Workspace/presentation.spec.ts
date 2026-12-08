@@ -1,5 +1,5 @@
 import { resolveSidebarPresentation } from '~/store/sidebarPresentation';
-import { workspacePanel } from './presentation';
+import { isWorkspaceRoute, workspacePanel } from './presentation';
 
 describe('workspace presentation', () => {
   it.each(['panel', 'workspace'] as const)(
@@ -19,10 +19,22 @@ describe('workspace presentation', () => {
     ['/workspace/agents/', 'agents'],
     ['/skills/abc/edit', 'skills'],
     ['/prompts/abc', 'prompts'],
+    ['/automations', 'automations'],
     ['/c/new', undefined],
     ['/workspace/agents/invalid', undefined],
     ['/skills-other', undefined],
   ])('selects the matching section for %s', (pathname, expected) => {
     expect(workspacePanel(pathname)).toBe(expected);
+  });
+
+  it.each([
+    ['/workspace/conversations', true],
+    ['/workspace/agents/', true],
+    ['/skills/abc/edit', false],
+    ['/prompts/abc', false],
+    ['/c/new', false],
+    ['/workspace/agents/invalid', false],
+  ])('identifies workspace-only routes for %s', (pathname, expected) => {
+    expect(isWorkspaceRoute(pathname)).toBe(expected);
   });
 });

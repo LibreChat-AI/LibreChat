@@ -1,8 +1,6 @@
 import { atom } from 'recoil';
 import { atomWithLocalStorage } from './utils';
 
-const hideBannerHint = atomWithLocalStorage('hideBannerHint', [] as string[]);
-
 const queriesEnabled = atom<boolean>({
   key: 'queriesEnabled',
   default: true,
@@ -37,7 +35,6 @@ const customShortcuts = atomWithLocalStorage<Record<string, ShortcutOverride>>(
 const shortcutsEnabled = atomWithLocalStorage<boolean>('keyboardShortcutsEnabled', true);
 
 export default {
-  hideBannerHint,
   queriesEnabled,
   showShortcutsDialog,
   keyboardDeleteTarget,

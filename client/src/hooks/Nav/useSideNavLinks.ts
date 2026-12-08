@@ -1,5 +1,4 @@
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
 import {
   Bot,
@@ -46,6 +45,7 @@ const BookmarkPanel = lazyWithRecovery(
 const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
+const AutomationsPanel = lazyWithRecovery(() => import('~/components/Automations/Panel'));
 
 export default function useSideNavLinks({
   hidePanel,
@@ -110,7 +110,6 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
   });
-  const navigate = useNavigate();
   const { data: startupConfig } = useGetStartupConfig();
   const eventsEnabled = startupConfig?.agentEventsEnabled === true;
   const { availableMCPServers } = useMCPServerManager();
@@ -165,9 +164,9 @@ export default function useSideNavLinks({
       });
     }
 
-    // Schedules and event subscriptions are managed together on the Automations page. Scheduled
-    // chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry never
-    // offers what the backend rejects. Events count only where the deployment turned them on.
+    // Schedules and event subscriptions live in the Automations side panel (and /workspace/automations).
+    // Scheduled chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry
+    // never offers what the backend rejects. Events count only where the deployment turned them on.
     if (
       (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) ||
       (hasAccessToEvents && eventsEnabled)
@@ -177,8 +176,7 @@ export default function useSideNavLinks({
         label: '',
         icon: Workflow,
         id: 'automations',
-        navigates: true,
-        onClick: () => navigate('/automations'),
+        Component: AutomationsPanel,
       });
     }
 
@@ -224,6 +222,7 @@ export default function useSideNavLinks({
         icon: SlidersHorizontal,
         id: 'parameters',
         Component: Parameters,
+        bar: false,
       });
     }
 
@@ -266,7 +265,6 @@ export default function useSideNavLinks({
     hasAccessToSchedules,
     hasAccessToEvents,
     eventsEnabled,
-    navigate,
     interfaceConfig.schedules,
     interfaceConfig.parameters,
     endpointType,

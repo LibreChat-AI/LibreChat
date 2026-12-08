@@ -183,8 +183,14 @@ export interface ResumableCache {
   invalidateStreamStatus: (conversationId: string) => void;
   addActiveJob: (streamId: string) => void;
   removeActiveJob: (streamId: string) => void;
-  /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
-  fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
+  /** Reads the saved record or rejects with the HTTP failure. A settled draft's pick binds
+   * before the read and is discarded only on a confirmed 404. */
+  fetchConversation: (
+    conversationId: string,
+    settledDraft?: TSubmission,
+  ) => Promise<TConversation | undefined>;
+  /** Reapplies the local field after the saved conversations are refreshed. */
+  refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;
   /** Places the conversation's snapshot into every conversation list. */
   upsertConversation: (conversation: TConversation) => void;
@@ -247,6 +253,11 @@ export interface ResumablePane {
     generationProtocolVersion?: GenerationProtocolVersion,
   ) => boolean;
   setPendingAction: (conversationId: string, action: Agents.PendingAction | null) => void;
+  recordCompaction?: (
+    conversationId: string,
+    generationCreatedAt: number,
+    phase: 'queued' | 'started',
+  ) => void;
   /** Drops the composer drafts the finished run consumed. */
   clearComposerDrafts: (
     conversationId: string | null | undefined,
@@ -266,6 +277,8 @@ export interface ResumablePane {
     earlyAbort: boolean;
     startedAsNewConvo: boolean;
   }) => { conversationId: string; startedAsNewConvo: boolean };
+  /** Reads whether the pane still owns this submission, before a navigation re-renders. */
+  ownsSubmission?: (submission: TSubmission) => boolean;
   /** Sets the pane's conversation, whatever response the pane adds. */
   setConversation?: (update: (current: TConversation | null) => TConversation | null) => void;
   /** Resets the pane to a fresh new chat. */
