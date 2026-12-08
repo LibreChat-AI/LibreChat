@@ -1,4 +1,4 @@
-import type { TReasoningOverride } from 'librechat-data-provider';
+import type { TEphemeralAgent, TReasoningOverride } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
@@ -22,6 +22,7 @@ export interface AgentQueuedTurnFileRef {
   type?: string;
   filepath?: string;
   filename?: string;
+  textPreview?: string;
   llmDeliveryPath?: 'provider' | 'text' | 'none';
   height?: number;
   width?: number;
@@ -34,6 +35,8 @@ export interface AgentQueuedTurnFailure {
 }
 
 export interface AgentQueuedTurnTerminalReceipt {
+  userMessageId?: string;
+  responseMessageId?: string;
   outcome: 'admitted' | 'cancelled' | 'dead';
   settledAt: Date;
   admissionId?: string;
@@ -83,6 +86,10 @@ export interface IAgentQueuedTurn {
   deliveryKey?: string;
   deliveryState?: AgentQueuedTurnDeliveryState;
   scheduledAt?: Date;
+  /** The unapplied steer this row was promoted from; absent on ordinary rows. */
+  steerSource?: AgentQueuedTurnSteerSource;
+  /** Present only in a model-only chat, which has no saved agent to run. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
   claimId?: string;
   claimBy?: string;
   claimUntil?: Date;
@@ -104,6 +111,39 @@ export interface IAgentQueuedTurn {
   terminalReceipt?: AgentQueuedTurnTerminalReceipt;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+/**
+ * A row promoted from a steer its run accepted but never applied. The row is
+ * the durable record of which steer it replaces, and of whether it owns that
+ * steer's words: `handoffAt` is set only once the job store handed the parked
+ * copy to this row, and a row without it may not run until that is proven.
+ */
+export interface AgentQueuedTurnSteerSource {
+  steerId: string;
+  clientSteerId: string;
+  /** The generation that accepted the steer, which the hand-off is fenced to.
+   * Not the row's queue epoch: a promoted row joins the ended run's lineage. */
+  generationCreatedAt: number;
+  handoffAt?: Date;
+}
+
+/**
+ * What a turn in a model-only chat runs with, frozen when it is queued: the
+ * endpoint, model spec and parsed model settings of the run it was queued
+ * behind, and that run's tool toggles. It is replayed as that request's body,
+ * which the chat route parses and authorizes again.
+ */
+export interface AgentQueuedTurnEphemeralRun {
+  endpoint: string;
+  endpointType?: string;
+  spec?: string;
+  /** The model and its parameters, as the chat route parsed them. */
+  settings: Record<string, unknown>;
+  ephemeralAgent?: TEphemeralAgent;
+  /** The tools the run equipped when it was queued, its spec's defaults
+   * included. Admission holds the turn if the user lost any of them. */
+  tools: string[];
 }
 
 export interface IAgentQueuedTurnDocument extends Omit<IAgentQueuedTurn, '_id'>, Document {}
@@ -161,6 +201,7 @@ export type AgentQueuedTurnActiveRecord = Pick<
   | 'deliveryKey'
   | 'deliveryState'
   | 'scheduledAt'
+  | 'steerSource'
   | 'createdAt'
   | 'updatedAt'
   | 'terminalReceipt'

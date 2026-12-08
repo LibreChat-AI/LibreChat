@@ -7,6 +7,7 @@ import {
 } from '@librechat/data-schemas';
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import { NO_CHAT_PROJECT_CONTEXT_KEY } from '../projects/context';
+import { getTemporalAgentInstructions } from './contextUpdates';
 
 export const AGENT_CONTEXT_FINGERPRINT_VERSION = 1;
 export const AGENT_GRAPH_SCHEMA_VERSION = 1;
@@ -38,6 +39,7 @@ export interface AgentContextDefinition {
   model?: string;
   instructions?: string;
   additionalInstructions?: string;
+  conversationInstructions?: string;
   modelParameters?: object;
   toolDefinitions?: readonly object[];
   toolRegistryDefinitions?: readonly object[];
@@ -66,6 +68,8 @@ export interface InitializedAgentContextSource {
   model?: string;
   instructions?: string;
   additional_instructions?: string;
+  conversationInstructions?: string;
+  dynamicToolContextMap?: Readonly<Record<string, unknown>>;
   model_parameters?: object;
   toolDefinitions?: readonly object[];
   toolRegistryDefinitions?: readonly object[];
@@ -330,6 +334,8 @@ export function createInitializedAgentContextFingerprint(input: {
       model: agent.model,
       instructions: agent.instructions,
       additionalInstructions: agent.additional_instructions,
+      conversationInstructions:
+        agent.conversationInstructions ?? getTemporalAgentInstructions(agent.dynamicToolContextMap),
       modelParameters: agent.model_parameters,
       toolDefinitions: agent.toolDefinitions,
       toolRegistryDefinitions: agent.toolRegistryDefinitions,

@@ -1,4 +1,10 @@
-import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  ErrorTypes,
+  findCheckpointSummaryPart,
+  getSummaryPartText,
+  isUsableSummaryPart,
+} from 'librechat-data-provider';
 import {
   COMPACTION_SEMANTIC_INDEX_PROJECTION_VERSION,
   MAX_COMPACTION_SEMANTIC_INDEX_ENTRIES,
@@ -6,95 +12,33 @@ import {
   MAX_COMPACTION_SEMANTIC_INDEX_SOURCE_CONTENT_INDEX,
   MAX_COMPACTION_SEMANTIC_INDEX_TEXT_LENGTH,
   isCompactionSemanticIndexProjection,
+  tenantStorage,
+} from '@librechat/data-schemas';
+import type {
+  MessageMethods,
+  ICompactionSemanticIndexProjection,
+  TCompactionSemanticIndexEntry,
 } from '@librechat/data-schemas';
 import type {
   CompactionSemanticIndex,
   CompactionSemanticIndexEntry,
   CompactionSemanticIndexSnapshot,
 } from '@librechat/agents';
-import type {
-  ICompactionSemanticIndexProjection,
-  TCompactionSemanticIndexEntry,
-} from '@librechat/data-schemas';
 import type { SummaryContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
+import type { ErrorTurnAnnouncement, ErrorTurnStampStore } from '~/conversations/announce';
+import type { filterPersistableAbortContent } from '../stream/abortContent';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
+import { REAPED_JOB_ERROR, SHUTDOWN_JOB_ERROR } from '../stream/interfaces/IJobStore';
+import { getPreliminaryResponseMessageId } from '~/utils/message';
 import { createAgentEventActorSummary } from './compatibility';
+import { announceErrorTurn } from '~/conversations/announce';
 
-/** Text of a summary content part, in any persisted shape — `content` blocks
- *  today, a string `content` or a bare `text` on rows written before them.
- *  Empty for anything else. */
-export function getSummaryPartText(part: TMessageContentParts | null | undefined): string {
-  if (part?.type !== ContentTypes.SUMMARY) {
-    return '';
-  }
-  /** Widened on purpose: rows written before summary `content` blocks hold a
-   *  string `content` or a bare `text`, neither of which the part type models. */
-  const content: unknown = part.content;
-  if (typeof content === 'string') {
-    return content.trim();
-  }
-  if (Array.isArray(content)) {
-    let text = '';
-    for (const block of content) {
-      if (block != null && typeof block === 'object' && 'text' in block) {
-        text += typeof block.text === 'string' ? block.text : '';
-      }
-    }
-    return text.trim();
-  }
-  return 'text' in part && typeof part.text === 'string' ? part.text.trim() : '';
-}
-
-/**
- * A summary that can stand for the history it covers: it carries text, and its
- * round both finished and did not error. A round that failed or was cut off
- * keeps whatever deltas it streamed, so its text is a truncated prefix of the
- * history it was summarizing rather than a checkpoint for it — the same test
- * `isCompactedLeaf` applies when deciding whether a compaction can be retried.
- *
- * `failed` has only been stamped since the server began recording errored
- * rounds, so the flags alone cannot vouch for older rows. The aggregator gives
- * the structural answer: deltas stream `content` blocks into the part, and only
- * a completed round replaces it with the final block, which is the only writer
- * of `boundary`. A `content`-block summary without one therefore never
- * finished, however it was stored. Rows in the bare-`text` shape predate that
- * aggregator and are left to the flags.
- */
-export function isUsableSummaryPart(part: unknown): part is SummaryContentPart {
-  if (part == null || typeof part !== 'object' || !('type' in part)) {
-    return false;
-  }
-  if (part.type !== ContentTypes.SUMMARY) {
-    return false;
-  }
-  /** Narrowed by the discriminant above: this is the summary union member. */
-  const summary = part as SummaryContentPart;
-  if (summary.failed === true || summary.summarizing === true) {
-    return false;
-  }
-  if (Array.isArray(summary.content) && summary.boundary == null) {
-    return false;
-  }
-  return getSummaryPartText(summary).length > 0;
-}
-
-/**
- * The summary a message offers as the conversation's checkpoint: the last
- * usable one in its content (last-summary-wins). Null when the message carries
- * none — an empty or failed summary leaves the history it hangs off in place.
- */
-export function findCheckpointSummaryPart(content: unknown): SummaryContentPart | null {
-  if (!Array.isArray(content)) {
-    return null;
-  }
-  let checkpoint: SummaryContentPart | null = null;
-  for (const part of content) {
-    if (isUsableSummaryPart(part)) {
-      checkpoint = part;
-    }
-  }
-  return checkpoint;
-}
+export {
+  findCheckpointSummaryPart,
+  getSummaryPartText,
+  isUsableSummaryPart,
+} from 'librechat-data-provider';
 
 /** The fields a history row offers when it may be a summary checkpoint. */
 export interface CheckpointCandidate {
@@ -112,7 +56,9 @@ export interface CheckpointCandidate {
  * the summary and keeps the parts that follow, exactly as it does when the full
  * history is sent. A sliced row drops its stored token count, which still covers
  * the parts before the summary, so the prompt is charged for what it sends. A
- * legacy `summary` field replaces the whole row.
+ * legacy `summary` field replaces the whole row and is charged its
+ * `summaryTokenCount`; without one, the stored count still covers the original
+ * response, so it is dropped and the summary is recounted.
  */
 export function resolveCheckpointMessage<T extends CheckpointCandidate>(
   message: T,
@@ -131,7 +77,7 @@ export function resolveCheckpointMessage<T extends CheckpointCandidate>(
     ...message,
     role: 'system',
     content: [{ type: ContentTypes.TEXT, text: message.summary }],
-    tokenCount: message.summaryTokenCount ?? message.tokenCount,
+    tokenCount: message.summaryTokenCount ?? undefined,
   };
 }
 
@@ -189,11 +135,10 @@ function compactionFailureContent(
 export function resolveFailedTurnContent(
   requestBody: { compact?: boolean } | null | undefined,
   errorText: string,
-): { content?: TMessageContentParts[] } {
-  if (requestBody?.compact !== true) {
-    return {};
-  }
-  return { content: compactionFailureContent(errorText) };
+  received?: ReturnType<typeof filterPersistableAbortContent>,
+): { content?: ReturnType<typeof filterPersistableAbortContent> } {
+  if (received?.length) return { content: received };
+  return requestBody?.compact === true ? { content: compactionFailureContent(errorText) } : {};
 }
 
 /**
@@ -277,16 +222,33 @@ export function markAbortedCompactionContent(
   return marked;
 }
 
+/** Whether a job record's durable final event is a reconciliation frame: the
+ *  conservative substitute published when the terminal row write failed, so
+ *  no message row backs the terminal claim. */
+function hasDurableReconcileFrame(finalEvent: unknown): boolean {
+  if (typeof finalEvent !== 'string' || finalEvent.length === 0) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(finalEvent) as { reconcile?: unknown } | null;
+    return parsed?.reconcile === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a job record has reached a status whose path owns the turn's final
  *  row (completion, error, or abort): the disconnect snapshot must not be
  *  written over it, or the settled row reopens as an unfinished response.
- *  Only a same-epoch record is trusted. */
+ *  Only a same-epoch record is trusted, and only one whose terminal write
+ *  actually landed. */
 export function isSettledJobRecord(
   jobRecord:
     | {
         createdAt?: number;
         status?: string;
         terminalPersistencePending?: boolean;
+        finalEvent?: string;
       }
     | null
     | undefined,
@@ -301,6 +263,12 @@ export function isSettledJobRecord(
      *  that write fails. */
     return false;
   }
+  if (hasDurableReconcileFrame(jobRecord.finalEvent)) {
+    /** The terminal write failed and a reconciliation frame was published in
+     *  its place: nothing was persisted for the turn, so the streamed
+     *  snapshot remains its only row. */
+    return false;
+  }
   return (
     jobRecord.status === 'complete' ||
     jobRecord.status === 'error' ||
@@ -308,31 +276,349 @@ export function isSettledJobRecord(
   );
 }
 
-/** How the last-subscriber disconnect may persist this turn's snapshot. */
+/** How a disconnect may persist this turn's snapshot. */
 export type DisconnectSnapshotMode =
-  /** The run is still live: the snapshot is written as the fallback row. */
+  /** The run is still live: the snapshot keeps the live shape. */
   | 'live'
-  /** A settling path owns the final row: the snapshot is withheld so it
-   *  cannot reopen the settled turn as an unfinished response. */
+  /** The terminal write failed and settled for a reconciliation frame: the
+   *  snapshot is the turn's only row, so it persists with the terminal
+   *  outcome and envelope. */
+  | 'terminal'
+  /** A durable terminal row exists: the snapshot is withheld so it cannot
+   *  reopen the settled turn. */
   | 'skip';
 
+/** The row flags a promoted compaction snapshot settles with, keyed by the
+ *  reconciled claim's status: a stopped compaction is settled like the abort
+ *  route writes it (nothing continues it), a completed run is a finished row,
+ *  and everything else takes the error envelope. */
+export function resolveReconciledSnapshotEnvelope(status: unknown): {
+  unfinished: boolean;
+  error: boolean;
+} {
+  if (status === 'aborted' || status === 'complete') {
+    return { unfinished: false, error: false };
+  }
+  return { unfinished: false, error: true };
+}
+
 /**
- * How the last-subscriber disconnect may persist this turn's snapshot, read
- * from the same-epoch job record the caller already loaded. A compaction
- * whose settling path owns the final row withholds the snapshot; the guard
- * reads the record that path writes, so the remaining window is the path's
- * own commit span. Ordinary turns keep writing their fallback row, settled
- * or not.
+ * How the last-subscriber disconnect may persist this turn's snapshot. An
+ * ordinary turn keeps its live snapshot until a finished response row exists.
+ * Its job record alone cannot prove a response row landed. A compaction whose settling path
+ * (completion, error, abort) durably owns the final row withholds the
+ * snapshot, so it cannot reopen the settled turn. A same-epoch compaction
+ * whose terminal claim settled for a reconciliation frame is promoted to the
+ * terminal row, but a reconciliation frame does not prove the row is missing
+ * (an error turn can land before it), so the response row is read first and a
+ * settled one withholds the promotion; the anchor must be persisted too, or
+ * the promotion would recreate the orphan an absent-anchor abort withheld.
  */
-export function resolveDisconnectSnapshotMode(
+export async function resolveDisconnectSnapshotMode(
   isCompaction: boolean,
-  jobRecord: { createdAt?: number; status?: string } | null | undefined,
-  jobCreatedAt?: number,
-): DisconnectSnapshotMode {
+  jobRecord:
+    | {
+        createdAt?: number;
+        status?: string;
+        terminalPersistencePending?: boolean;
+        finalEvent?: string;
+      }
+    | null
+    | undefined,
+  jobCreatedAt: number | undefined,
+  {
+    anchorExists = async () => true,
+    responseRowSettled = async () => false,
+  }: {
+    anchorExists?: () => Promise<boolean>;
+    /** Whether a finished (not `unfinished`) response row already exists. */
+    responseRowSettled?: () => Promise<boolean>;
+  } = {},
+): Promise<DisconnectSnapshotMode> {
   if (!isCompaction) {
+    const status = jobRecord?.status;
+    const terminal = status === 'complete' || status === 'error' || status === 'aborted';
+    const sameEpoch = jobCreatedAt == null || jobRecord?.createdAt === jobCreatedAt;
+    return sameEpoch && terminal && (await responseRowSettled()) ? 'skip' : 'live';
+  }
+  if (isSettledJobRecord(jobRecord, jobCreatedAt)) {
+    return 'skip';
+  }
+  /** Another epoch's reconciliation frame belongs to a different
+   *  generation and never promotes this one's snapshot. */
+  const sameEpoch = jobCreatedAt == null || jobRecord?.createdAt === jobCreatedAt;
+  if (!sameEpoch || !hasDurableReconcileFrame(jobRecord?.finalEvent)) {
     return 'live';
   }
-  return isSettledJobRecord(jobRecord, jobCreatedAt) ? 'skip' : 'live';
+  /** Both reads are scoped to the turn's user and independent, so they run
+   *  together; a settled row still wins over a persisted anchor. */
+  const [settled, anchored] = await Promise.all([responseRowSettled(), anchorExists()]);
+  return !settled && anchored ? 'terminal' : 'skip';
+}
+
+/**
+ * Every id a compaction's finished row can carry: the response id the stream
+ * preallocated, and the id the failed-turn path writes its error row under,
+ * derived from the anchor exactly as that path derives it. A settled row under
+ * either already ends the turn.
+ */
+function terminalRowIds(anchorMessageId: string, responseMessageId: string): string[] {
+  const errorRowId = getPreliminaryResponseMessageId({
+    compact: true,
+    messageId: anchorMessageId,
+    liveResponseMessageId: responseMessageId,
+  });
+  /** An anchor ending in one underscore derives itself; the failed-turn path
+   *  then redirects its error row to the response id, so the anchor is never a
+   *  terminal identity. */
+  return errorRowId == null || errorRowId === responseMessageId || errorRowId === anchorMessageId
+    ? [responseMessageId]
+    : [responseMessageId, errorRowId];
+}
+
+/** What the last-subscriber disconnect writes for this turn, if anything. */
+export type DisconnectSnapshotPlan =
+  | { write: false }
+  | {
+      write: true;
+      content: TMessageContentParts[];
+      unfinished: boolean;
+      error: boolean;
+    };
+
+/**
+ * Plans the last-subscriber disconnect snapshot through the caller's message
+ * reader: the mode, the marked content, and the row envelope. The caller only
+ * builds and writes the row, inside its own tenant context (the reads here
+ * run in it too). A live snapshot with nothing persistable is skipped; a
+ * promoted terminal snapshot synthesizes its outcome even from empty content.
+ */
+export async function planDisconnectSnapshot(
+  isCompaction: boolean,
+  {
+    content,
+    jobRecord,
+    jobCreatedAt,
+    userId,
+    conversationId,
+    anchorMessageId,
+    responseMessageId,
+    liveSaved = false,
+    getMessages,
+    onReadError,
+  }: {
+    /** The streamed content, already filtered to persistable parts. */
+    content: TMessageContentParts[];
+    jobRecord: Parameters<typeof resolveDisconnectSnapshotMode>[1];
+    jobCreatedAt: number | undefined;
+    userId: string;
+    conversationId: string;
+    anchorMessageId: string;
+    responseMessageId: string;
+    /** This process already wrote a live snapshot of the turn: only a terminal
+     *  promotion writes again. */
+    liveSaved?: boolean;
+    getMessages: (
+      filter: { user: string; messageId: string; conversationId: string },
+      projection?: string,
+    ) => Promise<ReadableMessageRow[]>;
+    /** Receives a row read that failed while planning. */
+    onReadError?: (error: unknown) => void;
+  },
+): Promise<DisconnectSnapshotPlan> {
+  /** A failed row read proves nothing either way: it is reported, nothing is
+   *  written, and the next disconnect plans again. */
+  if (!isCompaction && (liveSaved || content.length === 0)) {
+    return { write: false };
+  }
+  let mode: DisconnectSnapshotMode;
+  try {
+    mode = await resolveDisconnectSnapshotMode(isCompaction, jobRecord, jobCreatedAt, {
+      anchorExists: async () =>
+        (await getMessages({ user: userId, messageId: anchorMessageId, conversationId }, '_id'))
+          .length > 0,
+      responseRowSettled: async () => {
+        const ids = isCompaction
+          ? terminalRowIds(anchorMessageId, responseMessageId)
+          : [responseMessageId];
+        const rows = await Promise.all(
+          ids.map((messageId) =>
+            getMessages({ user: userId, messageId, conversationId }, '_id unfinished'),
+          ),
+        );
+        return rows.some(([row]) => row != null && row.unfinished !== true);
+      },
+    });
+  } catch (error) {
+    onReadError?.(error);
+    return { write: false };
+  }
+  if (mode === 'skip' || (mode === 'live' && (liveSaved || content.length === 0))) {
+    return { write: false };
+  }
+  const marked = markAbortedCompactionContent(content, isCompaction, {
+    synthesizeFailure: mode === 'terminal',
+  });
+  if (marked.length === 0) {
+    return { write: false };
+  }
+  return {
+    write: true,
+    content: marked,
+    ...(mode === 'terminal'
+      ? resolveReconciledSnapshotEnvelope(jobRecord?.status)
+      : { unfinished: true, error: false }),
+  };
+}
+
+/**
+ * Stamps a promoted disconnect snapshot on its conversation once it is
+ * written: it is the turn's terminal row, so another device must learn the
+ * turn ended exactly as it would from any persisted terminal turn. A live
+ * snapshot is a fallback, not a reply, and stays unannounced. Never throws.
+ */
+export async function announceDisconnectSnapshot(
+  deps: ErrorTurnStampStore,
+  plan: DisconnectSnapshotPlan,
+  announcement: ErrorTurnAnnouncement,
+): Promise<void> {
+  if (!plan.write || plan.unfinished) {
+    return;
+  }
+  await announceErrorTurn(deps, announcement);
+}
+
+/**
+ * Runs a turn's disconnect snapshots one at a time and plans the snapshot once
+ * more when the turn settles, before its terminal cleanup releases the content
+ * and resume state the plan reads. Once every subscriber has left, no further
+ * disconnect arrives, so a terminal write that failed afterwards would leave a
+ * compaction's live snapshot (or nothing, when it left before any content)
+ * without its terminal outcome. Serializing keeps an earlier live write from
+ * landing over the promoted row.
+ */
+export function createDisconnectSnapshotQueue({
+  isCompaction,
+  owner,
+  persist,
+  readContent,
+  onSettleError,
+}: {
+  isCompaction: boolean;
+  owner?: {
+    streamId: string;
+    createdAt: number;
+    tenantId?: string;
+    readJob: () => Promise<Pick<
+      SerializableJobData,
+      'createdAt' | 'status' | 'error' | 'preserveForScheduleReconcile'
+    > | null>;
+    settle: MessageMethods['settleCompactionSnapshot'];
+  };
+  /** Plans and writes one snapshot of the turn's content. */
+  persist: (content: TMessageContentParts[]) => Promise<void>;
+  /** The turn's stored content once it settled. */
+  readContent: () => Promise<TMessageContentParts[]>;
+  onSettleError?: (error: unknown) => void;
+}): {
+  onDisconnect: (content: TMessageContentParts[]) => Promise<void>;
+  save: (
+    write: MessageMethods['saveMessage'],
+    context: Parameters<MessageMethods['saveMessage']>[0],
+    message: Parameters<MessageMethods['saveMessage']>[1],
+  ) => Promise<boolean>;
+  settle: () => Promise<void>;
+} {
+  let pending: Promise<void> = Promise.resolve();
+  // Only this queue's successful write supplies the revision that a refresh may replace.
+  let revision: { messageId?: string; id: string; version: number } | undefined;
+  let disconnected = false;
+  const enqueue = (write: () => Promise<void>): Promise<void> => {
+    const next = pending.then(write);
+    pending = next.catch(() => undefined);
+    return next;
+  };
+  return {
+    save: async (write, context, message) => {
+      const owned = revision?.messageId === message.messageId ? revision : undefined;
+      const liveOwner = isCompaction && message.unfinished ? owner : undefined;
+      const saved = await write(context, message, {
+        ...(liveOwner && {
+          snapshotOwner: { streamId: liveOwner.streamId, createdAt: liveOwner.createdAt },
+        }),
+        snapshot: owned ?? (message.unfinished ? 'insert' : 'promote'),
+        context: 'ResumableAgentController - disconnect snapshot',
+      });
+      if (saved === undefined) {
+        throw new Error('Partial response could not be persisted after disconnect');
+      }
+      if (saved === null) return false;
+      if (saved._id != null && saved.__v != null) {
+        revision = { messageId: message.messageId, id: String(saved._id), version: saved.__v };
+      }
+      // A reaper on another replica may have read Mongo before this write landed.
+      if (liveOwner && message.conversationId && message.messageId) {
+        const job = await liveOwner.readJob();
+        if (
+          job?.createdAt !== liveOwner.createdAt ||
+          (job.status === 'error' &&
+            (job.error === REAPED_JOB_ERROR ||
+              job.error === SHUTDOWN_JOB_ERROR ||
+              job.preserveForScheduleReconcile === true))
+        ) {
+          await liveOwner.settle(
+            {
+              streamId: liveOwner.streamId,
+              createdAt: liveOwner.createdAt,
+              tenantId: liveOwner.tenantId,
+              userId: context.userId,
+              conversationId: message.conversationId,
+              messageId: message.messageId,
+            },
+            interruptedContent,
+          );
+        }
+      }
+      return true;
+    },
+    onDisconnect: (content) => {
+      disconnected = true;
+      return enqueue(() => persist(content));
+    },
+    settle: async () => {
+      if (!isCompaction || !disconnected) {
+        return;
+      }
+      try {
+        await enqueue(async () => persist(await readContent()));
+      } catch (error) {
+        onSettleError?.(error);
+      }
+    },
+  };
+}
+
+function interruptedContent(content: unknown[]): TMessageContentParts[] {
+  return markAbortedCompactionContent(content as TMessageContentParts[], true);
+}
+
+/** Settle only the disconnect writer's own unfinished revision after retirement. */
+export function createCompactionRetirement(
+  store: Pick<MessageMethods, 'settleCompactionSnapshot'>,
+): (job: SerializableJobData) => Promise<void> {
+  return async (job: SerializableJobData): Promise<void> => {
+    if (!job.compact || !job.conversationId) return;
+    const target = {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      streamId: job.streamId,
+      createdAt: job.createdAt,
+      conversationId: job.conversationId,
+    };
+    await tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
+      store.settleCompactionSnapshot(target, interruptedContent),
+    );
+  };
 }
 
 /** How the abort route persists a stopped turn's prerequisite rows. */
@@ -386,6 +672,7 @@ export async function resolveAbortedTurnAnchorDecision(
 export interface AbortedTurnPersistencePlan {
   writeUserRow: boolean;
   writeResponseRow: boolean;
+  requireParent: boolean;
   /** An ordinary stopped reply stays `unfinished` so it can be continued; a
    *  stopped compaction is settled, since nothing continues it and a live
    *  envelope would keep restored sessions reading it as still running. */
@@ -406,6 +693,7 @@ export function planAbortedTurnPersistence(
   return {
     writeUserRow: active && anchorDecision === 'persist',
     writeResponseRow: active,
+    requireParent: active && anchorDecision === 'skip-anchor',
     responseUnfinished: anchorDecision === 'persist',
     withholdFinal: withhold,
     ...(withhold && {
@@ -474,9 +762,9 @@ export type ReadableMessageRow = {
 
 /** How a failed generation's fresh error row proceeds after its existing rows
  * are settled. */
-export type ErrorTurnSettlement =
+export type ErrorTurnSettlement<T = unknown> =
   /** An existing row covers the turn; the caller skips the error row. */
-  | { covered: true }
+  | { covered: true; conversation?: T }
   /** The error row is written under `errorRowMessageId`: the error id
    * itself, or the live response id when the anchor-shaped collision makes
    * the error id unusable for it. */
@@ -494,7 +782,7 @@ export type ErrorTurnSettlement =
  * existing behavior: a found partial row is preserved as it stands and blocks
  * the error row.
  */
-export async function settleExistingRowsBeforeErrorTurn(
+export async function settleExistingRowsBeforeErrorTurn<T>(
   requestBody: { compact?: boolean } | null | undefined,
   {
     userId,
@@ -516,13 +804,13 @@ export async function settleExistingRowsBeforeErrorTurn(
     saveFinalizedTurn: (message: Record<string, unknown>) => Promise<unknown>;
     /** Announces a row this settlement finalized, as the error row's own
      *  path does, so other devices learn the persisted turn ended. */
-    announceSettledTurn?: (messageId: string) => Promise<unknown>;
+    announceSettledTurn?: (messageId: string) => Promise<T>;
   },
-): Promise<ErrorTurnSettlement> {
+): Promise<ErrorTurnSettlement<T>> {
   const isCompaction = requestBody?.compact === true;
-  const settleLiveRow = async (): Promise<boolean> => {
-    if (liveResponseMessageId == null || liveResponseMessageId === errorMessageId) {
-      return false;
+  const settleLiveRow = async (): Promise<ErrorTurnSettlement<T> | undefined> => {
+    if (liveResponseMessageId == null) {
+      return undefined;
     }
     /** Full documents only where the compaction finalization needs the
      *  content; ordinary failures keep the id-only projection. */
@@ -531,7 +819,7 @@ export async function settleExistingRowsBeforeErrorTurn(
       isCompaction ? undefined : '_id',
     );
     if (partial.length === 0) {
-      return false;
+      return undefined;
     }
     const finalized = await persistFinalizedCompactionTurn(partial[0], requestBody, {
       messageId: liveResponseMessageId,
@@ -539,10 +827,15 @@ export async function settleExistingRowsBeforeErrorTurn(
       saveMessage: saveFinalizedTurn,
     });
     if (finalized) {
-      await announceSettledTurn?.(liveResponseMessageId);
+      const conversation = await announceSettledTurn?.(liveResponseMessageId);
+      if (conversation != null) return { covered: true, conversation };
     }
-    return true;
+    return { covered: true };
   };
+  /** The bounded fallback already names this run's response, not the anchor. */
+  if (isCompaction && errorMessageId === liveResponseMessageId) {
+    return (await settleLiveRow()) ?? { covered: false, errorRowMessageId: errorMessageId };
+  }
   const existing = await getMessages(
     { user: userId, messageId: errorMessageId, conversationId },
     '_id',
@@ -551,9 +844,8 @@ export async function settleExistingRowsBeforeErrorTurn(
     if (!isCompaction) {
       return { covered: true };
     }
-    if (await settleLiveRow()) {
-      return { covered: true };
-    }
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
     /** The match is the anchor itself: the error row goes to the failed
      *  run's own response id when one exists, and is withheld entirely when
      *  none does (a failure before the id was allocated), because writing it
@@ -563,8 +855,9 @@ export async function settleExistingRowsBeforeErrorTurn(
     }
     return { covered: true };
   }
-  if (await settleLiveRow()) {
-    return { covered: true };
+  if (liveResponseMessageId !== errorMessageId) {
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
   }
   return { covered: false, errorRowMessageId: errorMessageId };
 }

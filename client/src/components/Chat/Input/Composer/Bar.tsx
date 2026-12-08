@@ -1,23 +1,24 @@
-import React, { memo, useMemo, useState, useCallback } from 'react';
+import React, { memo, useRef, useMemo, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { ComposerChip as Chip } from '@librechat/chat/components';
 import { Mic, Plus, Check, Square, ChevronDown } from 'lucide-react';
-import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
+import { useElementSize, useElementSizeSelect } from '@librechat/chat/react';
+import { IconButton, TooltipAnchor, SendIcon, useMenuEscape } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
 import type { Dictation } from '~/hooks/Input/useDictation';
 import type { ExtendedFile, FileSetter } from '~/common';
+import { SERVERS_KEY, ServersChip, ServersCatalog, useServersEntry } from './Servers';
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import useToolFavorites from '~/hooks/Input/useToolFavorites';
-import useElementSize from '~/hooks/Generic/useElementSize';
 import useChipPacking from '~/hooks/Input/useChipPacking';
 import { useBadgeRowContext } from '~/Providers';
 import TokenUsage from '../TokenUsage';
 import { useLocalize } from '~/hooks';
 import Thinking from './Thinking';
-import Palette from './Palette';
+import Palette from '../Palette';
 import { cn } from '~/utils';
-import Chip from './Chip';
 
 /** Stable identity so the memo below is not defeated when tools are hidden. */
 const EMPTY_ENTRIES: PaletteEntry[] = [];
@@ -132,9 +133,11 @@ export function ChipModes({ modes }: ChipModesProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const active = modes.find((mode) => mode.active);
+  const menu = Ariakit.useMenuStore({ open, setOpen, placement: 'bottom' });
+  const handleEscape = useMenuEscape(menu);
 
   return (
-    <Ariakit.MenuProvider open={open} setOpen={setOpen} placement="bottom">
+    <Ariakit.MenuProvider store={menu}>
       <Ariakit.MenuButton
         aria-label={
           active != null
@@ -156,6 +159,7 @@ export function ChipModes({ modes }: ChipModesProps) {
       <Ariakit.Menu
         portal
         gutter={6}
+        hideOnEscape={handleEscape}
         unmountOnHide
         onClick={(event) => event.stopPropagation()}
         className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1 shadow-lg outline-hidden"
@@ -250,7 +254,7 @@ function Bar({
     setCatalogOpenRevision((revision) => revision + 1);
   }, []);
   const favorites = useToolFavorites();
-  const allEntries = usePaletteEntries({
+  const { entries: allEntries, retrySkills } = usePaletteEntries({
     conversationId,
     agentId,
     enabled: showTools || agentId != null,
@@ -271,22 +275,38 @@ function Bar({
   /* Catalog skills are excluded: a picked skill is staged context for the next
      turn, so it belongs in the tray above the textarea with files and quotes.
      Built-in tool pins remain visible while off. */
-  const barEntries = useMemo(() => projectBarEntries(entries), [entries]);
+  const [serversOpen, setServersOpen] = useState(false);
+  const serversTriggerRef = useRef<HTMLButtonElement>(null);
+  const openServers = useCallback(() => setServersOpen(true), []);
+  const closeServers = useCallback(() => setServersOpen(false), []);
+  const serversEntry = useServersEntry(entries, openServers);
+  /* Closed with the chip, so a chip that comes back does not reopen the list. */
+  if (serversEntry == null && serversOpen) {
+    setServersOpen(false);
+  }
+  const barEntries = useMemo(() => {
+    const projected = projectBarEntries(entries);
+    return serversEntry != null ? [serversEntry, ...projected] : projected;
+  }, [entries, serversEntry]);
   /* Catalog order puts long skill and MCP names mid-row, stranding the rest of
      that row; packing widest-first fills the rows instead. */
   const { ordered: packedEntries, rootRef, widths } = useChipPacking(barEntries);
 
-  const { ref: rowRef, width: rowWidth } = useElementSize<HTMLDivElement>();
   const { ref: plusRef, width: plusWidth } = useElementSize<HTMLSpanElement>();
   const { ref: controlsRef, width: controlsWidth } = useElementSize<HTMLDivElement>();
 
   /* A row of their own once they need one, and it runs the full width of the
      composer (the `+` corner included), since the buttons are on the row below
-     it rather than in the flow. */
-  const inlineChips = useMemo(
-    () =>
-      chipsFitInline(packedEntries, widths, rowWidth - plusWidth - controlsWidth - CHIP_GAP * 2),
-    [packedEntries, widths, rowWidth, plusWidth, controlsWidth],
+     it rather than in the flow. Only whether they fit is read from the row's
+     width: the composer changes width on every frame while a panel beside the
+     chat opens or closes, and the bar must not render for each of them. */
+  const chipsFitRow = useCallback(
+    ({ width }: { width: number }) =>
+      chipsFitInline(packedEntries, widths, width - plusWidth - controlsWidth - CHIP_GAP * 2),
+    [packedEntries, widths, plusWidth, controlsWidth],
+  );
+  const { ref: rowRef, value: inlineChips } = useElementSizeSelect<HTMLDivElement, boolean>(
+    chipsFitRow,
   );
   const dictating = dictation.active || dictation.transcribing;
 
@@ -318,6 +338,9 @@ function Bar({
   const barClass = 'flex flex-col gap-1.5 px-2 pb-2';
 
   const renderChip = (entry: PaletteEntry) => {
+    if (entry.key === SERVERS_KEY) {
+      return <ServersChip key={entry.key} entry={entry} triggerRef={serversTriggerRef} />;
+    }
     const pinnedInactive = entry.pinned && !entry.active;
     const menuModes = chipMenuModes(entry.modes);
     const modeMenu = menuModes.length > 0 ? <ChipModes modes={menuModes} /> : null;
@@ -348,7 +371,7 @@ function Bar({
             </span>
           ) : undefined
         }
-        onRemove={pinnedInactive ? entry.onUnpin : entry.onSelect}
+        onRemove={pinnedInactive ? () => entry.onPinChange?.(false) : entry.onSelect}
         removeLabel={
           pinnedInactive
             ? localize('com_ui_unpin')
@@ -372,13 +395,16 @@ function Bar({
         aria-hidden={above.length === 0 || dictating}
         {...(above.length === 0 || dictating ? { inert: '' } : {})}
         className={cn(
-          'grid transition-all duration-200 ease-out motion-reduce:transition-none',
-          above.length > 0 && !dictating
-            ? 'grid-rows-[1fr] opacity-100'
-            : 'grid-rows-[0fr] opacity-0',
+          'duration-theme-normal transition-grid-rows grid ease-out motion-reduce:transition-none',
+          above.length > 0 && !dictating ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
         )}
       >
-        <div className="overflow-hidden">
+        <div
+          className={cn(
+            'duration-theme-normal overflow-hidden transition-opacity ease-out motion-reduce:transition-none',
+            above.length > 0 && !dictating ? 'opacity-100' : 'opacity-0',
+          )}
+        >
           {/* Travels down as the row above closes over it, so the chips read as
               moving out of the way rather than being wiped from the bottom up. */}
           <div
@@ -386,7 +412,7 @@ function Bar({
             aria-label={localize('com_ui_composer_tools')}
             className={cn(
               rowClass,
-              'pb-1.5 transition-transform duration-200 ease-out',
+              'duration-theme-normal pb-1.5 transition-transform ease-out motion-reduce:transition-none',
               dictating ? 'translate-y-3' : 'translate-y-0',
             )}
           >
@@ -395,12 +421,12 @@ function Bar({
         </div>
       </div>
       <div ref={rowRef} className={rowClass}>
-        {/* Never unmounted, so its glyph can turn into the close mark rather
-            than one icon being swapped for another. */}
-        <span ref={plusRef} className="shrink-0">
+        {/* The same control handles attachments and cancelling dictation. */}
+        <span ref={plusRef} className="shrink-0" data-icon-motion="off">
           <Palette
             index={index}
             entries={entries}
+            retrySkills={retrySkills}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}
@@ -445,11 +471,15 @@ function Bar({
             each takes over the job next to it (stop, and stop-and-send) rather
             than being replaced by a control that slides in somewhere else. Only
             what has no job during a recording actually moves. */}
-        <div ref={controlsRef} className="ms-auto flex shrink-0 items-center gap-1.5">
+        <div
+          ref={controlsRef}
+          className="ms-auto flex shrink-0 items-center gap-1.5"
+          data-icon-motion="off"
+        >
           {/* One cell holding both: the settled controls drop out of it as the
-              elapsed time rises into their place, and the row keeps one width
-              throughout so nothing beside it shifts. */}
-          <div className="grid">
+              elapsed time rises into their place, and the row keeps at least one
+              control width so hydrating TokenUsage beside 0:00 never shifts it. */}
+          <div className="grid min-w-[max(var(--theme-control-height,2.25rem),1.5rem)]">
             <div
               aria-hidden={dictating}
               {...(dictating ? { inert: '' } : {})}
@@ -526,6 +556,14 @@ function Bar({
           )}
         </div>
       </div>
+      {serversEntry != null && (
+        <ServersCatalog
+          open={serversOpen}
+          onClose={closeServers}
+          entries={entries}
+          returnFocusRef={serversTriggerRef}
+        />
+      )}
       {mcpConfigProps && (
         <MCPConfigDialog
           {...mcpConfigProps}

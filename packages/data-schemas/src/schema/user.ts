@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import { SystemRoles, STATEFUL_CODE_ENVIRONMENTS } from 'librechat-data-provider';
 import { applySearchTokens } from '~/models/plugins/searchTokens';
+import { isReservedTenantId } from '~/config/tenantContext';
 import { USER_SEARCH_TOKEN_FIELDS } from '~/utils/search';
 import { IUser } from '~/types';
 
@@ -30,6 +31,7 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     name: {
       type: String,
     },
+    nameUserSet: Boolean,
     username: {
       type: String,
       lowercase: true,
@@ -72,6 +74,16 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
       type: String,
       default: SystemRoles.USER,
     },
+    /**
+     * Replaced by every write that assigns a role it chose (an admin adding a member, OpenID role
+     * sync changing the role, a role rename moving its members), so a write that undoes one of
+     * them matches that exact assignment: a role deleted and recreated under its name lets a
+     * later assignment reuse the name.
+     */
+    roleToken: {
+      type: String,
+      select: false,
+    },
     googleId: {
       type: String,
     },
@@ -109,6 +121,10 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     twoFactorEnrolledAt: {
       type: Date,
       default: null,
+    },
+    twoFactorSetupCancelledAt: {
+      type: Date,
+      select: false,
     },
     totpSecret: {
       type: String,
@@ -167,6 +183,10 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     },
     agentTriggerDeletionStartedAt: {
       type: Date,
+      select: false,
+    },
+    agentTriggerDeletionAttemptId: {
+      type: String,
       select: false,
     },
     subagentAdmissionFences: {
@@ -232,6 +252,10 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     tenantId: {
       type: String,
       index: true,
+      validate: {
+        validator: (value: string | undefined) => !isReservedTenantId(value),
+        message: 'Reserved tenant identifier',
+      },
     },
   },
   { timestamps: true },

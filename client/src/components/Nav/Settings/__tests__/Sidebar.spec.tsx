@@ -16,14 +16,18 @@ const ctx: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   emailEnabled: true,
+  allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
+  hasEventConnections: false,
   hasPullRequestConnect: false,
   isTwoFactorPolicyProvider: true,
   twoFactorEnabled: false,
   allowAccountDeletion: true,
   aboutEnabled: false,
   mascotAllowed: true,
+  sessionRailAutoOpenAllowed: true,
+  engineSTT: 'browser',
   engineTTS: 'browser',
   langfuseConnectionAccess: false,
   adminPanelURL: '',
@@ -61,6 +65,11 @@ describe('Sidebar', () => {
 
   it('shows the Langfuse tab when Langfuse is available to the user', () => {
     setup({ langfuseConnectionAccess: true });
+    expect(screen.getByText('Langfuse')).toBeInTheDocument();
+  });
+
+  it('shows the Langfuse tab with prompt access and no connection access', () => {
+    setup({ langfuseConnectionAccess: false, langfusePromptSyncAccess: true });
     expect(screen.getByText('Langfuse')).toBeInTheDocument();
   });
 

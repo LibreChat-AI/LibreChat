@@ -23,6 +23,7 @@ import {
   observeRedisOperation,
   RedisUseCases,
 } from './redisTelemetry';
+import { ConfigMemoryStore } from './config';
 import { cacheConfig } from './cacheConfig';
 import { violationFile } from './keyvFiles';
 
@@ -96,7 +97,14 @@ export const standardCache = (
   fallbackStore?: object,
   options: { throwOnErrors?: boolean } = {},
 ): Keyv => {
-  if (keyvRedisClient && !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(namespace)) {
+  // Author orders are disposable pagination hints. A per-process budget keeps user-shaped
+  // keys from consuming shared Redis memory. A cache miss already falls back to the database.
+  const authorOrder = namespace === CacheKeys.AGENT_AUTHOR_ORDER;
+  if (
+    !authorOrder &&
+    keyvRedisClient &&
+    !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(namespace)
+  ) {
     const byTtl = redisCacheMap.get(namespace);
     const existing = byTtl?.get(ttl);
     if (existing) {
@@ -141,7 +149,13 @@ export const standardCache = (
    *  a Buffer. Plain JSON keeps today's copy semantics (readers never share references with
    *  the store, dates still come back as ISO strings); a Buffer would now round-trip as its
    *  `{ type: 'Buffer', data }` JSON form instead of reviving. */
-  const cache = new Keyv({ namespace, ttl, serialize: JSON.stringify, deserialize: JSON.parse });
+  const cache = new Keyv({
+    namespace,
+    ttl,
+    store: namespace === CacheKeys.APP_CONFIG || authorOrder ? new ConfigMemoryStore() : new Map(),
+    serialize: JSON.stringify,
+    deserialize: JSON.parse,
+  });
   inMemoryCacheMap.set(namespace, cache);
   return cache;
 };

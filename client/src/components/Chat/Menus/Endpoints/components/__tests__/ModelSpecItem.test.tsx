@@ -1,5 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { TModelSpec } from 'librechat-data-provider';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import { ModelSpecItem } from '../ModelSpecItem';
 
 const mockHandleSelectSpec = jest.fn();
@@ -60,6 +61,29 @@ describe('ModelSpecItem', () => {
     render(<ModelSpecItem spec={baseSpec} isSelected={false} />);
     expect(screen.getByText('My Spec')).toBeInTheDocument();
     expect(screen.getByTestId('spec-icon')).toBeInTheDocument();
+  });
+
+  it('renders localized label and description for the active language', () => {
+    const localizedSpec: TModelSpec = {
+      ...baseSpec,
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
+    };
+    const { rerender } = render(
+      <LocaleProvider locale="de-DE">
+        <ModelSpecItem spec={localizedSpec} isSelected={false} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
+
+    rerender(
+      <LocaleProvider locale="fr-FR">
+        <ModelSpecItem spec={localizedSpec} isSelected={false} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText('Smart Assistant')).toBeInTheDocument();
+    expect(screen.getByText('Best for reasoning')).toBeInTheDocument();
   });
 
   it('renders description when provided', () => {

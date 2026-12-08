@@ -14,6 +14,7 @@ import type {
   CodeEnvironmentUserSettings,
 } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
+import type { GenerationJobMetadata } from '~/types/stream';
 import type { ResolvedToolApprovalHook } from './hooks';
 import {
   CREATE_FILE_TOOL_NAME,
@@ -21,6 +22,7 @@ import {
   FILE_AUTHORING_TOOL_NAMES,
   isCodeSessionToolName,
 } from '~/agents/tools';
+import { isWorktreeLifecycleTool, WORKTREE_LIFECYCLE_TOOLS } from '~/code/worktree-tools';
 import { isSkillFilePath } from '~/agents/skills';
 
 const BYOM_FILE_WRITE_TOOLS = new Set<string>([
@@ -44,6 +46,7 @@ export function isStatefulCodeEnvironmentToolName(name: string): boolean {
     name === Constants.READ_FILE ||
     BYOM_FILE_WRITE_TOOLS.has(name) ||
     BYOM_COMMAND_EXECUTION_TOOLS.has(name) ||
+    isWorktreeLifecycleTool(name) ||
     isCodeSessionToolName(name, FILE_AUTHORING_TOOL_NAMES)
   );
 }
@@ -52,6 +55,7 @@ export type AttachedCodeEnvironmentPolicySettings = {
   configSchema?: CodeEnvironmentUserConfigSchema;
   settings?: CodeEnvironmentUserSettings;
   skillAuthoringAvailable?: boolean;
+  worktreeLifecycleAvailable?: boolean;
 };
 
 type PermissionCategory = 'fileWrite' | 'commandExecution';
@@ -171,23 +175,46 @@ export function collectNativeEditFileAgentIds(
 export class AttachedCodeEnvironmentApprovalError extends Error {
   readonly code = 'BYOM_TOOL_APPROVAL_UNSUPPORTED';
 
-  constructor() {
-    super('Attached code environments require a tool-approval capable client');
+  constructor(message = 'Attached code environments require a tool-approval capable client') {
+    super(message);
     this.name = 'AttachedCodeEnvironmentApprovalError';
   }
 }
 
-/** Prevent an approval-gated BYOM tool from running on an ingress that cannot resume it. */
+/**
+ * Prevent an approval-gated BYOM tool from running on an ingress that cannot resume it.
+ *
+ * `refuses` is the one exception: a caller that knows it cannot wait for an approval and
+ * runs anyway, refusing each call that needs one. That is a scheduled run on a deployment
+ * that cannot hold its pause. The attached-machine policy hook then denies where it would
+ * ask, so the machine's own policy still decides every call and nothing runs unapproved.
+ *
+ * `guarded` is whether the run carries that hook. A run installs it from the machines it
+ * knows when it is built, so an agent that reaches one only as it resolves passes `false`
+ * for a run built without it and is refused: nothing there would decide its calls.
+ */
 export function assertAttachedCodeEnvironmentApprovalSupported({
   hasAttachedCodeEnvironment,
   hitlCapable,
   approvalExplicitlyDisabled,
+  refuses = false,
+  guarded = true,
 }: {
   hasAttachedCodeEnvironment: boolean;
   hitlCapable: boolean;
   approvalExplicitlyDisabled: boolean;
+  refuses?: boolean;
+  guarded?: boolean;
 }): void {
-  if (hasAttachedCodeEnvironment && !hitlCapable && !approvalExplicitlyDisabled) {
+  if (!hasAttachedCodeEnvironment || approvalExplicitlyDisabled) {
+    return;
+  }
+  if (!guarded) {
+    throw new AttachedCodeEnvironmentApprovalError(
+      'An agent reached an attached code environment in a run built without its approval policy',
+    );
+  }
+  if (!hitlCapable && !refuses) {
     throw new AttachedCodeEnvironmentApprovalError();
   }
 }
@@ -207,6 +234,13 @@ export function collectAttachedCodeEnvironmentAgentIds(
   return attachedAgentIds;
 }
 
+function hasWorktreeLifecycleTools(agent: CodeEnvironmentPolicyAgent): boolean {
+  return WORKTREE_LIFECYCLE_TOOLS.some(
+    (name) =>
+      agent.toolRegistry?.has(name) || agent.toolDefinitions?.some((tool) => tool.name === name),
+  );
+}
+
 export function collectAttachedCodeEnvironmentPolicySettings(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Map<string, AttachedCodeEnvironmentPolicySettings> {
@@ -217,6 +251,7 @@ export function collectAttachedCodeEnvironmentPolicySettings(
         configSchema: agent.codeExecutionContext.codeEnvironmentConfigSchema,
         settings: agent.codeExecutionContext.codeEnvironmentSettings,
         skillAuthoringAvailable: agent.skillAuthoringAvailable === true,
+        ...(hasWorktreeLifecycleTools(agent) ? { worktreeLifecycleAvailable: true } : {}),
       });
     }
   }
@@ -238,6 +273,7 @@ export function collectAttachedCodeRoutePolicies(
         configSchema: context?.codeEnvironmentConfigSchema,
         settings: context?.codeEnvironmentSettings,
         skillAuthoringAvailable: agent.skillAuthoringAvailable === true,
+        ...(hasWorktreeLifecycleTools(agent) ? { worktreeLifecycleAvailable: true } : {}),
       }));
     if (agent.id && policies.length > 0) {
       policiesByAgentId.set(agent.id, [...(policiesByAgentId.get(agent.id) ?? []), ...policies]);
@@ -273,6 +309,16 @@ function permissionDecision(
     ? mode
     : undefined;
   return resolveCodePermissionDecision({ mode: effectiveMode, category, decision });
+}
+
+/**
+ * Whether this machine denies file writes outright, before any turn mode applies. A chat
+ * upload is the user's consent where the policy only asks, never where it denies.
+ */
+export function isAttachedFileWriteDenied(
+  policy: AttachedCodeEnvironmentPolicySettings | undefined,
+): boolean {
+  return permissionDecision(policy, 'fileWrite') === 'deny';
 }
 
 function isCodeApprovalMode(value: unknown): value is CodeApprovalMode {
@@ -354,6 +400,87 @@ export function resolvePersistedCodeApprovalMode({
   return makesNoCodeApprovalDecision(policies, approvalsEnabled) ? undefined : effective;
 }
 
+/** An interactive resume may change modes only when the rebuilt targets allow the exact choice. */
+export function resolveInteractiveResumeApprovalMode({
+  requested,
+  policies,
+  approvalsEnabled,
+}: Parameters<typeof resolvePersistedCodeApprovalMode>[0]): CodeApprovalMode | undefined {
+  if (!isCodeApprovalMode(requested)) return;
+  try {
+    const effective = resolvePersistedCodeApprovalMode({ requested, policies, approvalsEnabled });
+    return effective === requested ? effective : undefined;
+  } catch (error) {
+    if (!(error instanceof CodeApprovalModeError)) throw error;
+    return undefined;
+  }
+}
+
+/** What a paused generation job records of whatever started its run. */
+export type ResumedRunProvenance = Pick<
+  GenerationJobMetadata,
+  | 'scheduleId'
+  | 'scheduleMCPCompletion'
+  | 'trigger'
+  | 'agentEventSuspension'
+  | 'agentEventDeliveryKey'
+  | 'agentEventInvocationKey'
+>;
+
+/**
+ * Whether a paused run was started without its owner following it: a schedule's occurrence or
+ * a turn reporting its work, any trigger delivery (a subscription, an API key, or a server-made
+ * wake-up), or an event actor's delivery or suspension. Such a run keeps the approval mode
+ * pinned when it started; an owner's resume answers its pause without changing that mode.
+ */
+export function isUnattendedRun(run?: ResumedRunProvenance | null): boolean {
+  return Boolean(
+    run?.scheduleId ||
+      run?.scheduleMCPCompletion ||
+      run?.trigger ||
+      run?.agentEventSuspension ||
+      run?.agentEventDeliveryKey ||
+      run?.agentEventInvocationKey,
+  );
+}
+
+/**
+ * Apply the owner's explicit choice after the paused graph, tool and generation have
+ * been verified. The resumed decision still governs the already-reviewed tool. An unattended
+ * run keeps the mode it started with; see {@link isUnattendedRun}.
+ */
+export async function applyInteractiveResumeCodeApproval(
+  input: {
+    requested: unknown;
+    body: { codeApprovalMode?: CodeApprovalMode };
+    agents: readonly (CodeEnvironmentPolicyAgent | null | undefined)[];
+    approvalsEnabled: boolean;
+    /** The paused job's saved metadata, read for how its run started. */
+    run: ResumedRunProvenance | null | undefined;
+    persist: boolean;
+    userId: string;
+    conversationId: string;
+  },
+  deps: {
+    setConvoCodeApprovalMode: (userId: string, id: string, mode: CodeApprovalMode) => Promise<void>;
+    onPersistenceError: (error: unknown) => void;
+  },
+): Promise<void> {
+  if (isUnattendedRun(input.run) || !isCodeApprovalMode(input.requested)) return;
+  const mode = resolveInteractiveResumeApprovalMode({
+    requested: input.requested,
+    policies: collectAttachedCodeApprovalPolicies(input.agents),
+    approvalsEnabled: input.approvalsEnabled,
+  });
+  if (mode == null) return;
+  input.body.codeApprovalMode = mode;
+  if (input.persist) {
+    await deps
+      .setConvoCodeApprovalMode(input.userId, input.conversationId, mode)
+      .catch(deps.onPersistenceError);
+  }
+}
+
 /**
  * Conversation fields a turn's writes keep as stored although its save options omit them. A turn
  * with no attached target makes no approval decision, so the mode stored on whichever
@@ -386,6 +513,7 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
 ): ResolvedToolApprovalHook[] {
   const hook = createAttachedCodeEnvironmentPolicyHook(attachedAgentIds, settingsByAgentId, mode);
   const hooks: ResolvedToolApprovalHook[] = [];
+  const askLifecycleAgents = new Set<string>();
   const askFileAgents = new Set<string>();
   const askCommandAgents = new Set<string>();
   const skillAuthoringAgents = new Set<string>();
@@ -396,6 +524,15 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
       policies.some((policy) => permissionDecision(policy, category, mode) === 'ask');
     if (asks('fileWrite')) askFileAgents.add(agentId);
     if (asks('commandExecution')) askCommandAgents.add(agentId);
+    if (
+      policies.some(
+        (policy) =>
+          policy?.worktreeLifecycleAvailable === true &&
+          (permissionDecision(policy, 'fileWrite', mode) === 'ask' ||
+            permissionDecision(policy, 'commandExecution', mode) === 'ask'),
+      )
+    )
+      askLifecycleAgents.add(agentId);
     if (policies.some((policy) => policy?.skillAuthoringAvailable === true)) {
       skillAuthoringAgents.add(agentId);
     }
@@ -416,6 +553,14 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
       toolNames: [...BYOM_COMMAND_EXECUTION_TOOLS],
     });
   }
+  if (askLifecycleAgents.size > 0) {
+    hooks.push({
+      hook,
+      matcher: exactToolMatcher(new Set(WORKTREE_LIFECYCLE_TOOLS)),
+      agentIds: askLifecycleAgents,
+      toolNames: [...WORKTREE_LIFECYCLE_TOOLS],
+    });
+  }
   if (skillAuthoringAgents.size > 0) {
     hooks.push({
       hook,
@@ -431,15 +576,39 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
  * Safe default for user-operated code environments. Read-only file and search
  * operations fall through to the run-wide policy; actions that can execute code
  * or modify the workspace require approval for the agent that owns the BYOM route.
+ *
+ * With `canAsk` off the run has nobody to ask, so a call that needs approval is denied
+ * here instead of left for the SDK to block: `allow` and `deny` are unchanged, and an
+ * `ask` can only become a `deny`.
  */
 export function createAttachedCodeEnvironmentPolicyHook(
   attachedAgentIds: ReadonlySet<string>,
   settingsByAgentId: ReadonlyMap<string, AttachedCodeEnvironmentPolicySettings> = new Map(),
   mode?: CodeApprovalMode,
+  canAsk = true,
+): HookCallback<'PreToolUse'> {
+  const hook = attachedCodeEnvironmentPolicyHook(attachedAgentIds, settingsByAgentId, mode);
+  if (canAsk) return hook;
+  return async (input, signal) => {
+    const output = await hook(input, signal);
+    if (output.decision !== 'ask') return output;
+    return {
+      ...output,
+      decision: 'deny',
+      reason: `${input.toolName} needs approval, and this run cannot wait for one`,
+    };
+  };
+}
+
+function attachedCodeEnvironmentPolicyHook(
+  attachedAgentIds: ReadonlySet<string>,
+  settingsByAgentId: ReadonlyMap<string, AttachedCodeEnvironmentPolicySettings>,
+  mode?: CodeApprovalMode,
 ): HookCallback<'PreToolUse'> {
   return async (input) => {
+    const lifecycle = isWorktreeLifecycleTool(input.toolName);
     let category: PermissionCategory | undefined;
-    if (BYOM_FILE_WRITE_TOOLS.has(input.toolName)) {
+    if (lifecycle || BYOM_FILE_WRITE_TOOLS.has(input.toolName)) {
       category = 'fileWrite';
     } else if (BYOM_COMMAND_EXECUTION_TOOLS.has(input.toolName)) {
       category = 'commandExecution';
@@ -468,11 +637,12 @@ export function createAttachedCodeEnvironmentPolicyHook(
         reason: `${input.toolName} could not be attributed to an attached code environment`,
       };
     }
-    const decision = permissionDecision(
-      settingsByAgentId.get(input.executingAgentId),
-      category,
-      mode,
-    );
+    const settings = settingsByAgentId.get(input.executingAgentId);
+    let decision = permissionDecision(settings, category, mode);
+    if (lifecycle && decision !== 'deny') {
+      const command = permissionDecision(settings, 'commandExecution', mode);
+      if (command === 'deny' || decision === 'allow') decision = command;
+    }
     if (decision === 'allow') {
       return { decision };
     }

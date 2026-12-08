@@ -1,8 +1,19 @@
 import { getConfigDefaults, RetentionMode } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
-import { loadDefaultInterface } from './interface';
+import type { AppConfig } from '~/types';
+import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('copies the configured logo through', async () => {
+    const logo = { url: '/brand/logo.svg', iconUrl: 'https://cdn.example.com/icon.png' };
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { logo } as TCustomConfig['interface'] },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.logo).toEqual(logo);
+  });
+
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},
@@ -233,6 +244,78 @@ describe('loadDefaultInterface', () => {
     });
 
     expect(interfaceConfig?.artifactUndocking).toBe(true);
+  });
+
+  it('carries a disabled side chat flag to the clients', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { sideChat: false } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sideChat).toBe(false);
+  });
+
+  it('uses the schema default for side chats when not configured', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: {},
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sideChat).toBe(true);
+  });
+
+  it('carries a disabled session rail flag to the clients', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { sessionRail: false } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sessionRail).toBe(false);
+  });
+
+  it('uses the schema default for the session rail when not configured', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: {},
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sessionRail).toBe(true);
+  });
+
+  it('carries a disabled session rail auto-open flag to the clients', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { sessionRailAutoOpen: false } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sessionRailAutoOpen).toBe(false);
+  });
+
+  it('opens the session rail by itself by default', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: {},
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.sessionRailAutoOpen).toBe(true);
+  });
+
+  it('carries a disabled analytics consent prompt to the clients', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { analyticsConsent: false } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.analyticsConsent).toBe(false);
+  });
+
+  it('leaves analytics consent unset so clients keep asking', async () => {
+    const interfaceConfig = await loadDefaultInterface({
+      config: {},
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig).not.toHaveProperty('analyticsConsent');
   });
 
   it('preserves enabled build info config', async () => {
@@ -475,6 +558,20 @@ describe('loadDefaultInterface', () => {
   });
 });
 
+describe('playground deployment gate', () => {
+  it.each([
+    [undefined, true],
+    [false, false],
+    [true, true],
+  ])('resolves playground %s to %s', async (configured, expected) => {
+    const loaded = await loadDefaultInterface({
+      config: { interface: configured === undefined ? {} : { playground: configured } },
+      configDefaults: getConfigDefaults(),
+    });
+    expect(loaded?.playground).toBe(expected);
+  });
+});
+
 describe('running chat rename deployment fence', () => {
   it.each([
     [undefined, true],
@@ -491,6 +588,28 @@ describe('running chat rename deployment fence', () => {
 });
 
 describe('welcome screen heading and footer', () => {
+  it.each([undefined, 'panel', 'workspace'] as const)(
+    'passes through section presentation %s',
+    async (sidebarPresentation) => {
+      const config = await loadDefaultInterface({
+        config: { interface: { sidebarPresentation } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(config?.sidebarPresentation).toBe(sidebarPresentation);
+    },
+  );
+
+  it.each([undefined, false, true])(
+    'preserves an omitted or enforced sidebar labels setting: %s',
+    async (sidebarLabels) => {
+      const interfaceConfig = await loadDefaultInterface({
+        config: { interface: { sidebarLabels } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(interfaceConfig?.sidebarLabels).toBe(sidebarLabels);
+    },
+  );
+
   it('keeps the entity heading and the full footer by default', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},
@@ -498,14 +617,87 @@ describe('welcome screen heading and footer', () => {
     });
     expect(interfaceConfig?.landingHeading).toBe('entity');
     expect(interfaceConfig?.landingFooter).toBe(true);
+    expect(interfaceConfig?.messageAuthor).toBe('always');
+    expect(interfaceConfig?.conversationIcons).toBe(true);
   });
 
   it('copies the configured settings through', async () => {
     const interfaceConfig = await loadDefaultInterface({
-      config: { interface: { landingHeading: 'greeting', landingFooter: false } },
+      config: {
+        interface: {
+          landingHeading: 'greeting',
+          landingFooter: 'composer',
+          messageAuthor: 'whenDifferent',
+          conversationIcons: false,
+        },
+      },
       configDefaults: getConfigDefaults(),
     });
     expect(interfaceConfig?.landingHeading).toBe('greeting');
-    expect(interfaceConfig?.landingFooter).toBe(false);
+    expect(interfaceConfig?.landingFooter).toBe('composer');
+    expect(interfaceConfig?.messageAuthor).toBe('whenDifferent');
+    expect(interfaceConfig?.conversationIcons).toBe(false);
+  });
+});
+
+describe('deriveSpecInterface', () => {
+  const defaults = getConfigDefaults().interface;
+  const specs = (list: unknown[], addedEndpoints?: string[]) =>
+    ({ list, ...(addedEndpoints && { addedEndpoints }) }) as AppConfig['modelSpecs'];
+  const spec = { name: 's', label: 'S', preset: { endpoint: 'openAI' } };
+  const served = { modelSelect: true, parameters: true, presets: true, prompts: true };
+
+  it('turns the spec-dependent controls off for served specs, the selector kept for addedEndpoints', () => {
+    expect(deriveSpecInterface(served, undefined, specs([spec]), { defaults })).toEqual({
+      modelSelect: false,
+      parameters: false,
+      presets: false,
+      prompts: true,
+    });
+    expect(
+      deriveSpecInterface(served, undefined, specs([spec], ['openAI']), { defaults })?.modelSelect,
+    ).toBe(true);
+  });
+
+  it('turns them back on when no spec is served, a control left unset included', () => {
+    const off = { modelSelect: false, parameters: false };
+    const on = {
+      modelSelect: defaults.modelSelect,
+      parameters: defaults.parameters,
+      presets: defaults.presets,
+    };
+    expect(deriveSpecInterface(off, undefined, specs([]), { defaults })).toEqual(on);
+    expect(deriveSpecInterface(off, undefined, undefined, { defaults })).toEqual(on);
+  });
+
+  it('keeps what librechat.yaml or an override sets, and derives only the fields asked for', () => {
+    const explicit = { parameters: true, presets: false };
+    expect(deriveSpecInterface(served, explicit, specs([spec]), { defaults })).toEqual({
+      ...served,
+      modelSelect: false,
+      presets: false,
+    });
+    expect(
+      deriveSpecInterface(served, undefined, specs([spec]), { defaults, fields: ['parameters'] }),
+    ).toEqual({ ...served, parameters: false });
+    const settled = { modelSelect: false, parameters: false, presets: false };
+    expect(deriveSpecInterface(settled, undefined, specs([spec]), { defaults })).toBe(settled);
+  });
+
+  it('derives them into a config whose interface a layer tombstoned, where none would read as off', () => {
+    expect(deriveSpecInterface(undefined, undefined, undefined, { defaults })).toEqual({
+      modelSelect: defaults.modelSelect,
+      parameters: defaults.parameters,
+      presets: defaults.presets,
+    });
+    expect(
+      deriveSpecInterface(undefined, { parameters: true }, specs([spec]), { defaults }),
+    ).toEqual({ modelSelect: false, parameters: true, presets: false });
+    expect(
+      deriveSpecInterface(undefined, undefined, specs([spec]), { defaults, fields: ['presets'] }),
+    ).toEqual({ presets: false });
+    expect(deriveSpecInterface(undefined, undefined, undefined, { defaults, fields: [] })).toBe(
+      undefined,
+    );
   });
 });

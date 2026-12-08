@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import type { WorkspaceToolRequest } from './workspace';
 import type { CodeBridgeFetch } from './bridge';
 import {
@@ -1940,6 +1944,68 @@ describe('executeWorkspaceTool', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  test('sends a detached command unchanged on the synchronous transport', async () => {
+    const request: WorkspaceToolRequest = {
+      protocolVersion: 1,
+      operation: 'execute_command',
+      workspaceId: 'primary',
+      command: 'npm test',
+      timeoutMs: 60_000,
+      detached: true,
+    };
+    const fetchImpl = jest.fn(async (..._args: Parameters<CodeBridgeFetch>) =>
+      Response.json({
+        protocolVersion: 1,
+        operation: 'execute_command',
+        workspaceId: 'primary',
+        exitCode: 0,
+        stdout: 'ready',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+      }),
+    );
+
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example.com/v1',
+        authHeaders: {},
+        request,
+        fetchImpl,
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'ready' });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://code.example.com/v1/workspace-tools/execute');
+    expect(init?.body).toBe(JSON.stringify(request));
+  });
+
+  test.each<[string, object]>([
+    ['a false flag', { detached: false }],
+    ['a non-boolean flag', { detached: 'true' }],
+    [
+      'an environment action',
+      { detached: true, environmentAction: { name: 'setup', fingerprint: 'c'.repeat(64) } },
+    ],
+  ])('rejects a detached command with %s before dispatch', async (_case, fields) => {
+    const fetchImpl = jest.fn();
+
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example.com/v1',
+        authHeaders: {},
+        request: {
+          protocolVersion: 1,
+          operation: 'execute_command',
+          workspaceId: 'primary',
+          command: 'setup',
+          ...fields,
+        } as WorkspaceToolRequest,
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ reason: 'invalid' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   test('accepts a bounded command result from the selected attached worker', async () => {
     const fetchImpl = jest.fn(async () =>
       Response.json({
@@ -2275,6 +2341,50 @@ describe('executeWorkspaceTool', () => {
     ).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 409, 'not json').editConflict).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 503, '{}').editConflict).toBeUndefined();
+  });
+
+  test.each([
+    [422, 'WORKSPACE_INTERRUPTED', WORKSPACE_INTERRUPTED_NOTICE],
+    [409, 'WORKSPACE_INTERRUPTED', 'Workspace tool request rejected (upstreamStatus: 409)'],
+    [422, 'WORKSPACE_QUARANTINED', 'Workspace tool request rejected (upstreamStatus: 422)'],
+  ])('a %i %s body yields only its own host notice', (status, code, message) => {
+    const error = new WorkspaceToolHttpError(
+      'rejected',
+      status,
+      JSON.stringify({ code, error: 'worker text' }),
+    );
+    expect(error.message.startsWith(message)).toBe(true);
+    expect(error.message).not.toContain('worker text');
+  });
+
+  test('uses a redacted quarantine notice and never retries the rejected request', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'WORKSPACE_QUARANTINED', error: 'private diagnostics' }),
+        {
+          status: 409,
+        },
+      ),
+    );
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example/v1',
+        authHeaders: {},
+        fetchImpl,
+        request: {
+          protocolVersion: 1,
+          operation: 'read_file',
+          workspaceId: 'primary',
+          path: 'a.txt',
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: WORKSPACE_QUARANTINED_NOTICE,
+      upstreamStatus: 409,
+      upstreamCode: 'WORKSPACE_QUARANTINED',
+      upstreamBody: '{"code":"WORKSPACE_QUARANTINED"}',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   test('names the code of a complete JSON rejection body only', () => {

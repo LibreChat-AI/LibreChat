@@ -1,4 +1,4 @@
-import { AccessRoleIds, ResourceType } from 'librechat-data-provider';
+import { AccessRoleIds, ResourceType, apiBaseUrl } from 'librechat-data-provider';
 
 export interface ResourceConfig {
   resourceType: ResourceType;
@@ -12,13 +12,18 @@ export interface ResourceConfig {
   getCopyUrlMessage: () => string;
 }
 
+const buildUrl = (path: string): string => {
+  const base = apiBaseUrl().replace(/\/+$/, '');
+  return new URL(`${base}${path}`, window.location.origin).toString();
+};
+
 export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
   [ResourceType.AGENT]: {
     resourceType: ResourceType.AGENT,
     defaultViewerRoleId: AccessRoleIds.AGENT_VIEWER,
     defaultEditorRoleId: AccessRoleIds.AGENT_EDITOR,
     defaultOwnerRoleId: AccessRoleIds.AGENT_OWNER,
-    getResourceUrl: (agentId: string) => `${window.location.origin}/c/new?agent_id=${agentId}`,
+    getResourceUrl: (agentId: string) => buildUrl(`/c/new?agent_id=${encodeURIComponent(agentId)}`),
     getResourceName: (name?: string) => (name && name !== '' ? name : 'agent'),
     getShareMessage: (name?: string) => (name && name !== '' ? name : 'agent'),
     getManageMessage: (name?: string) =>
@@ -52,7 +57,7 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
     defaultViewerRoleId: AccessRoleIds.REMOTE_AGENT_VIEWER,
     defaultEditorRoleId: AccessRoleIds.REMOTE_AGENT_EDITOR,
     defaultOwnerRoleId: AccessRoleIds.REMOTE_AGENT_OWNER,
-    getResourceUrl: () => `${window.location.origin}/api/v1/responses`,
+    getResourceUrl: () => buildUrl('/api/agents/v1/responses'),
     getResourceName: (name?: string) => (name && name !== '' ? `"${name}"` : 'remote agent'),
     getShareMessage: (name?: string) =>
       name && name !== '' ? `"${name}" (API Access)` : 'remote agent access',
@@ -70,6 +75,16 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
     getManageMessage: (name?: string) =>
       `Manage permissions for ${name && name !== '' ? name : 'skill'}`,
     getCopyUrlMessage: () => 'Skill URL copied',
+  },
+  [ResourceType.EVENT_CONNECTION]: {
+    resourceType: ResourceType.EVENT_CONNECTION,
+    defaultViewerRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
+    getResourceName: (name?: string) => name || 'event connection',
+    getShareMessage: (name?: string) => name || 'event connection',
+    getManageMessage: (name?: string) => `Manage access for ${name || 'event connection'}`,
+    getCopyUrlMessage: () => 'Connection copied',
   },
   [ResourceType.SHARED_LINK]: {
     resourceType: ResourceType.SHARED_LINK,

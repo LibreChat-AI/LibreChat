@@ -1,9 +1,11 @@
 const express = require('express');
 const {
   isEnabled,
+  isRagEnabled,
   resolveEmailChangeSettings,
   checkEmailConfig,
-  isLangfuseConnectionAvailable,
+  isLangfuseSettingsAvailable,
+  getLangfuseSettingsAccess,
   isLangfuseFanoutEnabled,
   getBalanceConfig,
   getCloudFrontConfig,
@@ -23,16 +25,23 @@ const {
   resolveCodeWorkspaceInheritanceCapability,
   resolveCodeEnvironmentTransitionVersion,
   loadConversationListLimits,
+  getClientLimits,
   resolvePullRequestCapabilities,
+  eventsCapabilities,
+  resolveAutomationsAvailability,
+  resolvePreLoginAppConfig,
+  withSafePolicyLinks,
+  resolveCompactionCapabilities,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
   EModelEndpoint,
   defaultSocialLogins,
+  nameChangeEnabled,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
-const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-schemas');
-const { hasCapability, hasConfigCapability } = require('~/server/middleware/roles/capabilities');
+const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
+const { hasCapability, getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
 const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getRumConfig } = require('~/server/services/Config/rum');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -161,11 +170,12 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
-    ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
       process.env.ALLOW_ACCOUNT_DELETION === undefined ||
       isEnabled(process.env.ALLOW_ACCOUNT_DELETION),
+    allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
   };
@@ -231,15 +241,16 @@ router.get('/', async function (req, res) {
     const publicSharePayload = buildPublicSharePayload();
 
     if (!req.user) {
-      const tenantId = getTenantId();
-      const baseConfig = await getAppConfig(tenantId ? { tenantId } : { baseOnly: true });
+      const baseConfig = await resolvePreLoginAppConfig(getAppConfig);
 
       /** @type {Partial<TStartupConfig>} */
       const payload = {
         ...preLoginPayload,
         socialLogins: baseConfig?.registration?.socialLogins ?? defaultSocialLogins,
         turnstile: baseConfig?.turnstileConfig,
+        productTracking: req.productTracking,
         rum: getRumConfig(baseConfig?.config?.telemetry),
+        clientLimits: getClientLimits(baseConfig?.config?.clientLimits),
       };
 
       const interfaceConfig = baseConfig?.interfaceConfig;
@@ -255,6 +266,8 @@ router.get('/', async function (req, res) {
 
       return res.status(200).send(payload);
     }
+
+    const automations = resolveAutomationsAvailability(req, res);
 
     const [appConfig, conversationListLimits] = await Promise.all([
       getAppConfig({
@@ -274,10 +287,12 @@ router.get('/', async function (req, res) {
     const balanceConfig = getBalanceConfig(appConfig);
     const cloudFront = buildCloudFrontStartupConfig();
     const langfuseFanoutEnabled = isLangfuseFanoutEnabled();
-    const langfuseConnectionAvailable = isLangfuseConnectionAvailable();
-    let langfuseConnectionAccess = false;
+    const langfuseSettingsAvailable = isLangfuseSettingsAvailable();
+    let canManageLangfuse = false;
+    // Running a sync also requires the prompt-management capability.
+    let langfusePromptManageAccess = false;
 
-    if (langfuseConnectionAvailable) {
+    if (langfuseSettingsAvailable) {
       try {
         const userId = req.user.id ?? req.user._id?.toString();
         if (userId) {
@@ -287,13 +302,18 @@ router.get('/', async function (req, res) {
             tenantId: req.user.tenantId,
             idOnTheSource: req.user.idOnTheSource ?? null,
           };
-          const hasAdminAccess = await hasCapability(
-            capabilityUser,
+          const held = await getHeldCapabilities(capabilityUser, [
             SystemCapabilities.ACCESS_ADMIN,
-          );
-          if (hasAdminAccess) {
-            langfuseConnectionAccess = await hasConfigCapability(capabilityUser, 'langfuse');
-          }
+            SystemCapabilities.MANAGE_CONFIGS,
+            configCapability('langfuse'),
+            SystemCapabilities.MANAGE_PROMPTS,
+          ]);
+          const hasAdminAccess = held.has(SystemCapabilities.ACCESS_ADMIN);
+          canManageLangfuse =
+            hasAdminAccess &&
+            (held.has(SystemCapabilities.MANAGE_CONFIGS) || held.has(configCapability('langfuse')));
+          langfusePromptManageAccess =
+            canManageLangfuse && held.has(SystemCapabilities.MANAGE_PROMPTS);
         }
       } catch (err) {
         logger.warn(`[config] Langfuse capability check failed: ${err.message}`);
@@ -310,7 +330,7 @@ router.get('/', async function (req, res) {
       sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
       socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
       projects: appConfig?.projects,
-      interface: appConfig?.interfaceConfig,
+      interface: withSafePolicyLinks(appConfig?.interfaceConfig),
       titleGenerationTiming: resolveTitleTiming({
         appConfig,
         endpoint: EModelEndpoint.agents,
@@ -322,17 +342,20 @@ router.get('/', async function (req, res) {
       staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
       sharePointFilePickerEnabled,
       sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
-      sharePointPickerGraphScope: process.env.SHAREPOINT_PICKER_GRAPH_SCOPE,
       sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
       conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
         ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
         : 0,
       langfuseFanoutEnabled,
-      langfuseConnectionAccess,
+      ...getLangfuseSettingsAccess(canManageLangfuse),
+      langfusePromptManageAccess,
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
-      compactionEnabled: appConfig?.summarization?.enabled !== false,
+      /** Lets the client skip asking who may set agent events up when they are off. */
+      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...automations,
+      ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
         appConfig?.mcpSettings?.apps,
@@ -348,7 +371,9 @@ router.get('/', async function (req, res) {
       ...resolveCodeWorkspaceInheritanceCapability(process.env.CODE_ENVIRONMENT_DECISION_VERSION),
       ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
       ...(cloudFront ? { cloudFront } : {}),
+      productTracking: req.productTracking,
       rum: getRumConfig(appConfig?.config?.telemetry),
+      clientLimits: getClientLimits(appConfig?.config?.clientLimits),
       fileUploadSseEnabled: isEnabled(process.env.FILE_UPLOAD_SSE_ENABLED),
       endpointsDropParamsMap: endpointsDropParamsMap,
     };

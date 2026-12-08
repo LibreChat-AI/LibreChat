@@ -3,6 +3,7 @@ import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { VisuallyHidden } from '@ariakit/react';
 import { Tools } from 'librechat-data-provider';
+import { StackedFavicons } from '@librechat/chat/components';
 import { X, Globe, Newspaper, Image, ChevronDown, File, Download } from 'lucide-react';
 import {
   Button,
@@ -38,7 +39,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
         href={source.link}
         target="_blank"
         rel="noopener noreferrer"
-        className="bg-surface-primary-contrast hover:bg-surface-tertiary flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+        className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
       >
         <div className="flex items-center gap-2">
           <FaviconImage domain={domain} />
@@ -68,7 +69,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
                 href={source.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="bg-surface-primary-contrast hover:bg-surface-tertiary flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+                className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
               >
                 <div className="flex items-center gap-2">
                   <FaviconImage domain={domain} />
@@ -146,7 +147,7 @@ function ImageItem({ image }: { image: ImageResult }) {
       href={image.imageUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="group bg-surface-secondary hover:bg-surface-tertiary overflow-hidden rounded-lg transition-all duration-300"
+      className="group bg-surface-secondary hover:bg-surface-tertiary duration-theme-fast overflow-hidden rounded-lg transition-colors ease-out motion-reduce:transition-none"
     >
       {image.imageUrl && (
         <div className="relative aspect-square w-full overflow-hidden">
@@ -290,7 +291,7 @@ const FileItem = React.memo(function FileItem({
       <button
         onClick={isLocalFile ? undefined : handleDownload}
         disabled={isLoading}
-        className={`bg-surface-primary-contrast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+        className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
           isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
         }`}
         aria-label={
@@ -331,7 +332,7 @@ const FileItem = React.memo(function FileItem({
     <button
       onClick={isLocalFile ? undefined : handleDownload}
       disabled={isLoading}
-      className={`bg-surface-primary-contrast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+      className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
         isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
       }`}
       aria-label={
@@ -361,32 +362,6 @@ const FileItem = React.memo(function FileItem({
   );
 });
 
-export function StackedFavicons({
-  sources,
-  start = 0,
-  end = 3,
-}: {
-  sources: ValidSource[];
-  start?: number;
-  end?: number;
-}) {
-  let slice = [start, end];
-  if (start < 0) {
-    slice = [start];
-  }
-  return (
-    <div className="relative flex">
-      {sources.slice(...slice).map((source, i) => (
-        <FaviconImage
-          key={`icon-${i}`}
-          domain={getCleanDomain(source.link)}
-          className={i > 0 ? 'ms-[-0.375rem]' : ''}
-        />
-      ))}
-    </div>
-  );
-}
-
 const SourcesGroup = React.memo(function SourcesGroup({
   sources,
   limit = 3,
@@ -408,7 +383,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
   }, [sources, limit]);
 
   return (
-    <div className="grid w-full grid-cols-4 gap-2 overflow-x-auto">
+    <div className="hide-scrollbar grid w-full grid-cols-4 gap-2 overflow-x-auto">
       <OGDialog>
         {visibleSources.map((source, i) => (
           <div key={`source-${i}`} className="w-full min-w-[7.5rem]">
@@ -416,12 +391,14 @@ const SourcesGroup = React.memo(function SourcesGroup({
           </div>
         ))}
         {hasMoreSources && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <StackedFavicons sources={remainingSources} />
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_sources', { count: remainingSources.length })}
-              </span>
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <StackedFavicons sources={remainingSources} />
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_sources', { count: remainingSources.length })}
+                </span>
+              </div>
             </div>
           </OGDialogTrigger>
         )}
@@ -497,7 +474,7 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
   const hasMoreFiles = remainingFiles.length > 0;
 
   return (
-    <div className="grid w-full grid-cols-4 gap-2 overflow-x-auto">
+    <div className="hide-scrollbar grid w-full grid-cols-4 gap-2 overflow-x-auto">
       <OGDialog>
         {visibleFiles.map((file, i) => (
           <div key={`file-${i}`} className="w-full min-w-[7.5rem]">
@@ -505,19 +482,21 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
           </div>
         ))}
         {hasMoreFiles && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <div className="relative flex">
-                {remainingFiles.slice(0, 3).map((_, i) => (
-                  <File
-                    key={`file-icon-${i}`}
-                    className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
-                  />
-                ))}
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <div className="relative flex">
+                  {remainingFiles.slice(0, 3).map((_, i) => (
+                    <File
+                      key={`file-icon-${i}`}
+                      className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
+                    />
+                  ))}
+                </div>
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_files', { count: remainingFiles.length })}
+                </span>
               </div>
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_files', { count: remainingFiles.length })}
-              </span>
             </div>
           </OGDialogTrigger>
         )}

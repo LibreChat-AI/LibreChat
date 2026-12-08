@@ -1,3 +1,4 @@
+import { ErrorTypes } from 'librechat-data-provider';
 import type {
   NextFunction,
   RequestHandler,
@@ -27,7 +28,7 @@ import { createConfiguredContentInspector } from '../protection/runtime';
 import { extractFileContent } from '../protection/adapters/submissions';
 
 export interface ContentFilterBlockResponse {
-  readonly error: 'content_filter_block';
+  readonly error: ErrorTypes.CONTENT_FILTER_BLOCK;
   readonly message: string;
   readonly source: ProtectionFinding['source'];
   readonly field: ProtectionFinding['field'];
@@ -35,7 +36,7 @@ export interface ContentFilterBlockResponse {
 
 export function contentFilterBlockResponse(finding: ProtectionFinding): ContentFilterBlockResponse {
   return {
-    error: 'content_filter_block',
+    error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: `Submitted content contains a ${finding.label}. Remove it and try again.`,
     source: finding.source,
     field: finding.field,
@@ -46,7 +47,7 @@ export function contentFilterModelBoundBlockResponse(
   finding: Pick<ProtectionFinding, 'source' | 'field'>,
 ): ContentFilterBlockResponse {
   return {
-    error: 'content_filter_block',
+    error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: 'Submitted content was blocked by content policy.',
     source: finding.source,
     field: finding.field,
@@ -54,7 +55,7 @@ export function contentFilterModelBoundBlockResponse(
 }
 
 export class ContentFilterError extends Error {
-  public readonly code = 'content_filter_block';
+  public readonly code: ErrorTypes.CONTENT_FILTER_BLOCK = ErrorTypes.CONTENT_FILTER_BLOCK;
   public readonly statusCode = 400;
   public readonly body: ContentFilterBlockResponse;
 

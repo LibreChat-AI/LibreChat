@@ -50,3 +50,10 @@ export const rowActionSlotClasses = ({ open = false }: { open?: boolean } = {}):
       'no-touch:group-focus-within:w-auto no-touch:group-focus-within:overflow-visible',
     ],
   );
+
+/**
+ * The cell a card's trailing control sits in: a square as tall as the card, with the control
+ * centred, so the gap above, below and beside it is the same on every card whatever its height.
+ */
+export const rowActionCellClasses =
+  'flex aspect-square shrink-0 items-center justify-center self-stretch';

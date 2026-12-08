@@ -1,5 +1,4 @@
 import { useMemo } from 'react';
-import { useGetModelsQuery } from 'librechat-data-provider/react-query';
 import {
   Permissions,
   alternateName,
@@ -9,22 +8,27 @@ import {
   isAgentsEndpoint,
   getConfigDefaults,
   isAssistantsEndpoint,
+  getEndpointField,
+  resolveLocalizedString,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
 import type { TAssistantsMap, TEndpointsConfig } from 'librechat-data-provider';
 import type { MentionOption } from '~/common';
 import {
+  useModelCatalog,
   useGetPresetsQuery,
   useGetEndpointsQuery,
   useListAgentsQuery,
   useGetStartupConfig,
 } from '~/data-provider';
 import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
-import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
-import { mapEndpoints, getPresetTitle } from '~/utils';
+import { mapEndpoints, getModelLabel, getPresetTitle } from '~/utils';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { filterMentionEndpoints } from './mentions';
+import useModelSpecs from '~/hooks/Agents/specs';
 
 const defaultInterface = getConfigDefaults().interface;
 
@@ -60,25 +64,23 @@ export default function useMentions({
   assistantMap: TAssistantsMap;
   includeAssistants: boolean;
 }) {
+  const { lang } = useChatSettings();
+  const agentsReady = useCatalogReady('agents');
   const hasAgentAccess = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.USE,
   });
 
-  const agentsMap = useAgentsMapContext();
   const { data: presets, isLoading: isLoadingPresets } = useGetPresetsQuery();
-  const { data: modelsConfig, isLoading: isLoadingModels } = useGetModelsQuery();
+  const { data: modelsConfig, isLoading: isLoadingModels } = useModelCatalog();
   const { data: startupConfig, isLoading: isLoadingStartup } = useGetStartupConfig();
   const { data: endpointsConfig, isLoading: isLoadingEndpoints } = useGetEndpointsQuery();
   const { data: endpoints = [] } = useGetEndpointsQuery({
     select: mapEndpoints,
   });
-  const listMap = useAssistantListMap((res) =>
-    res.data.map(({ id, name, description }) => ({
-      id,
-      name,
-      description,
-    })),
+  const listMap = useAssistantListMap(
+    (res) => res.data.map(({ id, name, description }) => ({ id, name, description })),
+    { enabled: includeAssistants },
   );
   const interfaceConfig = useMemo(
     () => startupConfig?.interface ?? defaultInterface,
@@ -103,10 +105,10 @@ export default function useMentions({
     hasAgentAccess &&
     interfaceConfig.modelSelect === true &&
     (includedEndpoints.size === 0 || includedEndpoints.has(EModelEndpoint.agents));
-  const { data: agentsList = null, isLoading: isLoadingAgents } = useListAgentsQuery(
+  const agentsQuery = useListAgentsQuery(
     { requiredPermission: PermissionBits.VIEW },
     {
-      enabled: agentQueryEnabled,
+      enabled: agentQueryEnabled && agentsReady,
       select: (res) => {
         const { data } = res;
         return data.map(({ id, name, avatar }) => ({
@@ -128,6 +130,7 @@ export default function useMentions({
       },
     },
   );
+  const agentsList = agentsQuery.data ?? null;
   const assistantListMap = useMemo(
     () => ({
       [EModelEndpoint.assistants]: listMap[EModelEndpoint.assistants]
@@ -152,24 +155,7 @@ export default function useMentions({
     [listMap, assistantMap, endpointsConfig],
   );
 
-  const modelSpecs = useMemo(() => {
-    const specs = startupConfig?.modelSpecs?.list ?? [];
-    if (!agentsMap) {
-      return specs;
-    }
-
-    /**
-     * Filter modelSpecs to only include agents the user has access to.
-     * Use agentsMap which already contains permission-filtered agents (consistent with other components).
-     */
-    return specs.filter((spec) => {
-      if (spec.preset?.endpoint === EModelEndpoint.agents && spec.preset?.agent_id) {
-        return spec.preset.agent_id in agentsMap;
-      }
-      /** Keep non-agent modelSpecs */
-      return true;
-    });
-  }, [startupConfig, agentsMap]);
+  const modelSpecs = useModelSpecs(startupConfig);
 
   const options: MentionOption[] = useMemo(() => {
     const modelOptions = validEndpoints.flatMap((endpoint) => {
@@ -181,9 +167,11 @@ export default function useMentions({
         return [];
       }
 
+      const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
       const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
-        value: endpoint,
-        label: model,
+        value: model,
+        label: getModelLabel(modelLabels, model) ?? model,
+        endpoint,
         type: 'model' as const,
         icon: EndpointIcon({
           conversation: { endpoint, model },
@@ -198,8 +186,11 @@ export default function useMentions({
     const mentions = [
       ...(modelSpecs.length > 0 ? modelSpecs : []).map((modelSpec) => ({
         value: modelSpec.name,
-        label: modelSpec.label,
-        description: modelSpec.description,
+        label: resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name,
+        description:
+          modelSpec.description != null
+            ? resolveLocalizedString(modelSpec.description, lang, '') || undefined
+            : undefined,
         icon: EndpointIcon({
           conversation: {
             ...modelSpec.preset,
@@ -241,20 +232,23 @@ export default function useMentions({
       ...((interfaceConfig.modelSelect === true && interfaceConfig.presets === true
         ? presets
         : []
-      )?.map((preset, index) => ({
-        value: preset.presetId ?? `preset-${index}`,
-        label: preset.title ?? preset.modelLabel ?? preset.chatGptLabel ?? '',
-        description: getPresetTitle(preset, true),
-        icon: EndpointIcon({
-          conversation: preset,
-          containerClassName: 'avatar-stroke overflow-hidden rounded-full',
-          endpointsConfig: endpointsConfig,
-          context: 'menu-item',
-          assistantMap,
-          size: 20,
-        }),
-        type: 'preset' as const,
-      })) ?? []),
+      )?.map((preset, index) => {
+        const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+        return {
+          value: preset.presetId ?? `preset-${index}`,
+          label: preset.title ?? preset.modelLabel ?? preset.chatGptLabel ?? '',
+          description: getPresetTitle(preset, true, getModelLabel(modelLabels, preset.model)),
+          icon: EndpointIcon({
+            conversation: preset,
+            containerClassName: 'avatar-stroke overflow-hidden rounded-full',
+            endpointsConfig: endpointsConfig,
+            context: 'menu-item',
+            assistantMap,
+            size: 20,
+          }),
+          type: 'preset' as const,
+        };
+      }) ?? []),
       ...modelOptions,
     ];
 
@@ -269,17 +263,19 @@ export default function useMentions({
     validEndpointSet,
     endpointsConfig,
     assistantListMap,
+    lang,
     includeAssistants,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,
   ]);
 
   const isLoading =
-    isLoadingPresets ||
-    isLoadingModels ||
-    isLoadingStartup ||
-    isLoadingEndpoints ||
-    (agentQueryEnabled && isLoadingAgents);
+    options.length === 0 &&
+    (isLoadingPresets ||
+      isLoadingModels ||
+      isLoadingStartup ||
+      isLoadingEndpoints ||
+      (agentQueryEnabled && agentsQuery.isLoading));
 
   return {
     options,
@@ -287,6 +283,7 @@ export default function useMentions({
     isLoading,
     modelSpecs,
     agentsList,
+    agentsQuery,
     modelsConfig,
     endpointsConfig,
     assistantListMap,

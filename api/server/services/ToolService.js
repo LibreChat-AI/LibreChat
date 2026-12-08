@@ -1,4 +1,4 @@
-const { logger, redactMessage, getTenantId } = require('@librechat/data-schemas');
+const { logger, getTenantId } = require('@librechat/data-schemas');
 const { tool: toolFn, DynamicStructuredTool } = require('@librechat/agents/langchain/tools');
 const {
   sleep,
@@ -14,25 +14,28 @@ const {
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   loadToolDefinitions,
+  orderMCPServerNames,
   createMCPToolApprovalMetadata,
   GenerationJobManager,
   isActionDomainAllowed,
+  resolveActionDomains,
   buildWebSearchContext,
   buildImageToolContext,
+  hasOpenAIImageEditTool,
+  hasImageEditResourceTool,
   buildToolClassification,
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
   buildWebSearchDynamicContext,
+  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
+  getReplayablePendingMCPOAuthStarts,
   getMCPServerNamesFromTools,
   createMCPOAuthDeferral,
-  buildMCPAuthToolCall,
-  buildMCPAuthStepId,
-  buildMCPAuthRunStepEvent,
-  buildMCPAuthRunStepDeltaEvent,
-  buildMCPAuthRunStepCompletedEvent,
+  createMCPInitializationOAuthPrompts,
+  shouldAwaitOAuthSignIn,
   inspectContentWithTraversal,
   ContentFilterError,
   assertModelBoundContent,
@@ -54,6 +57,9 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  loadWorkspaceLifecycleTools,
+  WORKTREE_LIFECYCLE_TOOLS,
+  resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -64,12 +70,12 @@ const {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
+  requiresCodeWorkspaceCapabilities,
+  requiresCodeExecutionCapabilities,
   resolveRunFileCodeExecutionContext,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
   getTransactionsConfig,
   checkToolRolePermission,
   resolveToolRolePermissions,
@@ -77,6 +83,11 @@ const {
   appendAssistantMCPAppArtifact,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
+  getToolErrorText,
+  setMissingCodeFilesContext,
+  getAssistantRun,
+  resolveAgentBuilderTools,
+  AGENT_BUILDER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
   Time,
@@ -160,10 +171,7 @@ const getActiveToolResources = (toolResources, tools) => {
   if (tools.includes(Tools.file_search) && toolResources[EToolResources.file_search] != null) {
     activeResources[EToolResources.file_search] = toolResources[EToolResources.file_search];
   }
-  if (
-    (tools.includes('image_gen_oai') || tools.includes('gemini_image_gen')) &&
-    toolResources[EToolResources.image_edit] != null
-  ) {
+  if (hasImageEditResourceTool(tools) && toolResources[EToolResources.image_edit] != null) {
     activeResources[EToolResources.image_edit] = toolResources[EToolResources.image_edit];
   }
 
@@ -176,6 +184,7 @@ const toolCapabilityGates = {
   [Tools.file_search]: AgentCapabilities.file_search,
   [Tools.execute_code]: AgentCapabilities.execute_code,
   [Tools.web_search]: AgentCapabilities.web_search,
+  ...AGENT_BUILDER_CAPABILITY_GATES,
 };
 
 /**
@@ -367,13 +376,16 @@ const processVisionRequest = async (client, currentAction) => {
   /** @type {ChatCompletion | undefined} */
   const completion = await client.visionPromise;
   if (completion && completion.usage) {
-    recordUsage({
-      user: client.req.user.id,
-      model: client.req.body.model,
-      conversationId: (client.responseMessage ?? client.finalMessage).conversationId,
-      ...completion.usage,
-      transactions: getTransactionsConfig(client.req.config),
-    });
+    /** Not awaited, so the run's drain has to wait for it. */
+    getAssistantRun(client.req).track(
+      recordUsage({
+        user: client.req.user.id,
+        model: client.req.body.model,
+        conversationId: (client.responseMessage ?? client.finalMessage).conversationId,
+        ...completion.usage,
+        transactions: getTransactionsConfig(client.req.config),
+      }),
+    );
   }
   const output = completion?.choices?.[0]?.message?.content ?? 'No image details found.';
   return {
@@ -492,6 +504,8 @@ async function processRequiredActions(client, requiredActions) {
   }, {});
 
   const promises = [];
+  /** A later action that fails to start must not strand the tools already running. */
+  const assistantRun = getAssistantRun(client.req);
 
   let actionSetsData = null;
   let isActionTool = false;
@@ -615,19 +629,21 @@ async function processRequiredActions(client, requiredActions) {
         // See registerActionTools for the key-shape rationale.
         const toolToAction = new Map();
 
+        const domainResults = await resolveActionDomains(actionSets, {
+          allowedDomains: appConfig?.actions?.allowedDomains,
+          allowedAddresses: appConfig?.actions?.allowedAddresses,
+          domainParser,
+          isActionDomainAllowed,
+        });
+
         for (let actionIndex = 0; actionIndex < actionSets.length; actionIndex++) {
           const action = actionSets[actionIndex];
           const storedAction = storedActions[actionIndex];
-          const domain = await domainParser(action.metadata.domain, true);
+          const { domain, isDomainAllowed } = domainResults[actionIndex];
           const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
           const legacyDomain = legacyDomainEncode(action.metadata.domain);
           const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-          const isDomainAllowed = await isActionDomainAllowed(
-            action.metadata.domain,
-            appConfig?.actions?.allowedDomains,
-            appConfig?.actions?.allowedAddresses,
-          );
           if (!isDomainAllowed) {
             continue;
           }
@@ -690,7 +706,6 @@ async function processRequiredActions(client, requiredActions) {
       const { action, requestBuilder, encrypted } = entry;
 
       // We've already decrypted the metadata, so we can pass it directly
-      const _allowedDomains = appConfig?.actions?.allowedDomains;
       const _allowedAddresses = appConfig?.actions?.allowedAddresses;
       tool = await createActionTool({
         userId: client.req.user.id,
@@ -699,8 +714,9 @@ async function processRequiredActions(client, requiredActions) {
         requestBuilder,
         // Note: intentionally not passing zodSchema, name, and description for assistants API
         encrypted, // Pass the encrypted values for OAuth flow
-        useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+        useSSRFProtection: true,
         allowedAddresses: _allowedAddresses,
+        maxResponseBytes: appConfig?.actions?.maxResponseBytes,
         timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
       });
       if (!tool) {
@@ -732,7 +748,7 @@ async function processRequiredActions(client, requiredActions) {
       const output = getSafeRequiredActionOutput(
         client,
         currentAction,
-        `Error processing tool ${currentAction.tool}: ${redactMessage(error.message, 256)}`,
+        `Error processing tool ${currentAction.tool}: ${getToolErrorText(error)}`,
       );
       return {
         tool_call_id: currentAction.toolCallId,
@@ -745,7 +761,7 @@ async function processRequiredActions(client, requiredActions) {
         ._call(currentAction.toolInput)
         .then(handleToolOutput)
         .catch(handleToolError);
-      promises.push(promise);
+      promises.push(assistantRun.track(promise));
     } catch (error) {
       const toolOutputError = handleToolError(error);
       promises.push(Promise.resolve(toolOutputError));
@@ -841,11 +857,13 @@ async function loadToolDefinitionsWrapper({
   agentResourceType,
   streamId = null,
   jobCreatedAt,
+  unattended,
   tool_resources,
   codeExecutionContext,
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
   signal,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider: suppliedUpstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -908,11 +926,22 @@ async function loadToolDefinitionsWrapper({
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
     getAppConfig,
   });
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
+    enabled: codeExecutionEnabled,
+    context: resolvedCodeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
+    principalId: JSON.stringify([getTenantId(), req.user.id]),
+    codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
+  });
   const hasMCPTools = agent.tools?.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const mcpPermissionContext = createMCPPermissionContext(req);
   const canUseMCP = hasMCPTools ? await mcpPermissionContext.canUseServers(req.user) : true;
 
-  const filteredTools = agent.tools?.filter((tool) => {
+  const isDefinitionToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     }
@@ -938,6 +967,12 @@ async function loadToolDefinitionsWrapper({
       return false;
     }
     return true;
+  };
+  const { tools: filteredTools, agentBuilderEnabled } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isDefinitionToolAllowed,
   });
 
   if (!filteredTools || filteredTools.length === 0) {
@@ -1036,9 +1071,16 @@ async function loadToolDefinitionsWrapper({
   const flowManager = getFlowStateManager(flowsCache);
   const pendingOAuthServers = new Set();
   const pendingOAuthStarts = new Map();
-  const emittedOAuthStarts = new Map();
-  const oauthToolCallIds = new Map();
-  const oauthStepIndexes = new Map();
+  const initializationOAuth = createMCPInitializationOAuthPrompts({
+    userId: req.user.id,
+    res,
+    sendEvent,
+    jobs: GenerationJobManager,
+    streamId,
+    jobCreatedAt,
+    unattended,
+    logger,
+  });
   /** @type {Record<string, import('@librechat/api').LCAvailableTools>} */
   const mcpAvailableTools = {};
   const requestScopedConnections = getMCPRequestContext(req, res);
@@ -1063,83 +1105,6 @@ async function loadToolDefinitionsWrapper({
       return;
     }
     mcpAvailableTools[serverName] = availableTools;
-  };
-
-  const createOAuthEmitter = (serverName, index) => {
-    return async (authURL, options) => {
-      if (emittedOAuthStarts.get(serverName) === authURL) {
-        return;
-      }
-      emittedOAuthStarts.set(serverName, authURL);
-
-      const flowId =
-        oauthToolCallIds.get(serverName) ?? `${req.user.id}:${serverName}:${Date.now()}`;
-      const stepId = buildMCPAuthStepId(serverName);
-      oauthToolCallIds.set(serverName, flowId);
-      oauthStepIndexes.set(serverName, index);
-      const toolCall = buildMCPAuthToolCall({
-        id: flowId,
-        serverName,
-      });
-
-      const runStepEvent = buildMCPAuthRunStepEvent({ stepId, toolCall, index });
-      const runStepDeltaEvent = buildMCPAuthRunStepDeltaEvent({
-        authURL,
-        stepId,
-        toolCall,
-        options,
-      });
-
-      if (streamId) {
-        await GenerationJobManager.emitChunk(streamId, runStepEvent, {
-          expectedCreatedAt: jobCreatedAt,
-        });
-        await GenerationJobManager.emitChunk(streamId, runStepDeltaEvent, {
-          expectedCreatedAt: jobCreatedAt,
-        });
-      } else if (res && !res.writableEnded) {
-        sendEvent(res, runStepEvent);
-        sendEvent(res, runStepDeltaEvent);
-      } else {
-        logger.warn('[Tool Definitions] Cannot emit MCP OAuth event', {
-          hasStreamId: Boolean(streamId),
-          hasResponse: Boolean(res),
-          responseEnded: Boolean(res?.writableEnded),
-        });
-      }
-    };
-  };
-
-  const createOAuthEndEmitter = (serverName) => {
-    return async () => {
-      const stepId = buildMCPAuthStepId(serverName);
-      const toolCall = buildMCPAuthToolCall({
-        id: oauthToolCallIds.get(serverName),
-        args: '',
-        output: 'OAuth authentication completed',
-        serverName,
-        type: 'tool_call',
-      });
-      const runStepCompletedEvent = buildMCPAuthRunStepCompletedEvent({
-        stepId,
-        toolCall,
-        index: oauthStepIndexes.get(serverName) ?? 0,
-      });
-
-      if (streamId) {
-        await GenerationJobManager.emitChunk(streamId, runStepCompletedEvent, {
-          expectedCreatedAt: jobCreatedAt,
-        });
-      } else if (res && !res.writableEnded) {
-        sendEvent(res, runStepCompletedEvent);
-      } else {
-        logger.warn('[Tool Definitions] Cannot emit MCP OAuth completion', {
-          hasStreamId: Boolean(streamId),
-          hasResponse: Boolean(res),
-          responseEnded: Boolean(res?.writableEnded),
-        });
-      }
-    };
   };
 
   const getPendingOAuthStartForEmit = async (serverName) => {
@@ -1266,6 +1231,7 @@ async function loadToolDefinitionsWrapper({
       user: req.user,
       streamId,
       jobCreatedAt,
+      unattended,
       oauthStart,
       flowManager,
       serverName,
@@ -1300,6 +1266,7 @@ async function loadToolDefinitionsWrapper({
       user: req.user,
       streamId,
       jobCreatedAt,
+      unattended,
       forceNew: true,
       oauthStart,
       flowManager,
@@ -1335,18 +1302,20 @@ async function loadToolDefinitionsWrapper({
       actionToolNames.map((n) => n.replace(domainSeparatorRegex, '_')),
     );
 
-    for (const action of actionSets) {
-      const domain = await domainParser(action.metadata.domain, true);
+    const domainResults = await resolveActionDomains(actionSets, {
+      allowedDomains,
+      allowedAddresses,
+      domainParser,
+      isActionDomainAllowed,
+    });
+
+    for (const [actionIndex, action] of actionSets.entries()) {
+      const { domain, isDomainAllowed } = domainResults[actionIndex];
       const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
 
       const legacyDomain = legacyDomainEncode(action.metadata.domain);
       const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-      const isDomainAllowed = await isActionDomainAllowed(
-        action.metadata.domain,
-        allowedDomains,
-        allowedAddresses,
-      );
       if (!isDomainAllowed) {
         logger.warn(
           `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
@@ -1393,6 +1362,7 @@ async function loadToolDefinitionsWrapper({
     mcpToolAliases,
     mcpResolution,
     oauthActionToolNames,
+    mcpServerLookupOrder,
   } = await loadToolDefinitions(
     {
       userId: req.user.id,
@@ -1410,6 +1380,7 @@ async function loadToolDefinitionsWrapper({
       mcpServerNames,
       rawServerNames: mcpRawServerNames,
       accessibleServerNames: defsAccessibleServerNames,
+      mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
     },
     {
       isBuiltInTool,
@@ -1421,70 +1392,76 @@ async function loadToolDefinitionsWrapper({
 
   /** OAuth discovery must not reconnect (or prompt for) a server whose
    *  definitions the collision filter deliberately rejected. */
-  for (const serverName of getMCPServerNamesFromTools(defsFilteredTools, mcpServerNames)) {
-    if (oauthDeferral.hasSignInDecision(serverName)) {
-      continue;
-    }
-
-    const pendingOAuthStart = await getReplayablePendingMCPOAuthStart({
-      flowManager,
-      userId: req.user.id,
-      serverName,
-    });
-    if (pendingOAuthStart) {
-      pendingOAuthServers.add(serverName);
-      pendingOAuthStarts.set(serverName, pendingOAuthStart);
-    }
+  const discoveredOAuthStarts = await getReplayablePendingMCPOAuthStarts({
+    flowManager,
+    userId: req.user.id,
+    serverNames: getMCPServerNamesFromTools(defsFilteredTools, mcpServerNames),
+    skip: (serverName) => oauthDeferral.hasSignInDecision(serverName),
+  });
+  for (const [serverName, pendingOAuthStart] of discoveredOAuthStarts) {
+    pendingOAuthServers.add(serverName);
+    pendingOAuthStarts.set(serverName, pendingOAuthStart);
   }
 
-  if (pendingOAuthServers.size > 0 && (res || streamId)) {
-    const serverNames = Array.from(pendingOAuthServers);
+  if (
+    shouldAwaitOAuthSignIn({
+      res,
+      streamId,
+      unattended,
+      pending: pendingOAuthServers.size,
+      logger,
+    })
+  ) {
+    const serverNames = orderMCPServerNames(pendingOAuthServers, mcpServerLookupOrder);
     logger.info(
       `[Tool Definitions] MCP OAuth required for ${serverNames.length} server(s); emitting events and waiting`,
     );
 
-    const oauthWaitPromises = serverNames.map(async (serverName, index) => {
-      try {
-        const pendingOAuthStart = await getPendingOAuthStartForEmit(serverName);
-        const oauthStart = createOAuthEmitter(serverName, index);
-        if (pendingOAuthStart) {
-          await oauthStart(pendingOAuthStart.authURL, pendingOAuthStart.options);
-        }
+    const oauthWaitPromises = serverNames.map((serverName, index) => {
+      const oauthPrompt = initializationOAuth.forServer(serverName, index);
+      return oauthPrompt.run(async () => {
+        try {
+          const pendingOAuthStart = await getPendingOAuthStartForEmit(serverName);
+          const oauthStart = oauthPrompt.start;
+          if (pendingOAuthStart) {
+            await oauthStart(pendingOAuthStart.authURL, pendingOAuthStart.options);
+          }
 
-        const result = await reinitMCPServer({
-          signal,
-          user: req.user,
-          streamId,
-          jobCreatedAt,
-          serverName,
-          configServers,
-          userMCPAuthMap,
-          flowManager,
-          requestBody: runtimeRequestBody,
-          returnOnOAuth: false,
-          oauthStart,
-          oauthEnd: createOAuthEndEmitter(serverName),
-          connectionTimeout: Time.TWO_MINUTES,
-          upstreamTokenProvider,
-          upstreamTokenProviderResolver,
-          oboIdentityContext,
-          recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
-          mcpApps,
-        });
+          const result = await reinitMCPServer({
+            signal,
+            user: req.user,
+            streamId,
+            jobCreatedAt,
+            serverName,
+            configServers,
+            userMCPAuthMap,
+            flowManager,
+            requestBody: runtimeRequestBody,
+            returnOnOAuth: false,
+            oauthStart,
+            oauthEnd: oauthPrompt.end,
+            connectionTimeout: Time.TWO_MINUTES,
+            upstreamTokenProvider,
+            upstreamTokenProviderResolver,
+            oboIdentityContext,
+            recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
+            mcpApps,
+          });
 
-        if (result?.availableTools && Object.keys(result.availableTools).length > 0) {
-          rememberMCPAvailableTools(serverName, result.availableTools);
-          logger.info('[Tool Definitions] MCP OAuth completed; tools available');
-          return { serverName, success: true };
+          if (result?.availableTools && Object.keys(result.availableTools).length > 0) {
+            rememberMCPAvailableTools(serverName, result.availableTools);
+            logger.info('[Tool Definitions] MCP OAuth completed; tools available');
+            return { serverName, success: true };
+          }
+          return { serverName, success: false };
+        } catch (error) {
+          if (isFatalAgentInitializationError(error, { signal })) {
+            throw error;
+          }
+          logger.debug('[Tool Definitions] MCP OAuth wait failed for one server');
+          return { serverName, success: false };
         }
-        return { serverName, success: false };
-      } catch (error) {
-        if (isFatalAgentInitializationError(error, { signal })) {
-          throw error;
-        }
-        logger.debug('[Tool Definitions] MCP OAuth wait failed for one server');
-        return { serverName, success: false };
-      }
+      });
     });
 
     const results = await Promise.all(oauthWaitPromises);
@@ -1513,6 +1490,7 @@ async function loadToolDefinitionsWrapper({
           mcpServerNames,
           rawServerNames: mcpRawServerNames,
           accessibleServerNames: defsAccessibleServerNames,
+          mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
         },
         {
           isBuiltInTool,
@@ -1544,7 +1522,9 @@ async function loadToolDefinitionsWrapper({
 
   if (hasWebSearch) {
     toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(req.turnStartedAt);
+    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
+      getPromptTime(req.config, req),
+    );
   }
 
   /**
@@ -1555,9 +1535,10 @@ async function loadToolDefinitionsWrapper({
    * sandbox can't see the prior turn's generated artifacts on first read.
    */
   let primedCodeFiles;
+  let codeContextEntries;
   if (hasExecuteCode && tool_resources) {
     try {
-      const { toolContext, files } = await primeCodeFiles({
+      const { toolContext, files, contextFiles, missingFilesContext } = await primeCodeFiles({
         req,
         tool_resources,
         agentId: agent.id,
@@ -1574,9 +1555,11 @@ async function loadToolDefinitionsWrapper({
       if (toolContext) {
         dynamicToolContextMap[Tools.execute_code] = toolContext;
       }
+      setMissingCodeFilesContext(dynamicToolContextMap, missingFilesContext);
       if (files?.length) {
         primedCodeFiles = files;
       }
+      codeContextEntries = contextFiles;
     } catch (error) {
       if (isFatalAgentInitializationError(error, { signal })) {
         throw error;
@@ -1609,10 +1592,10 @@ async function loadToolDefinitionsWrapper({
 
   const imageFiles = tool_resources?.[EToolResources.image_edit]?.files ?? [];
   if (imageFiles.length > 0) {
-    const hasOaiImageGen = filteredTools.includes('image_gen_oai');
+    const hasOaiImageEdit = hasOpenAIImageEditTool(filteredTools);
     const hasGeminiImageGen = filteredTools.includes('gemini_image_gen');
 
-    if (hasOaiImageGen) {
+    if (hasOaiImageEdit) {
       const toolContext = buildImageToolContext({
         imageFiles,
         toolName: `${EToolResources.image_edit}_oai`,
@@ -1645,19 +1628,15 @@ async function loadToolDefinitionsWrapper({
     dynamicToolContextMap,
     toolDefinitions,
     hasDeferredTools,
+    deferredToolsEnabled,
+    agentBuilderEnabled,
     mcpToolAliases,
     actionsEnabled,
     primedCodeFiles,
+    codeContextEntries,
     oauthActionToolNames,
     codeExecutionContext: resolvedCodeExecutionContext,
-    repositoryInstructionSource: createRepositoryInstructionSource({
-      load: repositoryInstructionLoader,
-      enabled: codeExecutionEnabled,
-      context: resolvedCodeExecutionContext,
-      principalId: JSON.stringify([getTenantId(), req.user.id]),
-      codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-    }),
+    repositoryInstructionSource,
   };
 }
 
@@ -1691,10 +1670,12 @@ async function loadAgentTools({
   openAIApiKey,
   streamId = null,
   jobCreatedAt,
+  unattended,
   definitionsOnly = true,
   codeExecutionContext: providedCodeExecutionContext,
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -1708,11 +1689,13 @@ async function loadAgentTools({
         agentResourceType,
         streamId,
         jobCreatedAt,
+        unattended,
         tool_resources,
         codeExecutionContext: providedCodeExecutionContext,
         attachedEnvironmentOptOut,
         accessibleMcpServerNames,
         signal,
+        prefetchRepositoryInstructions,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
       });
@@ -1764,7 +1747,7 @@ async function loadAgentTools({
   const canUseTool = await resolveAgentToolPermissions(req, agent.tools, enabledCapabilities);
 
   let includesWebSearch = false;
-  const _agentTools = agent.tools?.filter((tool) => {
+  const isAgentToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     } else if (tool === Tools.execute_code) {
@@ -1784,6 +1767,12 @@ async function loadAgentTools({
       return false;
     }
     return true;
+  };
+  const { tools: _agentTools } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isAgentToolAllowed,
   });
 
   if (!_agentTools || _agentTools.length === 0) {
@@ -1853,10 +1842,13 @@ async function loadAgentTools({
     getAppConfig,
   });
 
-  const repositoryInstructionSource = createRepositoryInstructionSource({
-    load: repositoryInstructionLoader,
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
     enabled: codeExecutionEnabled,
     context: codeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
     principalId: JSON.stringify([getTenantId(), req.user.id]),
     codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
     getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
@@ -2004,19 +1996,21 @@ async function loadAgentTools({
   // See registerActionTools for the key-shape rationale.
   const toolToAction = new Map();
 
+  const domainResults = await resolveActionDomains(actionSets, {
+    allowedDomains: appConfig?.actions?.allowedDomains,
+    allowedAddresses: appConfig?.actions?.allowedAddresses,
+    domainParser,
+    isActionDomainAllowed,
+  });
+
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const domain = await domainParser(action.metadata.domain, true);
+    const { domain, isDomainAllowed } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    const isDomainAllowed = await isActionDomainAllowed(
-      action.metadata.domain,
-      appConfig?.actions?.allowedDomains,
-      appConfig?.actions?.allowedAddresses,
-    );
     if (!isDomainAllowed) {
       continue;
     }
@@ -2082,7 +2076,6 @@ async function loadAgentTools({
     }
 
     const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
-    const _allowedDomains = appConfig?.actions?.allowedDomains;
     const _allowedAddresses = appConfig?.actions?.allowedAddresses;
     const tool = await createActionTool({
       userId: req.user.id,
@@ -2095,8 +2088,10 @@ async function loadAgentTools({
       description: functionSignature.description,
       streamId,
       jobCreatedAt,
-      useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+      unattended,
+      useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 
@@ -2183,6 +2178,7 @@ async function loadToolsForExecution({
   tool_resources,
   streamId = null,
   jobCreatedAt,
+  unattended,
   conversationId,
   actionsEnabled,
   accessibleMcpServerNames,
@@ -2223,14 +2219,7 @@ async function loadToolsForExecution({
   ].filter((name) => toolNames.includes(name));
   const isPTCRequested = ptcToolNames.length > 0;
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
-  const isLegacyExecuteCodeRequested = toolNames.includes(Tools.execute_code);
-  const isWorkspaceSearchRequested = toolNames.includes(SEARCH_WORKSPACE_TOOL_NAME);
-  const isWorkspaceListRequested = toolNames.includes(LIST_WORKSPACE_FILES_TOOL_NAME);
-  const isCodeExecutionToolRequested =
-    isBashToolRequested ||
-    isLegacyExecuteCodeRequested ||
-    isWorkspaceSearchRequested ||
-    isWorkspaceListRequested;
+  const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
   const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
   const isSandboxFileToolRequested = toolNames.some((name) =>
     [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
@@ -2280,6 +2269,7 @@ async function loadToolsForExecution({
     );
   const codeExecutionContext = await resolveCodeExecutionWorkspaceContext({
     context: baseCodeExecutionContext,
+    requiresLiveCapabilities: requiresCodeWorkspaceCapabilities(toolNames),
     requestedSelections: runtimeRequestBody?.codeWorkspaces,
     persistedSelections: req.resolvedConversation?.codeWorkspaces,
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
@@ -2359,12 +2349,12 @@ async function loadToolsForExecution({
     }
   }
 
+  const bash = resolveBashWorkspaceCapabilities(codeExecutionContext);
   const isBashTool =
     isBashToolRequested &&
     codeExecutionEnabled &&
     toolRegistry?.has(AgentConstants.BASH_TOOL) === true &&
-    (codeExecutionContext.environmentType !== 'attached' ||
-      codeExecutionContext.codeWorkspace?.operations.includes('execute_command') === true);
+    bash.available;
   if (isBashToolRequested && !isBashTool) {
     logger.warn(
       `[loadToolsForExecution] Skipping unregistered or unauthorized ${AgentConstants.BASH_TOOL}. ` +
@@ -2384,6 +2374,8 @@ async function loadToolsForExecution({
               authHeaders,
               baseUrl: codeExecutionContext.baseUrl,
               workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
+              defaultCanExecute: bash.defaultCanExecute,
+              additionalWorkspaces: codeExecutionContext.additionalCodeWorkspaces,
               workspaceInstanceId: codeExecutionContext.codeWorkspace.workspaceInstanceId,
               onLaneGit: await createLaneGitRecorder({
                 ...resolvePullRequestRecording(
@@ -2404,6 +2396,7 @@ async function loadToolsForExecution({
               }),
               linkedWorktrees: codeExecutionContext.codeWorkspace.linkedWorktrees,
               nativeSandbox: codeExecutionContext.codeWorkspace.nativeSandbox,
+              detachedCommands: codeExecutionContext.codeWorkspace.detachedCommands,
               environment: codeExecutionContext.codeWorkspace.environment,
               gitIdentity: agent?.git_identity,
               maxTimeoutMs: resolveAttachedWorkspaceCommandTimeoutMax(
@@ -2438,6 +2431,20 @@ async function loadToolsForExecution({
     }
   }
 
+  allLoadedTools.push(
+    ...loadWorkspaceLifecycleTools({
+      enabled: codeExecutionEnabled,
+      names: toolNames,
+      registry: toolRegistry,
+      context: codeExecutionContext,
+      authHeaders: () =>
+        codeExecutionAuthHeaders(
+          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
+          codeExecutionContext,
+        ),
+    }),
+  );
+
   const fileAuthoringToolNames = new Set(
     toolRegistry
       ? Array.from(toolRegistry.values())
@@ -2453,6 +2460,7 @@ async function loadToolsForExecution({
     AgentConstants.SKILL_TOOL,
     AgentConstants.READ_FILE,
     ...fileAuthoringToolNames,
+    ...WORKTREE_LIFECYCLE_TOOLS,
   ]);
 
   let ptcOrchestratedToolNames = [];
@@ -2509,6 +2517,7 @@ async function loadToolsForExecution({
         requestBody: runtimeRequestBody,
         agentResourceType,
         jobCreatedAt,
+        unattended,
         tool_resources,
         processFileURL,
         uploadImageBuffer,
@@ -2542,6 +2551,7 @@ async function loadToolsForExecution({
       appConfig,
       streamId,
       jobCreatedAt,
+      unattended,
       actionToolNames,
       preparedActionSnapshot,
     });
@@ -2595,6 +2605,7 @@ async function loadActionToolsForExecution({
   appConfig,
   streamId,
   jobCreatedAt,
+  unattended,
   actionToolNames,
   preparedActionSnapshot,
 }) {
@@ -2613,19 +2624,21 @@ async function loadActionToolsForExecution({
   const allowedDomains = appConfig?.actions?.allowedDomains;
   const allowedAddresses = appConfig?.actions?.allowedAddresses;
 
+  const domainResults = await resolveActionDomains(actionSets, {
+    allowedDomains,
+    allowedAddresses,
+    domainParser,
+    isActionDomainAllowed,
+  });
+
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const domain = await domainParser(action.metadata.domain, true);
+    const { domain, isDomainAllowed } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    const isDomainAllowed = await isActionDomainAllowed(
-      action.metadata.domain,
-      allowedDomains,
-      allowedAddresses,
-    );
     if (!isDomainAllowed) {
       logger.warn(
         `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
@@ -2691,13 +2704,15 @@ async function loadActionToolsForExecution({
       action,
       streamId,
       jobCreatedAt,
+      unattended,
       zodSchema,
       encrypted,
       requestBuilder,
       name: toolName,
       description: functionSignature.description,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 

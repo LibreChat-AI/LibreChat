@@ -11,6 +11,7 @@ import type {
   SteerQueueItem,
   SteerReceipt,
   SteerReceiptInput,
+  SteerPromotionOutcome,
   TerminalSteerAdmissionPolicy,
   TerminalSteerAdmissionResult,
 } from '~/stream/interfaces/IJobStore';
@@ -230,6 +231,24 @@ export class SteeringLifecycle {
     );
   }
 
+  /** Hand a terminal leftover to the durable queued turn that now carries it. */
+  promoteLeftover(
+    streamId: string,
+    steerId: string,
+    owner: SteerOwner,
+    generationCreatedAt: number,
+    queuedTurnId: string,
+  ): Promise<SteerPromotionOutcome> {
+    return this.store.promoteSteerLeftover(
+      streamId,
+      steerId,
+      owner.userId,
+      owner.tenantId,
+      generationCreatedAt,
+      queuedTurnId,
+    );
+  }
+
   consumeRecovered(
     streamId: string,
     steerId: string,
@@ -308,6 +327,18 @@ export class SteeringLifecycle {
     } catch (error) {
       logger.warn(`[SteeringLifecycle] Failed to park leftover steers: ${streamId}`, error);
     }
+  }
+
+  /** The parked leftovers as stored, read without claiming them; `[]` when
+   * none survive or the payload is not this owner's. */
+  async readParked(streamId: string, owner: SteerOwner): Promise<TPendingSteer[]> {
+    const raw = await this.store.readParkedSteers?.(streamId);
+    if (!raw) return [];
+    const parked = JSON.parse(raw) as Partial<ParkedSteers>;
+    const ownerMatch =
+      parked.userId === owner.userId &&
+      (parked.tenantId == null || parked.tenantId === owner.tenantId);
+    return ownerMatch && Array.isArray(parked.steers) ? parked.steers : [];
   }
 
   /**

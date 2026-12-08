@@ -9,9 +9,14 @@
  *
  * `GET /__requests` lists the recorded requests (method, path, whether a bearer token came with
  * it); `POST /__reset` clears them. Neither is under `/api/v3`, so a lookup never reaches them.
+ *
+ * The same host is the GitHub App of the agent events scenarios: `fake-github-app.js` answers
+ * the App client's requests, which are tried first and recorded like any other.
  */
 const fs = require('fs');
 const https = require('https');
+const { keepIdleConnections } = require('./keepalive');
+const { appRoute, comments } = require('./fake-github-app');
 
 const PORT = Number(process.env.E2E_GIT_HOST_PORT) || 8793;
 const HOST = `localhost:${PORT}`;
@@ -56,8 +61,13 @@ function detail([branch, pull]) {
   };
 }
 
-function send(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json' });
+function send(res, status, body, headers = {}) {
+  if (status === 204) {
+    res.writeHead(204, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -101,8 +111,13 @@ const server = https.createServer(
       send(res, 200, requests);
       return;
     }
+    if (url.pathname === '/__comments' && req.method === 'GET') {
+      send(res, 200, comments);
+      return;
+    }
     if (url.pathname === '/__reset' && req.method === 'POST') {
       requests.length = 0;
+      comments.length = 0;
       send(res, 200, { ok: true });
       return;
     }
@@ -111,14 +126,34 @@ const server = https.createServer(
       path: `${url.pathname}${url.search}`,
       authorized: (req.headers.authorization ?? '').startsWith('Bearer '),
     });
-    const answer = req.method === 'GET' ? route(url) : null;
-    if (answer == null) {
-      send(res, 404, { message: 'Not Found' });
+    const auth = req.headers.authorization ?? '';
+    const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : undefined;
+    const answer = (form, json, raw) =>
+      appRoute({ host: HOST, method: req.method, url, form, json, raw, token }) ??
+      (req.method === 'GET' ? route(url) : null) ?? [404, { message: 'Not Found' }];
+    if (req.method !== 'POST' && req.method !== 'PATCH') {
+      send(res, ...answer());
       return;
     }
-    send(res, answer[0], answer[1]);
+    /** A form (the OAuth code exchange), or the JSON of a comment or a webhook; longer is cut off. */
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      body = `${body}${chunk}`.slice(0, 16384);
+    });
+    req.on('end', () => {
+      let json;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        json = undefined;
+      }
+      send(res, ...answer(new URLSearchParams(body), json, body));
+    });
   },
 );
+
+keepIdleConnections(server);
 
 /** Every local address, since `localhost` may resolve to either family. */
 server.listen(PORT, () => {

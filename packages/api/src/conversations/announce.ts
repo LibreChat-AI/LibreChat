@@ -93,12 +93,15 @@ export interface StoppedReplyAnnouncement {
   endpoint?: string | null;
   model?: string | null;
   reply: PersistedReply;
+  finalEvent?: { conversation?: Record<string, unknown> | null };
   /**
    * The rows this turn already wrote, so the stamp write does not reload the whole history.
    * Taken as the caller holds them and normalized to plain ids here: the storage engine's own
    * id type stays behind `saveConvo`, which casts them back. Unwritten rows arrive as null.
    */
   appendMessageIds?: ReadonlyArray<string | { toString(): string } | null | undefined>;
+  /** The prerequisite was persisted separately. Append references without recreating it. */
+  noUpsert?: boolean;
   context: string;
 }
 
@@ -117,16 +120,22 @@ export async function announceStoppedReply(
     endpoint,
     model,
     reply,
+    finalEvent,
     appendMessageIds = [],
+    noUpsert = false,
     context,
   }: StoppedReplyAnnouncement,
 ): Promise<boolean> {
-  if (!isAnnounceableReply({ ...reply, isTemporary: ctx.isTemporary ?? reply.isTemporary })) {
+  const stamp = isAnnounceableReply({
+    ...reply,
+    isTemporary: ctx.isTemporary ?? reply.isTemporary,
+  });
+  if (!stamp && !noUpsert) {
     return false;
   }
   const writtenIds = appendMessageIds.flatMap((id) => (id == null ? [] : [String(id)]));
   try {
-    await deps.saveConvo(
+    const settled = await deps.saveConvo(
       ctx,
       {
         conversationId,
@@ -135,12 +144,27 @@ export async function announceStoppedReply(
       },
       {
         context,
-        stampReply: true,
-        replyMessageId: reply.messageId as string,
+        ...(stamp && { stampReply: true, replyMessageId: reply.messageId as string }),
+        ...(noUpsert && { noUpsert: true }),
         ...(writtenIds.length > 0 ? { appendMessageIds: writtenIds } : {}),
       },
     );
-    return true;
+    if (
+      finalEvent &&
+      settled &&
+      'lastResponseAt' in settled &&
+      settled.lastResponseAt &&
+      settled.lastResponseMessageId === reply.messageId
+    ) {
+      finalEvent.conversation = {
+        ...finalEvent.conversation,
+        conversationId,
+        lastResponseAt: settled.lastResponseAt,
+        lastResponseMessageId: settled.lastResponseMessageId,
+        updatedAt: settled.updatedAt,
+      };
+    }
+    return !noUpsert || (settled != null && 'conversationId' in settled);
   } catch (error) {
     logger.warn(`[announceStoppedReply] ${context}`, error);
     return false;

@@ -20,17 +20,21 @@ import type {
 } from './types';
 import type { TokenResult } from './flight';
 import {
+  createOpenIDSessionRetiredError,
   createOpenIDRefreshOwnershipError,
   isOpenIDRefreshOwnershipError,
   reloadOpenIDSessionIfPersisted,
   toOpenIDLogArgument,
 } from './errors';
+import { isOpenIDSessionRetired } from './reuseCredential';
+import { isOpenIdEmailVerified } from '../openid';
 
 type FindUser = (...args: Array<string | object | undefined>) => Promise<OpenIDUser | null>;
 
 interface FindOpenIDUserArgs {
   findUser: FindUser;
   email: string;
+  emailVerified: boolean;
   openidId: string;
   openidIssuer?: string;
   idOnTheSource?: string;
@@ -82,6 +86,12 @@ interface RevokeOpenIDRefreshTokenChainInput {
 interface SendOpenIDAuthResponseInput {
   tokenset: OpenIDTokenSet;
   user: BridgeUser;
+  /**
+   * The refresh token this publication replaces. Concurrent refreshes of one token share the
+   * publication keyed on it. A sign-in replaces none and omits it: keyed on the token it issued,
+   * that publication would be joined by the first refresh of the token, which would then answer
+   * with the sign-in tokens and drop the grant it had already spent.
+   */
   existingRefreshToken?: string;
   openidSubject?: string;
   openidIssuer?: string;
@@ -127,11 +137,15 @@ export interface OpenIDRefreshRecoveryService {
 
 export interface OpenIDRefreshRecoveryDeps {
   jwt: { decode: (token: string) => OpenIDClaims | string | null };
+  cookies: { parse: (header: string) => Record<string, string> };
+  /** Verifies the signed identity cookie that dates a session. */
+  getJwtRefreshSecret: () => string | undefined;
   logger: Pick<OpenIDLogger, 'debug' | 'warn'>;
   findOpenIDUser: (args: FindOpenIDUserArgs) => Promise<{
     user?: OpenIDUser | null;
     error?: string | null;
     migration?: boolean;
+    needsEmailBinding?: boolean;
   }>;
   findUser: FindUser;
   getOpenIdConfig: () => object;
@@ -184,6 +198,7 @@ export interface OpenIDRefreshRecoveryDeps {
     userId: string;
     tenantId?: string;
     openidIssuer?: string;
+    signIn?: boolean;
   }) => string | null;
   createOpenIDRefreshFlightKey: (args: {
     req: OpenIDRequest;
@@ -231,6 +246,8 @@ export function createOpenIDRefreshRecoveryService(
 ): OpenIDRefreshRecoveryService {
   const {
     jwt,
+    cookies,
+    getJwtRefreshSecret,
     logger,
     findOpenIDUser,
     findUser,
@@ -298,15 +315,20 @@ export function createOpenIDRefreshRecoveryService(
       }
       const keys = [
         ...directPublicationKeys,
-        ...frontier.flatMap(({ refreshToken, identity }) => [
-          createOpenIDRefreshFlightKey({ req, user, refreshToken, identityContext: identity }),
-          createRefreshTokenBridgeFlightKey({
+        ...frontier.flatMap(({ refreshToken, identity }) => {
+          const publication = {
             oldRefreshToken: refreshToken,
             userId: identity.appUserId ?? userId,
             tenantId: identity.tenantId,
             openidIssuer: identity.openidIssuer,
-          }),
-        ]),
+          };
+          /** A sign-in publishes under its own key, which a session may still name. */
+          return [
+            createOpenIDRefreshFlightKey({ req, user, refreshToken, identityContext: identity }),
+            createRefreshTokenBridgeFlightKey(publication),
+            createRefreshTokenBridgeFlightKey({ ...publication, signIn: true }),
+          ];
+        }),
       ];
       directPublicationKeys = [];
       const revoked = await revokeOpenIDRefreshFlights({ keys, ttl });
@@ -374,9 +396,11 @@ export function createOpenIDRefreshRecoveryService(
     const claims = getTokenClaims(tokenset);
     const openIdConfig = getOpenIdConfig();
     const openidIssuer = getOpenIdIssuer(claims, openIdConfig);
-    const { user, error, migration } = await findOpenIDUser({
+    const email = getOpenIdEmail(claims);
+    const { user, error, migration, needsEmailBinding } = await findOpenIDUser({
       findUser,
-      email: getOpenIdEmail(claims),
+      email,
+      emailVerified: isOpenIdEmailVerified(email, claims),
       openidId: claims.sub,
       openidIssuer,
       idOnTheSource: claims.oid,
@@ -386,7 +410,7 @@ export function createOpenIDRefreshRecoveryService(
     logger.debug(
       `[refreshController] findOpenIDUser result: user=${user?.email ?? 'null'}, error=${error ?? 'null'}, migration=${migration}, userOpenidId=${user?.openidId ?? 'null'}, claimsSub=${claims.sub}`,
     );
-    return { tokenset, claims, openidIssuer, user, error, migration };
+    return { tokenset, claims, openidIssuer, user, error, migration, needsEmailBinding };
   }
 
   function seedRefreshSession({
@@ -411,6 +435,42 @@ export function createOpenIDRefreshRecoveryService(
     return identity;
   }
 
+  /**
+   * Refuses to extend a session established before a password reset or an enrollment.
+   * `openIdJwtStrategy` already refuses that session's bearers; spending its refresh grant would
+   * mint a fresh one dated after the cutoff. The session is ended here, against the user the check
+   * ran for, because the caller's own teardown only knows the identity the session tokens carry,
+   * and a session dated by its identity cookie may carry none.
+   */
+  function assertOpenIDSessionCurrent(
+    req: OpenIDRequest,
+    res: OpenIDResponse | undefined,
+    user: OpenIDUser,
+    refreshToken?: string,
+  ) {
+    if (user._id == null) {
+      return;
+    }
+    const userId = user._id.toString();
+    const retired = isOpenIDSessionRetired({
+      parsedCookies: req.headers?.cookie ? cookies.parse(req.headers.cookie) : {},
+      sessionTokens: req.session?.openidTokens,
+      user: { ...user, _id: userId },
+      jwtRefreshSecret: getJwtRefreshSecret(),
+      refreshToken,
+    });
+    if (!retired) {
+      return;
+    }
+    logger.warn(
+      `[refreshController] OpenID session predates enrollment or password reset: userId=${userId}`,
+    );
+    if (res) {
+      clearOpenIDAuthTokens(req, res, userId, user.tenantId);
+    }
+    throw createOpenIDSessionRetiredError();
+  }
+
   async function refreshOpenIDUser({
     req,
     res,
@@ -421,6 +481,7 @@ export function createOpenIDRefreshRecoveryService(
     assertLeaseOwned,
     deferPublication = false,
   }: RefreshOpenIDUserArgs): Promise<OpenIDRefreshResolution> {
+    assertOpenIDSessionCurrent(req, res, user);
     const previousSessionTokens = deferPublication ? req.session?.openidTokens : undefined;
     const hadSessionTokens = Boolean(req.session && 'openidTokens' in req.session);
     const identityContext = seedRefreshSession({
@@ -455,6 +516,7 @@ export function createOpenIDRefreshRecoveryService(
     bridgedRefreshToken,
     bridgeUser,
   }: RecoverOpenIDRefreshBridgeInput): Promise<SharedOpenIDRefreshResult> {
+    assertOpenIDSessionCurrent(req, res, bridgeUser, refreshToken);
     const userId = bridgeUser._id.toString();
     const key = createRefreshTokenBridgeFlightKey({
       oldRefreshToken: refreshToken,
@@ -694,12 +756,14 @@ export function createOpenIDRefreshRecoveryService(
       tenantId: user.tenantId,
       openidIssuer: user.openidIssuer,
     };
-    if (!commitPublication && existingRefreshToken) {
+    const publicationRefreshToken = existingRefreshToken || tokenset.refresh_token;
+    if (!commitPublication && publicationRefreshToken) {
       const key = createRefreshTokenBridgeFlightKey({
-        oldRefreshToken: existingRefreshToken,
+        oldRefreshToken: publicationRefreshToken,
         userId: publicationIdentity.userId,
         tenantId: publicationIdentity.tenantId,
         openidIssuer: publicationIdentity.openidIssuer,
+        ...(existingRefreshToken ? {} : { signIn: true }),
       });
       if (key) {
         const flight = await acquireOpenIDRefreshFlight({ key });

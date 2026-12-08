@@ -56,6 +56,7 @@ export const themeColorTokens = Object.freeze([
   'rgb-surface-overlay',
   'rgb-surface-media-overlay',
   'rgb-text-on-media',
+  'rgb-surface-media-chip',
   'rgb-surface-submit',
   'rgb-surface-submit-hover',
   'rgb-surface-destructive',
@@ -563,6 +564,8 @@ const appearanceValidators = {
   insetBorderAlpha: isOpacity,
   /** `fill` paints a destructive action in the solid destructive surface; `soft` in a tint of it. */
   destructiveStyle: (value: unknown) => value === 'fill' || value === 'soft',
+  /** A closed list: each value names a backdrop the app may provide. */
+  welcomeBackdrop: (value: unknown) => value === 'none' || value === 'dots',
 } satisfies Record<string, (value: unknown) => boolean>;
 
 export type ThemeAppearanceToken = keyof typeof appearanceValidators;
@@ -588,6 +591,24 @@ export const themeOwnerKey = (userId: string, tenantId?: string | null): string 
 /** `<expiry epoch ms>~<owner key>`; the expiry never contains the separator, the owner may. */
 export const formatSessionHint = ({ expires, owner }: SessionHint): string => `${expires}~${owner}`;
 
+const sessionHintPattern = new RegExp(`(?:^|;\\s*)${SESSION_HINT_COOKIE}=([^;]*)`);
+
+/**
+ * The decoded session hint value in a `document.cookie` string, or `undefined` when it is absent
+ * or its percent-encoding is malformed.
+ */
+export function readSessionHint(cookie: string): string | undefined {
+  const value = sessionHintPattern.exec(cookie)?.[1];
+  if (!value) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads a decoded session hint value, or `undefined` when it is malformed. */
 export function parseSessionHint(value: string): SessionHint | undefined {
   const separator = value.indexOf('~');
@@ -602,7 +623,7 @@ export function parseSessionHint(value: string): SessionHint | undefined {
  * Bumped by hand when a release changes what resolving a theme emits without changing its roles
  * (a palette value, a fallback derivation, an emitted attribute), so cached entries are rebuilt.
  */
-export const THEME_CACHE_EPOCH = 5 as const;
+export const THEME_CACHE_EPOCH = 8 as const;
 
 /**
  * Names the role set a stored resolved theme was built against: any color, brand or appearance

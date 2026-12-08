@@ -21,6 +21,8 @@ import {
   getEditPrefix,
   updateContent,
 } from '../steps';
+import { markAskUserQuestionAnswered } from '../ask';
+import { applyPendingAction } from '../pending';
 
 const RUN_ID = 'response-1';
 
@@ -108,6 +110,164 @@ const streamText = (message: TMessage, step: Agents.RunStep, chunks: string[], o
   );
 
 describe('steps', () => {
+  describe('OAuth auxiliary presentation', () => {
+    const prompt = (id: string) =>
+      toolStep(`step-${id}`, 0, [
+        {
+          id,
+          name: `oauth_mcp_${id}`,
+          args: '',
+          type: ToolCallTypes.TOOL_CALL,
+        },
+      ]);
+    const publish = (message: TMessage, step: Agents.RunStep, id: string) => {
+      const opened = applyToolCallsStep(message, step, 0).message;
+      return applyToolCallDelta(
+        opened,
+        step,
+        {
+          id: step.id,
+          delta: {
+            type: StepTypes.TOOL_CALLS,
+            tool_calls: [{ id, args: '' } as Agents.ToolCallChunk],
+            auth: `https://auth.example/${id}`,
+            expires_at: Date.now() + 60_000,
+          },
+        },
+        id,
+        0,
+      )!;
+    };
+
+    it('preserves existing text, reasoning and tool results when a synthetic index reuses zero', () => {
+      let message = streamText(createResponse(), messageStep('text', 0), ['Before']);
+      message = applyReasoningDelta(
+        message,
+        messageStep('reason', 1),
+        thinkDelta('reason', 'Think'),
+        0,
+      ).message;
+      const native = toolStep('native', 2, [
+        { id: 'native-call', name: 'search', args: {}, type: ToolCallTypes.TOOL_CALL },
+      ]);
+      message = applyToolCallsStep(message, native, 0).message;
+      message = applyToolCallCompleted(
+        message,
+        native,
+        toolEnd('native', { id: 'native-call', name: 'search', output: 'saved' }),
+        0,
+      );
+      const prefix = message.content;
+      const result = publish(message, prompt('oauth:a'), 'oauth:a');
+      expect(result.content?.slice(0, 3)).toEqual(prefix);
+      expect(toolCallAt(result, 3)).toMatchObject({
+        id: 'oauth:a',
+        auth: 'https://auth.example/oauth:a',
+      });
+      expect(message.content).toEqual(prefix);
+    });
+
+    it('retains parallel active prompts through native progress and retires only the completed identity', () => {
+      const first = prompt('oauth:a');
+      const second = prompt('oauth:b');
+      let message = publish(createResponse(), first, 'oauth:a');
+      message = publish(message, second, 'oauth:b');
+      message = streamText(message, messageStep('text', 0), ['Ready']);
+      expect(message.content?.[0]).toEqual({ type: ContentTypes.TEXT, text: 'Ready' });
+      expect(toolCallAt(message, 1)?.id).toBe('oauth:a');
+      expect(toolCallAt(message, 2)?.id).toBe('oauth:b');
+      message = applyToolCallCompleted(
+        message,
+        first,
+        toolEnd(first.id, { id: 'oauth:a', name: 'oauth_mcp_oauth:a', output: 'ended' }),
+        0,
+      );
+      expect(message.content).toHaveLength(2);
+      expect(toolCallAt(message, 1)?.id).toBe('oauth:b');
+      message = streamText(message, messageStep('next', 1), ['Next']);
+      expect(message.content?.[1]).toEqual({ type: ContentTypes.TEXT, text: 'Next' });
+      expect(toolCallAt(message, 2)?.id).toBe('oauth:b');
+      expect(
+        applyRunStepClosed(
+          message,
+          toolStep('missed-native', 2, []),
+          {
+            id: 'missed-native',
+            index: 2,
+            type: StepTypes.TOOL_CALLS,
+            status: 'completed',
+            created_at: 1,
+            closed_at: 2,
+          },
+          0,
+        ),
+      ).toBeUndefined();
+    });
+
+    it('does not close a legacy native tool through an OAuth synthetic index', () => {
+      const native = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'native',
+          name: 'search',
+          args: '{}',
+          output: 'saved',
+          type: ToolCallTypes.TOOL_CALL,
+        },
+      } as TMessageContentParts;
+      const step = prompt('oauth:a');
+      const message = publish(createResponse([native]), step, 'oauth:a');
+      const closed = applyRunStepClosed(
+        message,
+        step,
+        {
+          id: step.id,
+          index: 0,
+          type: StepTypes.TOOL_CALLS,
+          status: 'completed',
+          created_at: 1,
+          closed_at: 2,
+        },
+        0,
+      );
+      expect(closed?.content).toEqual([native]);
+      expect(message.content?.[0]).toEqual(native);
+    });
+
+    it('retains OAuth sign-in metadata across a nameless argument delta', () => {
+      const step = prompt('oauth:a');
+      const response = publish(
+        createResponse([{ type: ContentTypes.TEXT, text: 'Parent' }]),
+        step,
+        'oauth:a',
+      );
+      const original = toolCallAt(response, 1);
+      const updated = applyToolCallDelta(response, step, argsDelta(step.id, 'next'), 'oauth:a', 0);
+      expect(updated?.content?.[0]).toEqual({ type: ContentTypes.TEXT, text: 'Parent' });
+      expect(updated?.content?.[1]).toMatchObject({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'oauth:a',
+          name: 'oauth_mcp_oauth:a',
+          auth: original?.auth,
+          expires_at: original?.expires_at,
+        },
+      });
+    });
+
+    it('keeps native sparse indices when migrating an interleaved legacy prompt', () => {
+      const legacy = publish(createResponse(), prompt('oauth:a'), 'oauth:a');
+      const content = [...(legacy.content ?? [])];
+      content[2] = { type: ContentTypes.TEXT, text: 'Later' };
+      const result = publish({ ...legacy, content }, prompt('oauth:b'), 'oauth:b');
+      expect(result.content?.[0]).toBeUndefined();
+      expect(result.content?.[1]).toBeUndefined();
+      expect(result.content?.[2]).toEqual({ type: ContentTypes.TEXT, text: 'Later' });
+      expect(toolCallAt(result, 3)?.id).toBe('oauth:a');
+      expect(toolCallAt(result, 4)?.id).toBe('oauth:b');
+    });
+  });
+
   describe('text deltas', () => {
     it('appends a recorded sequence of chunks into the step slot', () => {
       const step = messageStep('step-text', 0);
@@ -602,6 +762,183 @@ describe('steps', () => {
       ).toBeUndefined();
     });
 
+    it.each(['oauth-first', 'question-first'])(
+      'streams after an answered question beside OAuth (%s)',
+      (order) => {
+        const ask = toolStep('ask', 0, [{ id: 'ask-call', name: 'ask_user_question', args: '' }]);
+        const oauth = toolStep('oauth-one', 0, [{ id: 'flow-1', name: 'oauth_mcp_one', args: '' }]);
+        const pending: Agents.PendingAction = {
+          actionId: `question-with-oauth-${order}`,
+          streamId: 'stream',
+          createdAt: 0,
+          payload: { type: 'ask_user_question', question: { question: 'Which environment?' } },
+        };
+        let response = applyToolCallsStep(createResponse(), ask, 0).message;
+        const addOAuth = () => {
+          response = applyToolCallsStep(response, oauth, 0).message;
+          response = applyToolCallDelta(
+            response,
+            oauth,
+            {
+              id: oauth.id,
+              delta: {
+                type: StepTypes.TOOL_CALLS,
+                tool_calls: [{ id: 'flow-1', name: 'oauth_mcp_one', args: '' }],
+                auth: 'https://one.example/authorize',
+              },
+            },
+            'flow-1',
+            0,
+          ) as TMessage;
+        };
+        if (order === 'oauth-first') addOAuth();
+        response = applyPendingAction(response, pending);
+        response = applyPendingAction(response, pending);
+        if (order === 'question-first') addOAuth();
+        expect(response.content).toHaveLength(3);
+        markAskUserQuestionAnswered(pending.actionId);
+        response = applyToolCallCompleted(
+          response,
+          ask,
+          toolEnd(ask.id, { id: 'ask-call', name: 'ask_user_question', output: 'staging' }),
+          0,
+        );
+        response = streamText(response, messageStep('resumed', 1), ['Resumed ', 'answer']);
+        expect(response.content).toMatchObject([
+          { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask-call', output: 'staging' } },
+          { type: ContentTypes.TEXT, text: 'Resumed answer' },
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: { id: 'flow-1', auth: 'https://one.example/authorize' },
+          },
+        ]);
+      },
+    );
+
+    it('keeps OAuth prompts separate from reasoning and sibling tool output', () => {
+      const thinking = { type: ContentTypes.THINK, think: 'Delegating' } as const;
+      const parent = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 'child', name: 'subagent', args: '' },
+      } as TMessageContentParts;
+      let response = createResponse([thinking, parent]);
+      const prompt = (server: string, id: string) => {
+        const step = toolStep(`oauth-${server}`, 0, [
+          { id, name: `oauth_mcp_${server}`, args: '', type: ToolCallTypes.TOOL_CALL },
+        ]);
+        response = applyToolCallsStep(response, step, 0).message;
+        response = applyToolCallDelta(
+          response,
+          step,
+          {
+            id: step.id,
+            delta: {
+              type: StepTypes.TOOL_CALLS,
+              tool_calls: [{ id, name: `oauth_mcp_${server}`, args: '' }],
+              auth: `https://${server}.example/authorize`,
+            },
+          },
+          id,
+          0,
+        ) as TMessage;
+        return step;
+      };
+      const first = prompt('one', 'flow-1');
+      prompt('two', 'flow-2');
+      response = streamText(response, messageStep('sibling', 2), ['Sibling finished']);
+      expect(response.content?.slice(0, 3)).toEqual([
+        thinking,
+        parent,
+        { type: ContentTypes.TEXT, text: 'Sibling finished' },
+      ]);
+      expect(
+        response.content?.slice(3).map((part) => (part as Agents.ToolCallContent).tool_call?.auth),
+      ).toEqual(['https://one.example/authorize', 'https://two.example/authorize']);
+      response = applyToolCallCompleted(
+        response,
+        first,
+        toolEnd(first.id, {
+          id: 'flow-1',
+          name: 'oauth_mcp_one',
+          output: 'OAuth authentication completed',
+        }),
+        0,
+      );
+      expect(response.content).toHaveLength(4);
+      expect(toolCallAt(response, 3)).toMatchObject({
+        id: 'flow-2',
+        auth: 'https://two.example/authorize',
+      });
+    });
+
+    it('deduplicates replayed prompts and ignores completion of an older flow', () => {
+      let response = createResponse([{ type: ContentTypes.TEXT, text: 'Existing answer' }]);
+      const oldStep = toolStep('oauth-one', 0, [
+        { id: 'flow-old', name: 'oauth_mcp_one', args: '' },
+      ]);
+      response = applyToolCallsStep(response, oldStep, 0).message;
+      const step = toolStep('oauth-one', 0, [
+        { id: 'flow-new', name: 'oauth_mcp_one', args: '', type: ToolCallTypes.TOOL_CALL },
+      ]);
+      for (let i = 0; i < 2; i++) {
+        response = applyToolCallsStep(response, step, 0).message;
+        response = applyToolCallDelta(
+          response,
+          step,
+          {
+            id: step.id,
+            delta: {
+              type: StepTypes.TOOL_CALLS,
+              tool_calls: [{ id: 'flow-new', name: 'oauth_mcp_one', args: '' }],
+              auth: 'https://one.example/authorize',
+            },
+          },
+          'flow-new',
+          0,
+        ) as TMessage;
+      }
+      response = applyToolCallCompleted(
+        response,
+        step,
+        toolEnd(step.id, { id: 'flow-old', name: 'oauth_mcp_one', output: 'completed' }),
+        0,
+      );
+      expect(response.content).toHaveLength(2);
+      expect(toolCallAt(response, 1)).toMatchObject({
+        id: 'flow-new',
+        auth: 'https://one.example/authorize',
+      });
+    });
+
+    it.each(['failed', 'cancelled'] as const)(
+      'removes only the OAuth prompt on %s close',
+      (status) => {
+        const parent = {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'parent', name: 'subagent', args: '' },
+        } as TMessageContentParts;
+        const first = toolStep('oauth-one', 0, [{ id: 'flow-1', name: 'oauth_mcp_one', args: '' }]);
+        const second = toolStep('oauth-two', 0, [
+          { id: 'flow-2', name: 'oauth_mcp_two', args: '' },
+        ]);
+        let response = applyToolCallsStep(createResponse([parent]), first, 0).message;
+        response = applyToolCallsStep(response, second, 0).message;
+        const closed = {
+          id: first.id,
+          index: 0,
+          type: StepTypes.TOOL_CALLS,
+          status,
+          created_at: 1000,
+          closed_at: 1250,
+        };
+        const result = applyRunStepClosed(response, first, closed, 0) as TMessage;
+        expect(result.content?.[0]).toEqual(parent);
+        expect(result.content).toHaveLength(2);
+        expect(toolCallAt(result, 1)?.id).toBe('flow-2');
+        expect(applyRunStepClosed(result, first, closed, 0)).toBeUndefined();
+      },
+    );
+
     it('displaces a pending OAuth prompt when real content lands in its slot', () => {
       const oauth = createResponse([
         {
@@ -643,6 +980,28 @@ describe('steps', () => {
           0,
         ),
       ).toBeUndefined();
+    });
+
+    it('keeps the matching approval decision through tool completion', () => {
+      const approval = { actionId: 'action', decision: 'reject' as const, allowed_decisions: [] };
+      const message = createResponse([
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'call', name: 'search', type: ToolCallTypes.TOOL_CALL, approval },
+        },
+      ]);
+      const step = toolStep('step', 0, [{ id: 'call', name: 'search', args: '' }]);
+      const completed = applyToolCallCompleted(
+        message,
+        step,
+        toolEnd('step', {
+          id: 'call',
+          name: 'search',
+          output: 'Blocked',
+        }),
+        0,
+      );
+      expect(toolCallAt(completed, 0)).toMatchObject({ approval, output: 'Blocked' });
     });
 
     it('records the last non-empty tool call id announced by a step', () => {
@@ -766,6 +1125,42 @@ describe('steps', () => {
       expect(
         finalizeSummaries(settled as TMessage, { id: summarize.id, agentId: 'a' }, 1),
       ).toBeUndefined();
+    });
+
+    it('replaces what an abandoned attempt streamed when a delta is marked reset', () => {
+      const text = (message: TMessage) =>
+        ((message.content?.[1] as SummaryContentPart).content ?? [])
+          .map((block) => ('text' in block ? block.text : ''))
+          .join('');
+      const abandoned = streamSummary();
+      expect(text(abandoned)).toBe('Earlier, we talked.');
+
+      let retried = applySummarizeDelta(
+        abandoned,
+        summarize,
+        { ...summaryDelta('Second '), reset: true },
+        0,
+      );
+      retried = applySummarizeDelta(retried, summarize, summaryDelta('attempt.'), 0);
+      expect(text(retried)).toBe('Second attempt.');
+      expect(retried.content?.[1]).toMatchObject({ summarizing: true });
+      expectStepPositions(retried, [[summarize, ContentTypes.SUMMARY]]);
+
+      const withdrawn = applySummarizeDelta(
+        retried,
+        summarize,
+        {
+          id: summarize.id,
+          reset: true,
+          delta: { summary: { type: ContentTypes.SUMMARY, content: [] } as SummaryContentPart },
+        },
+        0,
+      );
+      expect(text(withdrawn)).toBe('');
+      expect(withdrawn.content?.[1]).toMatchObject({
+        type: ContentTypes.SUMMARY,
+        summarizing: true,
+      });
     });
 
     it('carries agent and group metadata onto the finalized summary', () => {

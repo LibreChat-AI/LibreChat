@@ -122,16 +122,6 @@ describe('CloudFront CRUD', () => {
       expect(url).toBe('https://d123.cloudfront.net/documents/user1/doc.pdf');
     });
 
-    it('uses custom basePath when provided', async () => {
-      const { getCloudFrontURL } = await import('~/storage/cloudfront/crud');
-      const url = await getCloudFrontURL({
-        userId: 'user1',
-        fileName: 'doc.pdf',
-        basePath: 'documents',
-      });
-      expect(url).toBe('https://d123.cloudfront.net/documents/user1/doc.pdf');
-    });
-
     it('uses tenant-prefixed keys when tenantId is provided', async () => {
       const { getCloudFrontURL } = await import('~/storage/cloudfront/crud');
       const url = await getCloudFrontURL({
@@ -502,6 +492,13 @@ describe('CloudFront CRUD', () => {
       const { deleteFileFromCloudFront } = await import('~/storage/cloudfront/crud');
       await deleteFileFromCloudFront(mockReq, mockFile);
       expect(mockDeleteFileFromS3).toHaveBeenCalledWith(mockReq, mockFile);
+    });
+
+    it('forwards the primary mutation observer to the S3 adapter', async () => {
+      const { deleteFileFromCloudFront } = await import('~/storage/cloudfront/crud');
+      const onDelete = jest.fn();
+      await deleteFileFromCloudFront(mockReq, mockFile, undefined, onDelete);
+      expect(mockDeleteFileFromS3).toHaveBeenCalledWith(mockReq, mockFile, undefined, onDelete);
     });
 
     it('does not create invalidation when invalidateOnDelete is false', async () => {

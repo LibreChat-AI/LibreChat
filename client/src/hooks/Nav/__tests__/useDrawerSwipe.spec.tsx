@@ -3,12 +3,12 @@ import useDrawerSwipe, {
   findHorizontalScrollBlocker,
   getPendingDrawerFlip,
   kickDrawerAnimation,
+  setDrawerCatchListener,
   setDrawerSlideListener,
 } from '../useDrawerSwipe';
 import {
   DRAWER_UNPAINTED,
   MOBILE_DRAWER_ID,
-  MOBILE_PANE_SHIFT,
   MOBILE_SCRIM_ID,
   TRANSITION_MS,
 } from '~/components/UnifiedSidebar/constants';
@@ -121,6 +121,39 @@ afterEach(() => {
   document.getElementById(MOBILE_SCRIM_ID)?.remove();
 });
 
+describe('useDrawerSwipe: stationary transcript', () => {
+  it.each([false, true])('never promotes or transforms the chat (reduced motion=%s)', (reduced) => {
+    jest.useFakeTimers();
+    const harness = setup(false, reduced);
+    const transcript = document.createElement('div');
+    const row = document.createElement('button');
+    row.textContent = 'Existing message';
+    transcript.append(row);
+    transcript.scrollTop = 2400;
+    harness.pane.append(transcript);
+
+    kickDrawerAnimation(true, jest.fn());
+    expect(harness.pane.style.transform).toBe('');
+    expect(harness.pane.style.willChange).toBe('');
+    jest.runAllTimers();
+    harness.rerender({ open: true, enabled: true });
+    harness.swipe(harness.drawer, [
+      { x: 350, y: 100, t: 0 },
+      { x: 120, y: 100, t: 100 },
+    ]);
+    jest.runAllTimers();
+    harness.rerender({ open: false, enabled: true });
+
+    expect(harness.pane.style.transform).toBe('');
+    expect(harness.pane.style.willChange).toBe('');
+    expect(harness.pane.firstElementChild).toBe(transcript);
+    expect(transcript.firstElementChild).toBe(row);
+    expect(transcript.scrollTop).toBe(2400);
+    jest.useRealTimers();
+    harness.unmount();
+  });
+});
+
 describe('useDrawerSwipe — opening from the chat pane', () => {
   it('follows the finger and commits past the distance threshold', () => {
     const harness = setup(false);
@@ -136,14 +169,14 @@ describe('useDrawerSwipe — opening from the chat pane', () => {
 
     expect(events[1].defaultPrevented).toBe(true);
     expect(harness.drawer.style.transform).toBe(`translate3d(${200 - DRAWER_WIDTH}px, 0, 0)`);
-    expect(harness.pane.style.transform).toBe('translate3d(200px, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     expect(harness.drawer.style.transition).toBe('none');
 
     harness.pane.dispatchEvent(touchEvent('touchend', [], 120));
 
     expect(harness.onOpenChange).toHaveBeenCalledWith(true);
     expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -157,7 +190,7 @@ describe('useDrawerSwipe — opening from the chat pane', () => {
 
     expect(harness.onOpenChange).not.toHaveBeenCalled();
     expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -253,7 +286,7 @@ describe('useDrawerSwipe — opening from the chat pane', () => {
     expect(harness.onOpenChange).toHaveBeenCalledWith(true);
     /** The snap must suppress the shared 300ms transition for the flip. */
     expect(harness.drawer.style.transition).toBe('none');
-    expect(harness.pane.style.transition).toBe('none');
+    expect(harness.pane.style.transition).toBe('');
     harness.unmount();
   });
 
@@ -273,7 +306,7 @@ describe('useDrawerSwipe — opening from the chat pane', () => {
     jest.runAllTimers();
 
     expect(harness.drawer.style.transition).toBe('none');
-    expect(harness.pane.style.transition).toBe('none');
+    expect(harness.pane.style.transition).toBe('');
     jest.useRealTimers();
     harness.unmount();
   });
@@ -307,7 +340,7 @@ describe('useDrawerSwipe — closing from the drawer', () => {
 
     expect(harness.onOpenChange).toHaveBeenCalledWith(false);
     expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -346,7 +379,7 @@ describe('useDrawerSwipe — interruptions and re-arming', () => {
       { x: 220, y: 100, t: 50 },
     ]);
     expect(harness.onOpenChange).toHaveBeenCalledWith(true);
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
 
     harness.rerender({ open: true, enabled: true });
     harness.rerender({ open: false, enabled: true });
@@ -371,7 +404,7 @@ describe('useDrawerSwipe — interruptions and re-arming', () => {
     expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
 
     jest.runAllTimers();
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     expect(harness.drawer.style.transform).toBe('');
     jest.useRealTimers();
     harness.unmount();
@@ -392,7 +425,7 @@ describe('useDrawerSwipe — interruptions and re-arming', () => {
       touchEvent('touchend', [createTouch(220, 100, 0)], 80, [createTouch(80, 200, 1)]),
     );
     expect(harness.onOpenChange).not.toHaveBeenCalled();
-    expect(harness.pane.style.transform).toBe('translate3d(200px, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
 
     harness.pane.dispatchEvent(touchEvent('touchend', [], 100));
     expect(harness.onOpenChange).toHaveBeenCalledWith(true);
@@ -416,7 +449,7 @@ describe('useDrawerSwipe — interruptions and re-arming', () => {
     expect(harness.drawer.style.transition).not.toBe('none');
     /** React committed the open pane transform before this cleanup and will
      * not re-assert it — the release must restore it, not clear it. */
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -495,7 +528,7 @@ describe('useDrawerSwipe — interruptions and re-arming', () => {
 });
 
 describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
-  it('slides both elements before the state flip runs, then hands off to classes', () => {
+  it('slides only the drawer before the state flip, then hands off to classes', () => {
     jest.useFakeTimers();
     const harness = setup(false);
     /** The sync rAF mock collapses the two-frame deferral, so capturing the
@@ -506,8 +539,9 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     });
 
     expect(transformAtApply).toEqual(['translate3d(0, 0, 0)']);
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     expect(harness.drawer.style.willChange).toBe('transform');
+    expect(harness.pane.style.willChange).toBe('');
     expect(harness.onOpenChange).not.toHaveBeenCalled();
 
     harness.rerender({ open: true, enabled: true });
@@ -516,7 +550,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     jest.runAllTimers();
     expect(harness.drawer.style.transform).toBe('');
     expect(harness.drawer.style.willChange).toBe('');
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     jest.useRealTimers();
     harness.unmount();
   });
@@ -553,7 +587,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
 
     expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
     /** Retargeting to a close takes the reveal, since this drawer covers. */
-    expect(harness.pane.style.transform).toBe('none');
+    expect(harness.pane.style.transform).toBe('');
 
     harness.rerender({ open: false, enabled: true });
     jest.runAllTimers();
@@ -590,7 +624,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     const applyState = jest.fn();
     kickDrawerAnimation(true, applyState);
 
-    expect(harness.pane.style.transform).toBe('translate3d(100px, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     expect(applyState).toHaveBeenCalledTimes(1);
     harness.pane.dispatchEvent(touchEvent('touchend', [], 400));
     harness.unmount();
@@ -614,7 +648,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     harness.rerender({ open: true, enabled: true });
     jest.runAllTimers();
     expect(harness.drawer.style.transition).toBe('none');
-    expect(harness.pane.style.transition).toBe('none');
+    expect(harness.pane.style.transition).toBe('');
     jest.useRealTimers();
     harness.unmount();
   });
@@ -629,7 +663,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     jest.runAllTimers();
 
     expect(harness.drawer.style.transition).toContain('transform');
-    expect(harness.pane.style.transition).toContain('transform');
+    expect(harness.pane.style.transition).toBe('');
     jest.useRealTimers();
     harness.unmount();
   });
@@ -685,22 +719,17 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     queued.shift()?.(0);
 
     expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
 
     harness.rerender({ open: true, enabled: true });
     jest.advanceTimersByTime(400);
     expect(harness.drawer.style.transform).toBe('');
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     jest.useRealTimers();
     harness.unmount();
   });
 
-  /**
-   * A reveal while the drawer covers the pane: repositioning instantly under an
-   * opaque full-width layer is invisible, and animating the pane in from the
-   * right instead makes every tap-to-navigate close visibly shift the chat
-   * while the new conversation commits into the moving layer.
-   */
+  /** Closing reveals the chat already in place underneath the drawer. */
   it('reveals rather than animating when the drawer covers the pane', () => {
     jest.useFakeTimers();
     const harness = setup(true);
@@ -709,8 +738,8 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
 
     expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
     expect(harness.drawer.style.transition).not.toBe('none');
-    expect(harness.pane.style.transform).toBe('none');
-    expect(harness.pane.style.transition).toBe('none');
+    expect(harness.pane.style.transform).toBe('');
+    expect(harness.pane.style.transition).toBe('');
 
     harness.rerender({ open: false, enabled: true });
     jest.runAllTimers();
@@ -720,31 +749,25 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
   });
 
   /**
-   * With the strip enabled the drawer stops short of the edge, so that instant
-   * reposition would land in the visible slice. Both surfaces animate together
-   * instead, matching what a finger drag already produces.
+   * The drawer transitions only compositor transform so pinning width on close
+   * or toggling the optional strip never triggers a layout-animating width transition.
    */
-  /**
-   * The pane tracks the drawer's width through its own transform, so a runtime
-   * width change has to move on the same curve or the newly exposed slice has
-   * no conversation under it for the length of the transition.
-   */
-  it('transitions the drawer width alongside its transform', () => {
+  it('transitions only transform without animating drawer width', () => {
     jest.useFakeTimers();
     const harness = setup(true, false, Math.round(DRAWER_WIDTH / 0.8));
 
     kickDrawerAnimation(false, jest.fn());
 
-    expect(harness.drawer.style.transition).toContain('width');
     expect(harness.drawer.style.transition).toContain('transform');
+    expect(harness.drawer.style.transition).not.toContain('width');
     /** Flex-driven, and animating it would reach the desktop collapse too. */
-    expect(harness.pane.style.transition).toContain('transform');
+    expect(harness.pane.style.transition).toBe('');
     expect(harness.pane.style.transition).not.toContain('width');
     jest.useRealTimers();
     harness.unmount();
   });
 
-  it('animates both surfaces when a strip of chat is left visible', () => {
+  it('overlays the stationary chat when a strip is left visible', () => {
     jest.useFakeTimers();
     const harness = setup(true, false, Math.round(DRAWER_WIDTH / 0.8));
 
@@ -752,12 +775,12 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
 
     expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
     expect(harness.drawer.style.transition).not.toBe('none');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
-    expect(harness.pane.style.transition).not.toBe('none');
+    expect(harness.pane.style.transform).toBe('');
+    expect(harness.pane.style.transition).toBe('');
 
     harness.rerender({ open: false, enabled: true });
     jest.runAllTimers();
-    expect(harness.pane.style.transition).not.toBe('none');
+    expect(harness.pane.style.transition).toBe('');
     expect(harness.drawer.style.transform).toBe('');
     jest.useRealTimers();
     harness.unmount();
@@ -976,7 +999,7 @@ describe('useDrawerSwipe — kickDrawerAnimation (button toggles)', () => {
     harness.pane.dispatchEvent(touchEvent('touchmove', [createTouch(60, 0)], 32));
 
     expect(harness.drawer.style.transform).toBe('translate3d(-240px, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(60px, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 });
@@ -1197,7 +1220,7 @@ describe('useDrawerSwipe: right-to-left layouts', () => {
     return el;
   };
 
-  it('opens on a leftward swipe and mirrors the drag transforms', () => {
+  it('opens on a leftward swipe without translating the chat', () => {
     const harness = setupRtl(false);
     const events = harness.swipe(
       harness.pane,
@@ -1211,13 +1234,13 @@ describe('useDrawerSwipe: right-to-left layouts', () => {
 
     expect(events[1].defaultPrevented).toBe(true);
     expect(harness.drawer.style.transform).toBe(`translate3d(${DRAWER_WIDTH - 200}px, 0, 0)`);
-    expect(harness.pane.style.transform).toBe('translate3d(-200px, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
 
     harness.pane.dispatchEvent(touchEvent('touchend', [], 120));
 
     expect(harness.onOpenChange).toHaveBeenCalledWith(true);
     expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
-    expect(harness.pane.style.transform).toBe(MOBILE_PANE_SHIFT);
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -1243,7 +1266,7 @@ describe('useDrawerSwipe: right-to-left layouts', () => {
 
     expect(harness.onOpenChange).not.toHaveBeenCalled();
     expect(harness.drawer.style.transform).toBe('translate3d(100%, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -1277,7 +1300,7 @@ describe('useDrawerSwipe: right-to-left layouts', () => {
 
     expect(harness.onOpenChange).toHaveBeenCalledWith(false);
     expect(harness.drawer.style.transform).toBe('translate3d(100%, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
     harness.unmount();
   });
 
@@ -1316,11 +1339,315 @@ describe('useDrawerSwipe: right-to-left layouts', () => {
     kickDrawerAnimation(false, jest.fn());
 
     expect(harness.drawer.style.transform).toBe('translate3d(100%, 0, 0)');
-    expect(harness.pane.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.pane.style.transform).toBe('');
 
     harness.rerender({ open: false, enabled: true });
     jest.runAllTimers();
     jest.useRealTimers();
+    harness.unmount();
+  });
+});
+
+describe('useDrawerSwipe mid-slide catch and interruption', () => {
+  const mockDrawerComputedStyle = (
+    drawer: HTMLElement,
+    transform: string,
+    direction: 'ltr' | 'rtl' = 'ltr',
+  ) => {
+    const original = window.getComputedStyle.bind(window);
+    return jest.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
+      const style = original(element);
+      if (element === drawer) {
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === 'transform') {
+              return transform;
+            }
+            if (prop === 'direction') {
+              return direction;
+            }
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      }
+      return style;
+    });
+  };
+
+  /** The app shell: the drawer, the close guard's scrim and the pane are siblings, so a finger
+   *  on the scrim is outside both surfaces the hook rests on. */
+  const mountShell = () => {
+    const shell = document.createElement('div');
+    const pane = document.createElement('div');
+    const drawer = document.createElement('div');
+    drawer.id = MOBILE_DRAWER_ID;
+    Object.defineProperty(drawer, 'clientWidth', { value: DRAWER_WIDTH, configurable: true });
+    drawer.getBoundingClientRect = () =>
+      ({
+        width: DRAWER_WIDTH,
+        height: 800,
+        top: 0,
+        left: 0,
+        right: DRAWER_WIDTH,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const scrim = document.createElement('button');
+    scrim.id = MOBILE_SCRIM_ID;
+    shell.append(drawer, scrim, pane);
+    document.body.append(shell);
+    return { shell, pane, drawer, scrim };
+  };
+
+  /** Closes the drawer inside the app shell, then freezes its computed transform at `x`. */
+  const closeInShell = (x: number) => {
+    const { shell, pane, drawer, scrim } = mountShell();
+    const onOpenChange = jest.fn();
+    const paneRef = { current: pane };
+    const { rerender, unmount } = renderHook(
+      (props: { open: boolean; enabled: boolean }) =>
+        useDrawerSwipe({ paneRef, enabled: props.enabled, open: props.open, onOpenChange }),
+      { initialProps: { open: true, enabled: true } },
+    );
+    kickDrawerAnimation(false, () => rerender({ open: false, enabled: true }));
+    jest.advanceTimersByTime(64);
+    const styleSpy = mockDrawerComputedStyle(drawer, `matrix(1, 0, 0, 1, ${x}, 0)`);
+    const dispose = () => {
+      styleSpy.mockRestore();
+      unmount();
+      shell.remove();
+    };
+    return { drawer, scrim, onOpenChange, dispose };
+  };
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('catches a closing slide mid-flight and drags back right to reopen', () => {
+    jest.useFakeTimers();
+    const harness = setup(true);
+    const scrim = attachScrim('1');
+    const applyClose = jest.fn();
+
+    kickDrawerAnimation(false, applyClose);
+    const styleSpy = mockDrawerComputedStyle(harness.drawer, 'matrix(1, 0, 0, 1, -150, 0)');
+
+    // Catch on the drawer mid-slide (progress = 375 - 150 = 225px) and drag +120px right
+    harness.swipe(
+      harness.drawer,
+      [
+        { x: 100, y: 200, t: 0 },
+        { x: 140, y: 200, t: 16 },
+        { x: 220, y: 200, t: 48 },
+      ],
+      false,
+    );
+
+    // Transition dropped immediately and drawer froze/followed finger from -150px -> -30px
+    expect(harness.drawer.style.transition).toBe('none');
+    expect(harness.drawer.style.transform).toBe('translate3d(-30px, 0, 0)');
+    expect(scrim.style.transition).toBe('none');
+    expect(parseFloat(scrim.style.opacity)).toBeCloseTo(345 / DRAWER_WIDTH, 2);
+
+    // Release -> settles back open; since open was still true, no contradictory flip fired
+    harness.drawer.dispatchEvent(touchEvent('touchend', [], 64, [createTouch(220, 200)]));
+    expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
+    expect(harness.drawer.style.transition).toContain('transform');
+    expect(harness.drawer.style.transition).not.toContain('width');
+    expect(scrim.style.opacity).toBe('1');
+
+    styleSpy.mockRestore();
+    scrim.remove();
+    harness.unmount();
+  });
+
+  it('catches a closing slide via the scrim inside the app shell after open already flipped false', () => {
+    jest.useFakeTimers();
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-160);
+
+    // Real Chromium sends finger touches to #mobile-drawer-scrim once #mobile-drawer is inert
+    scrim.dispatchEvent(
+      touchEvent('touchstart', [createTouch(80, 300)], 0, [createTouch(80, 300)]),
+    );
+    expect(drawer.style.transition).toBe('none');
+    expect(drawer.style.transform).toBe('translate3d(-160px, 0, 0)');
+
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(160, 300)], 20, [createTouch(160, 300)]),
+    );
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(240, 300)], 40, [createTouch(240, 300)]),
+    );
+    jest.advanceTimersByTime(16);
+    expect(drawer.style.transform).toBe('translate3d(0px, 0, 0)');
+
+    scrim.dispatchEvent(touchEvent('touchend', [], 56, [createTouch(240, 300)]));
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(drawer.style.transform).toBe('translate3d(0, 0, 0)');
+
+    dispose();
+  });
+
+  it('catches a touch on the scrim after the closing slide arrived, while the guard still holds it', () => {
+    jest.useFakeTimers();
+    const hold = jest.fn();
+    setDrawerCatchListener(hold);
+    // The compositor lands first: the release timer and the guard are still running
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-DRAWER_WIDTH);
+
+    scrim.dispatchEvent(
+      touchEvent('touchstart', [createTouch(80, 300)], 0, [createTouch(80, 300)]),
+    );
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(drawer.style.transition).toBe('none');
+    expect(drawer.style.transform).toBe('translate3d(-375px, 0, 0)');
+
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(160, 300)], 20, [createTouch(160, 300)]),
+    );
+    scrim.dispatchEvent(
+      touchEvent('touchmove', [createTouch(240, 300)], 40, [createTouch(240, 300)]),
+    );
+    jest.advanceTimersByTime(16);
+    expect(drawer.style.transition).toBe('none');
+    expect(drawer.style.transform).toBe('translate3d(-215px, 0, 0)');
+
+    scrim.dispatchEvent(touchEvent('touchend', [], 56, [createTouch(240, 300)]));
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(drawer.style.transform).toBe('translate3d(0, 0, 0)');
+
+    setDrawerCatchListener(null);
+    dispose();
+  });
+
+  it('resumes the close and re-arms the guard when a touch on the scrim at rest never drags', () => {
+    jest.useFakeTimers();
+    const slide = jest.fn();
+    setDrawerSlideListener(slide);
+    const { drawer, scrim, onOpenChange, dispose } = closeInShell(-DRAWER_WIDTH);
+    slide.mockClear();
+
+    scrim.dispatchEvent(
+      touchEvent('touchstart', [createTouch(80, 300)], 0, [createTouch(80, 300)]),
+    );
+    scrim.dispatchEvent(touchEvent('touchend', [], 40, [createTouch(80, 300)]));
+
+    expect(slide).toHaveBeenCalledWith(false);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(drawer.style.transition).toContain('transform');
+    expect(drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+
+    setDrawerSlideListener(null);
+    dispose();
+  });
+
+  it('catches an opening slide mid-flight and lets the user pull it closed again', () => {
+    jest.useFakeTimers();
+    const harness = setup(false);
+
+    kickDrawerAnimation(true, jest.fn());
+    const styleSpy = mockDrawerComputedStyle(harness.drawer, 'matrix(1, 0, 0, 1, -220, 0)');
+
+    // Start at progress = 155px, drag left -100px -> progress = 55px (< 50%) -> closes
+    harness.swipe(harness.drawer, [
+      { x: 180, y: 200, t: 0 },
+      { x: 130, y: 200, t: 40 },
+      { x: 80, y: 200, t: 100 },
+    ]);
+
+    expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+    expect(harness.onOpenChange).not.toHaveBeenCalled();
+
+    styleSpy.mockRestore();
+    harness.unmount();
+  });
+
+  it('resumes settling cleanly if a caught slide receives a tap, vertical scroll, or touchcancel', () => {
+    jest.useFakeTimers();
+    const harness = setup(true);
+
+    // Tap after catch -> resumes closing
+    kickDrawerAnimation(false, jest.fn());
+    const styleSpy = mockDrawerComputedStyle(harness.drawer, 'matrix(1, 0, 0, 1, -180, 0)');
+    harness.drawer.dispatchEvent(
+      touchEvent('touchstart', [createTouch(100, 200)], 0, [createTouch(100, 200)]),
+    );
+    expect(harness.drawer.style.transition).toBe('none');
+    harness.drawer.dispatchEvent(touchEvent('touchend', [], 40, [createTouch(100, 200)]));
+    expect(harness.drawer.style.transition).toContain('transform');
+    expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+
+    // Vertical drag after catch -> resumes closing instead of freezing mid-screen
+    harness.drawer.dispatchEvent(
+      touchEvent('touchstart', [createTouch(100, 200)], 100, [createTouch(100, 200)]),
+    );
+    expect(harness.drawer.style.transition).toBe('none');
+    harness.drawer.dispatchEvent(
+      touchEvent('touchmove', [createTouch(100, 240)], 120, [createTouch(100, 240)]),
+    );
+    expect(harness.drawer.style.transition).toContain('transform');
+    expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+
+    // touchcancel after catch -> resumes closing
+    harness.drawer.dispatchEvent(
+      touchEvent('touchstart', [createTouch(100, 200)], 200, [createTouch(100, 200)]),
+    );
+    expect(harness.drawer.style.transition).toBe('none');
+    harness.drawer.dispatchEvent(touchEvent('touchcancel', [], 220, [createTouch(100, 200)]));
+    expect(harness.drawer.style.transition).toContain('transform');
+    expect(harness.drawer.style.transform).toBe('translate3d(-100%, 0, 0)');
+
+    styleSpy.mockRestore();
+    harness.unmount();
+  });
+
+  it('catches a closing slide mid-flight in RTL and reopens on leftward drag', () => {
+    jest.useFakeTimers();
+    const harness = setup(true);
+    harness.drawer.style.direction = 'rtl';
+
+    kickDrawerAnimation(false, jest.fn());
+    const styleSpy = mockDrawerComputedStyle(harness.drawer, 'matrix(1, 0, 0, 1, 150, 0)', 'rtl');
+
+    // In RTL, drawer closes toward +width (+375px); dragging left (-120px) moves back toward 0
+    harness.swipe(
+      harness.drawer,
+      [
+        { x: 250, y: 200, t: 0 },
+        { x: 190, y: 200, t: 20 },
+        { x: 130, y: 200, t: 40 },
+      ],
+      false,
+    );
+    expect(harness.drawer.style.transition).toBe('none');
+    expect(harness.drawer.style.transform).toBe('translate3d(30px, 0, 0)');
+
+    harness.drawer.dispatchEvent(touchEvent('touchend', [], 56, [createTouch(130, 200)]));
+    expect(harness.drawer.style.transform).toBe('translate3d(0, 0, 0)');
+
+    styleSpy.mockRestore();
+    harness.unmount();
+  });
+
+  it('treats a touch during SETTLE_BUFFER_MS after slide arrival as a normal resting swipe', () => {
+    jest.useFakeTimers();
+    const harness = setup(true);
+
+    kickDrawerAnimation(false, () => harness.rerender({ open: false, enabled: true }));
+    // Drawer has already arrived at closed (-375px) while settle timer is still within buffer
+    const styleSpy = mockDrawerComputedStyle(harness.drawer, 'matrix(1, 0, 0, 1, -375, 0)');
+
+    harness.swipe(harness.pane, [
+      { x: 20, y: 200, t: 0 },
+      { x: 220, y: 200, t: 40 },
+    ]);
+    expect(harness.onOpenChange).toHaveBeenCalledWith(true);
+
+    styleSpy.mockRestore();
     harness.unmount();
   });
 });

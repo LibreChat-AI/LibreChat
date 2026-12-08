@@ -30,8 +30,13 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
+  generatedImageNames,
+  isMissingStorageError,
+  createDeleteFileWithSecondaryStorage,
+  finalizeFileDeletion,
   parseText,
   processAudioFile,
+  extractDocumentText,
   extractInspectableFileText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
@@ -49,12 +54,16 @@ const {
   createRecordExists,
   createStoredUploadDelete,
   withStoredUploadCleanup,
+  recordAgentUpload,
+  resolveAgentUploadBasePath,
   resolveStoredUploadTarget,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  shouldConvertAgentUploadImage,
+  startFileSweeps,
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
   withCodeApiUploadRecovery,
+  failUnresolvedFile,
   isLeader,
 } = require('@librechat/api');
 const {
@@ -73,6 +82,7 @@ const { getStrategyFunctions } = require('./strategies');
 const { determineFileType } = require('~/server/utils');
 const { STTService } = require('./Audio/STTService');
 const db = require('~/models');
+const { getFileStorage } = require('~/server/services/Files/operations');
 
 /**
  * Creates a modular file upload wrapper that ensures filename sanitization
@@ -95,20 +105,6 @@ const createSanitizedUploadWrapper = (uploadFunction) => {
 
     return uploadFunction({ req, file: sanitizedFile, file_id, ...restParams });
   };
-};
-
-const hasCodeEnvRef = (file) =>
-  file?.metadata?.codeEnvRef != null || file?.metadata?.codeEnvRefs != null;
-
-const isMissingStorageError = (err) => {
-  const code = err?.code ?? err?.status ?? err?.statusCode ?? err?.response?.status;
-  if ([404, '404', 'ENOENT', 'NoSuchKey', 'NotFound', 'ResourceNotFound'].includes(code)) {
-    return true;
-  }
-
-  return /(?:file|object|blob|key|resource) (?:not found|does not exist)|no such (?:file|key)/i.test(
-    String(err?.message ?? ''),
-  );
 };
 
 /**
@@ -189,35 +185,6 @@ const getDeleteMethod = ({ source, deletionMethods }) => {
 
   deletionMethods[source] = deleteFile;
   return deleteFile;
-};
-
-const createDeleteFileWithSecondaryStorage = ({ source, deleteFile, deletionMethods }) => {
-  return async (req, file, openai) => {
-    const secondaryDeleteMethods = [];
-    if (file.embedded === true && source !== FileSources.vectordb) {
-      secondaryDeleteMethods.push(
-        getDeleteMethod({ source: FileSources.vectordb, deletionMethods }),
-      );
-    }
-    if (hasCodeEnvRef(file) && source !== FileSources.execute_code) {
-      secondaryDeleteMethods.push(
-        getDeleteMethod({ source: FileSources.execute_code, deletionMethods }),
-      );
-    }
-
-    try {
-      await deleteFile(req, file, openai);
-    } catch (err) {
-      if (!isMissingStorageError(err)) {
-        throw err;
-      }
-      logger.warn('Primary file storage was already missing during delete', err);
-    }
-
-    await Promise.all(
-      secondaryDeleteMethods.map((secondaryDeleteFile) => secondaryDeleteFile(req, file)),
-    );
-  };
 };
 
 const resolveUploadDeleteFile = (source) =>
@@ -307,7 +274,15 @@ const processDeleteRequest = async ({ req, files }) => {
     enqueueDeleteOperation({
       req,
       file,
-      deleteFile: createDeleteFileWithSecondaryStorage({ source, deleteFile, deletionMethods }),
+      deleteFile: createDeleteFileWithSecondaryStorage({
+        source,
+        deleteFile,
+        getDeleteFile: (src) => getDeleteMethod({ source: src, deletionMethods }),
+        clearFileEmbeddings: db.clearFileEmbeddings,
+        isFileStorageClean: db.isFileStorageClean,
+        fileStorage: getFileStorage(),
+        logger,
+      }),
       promises,
       resolvedFileIds,
       failedFileIds,
@@ -316,33 +291,19 @@ const processDeleteRequest = async ({ req, files }) => {
   }
 
   await Promise.allSettled(promises);
-  const deletedFileIds = [...resolvedFileIds];
-  let metadataDeletedFileIds = deletedFileIds;
-  if (deletedFileIds.length > 0) {
-    try {
-      await db.deleteFiles(deletedFileIds);
-    } catch (error) {
-      logger.error('Error deleting file metadata after storage deletion', error);
-      deletedFileIds.forEach((fileId) => failedFileIds.add(fileId));
-      metadataDeletedFileIds = [];
-      throw error;
-    }
-    /* The only place a delete removes agent references, and it runs after the metadata delete
-       succeeded: a file that kept its storage, its chunks or its record keeps its references too,
-       so the agent it was removed from can be asked again (see issue #12776). */
-    if (metadataDeletedFileIds.length > 0) {
-      try {
-        await db.removeAgentResourceFilesFromAllAgents({ file_ids: metadataDeletedFileIds });
-      } catch (error) {
-        logger.error('Error cleaning up orphaned agent file references', error);
-      }
-    }
-  }
-
-  return {
-    deletedFileIds: metadataDeletedFileIds,
-    failedFileIds: [...failedFileIds],
-  };
+  return finalizeFileDeletion(
+    {
+      deletedFileIds: [...resolvedFileIds],
+      failedFileIds: [...failedFileIds],
+      files,
+      userId: req.user.id,
+    },
+    {
+      deleteFiles: db.deleteFiles,
+      removeAgentResourceFilesFromAllAgents: db.removeAgentResourceFilesFromAllAgents,
+      logger,
+    },
+  );
 };
 
 /**
@@ -363,12 +324,16 @@ async function sweepExpiredFiles(options = {}) {
     processDeleteRequest,
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
+    releaseHeldFiles: db.releaseHeldFiles,
     logger,
   });
 }
 
 function startExpiredFileSweep(options = {}) {
-  return startExpiredFileSweepWithDeps(options, {
+  return startFileSweeps(options, {
+    claimTrashedFile: db.claimTrashedFile,
+    retryTrashedFile: db.retryTrashedFile,
+    processDeleteRequest,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
@@ -411,7 +376,7 @@ const processFileURL = async ({
   req,
 }) => {
   const retentionExpiryPromise = getRetentionExpiry(req);
-  const { saveURL, getFileURL } = getStrategyFunctions(fileStrategy);
+  const { saveURL, getFileURL, deleteByPath } = getStrategyFunctions(fileStrategy);
   try {
     const savedFile = await saveURL({ userId, URL, fileName, basePath, tenantId });
     if (!savedFile) {
@@ -433,7 +398,13 @@ const processFileURL = async ({
         : (savedFile.filepath ??
           (await getFileURL({ userId, fileName: fallbackFileName, basePath, tenantId })));
     if (!filepath) {
-      throw new Error(`Strategy "${fileStrategy}" did not return a file URL for "${fileName}"`);
+      await failUnresolvedFile({
+        source: fileStrategy,
+        remove: deleteByPath,
+        userId,
+        fileName,
+        basePath,
+      });
     }
     const storageMetadata = getStorageMetadata({
       filepath,
@@ -960,11 +931,19 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     messageAttachment,
     tool_resource: effectiveToolResource,
   });
+  const agentFileLink =
+    !messageAttachment && effectiveToolResource
+      ? { file_id, agent_id, tool_resource: effectiveToolResource, updatingUserId: req?.user?.id }
+      : undefined;
 
-  const isImage = file.mimetype.startsWith('image');
+  const convertImageUpload = shouldConvertAgentUploadImage(file.mimetype, tool_resource);
   let fileInfoMetadata;
   const entity_id = messageAttachment === true ? undefined : agent_id;
-  const basePath = mime.getType(file.originalname)?.startsWith('image') ? 'images' : 'uploads';
+  const basePath = resolveAgentUploadBasePath(
+    mime.getType(file.originalname),
+    file.mimetype,
+    tool_resource,
+  );
   let shouldUploadToCodeEnv = effectiveToolResource === EToolResources.execute_code;
   if (effectiveToolResource === EToolResources.execute_code) {
     const isCodeEnabled =
@@ -1104,21 +1083,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ...retentionExpiry,
       };
 
-      const result = await withStoredUploadCleanup(
-        { ...storedCleanup, trackWrite: true },
-        async (beginWrite) => {
-          if (!messageAttachment && effectiveToolResource) {
-            await db.addAgentResourceFile({
-              file_id,
-              agent_id,
-              tool_resource: effectiveToolResource,
-              updatingUserId: req?.user?.id,
-            });
-          }
-          beginWrite();
-          return db.createFile(fileInfo, true);
-        },
-      );
+      const result = await recordAgentUpload({
+        cleanup: storedCleanup,
+        link: agentFileLink,
+        addLink: db.addAgentResourceFile,
+        removeLinks: db.removeAgentResourceFiles,
+        createRecord: () => db.createFile(fileInfo, true),
+      });
       sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
 
@@ -1138,32 +1109,16 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
-    const resolveDocumentText = async () => {
-      if (shouldUseConfiguredOCR) {
-        try {
-          const ocrStrategy = appConfig?.ocr?.strategy ?? FileSources.document_parser;
-          const { handleFileUpload } = getStrategyFunctions(ocrStrategy);
-          return await handleFileUpload({ req, file, loadAuthValues });
-        } catch (err) {
-          const { errorMetadata } = getExtractionLogDetails(err);
-          logger.error(
-            `[processAgentFileUpload] Configured OCR failed for ${extractionFileLabel}, falling back to document_parser:`,
-            errorMetadata,
-          );
-        }
-      }
-      try {
-        const { handleFileUpload } = getStrategyFunctions(FileSources.document_parser);
-        return await handleFileUpload({ req, file, loadAuthValues });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.error(
-          `[processAgentFileUpload] Document parser failed for ${extractionFileLabel}:`,
-          errorMetadata,
-        );
-        throw err;
-      }
-    };
+    const resolveDocumentText = () =>
+      extractDocumentText({
+        response: res,
+        configured: shouldUseConfiguredOCR,
+        strategy: appConfig?.ocr?.strategy,
+        upload: (strategy, signal) =>
+          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+        log: logger,
+        details: getExtractionLogDetails,
+      });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
       throw new Error('OCR capability is not enabled for Agents');
@@ -1255,6 +1210,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
   /* Extracted before storage, which may move the temporary upload the extractors read. */
   const fallbackText = await resolveUploadFallbackText({
+    req,
     file,
     fileId: file_id,
     deliveryPath: llmDeliveryPath,
@@ -1288,6 +1244,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     // SECOND: Upload to Vector DB
     const { uploadVectors } = require('./VectorDB/crud');
 
+    /* Vectors live under the entity that embedded them, and priming asks which namespaces
+     * hold them rather than reading the root flag. Omitting it here re-embeds the file on
+     * the first search, and aborts that search if RAG is briefly unavailable. */
+    fileInfoMetadata = entity_id != null ? { embeddedEntities: [entity_id] } : {};
+
     embeddingResult = await withStoredUploadCleanup(
       {
         req,
@@ -1300,6 +1261,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           source,
           /* The embed request may commit before its response is lost; deleting is idempotent. */
           embedded: true,
+          metadata: fileInfoMetadata,
           filepath: storageResult.filepath,
           ...getStorageMetadata({
             filepath: storageResult.filepath,
@@ -1317,12 +1279,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           entity_id,
         }),
     );
-
-    /* Vectors live under the entity that embedded them, and priming asks which namespaces
-     * hold them rather than reading the root flag. Omitting it here re-embeds the file on
-     * the first search, and aborts that search if RAG is briefly unavailable. */
-    fileInfoMetadata = entity_id != null ? { embeddedEntities: [entity_id] } : {};
-  } else if (isImage) {
+  } else if (convertImageUpload) {
     /* The conversion is this file's storage step. Uploading the original first left a
      * second object nothing references, and the record's size and dimensions describing
      * bytes that were replaced. Only the storage fields are kept: the record below is
@@ -1489,21 +1446,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     ...retentionExpiry,
   };
 
-  const result = await withStoredUploadCleanup(
-    { ...storedCleanup, trackWrite: true },
-    async (beginWrite) => {
-      if (!messageAttachment && effectiveToolResource) {
-        await db.addAgentResourceFile({
-          file_id,
-          agent_id,
-          tool_resource: effectiveToolResource,
-          updatingUserId: req?.user?.id,
-        });
-      }
-      beginWrite();
-      return db.createFile(fileInfo, true);
-    },
-  );
+  const result = await recordAgentUpload({
+    cleanup: storedCleanup,
+    link: agentFileLink,
+    addLink: db.addAgentResourceFile,
+    removeLinks: db.removeAgentResourceFiles,
+    createRecord: () => db.createFile(fileInfo, true),
+  });
 
   sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
 };
@@ -1736,7 +1685,6 @@ async function saveBase64Image(
   const appConfig = req.config;
   const effectiveResolution = resolution ?? appConfig.fileConfig?.imageGeneration ?? 'high';
   const file_id = _file_id ?? v4();
-  let filename = `${file_id}-${_filename}`;
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
   const image = await resizeImageBuffer(inputBuffer, effectiveResolution, endpoint);
@@ -1745,19 +1693,12 @@ async function saveBase64Image(
    * to describe the bytes, because `file.type` is handed to providers verbatim as `media_type`
    * (Anthropic), `inlineData.mimeType` (Google), and the `data:` prefix (OpenAI). */
   const type = image.type ?? declaredType;
-  if (!path.extname(_filename)) {
-    const extension = mime.getExtension(type);
-    if (extension) {
-      filename += `.${extension}`;
-    } else {
-      throw new Error(`Could not determine file extension from MIME type: ${type}`);
-    }
-  }
+  const { filename, key } = generatedImageNames(file_id, _filename, mime.getExtension(type));
   const source = getFileStrategy(appConfig, { isImage: true });
   const { saveBuffer } = getStrategyFunctions(source);
   const filepath = await saveBuffer({
     userId: req.user.id,
-    fileName: filename,
+    fileName: key,
     buffer: image.buffer,
     tenantId: req.user.tenantId,
   });
@@ -1782,7 +1723,8 @@ async function saveBase64Image(
           file_id,
           filepath,
           ...storageMetadata,
-          filename,
+          filename: key,
+          originalName: filename,
           user: req.user.id,
           bytes: image.bytes,
           width: image.width,

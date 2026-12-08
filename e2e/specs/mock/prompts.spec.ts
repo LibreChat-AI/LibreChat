@@ -117,7 +117,7 @@ async function openPromptsPanel(page: Page) {
 }
 
 async function ensureAutoSendPrompts(page: Page) {
-  const autoSend = page.getByRole('button', { name: 'Send prompts on select' });
+  const autoSend = page.getByRole('button', { name: 'Send prompts immediately when selected' });
   await expect(autoSend).toBeVisible();
   if ((await autoSend.getAttribute('aria-pressed')) !== 'true') {
     await autoSend.click();
@@ -144,16 +144,12 @@ test.describe('prompt manager', () => {
       const createDialog = page.getByRole('dialog');
       await expect(createDialog).toBeVisible();
 
-      await createDialog.getByRole('textbox', { name: 'Prompt Name' }).fill(promptName);
-      await createDialog.getByRole('textbox', { name: 'Prompt text input field' }).fill(promptText);
+      await createDialog.getByRole('textbox', { name: 'Name', exact: true }).fill(promptName);
+      await createDialog.getByRole('textbox', { name: 'Text', exact: true }).fill(promptText);
       await createDialog
-        .getByRole('textbox', { name: 'Optional: Enter a description to display for the prompt' })
+        .getByRole('textbox', { name: 'Description', exact: true })
         .fill(DESCRIPTION);
-      await createDialog
-        .getByRole('textbox', {
-          name: 'Optional: Enter a command for the prompt or name will be used',
-        })
-        .fill(COMMAND);
+      await createDialog.getByRole('textbox', { name: 'Command', exact: true }).fill(COMMAND);
 
       const [createResponse] = await Promise.all([
         page.waitForResponse(
@@ -164,7 +160,7 @@ test.describe('prompt manager', () => {
             response.status() < 300,
           { timeout: 30000 },
         ),
-        createDialog.getByRole('button', { name: 'Create Prompt' }).click(),
+        createDialog.getByRole('button', { name: 'Create', exact: true }).click(),
       ]);
       const createdPrompt = (await createResponse.json()) as {
         group?: PromptGroup;
@@ -175,15 +171,18 @@ test.describe('prompt manager', () => {
       const { group } = await waitForPersistedPrompt(page, promptName, promptText);
       createdGroupId = group._id ?? createdGroupId;
       expect(createdGroupId).toBeTruthy();
-      await expect(page).toHaveURL(new RegExp(`/prompts/${createdGroupId}$`));
-      await expect(page.getByRole('button', { name: `Edit: ${promptName}` })).toBeVisible();
+      /** The new prompt opens in the same dialog, now as a stored prompt. */
+      await expect(page).toHaveURL(new RegExp(`[?&]promptId=${createdGroupId}$`));
+      await expect(
+        page.getByRole('dialog').getByRole('textbox', { name: 'Name', exact: true }),
+      ).toHaveValue(promptName);
 
       await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
       await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
       await openPromptsPanel(page);
       await ensureAutoSendPrompts(page);
 
-      await page.getByLabel('Filter prompts by name').fill(promptName);
+      await page.getByLabel('Search prompts').fill(promptName);
       const promptCard = page.getByRole('button', {
         name: new RegExp(`^${escapeRegExp(promptName)} prompt`),
       });

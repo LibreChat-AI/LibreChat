@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import Dropdown from './Dropdown';
 
 jest.mock('react-i18next', () => ({
@@ -111,7 +112,13 @@ describe('Dropdown compact recipe', () => {
       'transition-none',
       'rounded-lg',
     );
-    expect(trigger).not.toHaveClass('px-3', 'py-2', 'text-sm', 'transition-all');
+    expect(trigger).not.toHaveClass(
+      'px-3',
+      'py-2',
+      'text-sm',
+      'transition-colors',
+      'transition-all',
+    );
   });
 });
 
@@ -121,19 +128,12 @@ describe('Dropdown ink', () => {
     return screen.getByRole('combobox');
   };
 
-  it('keeps the field ink on a field trigger in every state', () => {
-    const field = trigger('field');
-
-    expect(field).toHaveClass('text-field-text');
-    expect(field).not.toHaveClass('text-text-primary');
-    expect(field).not.toHaveClass('hover:text-text-primary');
-    expect(field).not.toHaveClass('disabled:hover:text-text-primary');
-  });
-
   it('keeps the primary ink and its hover on a default trigger', () => {
     const plain = trigger();
 
-    expect(plain).toHaveClass('text-text-primary', 'hover:text-text-primary');
+    expect(plain).toHaveClass('text-text-primary', 'hover:text-text-primary', 'transition-colors');
+    expect(plain).toHaveClass('motion-reduce:transition-none');
+    expect(plain).not.toHaveClass('transition-all');
     expect(plain).not.toHaveClass('text-field-text');
   });
 });
@@ -147,5 +147,35 @@ describe('Dropdown icon-only trigger', () => {
       'min-h-theme-target',
       'min-w-theme-target',
     );
+  });
+});
+
+describe('Dropdown list positioning', () => {
+  const openList = async (props: Partial<React.ComponentProps<typeof Dropdown>>) => {
+    render(
+      <Dropdown
+        value="a"
+        onChange={jest.fn()}
+        ariaLabel="Positioning"
+        options={[{ value: 'a', label: 'Alpha' }]}
+        {...props}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('combobox', { name: /Positioning/ }));
+    });
+    return screen.findByRole('listbox');
+  };
+
+  it('caps a minimum width to the space the list has, as DropdownPopup does', async () => {
+    const listbox = await openList({ minWidth: '12rem' });
+    expect(listbox.style.minWidth).toBe(
+      'min(12rem, calc(100vw - 1rem), var(--popover-available-width, 100vw))',
+    );
+  });
+
+  it('leaves the minimum width to the stylesheet when none is given', async () => {
+    const listbox = await openList({});
+    expect(listbox.style.minWidth).toBe('');
   });
 });

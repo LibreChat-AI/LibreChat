@@ -1,6 +1,10 @@
 import { AuthType, EModelEndpoint, ReasoningParameterFormat } from 'librechat-data-provider';
 import type { TCustomEndpoints } from 'librechat-data-provider';
-import { loadCustomEndpointsConfig, usesOpenRouterCatalog } from './config';
+import {
+  usesOpenRouterCatalog,
+  loadCustomEndpointsConfig,
+  resolveServedCustomEndpoints,
+} from './config';
 
 const baseEndpoint = {
   apiKey: 'sk-test',
@@ -275,6 +279,78 @@ describe('loadCustomEndpointsConfig – user credential prompts', () => {
         userProvideURL: false,
       }),
     );
+  });
+});
+
+describe('loadCustomEndpointsConfig: model labels', () => {
+  it('passes a declared label map to the client', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+        modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+  });
+
+  it('leaves modelLabels undefined when undeclared', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toBeUndefined();
+  });
+
+  it('preserves modelLabels for single-endpoint lookups', () => {
+    const config = loadCustomEndpointsConfig(
+      [
+        {
+          ...baseEndpoint,
+          name: 'Claude',
+          modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+        },
+        {
+          ...baseEndpoint,
+          name: 'Other',
+          modelLabels: { 'other-model': 'Other Model' },
+        },
+      ] as unknown as TCustomEndpoints,
+      'Claude',
+    );
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+    expect(config?.['Other']).toBeUndefined();
+  });
+});
+
+describe('resolveServedCustomEndpoints', () => {
+  const endpoints = [
+    { ...baseEndpoint, name: 'Ollama', iconURL: 'first.png' },
+    { ...baseEndpoint, name: 'Gateway', iconURL: 'gateway.png' },
+    { ...baseEndpoint, name: 'ollama', iconURL: 'last.png' },
+    { name: 'Gateway', apiKey: 'sk-unserved', iconURL: 'unserved.png' },
+    { name: 'Unserved', apiKey: 'sk-test' },
+  ];
+
+  it('resolves each served name to its last served definition, in first-served order', () => {
+    const served = resolveServedCustomEndpoints(endpoints);
+    expect([...served.keys()]).toEqual(['ollama', 'Gateway']);
+    expect(served.get('ollama')?.iconURL).toBe('last.png');
+    expect(served.get('Gateway')?.iconURL).toBe('gateway.png');
+  });
+
+  it('is the definition the endpoint config serves under each name', () => {
+    const config = loadCustomEndpointsConfig(endpoints as TCustomEndpoints);
+    const served = resolveServedCustomEndpoints(endpoints);
+    expect(Object.keys(config ?? {})).toEqual([...served.keys()]);
+    for (const [name, endpoint] of served) {
+      expect(config?.[name]?.iconURL).toBe(endpoint.iconURL);
+    }
   });
 });
 

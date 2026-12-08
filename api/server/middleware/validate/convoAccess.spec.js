@@ -51,7 +51,7 @@ describe('validateConvoAccess', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   beforeEach(() => {
@@ -94,7 +94,12 @@ describe('validateConvoAccess', () => {
     await validateConvoAccess(req, res, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(denyRequest).toHaveBeenCalledTimes(1);
+    expect(denyRequest).toHaveBeenCalledWith(
+      req,
+      res,
+      expect.objectContaining({ type: ViolationTypes.CONVO_ACCESS }),
+      false,
+    );
     expect(Object.prototype.hasOwnProperty.call(req, 'resolvedConversation')).toBe(false);
   });
 

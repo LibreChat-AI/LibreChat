@@ -439,7 +439,7 @@ const createMCPServerController = async (req, res) => {
     if (!validation.success) {
       return res.status(400).json({
         message: 'Invalid configuration',
-        errors: validation.error.errors,
+        errors: validation.error.issues,
       });
     }
     if (validation.data.iconPath) {
@@ -545,7 +545,7 @@ const updateMCPServerController = async (req, res) => {
     if (!validation.success) {
       return res.status(400).json({
         message: 'Invalid configuration',
-        errors: validation.error.errors,
+        errors: validation.error.issues,
       });
     }
     if (validation.data.iconPath) {
@@ -599,7 +599,7 @@ const updateMCPServerController = async (req, res) => {
     let settled;
     try {
       settled = await settleMCPCommit(() =>
-        registry.commitServerUpdate(serverName, parsedConfig, 'DB', userId),
+        registry.commitDBServerUpdate(serverName, parsedConfig, userId),
       );
     } catch (error) {
       await restoreRetainedServerCatalog({
@@ -610,7 +610,7 @@ const updateMCPServerController = async (req, res) => {
       });
       throw error;
     }
-    const committedConfig = settled.committed ?? parsedConfig;
+    const { previous, next: committedConfig } = settled.committed;
     /** Fence connections another replica could have created from the old DB
      * config between the pre-commit fence and the committed update. */
     await auditMCPServer(
@@ -618,7 +618,7 @@ const updateMCPServerController = async (req, res) => {
       {
         action: 'mcp_server.updated',
         serverName,
-        previous: existingConfig,
+        previous,
         next: committedConfig,
         postWriteFailed: settled.postWriteError != null,
       },
@@ -678,7 +678,11 @@ const deleteMCPServerController = async (req, res, uninstallOAuthMCP) => {
           }).lean()
         : Promise.resolve([]);
     const [oauthDeletionSnapshot, retainedTools] = await Promise.all([
-      prepareMCPServerOAuthDeletion({ getTokenUserIds, getAclEntries }),
+      prepareMCPServerOAuthDeletion({
+        getTokenUserIds,
+        getAclEntries,
+        getViewerUserIds: db.findMCPServerViewerUserIds,
+      }),
       getMCPServerTools(userId, serverName, existingConfig),
     ]);
     await invalidateCachedTools({ userId, serverName });

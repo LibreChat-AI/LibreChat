@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Ariakit from '@ariakit/react';
 import type { OptionWithIcon } from '~/common';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn } from '~/utils';
 
 type ComboboxProps = {
@@ -41,8 +42,22 @@ export const InputCombobox: React.FC<ComboboxProps> = ({
     onChange(newValue);
   };
 
+  /** The list opens on keyboard focus only, so the store follows `isOpen` and only closes. */
+  const combobox = Ariakit.useComboboxStore({
+    value: inputValue,
+    setValue: handleChange,
+    open: isOpen,
+    setOpen: (open) => {
+      if (!open) {
+        setIsOpen(false);
+      }
+    },
+  });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(combobox);
+
   return (
-    <Ariakit.ComboboxProvider value={inputValue} setValue={handleChange}>
+    <Ariakit.ComboboxProvider store={combobox}>
       {label != null && (
         <Ariakit.ComboboxLabel
           className={cn('text-text-primary mb-2 block text-sm font-medium', labelClassName ?? '')}
@@ -78,8 +93,6 @@ export const InputCombobox: React.FC<ComboboxProps> = ({
       <Ariakit.ComboboxPopover
         gutter={4}
         sameWidth
-        open={isOpen}
-        onClose={() => setIsOpen(false)}
         className={cn(
           'bg-surface-primary z-50 max-h-60 w-full overflow-auto rounded-md p-1 shadow-lg',
           'animate-in fade-in-0 zoom-in-95',

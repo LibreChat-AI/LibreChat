@@ -28,6 +28,35 @@ describe('loadMCPTools', () => {
     expect(options.createTools).not.toHaveBeenCalled();
   });
 
+  it('resolves endpoint imageInputMimeTypes in TypeScript for bulk and single tool loads', async () => {
+    const fileConfig = {
+      endpoints: {
+        'My Gateway': { supportedMimeTypes: ['^image\\/(png|webp)$'] },
+      },
+    };
+    const bulkOptions = setup();
+    await loadMCPTools({
+      ...bulkOptions,
+      fileConfig,
+      endpoint: 'My Gateway',
+      context: { ...bulkOptions.context, provider: 'openAI' },
+    });
+    expect(bulkOptions.createTools).toHaveBeenCalledWith(
+      expect.objectContaining({ imageInputMimeTypes: ['image/png', 'image/webp'] }),
+    );
+
+    const singleOptions = setup();
+    await loadMCPTools({
+      ...singleOptions,
+      fileConfig,
+      requestedTools: { first: [request('first', 'single')] },
+      context: { ...singleOptions.context, provider: 'My Gateway' },
+    });
+    expect(singleOptions.createTool).toHaveBeenCalledWith(
+      expect.objectContaining({ imageInputMimeTypes: ['image/png', 'image/webp'] }),
+    );
+  });
+
   it.each([false, true])(
     'settles siblings then prefers cancellation: authFailure=%s',
     async (authFailure) => {

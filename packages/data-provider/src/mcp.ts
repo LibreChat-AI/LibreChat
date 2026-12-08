@@ -55,6 +55,11 @@ const OAuthOptionsBaseSchema = z.object({
   client_id: z.string().optional(),
   /** OAuth client secret (requires explicit authorization and token endpoints) */
   client_secret: z.string().optional(),
+  /**
+   * Masked preview of `client_secret`, set by the admin config API when it stores the secret
+   * encrypted. Read-only: writes to it are rejected, and it never reaches end users.
+   */
+  client_secretPreview: z.string().optional(),
   /** OAuth scopes to request */
   scope: z.string().optional(),
   /** OAuth redirect URI (defaults to /api/mcp/{serverName}/oauth/callback) */
@@ -170,6 +175,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   audience: true,
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
+  client_secretPreview: true,
 })
   .extend({
     authorization_url: userOAuthEndpointUrlSchema.optional(),
@@ -229,6 +235,50 @@ const DeclaredToolPropertySchema = z
   })
   .strict();
 
+/** Validates that a string compiles to a valid regular expression. */
+const isValidRegex = (value: string): boolean => {
+  try {
+    new RegExp(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A single tool-filter matcher: either an exact tool name or a regular
+ * expression wrapped in `{ regex: "..." }`. Matching is performed against the
+ * server's original (un-prefixed) tool names. Regex patterns are validated at
+ * parse time so misconfigurations surface immediately on config load.
+ */
+export const ToolFilterPatternSchema = z.union([
+  z.string().min(1),
+  z
+    .object({
+      regex: z.string().min(1).refine(isValidRegex, {
+        message: 'Invalid regular expression pattern',
+      }),
+    })
+    .strict(),
+]);
+
+/**
+ * Optional allow/block filtering of the tools an MCP server exposes.
+ * `include` is applied first (allowlist), then `exclude` (blocklist).
+ * An absent or empty filter exposes every tool (backward compatible).
+ */
+export const ToolFilterSchema = z
+  .object({
+    /** Allowlist: only tools matching at least one entry are kept. */
+    include: z.array(ToolFilterPatternSchema).optional(),
+    /** Blocklist: tools matching any entry are removed (after `include`). */
+    exclude: z.array(ToolFilterPatternSchema).optional(),
+  })
+  .strict();
+
+export type ToolFilterPattern = z.infer<typeof ToolFilterPatternSchema>;
+export type ToolFilter = z.infer<typeof ToolFilterSchema>;
+
 const BaseOptionsSchema = z.object({
   /** Display name for the MCP server */
   title: z.string().regex(MCP_SERVER_TITLE_PATTERN, MCP_SERVER_TITLE_ERROR).optional(),
@@ -275,6 +325,21 @@ const BaseOptionsSchema = z.object({
    * pins through `mcpServers` — both are the operator's own choice.
    */
   chatMenu: z.boolean().optional(),
+  /**
+   * Optional filtering of the tools this server exposes to the model, used to
+   * reduce context-window consumption from large tool sets. `include` (allowlist)
+   * is applied first, then `exclude` (blocklist). Each entry is an exact tool
+   * name or a `{ regex: "..." }` pattern. Omitting this exposes all tools.
+   */
+  toolFilter: ToolFilterSchema.optional(),
+  /**
+   * When `true`, omits top-level `""` (empty-string) tool arguments whose keys
+   * are provably optional in the tool's input schema before invoking the server.
+   * Helps with models that pad unused optional fields with `""` when the server
+   * rejects empty values. Defaults to `false` (pass-through) to preserve servers
+   * where `""` is a meaningful optional value.
+   */
+  omitEmptyOptionalArgs: z.boolean().optional(),
   /**
    * Controls server instruction behavior:
    * - undefined/not set: No instructions included (default)
@@ -334,6 +399,11 @@ const BaseOptionsSchema = z.object({
     .object({
       /** API key value (only for admin-provided mode, stored encrypted) */
       key: z.string().optional(),
+      /**
+       * Masked preview of `key`, set by the admin config API when it stores the key encrypted.
+       * Read-only: writes to it are rejected, and it never reaches end users.
+       */
+      keyPreview: z.string().optional(),
       /** Whether key is provided by admin or each user */
       source: z.enum(['admin', 'user']),
       /** How to format the authorization header */
@@ -442,7 +512,8 @@ export const StdioOptionsSchema = BaseOptionsSchema.extend({
         processedEnv[key] = extractEnvVariable(value);
       }
       return processedEnv;
-    }),
+    })
+    .optional(),
   /**
    * How to handle stderr of the child process.
    * Accepts: 'pipe' | 'ignore' | 'inherit' | file descriptor number.
@@ -576,6 +647,8 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauthToolCatalog: true,
     customUserVars: true,
     oauth_headers: true,
+    toolFilter: true,
+    omitEmptyOptionalArgs: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

@@ -1,25 +1,28 @@
 const cookies = require('cookie');
 const jwksRsa = require('jwks-rsa');
 const { logger, getTenantId, runAsSystem } = require('@librechat/data-schemas');
-const { CacheKeys, SystemRoles } = require('librechat-data-provider');
+const { CacheKeys, ErrorTypes, SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
 const {
   isEnabled,
   isTokenRetired,
   continueAfterBearerRetirement,
   findOpenIDUser,
-  getOpenIdEmail,
+  getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding,
   getOpenIdIssuer,
-  getOpenIdResource,
-  normalizeOpenIdIssuer,
+  isOpenIdIssuerMatch,
   buildAuthUserDocCacheKey,
   getAuthUserDocCacheMode,
-  getCachedAuthUserDoc,
+  getCurrentCachedAuthUserDoc,
+  isAuthUserAdmissible,
   getValidOpenIdReuseUserId,
   invalidateCachedAuthUserDoc,
   setCachedAuthUserDoc,
+  timeAuthUserLookup,
   getHttpsProxyAgent,
   isAccessTokenJwt,
+  getOpenIDBearerAudiences,
   math,
 } = require('@librechat/api');
 const { updateUser, findUser, isAgentTriggerPrincipalActive } = require('~/models');
@@ -34,21 +37,13 @@ function decodeJwtExpiry(token) {
   }
 }
 
-/** `OPENID_AUDIENCE` values plus the `OPENID_RESOURCE` indicator, which RFC 8707 providers issue as `aud` */
-const parseOpenIdAudiences = () => {
-  const audiences = (process.env.OPENID_AUDIENCE ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean);
-  const resource = getOpenIdResource();
-  return resource ? [...audiences, resource] : audiences;
-};
-
 const getOpenIdJwtAudience = () => {
-  const audiences = [process.env.OPENID_CLIENT_ID, ...parseOpenIdAudiences()].filter(Boolean);
-  const uniqueAudiences = [...new Set(audiences)];
-
-  return uniqueAudiences.length > 1 ? uniqueAudiences : uniqueAudiences[0];
+  const audiences = getOpenIDBearerAudiences(
+    process.env.OPENID_CLIENT_ID,
+    process.env.OPENID_AUDIENCE,
+    process.env.OPENID_RESOURCE,
+  );
+  return audiences.length > 1 ? audiences : audiences[0];
 };
 
 /** The configured audiences a reused bearer is weighed against when deciding whether it is an access token */
@@ -56,38 +51,18 @@ const getOpenIdAudienceConfig = () => {
   const clientId = process.env.OPENID_CLIENT_ID;
   return {
     clientId,
-    resources: new Set(parseOpenIdAudiences().filter((audience) => audience !== clientId)),
+    resources: new Set(
+      getOpenIDBearerAudiences(
+        undefined,
+        process.env.OPENID_AUDIENCE,
+        process.env.OPENID_RESOURCE,
+      ).filter((audience) => audience !== clientId),
+    ),
   };
 };
 
-const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-const issuerTemplateRegexCache = new Map();
-
-const issuerMatchesTemplate = (expectedIssuer, actualIssuer) => {
-  if (!expectedIssuer.includes('{tenantid}')) {
-    return false;
-  }
-
-  let regex = issuerTemplateRegexCache.get(expectedIssuer);
-  if (!regex) {
-    const escapedTemplate = expectedIssuer.split('{tenantid}').map(escapeRegExp).join('[^/]+');
-    regex = new RegExp(`^${escapedTemplate}$`);
-    issuerTemplateRegexCache.set(expectedIssuer, regex);
-  }
-  return regex.test(actualIssuer);
-};
-
-const isOpenIdIssuerAllowed = (payload, openIdConfig) => {
-  const actualIssuer = normalizeOpenIdIssuer(payload?.iss);
-  const expectedIssuer = normalizeOpenIdIssuer(openIdConfig.serverMetadata().issuer);
-
-  if (!actualIssuer || !expectedIssuer) {
-    return false;
-  }
-
-  return actualIssuer === expectedIssuer || issuerMatchesTemplate(expectedIssuer, actualIssuer);
-};
+const isOpenIdIssuerAllowed = (payload, openIdConfig) =>
+  isOpenIdIssuerMatch(openIdConfig.serverMetadata().issuer, payload?.iss);
 
 const getAuthUserDocCacheStore = () => getLogStores(CacheKeys.AUTH_USER_DOC);
 
@@ -184,23 +159,25 @@ const openIdJwtLogin = (openIdConfig) => {
           authUserCacheMode !== 'off' && authUserCacheKey ? getAuthUserDocCacheStore() : undefined;
         const cachedUser =
           authUserCacheMode !== 'off' && authUserCacheStore && authUserCacheKey
-            ? await getCachedAuthUserDoc(authUserCacheStore, authUserCacheKey)
+            ? await getCurrentCachedAuthUserDoc(authUserCacheStore, authUserCacheKey, { findUser })
             : undefined;
 
         const servedCachedUser =
           authUserCacheMode === 'on' &&
           cachedUser &&
           isUserInAuthCacheScope(cachedUser, authUserCacheScope);
-        const lookupResult = servedCachedUser
-          ? { user: cachedUser, error: null, migration: false }
-          : await findOpenIDUser({
-              findUser,
-              email: payload ? getOpenIdEmail(payload) : undefined,
-              openidId: payload?.sub,
-              openidIssuer,
-              idOnTheSource: payload?.oid,
-              strategyName: 'openIdJwtLogin',
-            });
+        const { result: lookupResult, lookupStartedAt } = servedCachedUser
+          ? { result: { user: cachedUser, error: null, migration: false } }
+          : await timeAuthUserLookup(() =>
+              findOpenIDUser({
+                findUser,
+                ...getOpenIdEmailEvidence(payload, 'openIdJwtLogin'),
+                openidId: payload?.sub,
+                openidIssuer,
+                idOnTheSource: payload?.oid,
+                strategyName: 'openIdJwtLogin',
+              }),
+            );
         const { user, error, migration } = lookupResult;
 
         if (error) {
@@ -218,11 +195,26 @@ const openIdJwtLogin = (openIdConfig) => {
             (message) => logger.warn(message),
             async () => {
               user.id = user._id.toString();
-              if (!(await runAsSystem(() => isAgentTriggerPrincipalActive(user.id)))) {
+              const admissible = await isAuthUserAdmissible(user.id, {
+                fenceChecked: Boolean(servedCachedUser),
+                isPrincipalActive: (id) => runAsSystem(() => isAgentTriggerPrincipalActive(id)),
+              });
+              if (!admissible) {
                 done(null, false, {
                   message: 'Account deletion is in progress',
                   code: 'ACCOUNT_DELETION_IN_PROGRESS',
                 });
+                return;
+              }
+              if (
+                !(await confirmOpenIdEmailBinding(
+                  lookupResult,
+                  payload?.sub,
+                  openidIssuer,
+                  updateUser,
+                ))
+              ) {
+                done(null, false, { message: ErrorTypes.AUTH_FAILED });
                 return;
               }
               /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
@@ -252,7 +244,12 @@ const openIdJwtLogin = (openIdConfig) => {
                     cacheKey: authUserCacheKey,
                   });
                 } else if (!servedCachedUser && isUserInAuthCacheScope(user, authUserCacheScope)) {
-                  await setCachedAuthUserDoc(authUserCacheStore, authUserCacheKey, user);
+                  await setCachedAuthUserDoc(
+                    authUserCacheStore,
+                    authUserCacheKey,
+                    user,
+                    lookupStartedAt,
+                  );
                 }
               }
 

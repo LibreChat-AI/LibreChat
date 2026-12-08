@@ -1,20 +1,39 @@
-import { PrincipalType, SystemRoles } from 'librechat-data-provider';
-import { logger, isValidObjectIdString, RoleConflictError } from '@librechat/data-schemas';
+import { randomUUID } from 'node:crypto';
+import { PrincipalType, SystemRoles, partialWithoutDefaults } from 'librechat-data-provider';
+import {
+  logger,
+  RoleConflictError,
+  ConfigMoveRefusedError,
+  isConfigMoveRefused,
+  RoleDeletionError,
+  isValidObjectIdString,
+  BASE_CONFIG_PRINCIPAL_ID,
+} from '@librechat/data-schemas';
 import type {
   IRole,
+  SystemCapability,
   IUser,
   ConfigRecord,
   AdminMember,
   ISystemGrant,
   AuditSeverity,
+  SystemGrantMove,
+  RoleDeletion,
+  RoleMethods,
+  RoleRenameJournal,
+  ConfigMoveOptions,
 } from '@librechat/data-schemas';
 import type { FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
+import type { z } from 'zod';
+import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
-import { createAdminAuditEmitter, diffRolePermissions } from './audit';
+import type { CascadeStep } from './cascade';
+import { createAdminAuditEmitter, diffRolePermissions, configTarget } from './audit';
+import { cascadeStep, runCascade, invalidatingConfigStore } from './cascade';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { cascadeStep, runCascade } from './cascade';
+import { getActivePartition } from './partition';
 import { parsePagination } from './pagination';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
@@ -35,6 +54,16 @@ const CONTROL_CHAR_RE = /\p{Cc}/u;
  */
 const RESERVED_ROLE_NAMES = new Set(['members', 'permissions']);
 
+/**
+ * Whether a role name keys its own config profile. The tenant-wide Base document is keyed
+ * `role` / `__base__`, so a role by that name (reserved now, but one may predate that) must
+ * never move or delete it: that would let `manage:roles` rewrite what every user gets, which
+ * otherwise needs broad `manage:configs`.
+ */
+function hasOwnConfigProfile(roleName: string): boolean {
+  return roleName !== BASE_CONFIG_PRINCIPAL_ID;
+}
+
 function validateNameParam(name: string): string | null {
   if (!name || typeof name !== 'string') {
     return 'name parameter is required';
@@ -48,22 +77,31 @@ function validateNameParam(name: string): string | null {
   return null;
 }
 
-function validateRoleName(name: unknown, required: boolean): string | null {
+/** A rejected role name as the 400 body; a reserved name carries a code the client can map. */
+interface RoleNameError {
+  error: string;
+  code?: 'ROLE_NAME_RESERVED';
+}
+
+function validateRoleName(name: unknown, required: boolean): RoleNameError | null {
   if (name === undefined) {
-    return required ? 'name is required' : null;
+    return required ? { error: 'name is required' } : null;
   }
   if (typeof name !== 'string' || !name.trim()) {
-    return required ? 'name is required' : 'name must be a non-empty string';
+    return { error: required ? 'name is required' : 'name must be a non-empty string' };
   }
   const trimmed = name.trim();
   if (trimmed.length > MAX_NAME_LENGTH) {
-    return `name must not exceed ${MAX_NAME_LENGTH} characters`;
+    return { error: `name must not exceed ${MAX_NAME_LENGTH} characters` };
   }
   if (CONTROL_CHAR_RE.test(trimmed)) {
-    return 'name contains invalid characters';
+    return { error: 'name contains invalid characters' };
   }
   if (RESERVED_ROLE_NAMES.has(trimmed)) {
-    return 'name is a reserved path segment';
+    return { error: 'name is a reserved path segment', code: 'ROLE_NAME_RESERVED' };
+  }
+  if (!hasOwnConfigProfile(trimmed)) {
+    return { error: 'name is reserved for the base config', code: 'ROLE_NAME_RESERVED' };
   }
   return null;
 }
@@ -91,20 +129,50 @@ interface RoleMemberParams extends RoleNameParams {
 
 export type RoleListItem = { _id: Types.ObjectId | string; name: string; description?: string };
 
+/**
+ * Role ids are names every tenant reuses, so every role operation here addresses the role of the
+ * caller's tenant partition and what it holds there (members, profile, grants and ACL entries):
+ * the active tenant's, or for an admin without a tenant only the platform-level ones, never each
+ * tenant's own role of the same name. The routes wire the data-schemas methods that keep to that
+ * partition, and a member added or removed by id must be a user of it too.
+ */
 export interface AdminRolesDeps {
+  getMembershipGrants: (params: {
+    principalType: typeof PrincipalType.ROLE;
+    principalId: string;
+    tenantId?: string;
+  }) => Promise<Array<Pick<ISystemGrant, 'capability'>>>;
+  getHeldCapabilities: (
+    user: CapabilityUser,
+    capabilities: SystemCapability[],
+  ) => Promise<Set<SystemCapability>>;
+
+  /** The roles of the caller's tenant partition (`listRoles`). */
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
+  /**
+   * The role of exactly this name in the caller's tenant partition, read as stored
+   * (`getPartitionRole`); a missing system role is created there.
+   */
   getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
-  updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  /** With `options.id`, updates only the role document with that `_id`. */
+  updateRoleByName: (
+    name: string,
+    updates: Partial<IRole>,
+    options?: { id?: string; renameToken?: string },
+  ) => Promise<IRole | null>;
   updateAccessPermissions: (
     name: string,
     perms: Record<string, Record<string, boolean>>,
     roleData?: IRole,
   ) => Promise<void>;
   /** With `options.id`, deletes only the role that still has that `_id`, so a role recreated
-   * under the same name is never removed by a request that targeted the original. */
-  deleteRoleByName: (name: string, options?: { id?: string }) => Promise<IRole | null>;
+   * under the same name is never removed by a request that targeted the original. Reassigns the
+   * role's members in the caller's partition to USER, and resolves to the deleted role with the
+   * ids of the accounts its write moved; `null` when it deleted nothing. */
+  deleteRoleByName: RoleMethods['deleteRoleByName'];
+  getRoleForDeletion?: RoleMethods['getRoleForDeletion'];
   findUser: (
     criteria: FilterQuery<IUser>,
     fields?: string | string[] | null,
@@ -115,9 +183,11 @@ export interface AdminRolesDeps {
     data: Partial<IUser>,
     expectedState?: Record<string, unknown>,
   ) => Promise<IUser | null>;
-  updateUsersByRole: (oldRole: string, newRole: string) => Promise<void>;
-  findUserIdsByRole: (roleName: string) => Promise<string[]>;
-  updateUsersRoleByIds: (userIds: string[], newRole: string) => Promise<void>;
+  reserveRoleRename: RoleMethods['reserveRoleRename'];
+  prepareRoleMembers: RoleMethods['prepareRoleMembers'];
+  confirmRoleProfile?: RoleMethods['confirmRoleProfile'];
+  prepareRoleRename?: RoleMethods['prepareRoleRename'];
+  settleRoleRename: RoleMethods['settleRoleRename'];
   listUsersByRole: (
     roleName: string,
     options?: { limit?: number; offset?: number },
@@ -128,15 +198,16 @@ export interface AdminRolesDeps {
     principalType: PrincipalType,
     principalId: string | Types.ObjectId,
   ) => Promise<ConfigRecord | null>;
-  /** Removes all ACL entries scoped to this principal. */
+  /** Removes the role's ACL entries in the caller's partition (`deletePrincipalAclEntries`). */
   deleteAclEntries: (filter: {
     principalType: PrincipalType;
     principalId: string | Types.ObjectId;
   }) => Promise<void>;
   /** Drops cached prompt group access IDs; role deletion can remove PROMPTGROUP grants. */
   invalidatePromptGroupAccessContext?: () => Promise<void>;
-  /** Removes all system capability grants held by this principal and returns
-   * the removed grants so each can be audited. */
+  /** Removes the system capability grants this principal holds in one scope (exactly
+   * `tenantId`, or platform-level ones without it) and returns the removed grants so each can be
+   * audited. */
   deleteGrantsForPrincipal: (
     principalType: PrincipalType,
     principalId: string | Types.ObjectId,
@@ -152,6 +223,8 @@ export interface AdminRolesDeps {
     principalId: string,
     options?: { tenantId?: string },
   ) => Promise<ISystemGrant[]>;
+  /** A role's profile in the caller's tenant partition (platform-level without a tenant), the
+   * partition `renameConfigPrincipal` moves in. */
   findConfigByPrincipal?: (
     principalType: PrincipalType,
     principalId: string,
@@ -160,6 +233,49 @@ export interface AdminRolesDeps {
   /** Re-creates a deleted config document in full, only if none exists. Resolves
    * to whether it inserted. */
   restoreConfig?: (snapshot: ConfigRecord) => Promise<boolean>;
+  /**
+   * Role rename moves what is keyed by the role's name (this config profile, and the grants
+   * and ACL entries below), so it follows the role instead of applying to nobody, and to any
+   * later role that reuses the old name. Each move is undone if the rename cannot complete; a
+   * dependent without its mover stays where it is.
+   *
+   * Moves the config profile within the caller's tenant partition (platform-level without a
+   * tenant, never a tenant's role of the same name); `null` when there is none. Throws
+   * `ConfigMoveRefusedError`, changing nothing, when the new name already has one in that
+   * partition (`CONFIG_PRINCIPAL_EXISTS`) or either name is the Base principal id. With
+   * `identity`, moves only that document, and resolves to `null` when the source holds another.
+   */
+  renameConfigPrincipal?: (
+    principalType: PrincipalType,
+    fromPrincipalId: string,
+    toPrincipalId: string,
+    options?: ConfigMoveOptions,
+  ) => Promise<ConfigRecord | null>;
+  /** Moves the system grants of exactly `tenantId`, or platform-level ones without it; returns what it changed. */
+  moveGrantsToPrincipal?: (
+    principalType: PrincipalType,
+    fromPrincipalId: string,
+    toPrincipalId: string,
+    options?: { tenantId?: string; ids?: readonly string[] },
+  ) => Promise<SystemGrantMove>;
+  /** Undoes exactly what `moveGrantsToPrincipal` returned it changed; a grant revoked since stays revoked. */
+  restoreMovedGrants?: (
+    principalType: PrincipalType,
+    fromPrincipalId: string,
+    toPrincipalId: string,
+    move: SystemGrantMove,
+  ) => Promise<void>;
+  /** Moves the ACL entries of the request's tenant (platform-level ones without a tenant) and
+   * returns their ids; with `ids`, moves only those (the undo). */
+  moveAclEntriesToPrincipal?: (
+    principalType: PrincipalType,
+    fromPrincipalId: string,
+    toPrincipalId: string,
+    options?: { ids?: readonly string[] },
+  ) => Promise<string[]>;
+  /** Clears the merged-config caches (on every instance, with Redis) once a rename moved a
+   * profile, or a deletion removed or restored one, before the response, as config writes do. */
+  invalidateConfigCaches?: (tenantId?: string) => Promise<void>;
   /** Optional audit emission for role mutations and the grants removed by the
    * role-deletion cascade. Failure is logged unless `auditFailClosed` is set. */
   recordAuditEntry?: RecordAuditEntry;
@@ -178,6 +294,62 @@ function memberChangeSeverity(...roles: Array<string | undefined>): AuditSeverit
 
 function roleTarget(name: string) {
   return { type: 'role', id: name, name };
+}
+
+/**
+ * Whether a user belongs to the caller's tenant partition, the one a role name addresses. Outside
+ * a tenant a user is found by id in any tenant, but a tenant user's `role` names that tenant's own
+ * role, so the platform role's member routes never change it.
+ */
+function isPartitionUser(user: Pick<IUser, 'tenantId'>): boolean {
+  return (user.tenantId || undefined) === getActivePartition();
+}
+
+/** The document a role was read as, so a write changes that role and no other of its name. */
+function roleIdentity(role: Pick<IRole, '_id'>): { id: string } | undefined {
+  return role._id != null ? { id: String(role._id) } : undefined;
+}
+
+/** Whether `role` is still `expected`, the role document a request read earlier: a role
+ * recreated under the same name has another `_id`. */
+function isSameRole(expected: Pick<IRole, '_id'>, role: Pick<IRole, '_id'> | null): boolean {
+  return (
+    role != null &&
+    (expected._id == null || role._id == null || String(expected._id) === String(role._id))
+  );
+}
+
+/** What a role rename moved to the new name along with the role. */
+interface RoleDependentsMoved {
+  /** The profile as the new name now holds it; `null` when the role had none. */
+  config: ConfigRecord | null;
+  /** The grants that now apply under the new name: re-keyed, or already held there. */
+  grants: ISystemGrant[];
+  aclEntries: number;
+}
+
+type RoleRenameResult =
+  | { ok: true; role: IRole; moved: RoleDependentsMoved }
+  | { ok: false; code: 'ROLE_NOT_FOUND' | 'ROLE_CONFIG_CONFLICT' | 'ROLE_RENAME_FAILED' };
+
+function renameFailureResponse(
+  res: Response,
+  code: Extract<RoleRenameResult, { ok: false }>['code'],
+  newName: string,
+): Response {
+  if (code === 'ROLE_NOT_FOUND') {
+    return res.status(404).json({ error: 'Role not found' });
+  }
+  if (code === 'ROLE_CONFIG_CONFLICT') {
+    return res.status(409).json({
+      error: `A config profile already exists for role "${newName}"`,
+      code,
+    });
+  }
+  return res.status(500).json({
+    error: 'Failed to move the role profile, grants or permissions; the role was not renamed',
+    code,
+  });
 }
 
 export function createAdminRolesHandlers(deps: AdminRolesDeps): {
@@ -199,11 +371,14 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     updateRoleByName,
     updateAccessPermissions,
     deleteRoleByName,
+    getRoleForDeletion,
     findUser,
     updateUser,
-    updateUsersByRole,
-    findUserIdsByRole,
-    updateUsersRoleByIds,
+    reserveRoleRename,
+    prepareRoleMembers,
+    confirmRoleProfile,
+    prepareRoleRename,
+    settleRoleRename,
     listUsersByRole,
     countUsersByRole,
     deleteConfig,
@@ -212,6 +387,11 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     restoreConfig,
     findConfigByPrincipal,
     findGrantsForPrincipal,
+    renameConfigPrincipal,
+    moveGrantsToPrincipal,
+    restoreMovedGrants,
+    moveAclEntriesToPrincipal,
+    invalidateConfigCaches,
     recordAuditEntry,
     auditFailClosed,
     invalidatePromptGroupAccessContext,
@@ -228,6 +408,51 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     logPrefix: '[adminRoles]',
   });
 
+  /** Reads a role again; `known` is false when the read itself failed. */
+  const readRole = (name: string) =>
+    getRoleByName(name).then(
+      (role) => ({ known: true, role }),
+      () => ({ known: false, role: null }),
+    );
+
+  /**
+   * The previous role an add's undo put back by name may no longer be `held`, the role the user
+   * had when the add began: deleted after its own deletion swept its members, or replaced by a
+   * role created under its name since. It is read back, and unless it is still `held` the user
+   * moves on to USER, which always exists, while the undo's write (`token`) is still theirs; the
+   * move is audited as the deletion's would have been. A read or write that fails keeps the
+   * restored role.
+   */
+  async function leaveDeletedRole(
+    req: ServerRequest,
+    userId: string,
+    { role, token, held }: { role: string; token: string; held: IRole | null },
+  ) {
+    const lookup = await readRole(role);
+    if (!lookup.known || (held != null && isSameRole(held, lookup.role))) {
+      return;
+    }
+    const moved = await updateUser(
+      userId,
+      { role: SystemRoles.USER },
+      { role, roleToken: token },
+    ).catch((error: unknown) => {
+      logger.error(
+        `[adminRoles] user ${userId} may still hold the deleted role "${role}" an add restored:`,
+        getSafeErrorMetadata(error),
+      );
+      return null;
+    });
+    if (moved) {
+      await emitRevocationAudit(req, {
+        action: 'role.member_removed',
+        severity: memberChangeSeverity(role),
+        target: roleTarget(role),
+        metadata: { userId, newRole: SystemRoles.USER, cause: 'role_deleted' },
+      });
+    }
+  }
+
   /** Emits a `grant.removed` audit entry for each grant the role-deletion cascade
    * removed, so the cascade leaves the same forensic trail as an explicit revoke.
    * Sequential to keep the per-tenant hash chain ordered. */
@@ -242,9 +467,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         severity: 'warning',
         target: { type: PrincipalType.ROLE, id: roleName, name: roleName },
         metadata: { capability: grant.capability },
-        /** Scope each entry to the removed grant's own tenant: a platform
-         * admin's role deletion can remove tenant-scoped grants, and those
-         * removals must land in the affected tenant's chain, not the caller's. */
+        /** Scope each entry to the removed grant's own tenant, so a removal
+         * always lands in the chain of the tenant whose grant it was. */
         tenantId: grant.tenantId,
       });
     }
@@ -288,7 +512,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       };
       const nameError = validateRoleName(name, true);
       if (nameError) {
-        return res.status(400).json({ error: nameError });
+        return res.status(400).json(nameError);
       }
       const descError = validateDescription(description);
       if (descError) {
@@ -324,49 +548,270 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
-  async function rollbackMigratedUsers(
-    migratedIds: string[],
+  /**
+   * Puts the role document back under its old name (and description) after a failed rename.
+   * The description goes back only while it is still the one this rename set, so an edit made
+   * meanwhile is kept. A role stored without a description gets the schema default (`''`)
+   * back: the update only sets fields, and an undefined one would be dropped, keeping the new
+   * description.
+   */
+  async function revertRoleUpdate(
+    existing: IRole,
     currentName: string,
     newName: string,
-  ): Promise<void> {
-    if (migratedIds.length === 0) {
-      return;
+    token: string,
+    extraUpdates?: Partial<IRole>,
+  ): Promise<boolean> {
+    const revert: Partial<IRole> = { name: currentName };
+    if (extraUpdates?.description !== undefined) {
+      const renamed = await getRoleByName(newName).catch(() => null);
+      if (renamed?.description === extraUpdates.description) {
+        revert.description = existing.description ?? '';
+      }
     }
     try {
-      await updateUsersRoleByIds(migratedIds, currentName);
-    } catch (rollbackError) {
-      logger.error(
-        `[adminRoles] CRITICAL: rename rollback failed — ${migratedIds.length} users have dangling role "${newName}": [${migratedIds.join(', ')}]`,
-        rollbackError,
+      return (
+        (await updateRoleByName(newName, revert, {
+          ...roleIdentity(existing),
+          renameToken: token,
+        })) != null
       );
+    } catch (revertError) {
+      logger.error(
+        `[adminRoles] CRITICAL: rename rollback failed for role "${currentName}" is still named "${newName}"`,
+        getSafeErrorMetadata(revertError),
+      );
+      return false;
     }
   }
 
   /**
-   * Renames a role by migrating users to the new name and updating the role document.
-   *
-   * The ID snapshot from `findUserIdsByRole` is a point-in-time read. Users assigned
-   * to `currentName` between the snapshot and the bulk `updateUsersByRole` write will
-   * be moved to `newName` but will NOT be reverted on rollback. This window is narrow
-   * and only relevant under concurrent admin operations during a rename.
+   * Moves the profile before grants and ACLs so a destination conflict precedes any grant removal.
+   * Undoes every completed move when
+   * any fails. `configConflict` reports that the new name already had a profile; any other
+   * failure of the profile move (it kept changing, or a copy could not be withdrawn) is a
+   * failed rename, not a conflict at the new name.
    */
-  async function renameRole(
+  async function moveRoleDependents(
     currentName: string,
     newName: string,
-    extraUpdates?: Partial<IRole>,
-  ): Promise<IRole | null> {
-    const migratedIds = await findUserIdsByRole(currentName);
-    await updateUsersByRole(currentName, newName);
-    try {
-      const updates: Partial<IRole> = { name: newName, ...extraUpdates };
-      const role = await updateRoleByName(currentName, updates);
-      if (!role) {
-        await rollbackMigratedUsers(migratedIds, currentName, newName);
+    tenantId: string | undefined,
+    token: string,
+    journal: RoleRenameJournal | void,
+  ): Promise<
+    | { ok: true; moved: RoleDependentsMoved }
+    | { ok: false; code: 'ROLE_CONFIG_CONFLICT' | 'ROLE_RENAME_FAILED'; restored: boolean }
+  > {
+    let configConflict = false;
+    const profileSteps: CascadeStep[] = [];
+    if (renameConfigPrincipal && hasOwnConfigProfile(currentName)) {
+      profileSteps.push(
+        cascadeStep(
+          'config',
+          async () => {
+            try {
+              if (!journal) {
+                return await renameConfigPrincipal(PrincipalType.ROLE, currentName, newName);
+              }
+              if (journal.profile) {
+                const moved = await renameConfigPrincipal(
+                  PrincipalType.ROLE,
+                  currentName,
+                  newName,
+                  {
+                    identity: journal.profile,
+                  },
+                );
+                if (moved) return moved;
+              }
+              const target = await findConfigByPrincipal?.(PrincipalType.ROLE, newName, {
+                includeInactive: true,
+              });
+              if (target && target._id !== journal.profile) {
+                throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');
+              }
+              return target ?? null;
+            } catch (error) {
+              configConflict = isConfigMoveRefused(error, 'CONFIG_PRINCIPAL_EXISTS');
+              throw error;
+            }
+          },
+          async (moved: ConfigRecord | null) => {
+            if (!moved) {
+              return;
+            }
+            /** Only the profile this rename moved goes back, with any edit made to it since. */
+            const restored = await renameConfigPrincipal(PrincipalType.ROLE, newName, currentName, {
+              identity: moved._id,
+            });
+            if (!restored) {
+              logger.warn(
+                `[adminRoles] rename rollback left role "${newName}"'s profile in place: it is no longer the one the rename moved`,
+              );
+            }
+          },
+        ),
+      );
+    }
+    const profile = await runCascade(profileSteps, '[adminRoles] rename');
+    if (profile.failed.length) {
+      return {
+        ok: false,
+        code: configConflict ? 'ROLE_CONFIG_CONFLICT' : 'ROLE_RENAME_FAILED',
+        restored: configConflict,
+      };
+    }
+    await confirmRoleProfile?.(token);
+    const steps: CascadeStep[] = [];
+    if (moveGrantsToPrincipal) {
+      steps.push(
+        cascadeStep(
+          'grants',
+          () =>
+            moveGrantsToPrincipal(PrincipalType.ROLE, currentName, newName, {
+              tenantId,
+              ...(journal && { ids: journal.grants }),
+            }),
+          restoreMovedGrants
+            ? (move: SystemGrantMove) =>
+                restoreMovedGrants(PrincipalType.ROLE, currentName, newName, move)
+            : undefined,
+        ),
+      );
+    }
+    if (moveAclEntriesToPrincipal) {
+      steps.push(
+        cascadeStep(
+          'acl',
+          () =>
+            journal
+              ? moveAclEntriesToPrincipal(PrincipalType.ROLE, currentName, newName, {
+                  ids: journal.entries,
+                })
+              : moveAclEntriesToPrincipal(PrincipalType.ROLE, currentName, newName),
+          async (ids: string[]) => {
+            await moveAclEntriesToPrincipal(PrincipalType.ROLE, newName, currentName, { ids });
+          },
+        ),
+      );
+    }
+    const cascade = await runCascade(steps, '[adminRoles] rename');
+    if (cascade.failed.length > 0) {
+      await confirmRoleProfile?.(token);
+      await cascade.compensate();
+      await profile.compensate();
+      return {
+        ok: false,
+        code: 'ROLE_RENAME_FAILED',
+        restored: false,
+      };
+    }
+    const { config, grants, acl } = { ...profile.removed, ...cascade.removed } as {
+      config?: ConfigRecord | null;
+      grants?: SystemGrantMove;
+      acl?: string[];
+    };
+    return {
+      ok: true,
+      moved: {
+        config: config ?? null,
+        grants: grants ? [...grants.moved, ...grants.superseded] : [],
+        aclEntries: acl?.length ?? 0,
+      },
+    };
+  }
+
+  /**
+   * Records a profile a rename moved in the config trail of both principals, so neither
+   * chain starts or ends without a cause: deleted from the old name, created at the new one.
+   */
+  async function emitProfileMove(
+    req: ServerRequest,
+    previousName: string,
+    newName: string,
+    profile: ConfigRecord | null,
+  ): Promise<void> {
+    if (!profile) {
+      return;
+    }
+    const from = configTarget(PrincipalType.ROLE, previousName);
+    const to = configTarget(PrincipalType.ROLE, newName);
+    await emitAudit(req, {
+      action: 'config.deleted',
+      target: from,
+      metadata: { cause: 'role_renamed', movedTo: to.id },
+    });
+    await emitAudit(req, {
+      action: 'config.created',
+      target: to,
+      metadata: {
+        operation: 'move',
+        cause: 'role_renamed',
+        movedFrom: from.id,
+        priority: profile.priority,
+      },
+    });
+  }
+
+  /** Clears what a rename's moves (or their undo) leave stale; failures are logged, not thrown. */
+  async function invalidateRenamedRole(tenantId: string | undefined): Promise<void> {
+    const results = await Promise.allSettled([
+      invalidateConfigCaches?.(tenantId),
+      invalidatePromptGroupAccessContext?.(),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        logger.error(
+          '[adminRoles] cache invalidation after rename failed:',
+          getSafeErrorMetadata(result.reason),
+        );
       }
-      return role;
-    } catch (error) {
-      await rollbackMigratedUsers(migratedIds, currentName, newName);
-      throw error;
+    }
+  }
+
+  async function renameRole(
+    existing: IRole,
+    currentName: string,
+    newName: string,
+    tenantId: string | undefined,
+    ttlMs?: number,
+    extraUpdates?: Partial<IRole>,
+  ): Promise<RoleRenameResult> {
+    const identity = roleIdentity(existing);
+    const token = await reserveRoleRename(currentName, newName, identity?.id, ttlMs);
+    if (!token) {
+      return { ok: false, code: 'ROLE_NOT_FOUND' };
+    }
+    let confirmed = false;
+    try {
+      const journal = await (prepareRoleRename ?? prepareRoleMembers)(token);
+      const role = await updateRoleByName(
+        currentName,
+        { name: newName, ...extraUpdates },
+        { ...identity, renameToken: token },
+      );
+      if (!role) {
+        return { ok: false, code: 'ROLE_NOT_FOUND' };
+      }
+      const dependents = await moveRoleDependents(currentName, newName, tenantId, token, journal);
+      confirmed = dependents.ok;
+      if (!dependents.ok) {
+        const reverted = await revertRoleUpdate(
+          existing,
+          currentName,
+          newName,
+          token,
+          extraUpdates,
+        );
+        confirmed = reverted && dependents.restored;
+      }
+      return dependents.ok ? { ok: true, role, moved: dependents.moved } : dependents;
+    } finally {
+      try {
+        await settleRoleRename(token, confirmed, ttlMs);
+      } finally {
+        await invalidateRenamedRole(tenantId);
+      }
     }
   }
 
@@ -380,7 +825,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       const body = req.body as { name?: string; description?: string };
       const nameError = validateRoleName(body.name, false);
       if (nameError) {
-        return res.status(400).json({ error: nameError });
+        return res.status(400).json(nameError);
       }
       const descError = validateDescription(body.description);
       if (descError) {
@@ -403,9 +848,20 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
 
       if (isRename) {
-        const duplicate = await getRoleByName(trimmedName);
+        const [duplicate, targetProfile] = await Promise.all([
+          getRoleByName(trimmedName),
+          renameConfigPrincipal && findConfigByPrincipal
+            ? findConfigByPrincipal(PrincipalType.ROLE, trimmedName, { includeInactive: true })
+            : null,
+        ]);
         if (duplicate) {
           return res.status(409).json({ error: `Role "${trimmedName}" already exists` });
+        }
+        if (targetProfile) {
+          return res.status(409).json({
+            error: `A config profile already exists for role "${trimmedName}"`,
+            code: 'ROLE_CONFIG_CONFLICT',
+          });
         }
       }
 
@@ -425,19 +881,35 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (isRename) {
         const descUpdate =
           updates.description !== undefined ? { description: updates.description } : undefined;
-        const role = await renameRole(name, trimmedName, descUpdate);
-        if (!role) {
-          return res.status(404).json({ error: 'Role not found' });
+        const renamed = await renameRole(
+          existing,
+          name,
+          trimmedName,
+          req.user?.tenantId,
+          req.config?.config?.permissions?.roleRenameLeaseTtlMs,
+          descUpdate,
+        );
+        if (!renamed.ok) {
+          return renameFailureResponse(res, renamed.code, trimmedName);
         }
+        const { role, moved } = renamed;
         await emitAudit(req, {
           action: 'role.updated',
           target: roleTarget(trimmedName),
-          metadata: { previousName: name, descriptionChanged: descUpdate !== undefined },
+          metadata: {
+            previousName: name,
+            descriptionChanged: descUpdate !== undefined,
+            configMoved: moved.config != null,
+            grantsMoved: moved.grants.length,
+            grantCapabilities: moved.grants.map((grant) => grant.capability).join(',') || null,
+            aclEntriesMoved: moved.aclEntries,
+          },
         });
+        await emitProfileMove(req, name, trimmedName, moved.config);
         return res.status(200).json({ role });
       }
 
-      const role = await updateRoleByName(name, updates);
+      const role = await updateRoleByName(name, updates, roleIdentity(existing));
       if (!role) {
         return res.status(404).json({ error: 'Role not found' });
       }
@@ -457,10 +929,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   }
 
   /**
-   * The re-fetch via `getRoleByName` after `updateAccessPermissions` depends on the
-   * callee having written the updated document to the role cache. If the cache layer
-   * is refactored to stop writing from within `updateAccessPermissions`, this handler
-   * must be updated to perform an explicit uncached DB read.
+   * The re-fetch via `getRoleByName` after `updateAccessPermissions` reads the role as
+   * stored (`getPartitionRole` reads no cache), so it returns what the update wrote.
    */
   async function updateRolePermissionsHandler(req: ServerRequest, res: Response) {
     try {
@@ -523,7 +993,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot delete system role' });
       }
 
-      const existing = await getRoleByName(name);
+      const existing = await (getRoleForDeletion ?? getRoleByName)(name);
       if (!existing) {
         return res.status(404).json({ error: 'Role not found' });
       }
@@ -559,33 +1029,55 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
        * inheriting the leftovers. Every removal is idempotent.
        */
       const tenantId = req.user?.tenantId;
-      /** deleteRoleByName reassigns members to USER, so who held the role is read first. */
-      const memberIds = await findUserIdsByRole(name);
       /** The grants as they were, so removals are audited even when a removal rejects after committing. */
       const grantSnapshot = findGrantsForPrincipal
         ? await findGrantsForPrincipal(PrincipalType.ROLE, name, { tenantId })
         : null;
+      /** Reads the role again to learn whether it still is the one this request targeted. */
+      const lookupRole = () => readRole(name);
+      /** A role recreated under the same name is a different role and must not inherit the
+       * old one's dependents. */
+      const isTargetedRole = (role: IRole | null) => isSameRole(existing, role);
+
+      const { deleteConfig: removeProfile, restoreConfig: restoreProfile } =
+        invalidatingConfigStore(
+          { deleteConfig, restoreConfig },
+          { invalidateConfigCaches, tenantId, logPrefix: '[adminRoles]' },
+        );
+      const configStep = cascadeStep(
+        'config',
+        () => removeProfile(PrincipalType.ROLE, name),
+        restoreProfile
+          ? async (config) => {
+              if (!config) {
+                return;
+              }
+              /** The profile is keyed by name: put it back only while the name still holds the
+               * targeted role, never onto a role recreated under it. This covers the restore of a
+               * removal that rejected as well as `compensate`. When the role cannot be read, the
+               * restore fails instead, so the cascade keeps the snapshot for `compensate` to retry. */
+              const lookup = await lookupRole();
+              if (!lookup.known) {
+                throw new Error('role unreadable; config restore deferred');
+              }
+              if (!isTargetedRole(lookup.role)) {
+                logger.warn('[adminRoles] config restore skipped, role changed:', name);
+                return;
+              }
+              /** Insert-only: an override written after the snapshot is kept. */
+              const restored = await restoreProfile(config);
+              if (!restored) {
+                logger.warn('[adminRoles] config restore skipped, override exists:', name);
+              }
+            }
+          : undefined,
+        findConfigByPrincipal
+          ? () => findConfigByPrincipal(PrincipalType.ROLE, name, { includeInactive: true })
+          : undefined,
+      );
       const cascade = await runCascade(
         [
-          cascadeStep(
-            'config',
-            () => deleteConfig(PrincipalType.ROLE, name),
-            restoreConfig
-              ? async (config) => {
-                  if (!config) {
-                    return;
-                  }
-                  /** Insert-only: an override written after the snapshot is kept. */
-                  const restored = await restoreConfig(config);
-                  if (!restored) {
-                    logger.warn('[adminRoles] config restore skipped, override exists:', name);
-                  }
-                }
-              : undefined,
-            findConfigByPrincipal
-              ? () => findConfigByPrincipal(PrincipalType.ROLE, name, { includeInactive: true })
-              : undefined,
-          ),
+          ...(hasOwnConfigProfile(name) ? [configStep] : []),
           cascadeStep('acl', async () => {
             await deleteAclEntries({ principalType: PrincipalType.ROLE, principalId: name });
           }),
@@ -636,18 +1128,6 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         await emitGrantRemovals(req, name, removed ?? []);
       };
 
-      /** Reads the role again to learn whether it still is the one this request targeted. */
-      const lookupRole = () =>
-        getRoleByName(name).then(
-          (role) => ({ known: true, role }),
-          () => ({ known: false, role: null }),
-        );
-      /** A role recreated under the same name is a different role and must not inherit the
-       * old one's dependents. */
-      const isTargetedRole = (role: IRole | null) =>
-        role != null &&
-        (existing._id == null || role._id == null || String(existing._id) === String(role._id));
-
       if (cascade.failed.length > 0) {
         const lookup = await lookupRole();
         if (lookup.known && isTargetedRole(lookup.role)) {
@@ -660,10 +1140,32 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return cleanupFailedResponse();
       }
 
-      let deleted: IRole | null;
+      /** Each account the delete moved is recorded (chunked) before the outcome entry. */
+      const auditReassignedMembers = async (userIds: string[]) => {
+        for (let i = 0; i < userIds.length; i += AUDIT_MEMBER_CHUNK) {
+          const chunk = userIds.slice(i, i + AUDIT_MEMBER_CHUNK);
+          await emitRevocationAudit(req, {
+            action: 'role.member_removed',
+            severity: memberChangeSeverity(name),
+            target: roleTarget(name),
+            metadata: {
+              userIds: chunk.join(','),
+              count: chunk.length,
+              newRole: SystemRoles.USER,
+              cause: 'role_deleted',
+            },
+          });
+        }
+      };
+
+      let deleted: RoleDeletion | null;
+      /** The role is gone, but an account assigned to it while it was deleted may still hold its
+       * name: recorded with the deletion so the trail shows the cleanup was incomplete. */
+      let membersLeft = false;
       try {
         deleted = await deleteRoleByName(name, {
           id: existing._id != null ? String(existing._id) : undefined,
+          ...(getRoleForDeletion && { prepared: true }),
         });
       } catch (error) {
         logger.error(
@@ -673,22 +1175,48 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         /** The delete may have committed before it threw. Restoring dependents for a
          * role that is gone would orphan them for a later role with the same name. */
         const lookup = await lookupRole();
+        /** Members moved before the failure stay moved, whatever happened to the role. */
+        const movedBeforeFailure =
+          error instanceof RoleDeletionError ? error.reassignedUserIds : [];
         if (lookup.known && isTargetedRole(lookup.role)) {
           await cascade.compensate();
           await invalidateAccess();
           await auditRemovedGrants();
+          await auditReassignedMembers(movedBeforeFailure);
           await recordOutcome('failure', 'ROLE_CLEANUP_FAILED');
           return res.status(500).json({ error: 'Failed to delete role' });
         }
         await invalidateAccess();
         if (!lookup.known || lookup.role) {
           await auditRemovedGrants();
+          await auditReassignedMembers(movedBeforeFailure);
           await recordOutcome('failure', 'ROLE_STATE_UNVERIFIABLE');
           logger.error('[adminRoles] dependents not restored, role state unverifiable:', name);
           return res.status(500).json({ error: 'Failed to delete role' });
         }
-        /** Confirmed absent: the deletion did commit, so it is audited and reported as one. */
-        deleted = existing;
+        membersLeft =
+          error instanceof RoleDeletionError && error.reason === 'late_reassignment_failed';
+        if (
+          error instanceof RoleDeletionError &&
+          error.reason !== 'delete_failed' &&
+          !membersLeft
+        ) {
+          /** Another request deleted the role; the members this one moved first are audited. */
+          await auditRemovedGrants();
+          await auditReassignedMembers(movedBeforeFailure);
+          await recordOutcome('failure', 'not_found');
+          return res.status(404).json({ error: 'Role not found' });
+        }
+        /** Confirmed absent after the delete itself rejected: it committed with its
+         * acknowledgement lost, or committed and then could not move every account assigned to
+         * it meanwhile, which a retry cannot reach. Either way it is audited and reported as a
+         * deletion, with the members it moved. */
+        deleted = { role: existing, reassignedUserIds: movedBeforeFailure };
+        if (membersLeft) {
+          logger.error(
+            `[adminRoles] role "${name}" deleted, but accounts assigned to it while it was deleted may still hold its name`,
+          );
+        }
       }
       await invalidateAccess();
       if (!deleted) {
@@ -698,29 +1226,17 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
       const removedGrants = cascade.removed.grants as ISystemGrant[];
       await auditRemovedGrants();
-      /** Each reassigned account is recorded (chunked) before the outcome entry. */
-      const audited = memberIds;
-      for (let i = 0; i < audited.length; i += AUDIT_MEMBER_CHUNK) {
-        const chunk = audited.slice(i, i + AUDIT_MEMBER_CHUNK);
-        await emitRevocationAudit(req, {
-          action: 'role.member_removed',
-          severity: memberChangeSeverity(name),
-          target: roleTarget(name),
-          metadata: {
-            userIds: chunk.join(','),
-            count: chunk.length,
-            newRole: SystemRoles.USER,
-            cause: 'role_deleted',
-          },
-        });
-      }
-      await recordOutcome('success', undefined, {
+      const audited = deleted.reassignedUserIds;
+      await auditReassignedMembers(audited);
+      await recordOutcome('success', membersLeft ? 'ROLE_MEMBERS_LEFT' : undefined, {
         grantsRemoved: removedGrants.length,
-        membersReassigned: memberIds.length,
+        membersReassigned: audited.length,
       });
 
       return res.status(200).json({ success: true });
     } catch (error) {
+      if (error instanceof RoleConflictError && !recordOutcome)
+        return res.status(409).json({ error: error.message });
       logger.error('[adminRoles] deleteRole error:', getSafeErrorMetadata(error));
       await recordOutcome?.('failure', 'ROLE_DELETE_FAILED').catch(() => undefined);
       return res.status(500).json({ error: 'Failed to delete role' });
@@ -758,6 +1274,32 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
+  async function canChangeMembership(req: ServerRequest, roles: string[]): Promise<boolean> {
+    const id = req.user?.id ?? req.user?._id?.toString();
+    if (!id || !req.user) {
+      return false;
+    }
+    // Some admin-only routes authorize the built-in role independently of system grants.
+    if (roles.includes(SystemRoles.ADMIN) && req.user.role !== SystemRoles.ADMIN) {
+      return false;
+    }
+    const tenantId = getActivePartition();
+    const grants = await Promise.all(
+      [...new Set(roles)].map((principalId) =>
+        deps.getMembershipGrants({ principalType: PrincipalType.ROLE, principalId, tenantId }),
+      ),
+    );
+    const required = [...new Set(grants.flat().map(({ capability }) => capability))];
+    if (!required.length) {
+      return true;
+    }
+    const held = await deps.getHeldCapabilities(
+      { id, role: req.user.role ?? '', tenantId, idOnTheSource: req.user.idOnTheSource ?? null },
+      required,
+    );
+    return required.every((capability) => held.has(capability));
+  }
+
   async function addRoleMemberHandler(req: ServerRequest, res: Response) {
     try {
       const { name } = req.params as RoleNameParams;
@@ -784,12 +1326,18 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
 
       const user = await findUser({ _id: userId });
-      if (!user) {
+      if (!user || !isPartitionUser(user)) {
         return res.status(404).json({ error: 'User not found' });
       }
 
       if (user.role === name) {
         return res.status(200).json({ success: true });
+      }
+
+      if (!(await canChangeMembership(req, [name, user.role ?? SystemRoles.USER]))) {
+        return res
+          .status(403)
+          .json({ error: 'Insufficient permissions to change role membership', code: 'FORBIDDEN' });
       }
 
       if (user.role === SystemRoles.ADMIN && name !== SystemRoles.ADMIN) {
@@ -799,9 +1347,21 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         }
       }
 
+      const previous = user.role ?? SystemRoles.USER;
+      /** The custom role the user holds now, as stored, for an undo of this add to restore: that
+       * role, and never one created under its name meanwhile. */
+      const held =
+        isSystemRoleName(name) || isSystemRoleName(previous) ? null : await getRoleByName(previous);
+
       /** Conditional on the role read above: an overlapping identical request matches nothing,
-       * so exactly one request records the transition. */
-      const updated = await updateUser(userId, { role: name }, { role: user.role });
+       * so exactly one request records the transition. The token lets an undo match this write
+       * and no later assignment of the same name. */
+      const token = randomUUID();
+      const updated = await updateUser(
+        userId,
+        { role: name, roleToken: token },
+        { role: user.role },
+      );
       if (!updated) {
         const current = await findUser({ _id: userId });
         if (!current) {
@@ -813,6 +1373,26 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(409).json({ error: 'User role changed concurrently' });
       }
 
+      const recordAdded = async () => {
+        await emitAudit(req, {
+          action: 'role.member_added',
+          severity: memberChangeSeverity(name, user.role),
+          target: roleTarget(name),
+          metadata: { userId, previousRole: user.role ?? null },
+        });
+        /** The single-role write also ends the user's membership of the previous role. */
+        if (user.role) {
+          await emitAudit(req, {
+            action: 'role.member_removed',
+            severity: memberChangeSeverity(user.role),
+            target: roleTarget(user.role),
+            metadata: { userId, newRole: name },
+          });
+        }
+      };
+
+      /** Before reading the role back: an add moved out of its role by that role's deletion
+       * must still never leave the partition without an admin. */
       if (user.role === SystemRoles.ADMIN && name !== SystemRoles.ADMIN) {
         const postCount = await countUsersByRole(SystemRoles.ADMIN);
         if (postCount === 0) {
@@ -828,21 +1408,46 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         }
       }
 
-      await emitAudit(req, {
-        action: 'role.member_added',
-        severity: memberChangeSeverity(name, user.role),
-        target: roleTarget(name),
-        metadata: { userId, previousRole: user.role ?? null },
-      });
-      /** The single-role write also ends the user's membership of the previous role. */
-      if (user.role) {
-        await emitAudit(req, {
-          action: 'role.member_removed',
-          severity: memberChangeSeverity(user.role),
-          target: roleTarget(user.role),
-          metadata: { userId, newRole: name },
-        });
+      if (!isSystemRoleName(name)) {
+        /**
+         * A deletion of the role whose last member read came before this write cannot see the
+         * user, so the role is read back. Gone, replaced under its name or unreadable, the add is
+         * undone while this write (`token`) is still the user's last assignment
+         * (`leaveDeletedRole` when the previous role is gone too). An add another write moved the
+         * user out of or past first (the deletion's own sweep, which audits its move, or a later
+         * assignment of a role recreated under the name) stood until then and is audited.
+         */
+        const lookup = await readRole(name);
+        if (!lookup.known || !isSameRole(existing, lookup.role)) {
+          const restored = randomUUID();
+          const outcome = await updateUser(
+            userId,
+            { role: previous, roleToken: restored },
+            { role: name, roleToken: token },
+          ).then(
+            (undone) => (undone ? 'undone' : 'moved'),
+            (undoError) => {
+              logger.error(
+                `[adminRoles] user ${userId} may still hold the role "${name}" its add assigned:`,
+                getSafeErrorMetadata(undoError),
+              );
+              return 'failed';
+            },
+          );
+          if (outcome === 'undone' && !isSystemRoleName(previous)) {
+            await leaveDeletedRole(req, userId, { role: previous, token: restored, held });
+          }
+          if (outcome !== 'undone') {
+            await recordAdded();
+          }
+          if (lookup.known && outcome !== 'failed') {
+            return res.status(404).json({ error: 'Role not found' });
+          }
+          return res.status(500).json({ error: 'Failed to add role member' });
+        }
       }
+
+      await recordAdded();
       return res.status(200).json({ success: true });
     } catch (error) {
       logger.error('[adminRoles] addRoleMember error:', getSafeErrorMetadata(error));
@@ -870,13 +1475,19 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      const user = await findUser({ _id: userId });
-      if (!user) {
+      const user = await findUser({ _id: userId }, '+roleToken');
+      if (!user || !isPartitionUser(user)) {
         return res.status(404).json({ error: 'User not found' });
       }
 
       if (user.role !== name) {
         return res.status(400).json({ error: 'User is not a member of this role' });
+      }
+
+      if (!(await canChangeMembership(req, [name, SystemRoles.USER]))) {
+        return res
+          .status(403)
+          .json({ error: 'Insufficient permissions to change role membership', code: 'FORBIDDEN' });
       }
 
       if (name === SystemRoles.ADMIN) {
@@ -886,7 +1497,15 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         }
       }
 
-      const removed = await updateUser(userId, { role: SystemRoles.USER }, { role: name });
+      if (!isSystemRoleName(name) && !isSameRole(existing, await getRoleByName(name))) {
+        return res.status(409).json({ error: 'User role changed concurrently' });
+      }
+
+      const removed = await updateUser(
+        userId,
+        { role: SystemRoles.USER, roleToken: randomUUID() },
+        { role: name, roleToken: user.roleToken ?? null },
+      );
       if (!removed) {
         const current = await findUser({ _id: userId });
         if (!current) {
@@ -939,9 +1558,28 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   };
 }
 
+/** The boolean flags of a permission object; `undefined` when there are none. */
+function booleanFlags(
+  permissions: Record<string, boolean | undefined> | undefined,
+): Record<string, boolean> | undefined {
+  const flags: Record<string, boolean> = {};
+  for (const [flag, value] of Object.entries(permissions ?? {})) {
+    if (typeof value === 'boolean') {
+      flags[flag] = value;
+    }
+  }
+  return Object.keys(flags).length ? flags : undefined;
+}
+
 export interface RolePermissionsUpdateDeps {
   getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
-  updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  /** Sets each flag by its own path, so a concurrent update to another type or flag is kept. */
+  setRolePermissions: (
+    name: string,
+    permissionType: string,
+    flags: Record<string, boolean>,
+    options?: { id?: string; seed?: Record<string, boolean> },
+  ) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the update has
    * been persisted. Defaults to fail-open. */
@@ -949,22 +1587,23 @@ export interface RolePermissionsUpdateDeps {
 }
 
 export interface RolePermissionsUpdateConfig {
-  /** Zod object schema for one permission type; parsed as a partial update. */
-  schema: { partial: () => { parse: (value: unknown) => Record<string, boolean | undefined> } };
+  /** Zod object schema for one permission type; parsed as a partial update without its defaults. */
+  schema: z.ZodObject<Record<string, z.ZodType<boolean, boolean | undefined>>>;
   permissionType: string;
   errorMessage: string;
 }
 
 /**
  * Builds the `PUT /api/roles/:roleName/<type>` handler for one permission type:
- * merges the validated partial update into the role's permissions and records
- * a `role.permissions_updated` audit entry when a flag actually changed.
+ * writes only the submitted flags of the role that was read, answers 404 when that
+ * role no longer exists, and records a `role.permissions_updated` audit entry when
+ * a flag actually changed.
  */
 export function createRolePermissionsUpdateHandler(
   deps: RolePermissionsUpdateDeps,
   config: RolePermissionsUpdateConfig,
 ): (req: ServerRequest, res: Response) => Promise<Response> {
-  const { getRoleByName, updateRoleByName, recordAuditEntry, auditFailClosed } = deps;
+  const { getRoleByName, setRolePermissions, recordAuditEntry, auditFailClosed } = deps;
   const emitAudit = createAdminAuditEmitter({
     recordAuditEntry,
     failClosed: auditFailClosed,
@@ -973,14 +1612,11 @@ export function createRolePermissionsUpdateHandler(
 
   return async function updateRolePermissions(req, res) {
     const { roleName } = req.params as { roleName: string };
-    let parsedUpdates: Record<string, boolean | undefined>;
-    try {
-      parsedUpdates = config.schema.partial().parse(req.body);
-    } catch (error) {
-      return res
-        .status(400)
-        .send({ message: config.errorMessage, error: (error as { errors?: unknown }).errors });
+    const parsed = partialWithoutDefaults(config.schema).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).send({ message: config.errorMessage, error: parsed.error.issues });
     }
+    const parsedUpdates: Record<string, boolean | undefined> = parsed.data;
 
     try {
       const role = await getRoleByName(roleName);
@@ -996,20 +1632,24 @@ export function createRolePermissionsUpdateHandler(
         config.permissionType
       ] as Record<string, boolean | undefined> | undefined;
       const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
-
-      const mergedPermissions = {
-        ...permissions,
-        [config.permissionType]: { ...currentPermissions, ...parsedUpdates },
-      };
-      const updatedRole = await updateRoleByName(roleName, {
-        permissions: mergedPermissions as IRole['permissions'],
-      });
+      const nextPermissions = { ...currentPermissions, ...parsedUpdates };
+      /** A type still stored only at the legacy top level seeds `permissions` with its flags. */
+      const seed = permissions[config.permissionType] ? undefined : booleanFlags(legacyPermissions);
+      const updatedRole = await setRolePermissions(
+        roleName,
+        config.permissionType,
+        booleanFlags(parsedUpdates) ?? {},
+        { ...roleIdentity(role), ...(seed ? { seed } : {}) },
+      );
+      if (!updatedRole) {
+        return res.status(404).send({ message: 'Role not found' });
+      }
 
       const changes = diffRolePermissions(
         { [config.permissionType]: currentPermissions },
-        { [config.permissionType]: mergedPermissions[config.permissionType] },
+        { [config.permissionType]: nextPermissions },
       );
-      if (updatedRole && changes.length > 0) {
+      if (changes.length > 0) {
         await emitAudit(req, {
           action: 'role.permissions_updated',
           severity: 'warning',

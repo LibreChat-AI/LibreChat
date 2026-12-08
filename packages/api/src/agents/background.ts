@@ -403,11 +403,17 @@ function checkBackgroundTaskDescription(subagentCompletionWakeups: boolean): str
 /**
  * `maxLength` is valid JSON Schema and is honored by providers, but the SDK's
  * `JsonSchemaType` does not declare it, so the model-facing bounds are typed here.
- * Runtime argument validation enforces the same limits as defense in depth.
+ * Runtime argument validation enforces the same limits as defense in depth. The control
+ * `message` limit exceeds `MAX_TOOL_SCHEMA_STRING_LENGTH`, so only the runtime enforces it.
  */
 interface BoundedStringSchema {
   type: 'string';
   maxLength: number;
+  description: string;
+}
+
+interface StringSchema {
+  type: 'string';
   description: string;
 }
 
@@ -416,7 +422,7 @@ interface CheckBackgroundTaskParameters {
   properties: {
     background_task_id: BoundedStringSchema;
     action: { type: 'string'; enum: string[]; description: string };
-    message: BoundedStringSchema;
+    message: StringSchema;
     control_id: BoundedStringSchema;
     since: BoundedStringSchema;
     expand: BoundedStringSchema;
@@ -441,8 +447,7 @@ const CHECK_BACKGROUND_TASK_PARAMETERS = Object.freeze<CheckBackgroundTaskParame
     },
     message: {
       type: 'string',
-      maxLength: MAX_BACKGROUND_CONTROL_MESSAGE_CHARS,
-      description: 'Required for steer, queue, or interrupt.',
+      description: `Required for steer, queue, or interrupt. At most ${MAX_BACKGROUND_CONTROL_MESSAGE_CHARS} characters.`,
     },
     control_id: {
       type: 'string',
@@ -723,6 +728,7 @@ export interface BackgroundTask {
   completionPersistenceFailed?: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Fixed at the first transition out of running. */
   settledAt?: number;
 }
 
@@ -1540,14 +1546,18 @@ export class BackgroundTaskRegistryClass {
     userId: string,
     conversationId: string,
     taskId: string,
-    patch: Partial<BackgroundTask>,
+    patch: Partial<Omit<BackgroundTask, 'settledAt'>>,
   ): boolean {
     const bucket = this.buckets.get(this.key(userId, conversationId));
     const task = bucket?.tasks.get(taskId);
     if (!task || (task.artifactBlocked === true && patch.artifactBlocked !== true)) {
       return false;
     }
-    Object.assign(task, patch, { updatedAt: Date.now() });
+    const now = Date.now();
+    if (task.status === 'running' && patch.status != null && patch.status !== 'running') {
+      task.settledAt = Math.max(now, task.createdAt);
+    }
+    Object.assign(task, patch, { updatedAt: now });
     return true;
   }
 
@@ -1576,7 +1586,6 @@ export class BackgroundTaskRegistryClass {
     const artifactChars = hasRetainedCapacity ? storedArtifact.chars : 0;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'completed',
-      settledAt: Date.now(),
       result: retainedContent,
       artifact,
       error: undefined,
@@ -1750,7 +1759,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'error',
-      settledAt: Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -1784,7 +1792,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'cancelled',
-      settledAt: Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -1915,7 +1922,6 @@ export class BackgroundTaskRegistryClass {
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'error',
-      settledAt: task.settledAt ?? Date.now(),
       error: retainedError,
       result: undefined,
       artifact: undefined,
@@ -2134,29 +2140,26 @@ const SUBAGENT_PENDING_DELIVERY_GUIDANCE =
 const PENDING_DELIVERY_GUIDANCE =
   'Some finished tasks have not been delivered yet (delivery: "pending"); each will arrive as a new turn. Poll one to collect its result now, or cancel it so it does not arrive. Do not report these tasks as finished or cancelled until then.';
 
-/**
- * Model-facing task timings. The registry keeps epoch milliseconds; everything the
- * app serializes carries ISO-8601 (`toISOString`), so the poll payload does too.
- * `elapsed_ms` is served alongside them because a polling model has no clock of its
- * own: without it, "running" carries no age and a caller cannot tell a task that
- * started seconds ago from one stuck for an hour.
- *
- * `createdAt` is the strictly-increasing dispatch stamp, so a same-millisecond
- * dispatch can read a few milliseconds after its real start and, for an instantly
- * settled task, after `updatedAt`; clamping keeps `settled_at` from preceding
- * `started_at` and `elapsed_ms` from going negative.
- */
-function taskTimings(task: {
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-}): Pick<SerializedBackgroundTask, 'started_at' | 'settled_at' | 'elapsed_ms'> {
-  const settled = task.status !== 'running';
-  const settledAt = Math.max(task.updatedAt, task.createdAt);
+/** Legacy snapshots can lack a settlement stamp. Clamp against the logical dispatch clock. */
+export function backgroundTaskSettledAt(
+  task: Pick<BackgroundTask, 'createdAt' | 'updatedAt' | 'settledAt'>,
+): number {
+  return Math.max(task.settledAt ?? task.updatedAt, task.createdAt);
+}
+
+/** A polling model has no clock of its own; include the age or final duration. */
+function taskTimings(
+  task: Pick<BackgroundTask, 'status' | 'createdAt' | 'updatedAt' | 'settledAt'>,
+): Pick<SerializedBackgroundTask, 'started_at' | 'settled_at' | 'elapsed_ms'> {
+  const startedAt = new Date(task.createdAt).toISOString();
+  if (task.status === 'running') {
+    return { started_at: startedAt, elapsed_ms: Math.max(0, Date.now() - task.createdAt) };
+  }
+  const settledAt = backgroundTaskSettledAt(task);
   return {
-    started_at: new Date(task.createdAt).toISOString(),
-    ...(settled ? { settled_at: new Date(settledAt).toISOString() } : {}),
-    elapsed_ms: Math.max(0, (settled ? settledAt : Date.now()) - task.createdAt),
+    started_at: startedAt,
+    settled_at: new Date(settledAt).toISOString(),
+    elapsed_ms: settledAt - task.createdAt,
   };
 }
 
@@ -2470,6 +2473,26 @@ function buildSubagentControlCommand(
       : undefined;
   }
   return undefined;
+}
+
+/** Why `buildSubagentControlCommand` rejected the arguments of a control action. */
+function describeInvalidControl(args: Record<string, unknown>, action: string): string {
+  const isMessageAction = action === 'steer' || action === 'queue' || action === 'interrupt';
+  if (
+    isMessageAction &&
+    typeof args.message === 'string' &&
+    args.message.length > MAX_BACKGROUND_CONTROL_MESSAGE_CHARS
+  ) {
+    return `A control message cannot exceed ${MAX_BACKGROUND_CONTROL_MESSAGE_CHARS} characters.`;
+  }
+  if (
+    action === 'cancel_message' &&
+    typeof args.control_id === 'string' &&
+    args.control_id.length > MAX_BACKGROUND_CONTROL_ID_CHARS
+  ) {
+    return `A control_id cannot exceed ${MAX_BACKGROUND_CONTROL_ID_CHARS} characters.`;
+  }
+  return 'This subagent control action is unknown or missing its required argument.';
 }
 
 /**
@@ -3056,7 +3079,7 @@ export async function runCheckBackgroundTask(params: {
             return JSON.stringify({
               status: 'invalid',
               background_task_id: taskId,
-              message: 'This subagent control action is unknown or missing its required argument.',
+              message: describeInvalidControl(args, action),
             });
           }
           const result =
@@ -3337,7 +3360,7 @@ export function getBackgroundCodeDelivery(params: {
             toolName: task.toolName,
             status: task.status === 'cancelled' ? 'error' : task.status,
             ...(task.status === 'cancelled' ? { cancelled: true } : {}),
-            settledAt: new Date(task.updatedAt),
+            settledAt: new Date(backgroundTaskSettledAt(task)),
             ...(task.completionWakeup === true ? { completionWakeup: true } : {}),
             ...(task.resultClaim == null
               ? {}

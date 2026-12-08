@@ -14,3 +14,15 @@ export * from './private/submission';
 export * from './private/view';
 export * from './private/copy';
 export * from './private/admission';
+export {
+  requiresAssistantProtection,
+  allowsAssistantSideEffects,
+  runAssistantSideEffect,
+  rejectLegacyAssistantOutput,
+  rejectBatchedAssistantSteer,
+  assistantBatchJob,
+  admitAssistantRequest,
+  isInteractiveAssistantRequest,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
+} from './assistant';

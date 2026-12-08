@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
-import { expect, test } from '@playwright/test';
 import type { Page, Request } from '@playwright/test';
 import { getAccessToken, requestJson } from '../helpers';
+import { expect, test, unroute } from '../fixtures';
 import { openPanel } from './panels';
 
 /**
@@ -10,6 +10,7 @@ import { openPanel } from './panels';
  * sees in the row menu and how many permission requests the panel issues.
  */
 
+const GROUPS_PATH = '/api/prompts/groups';
 const BATCH_PATH = '/api/permissions/promptGroup/effective/all';
 const PER_ROW_PATH = /^\/api\/permissions\/promptGroup\/[^/]+\/effective$/;
 
@@ -79,9 +80,22 @@ async function rowActions(page: Page, name: string): Promise<string[]> {
   return items.map((item) => item.trim());
 }
 
+/**
+ * Types the filter and waits for the list it produces. The panel applies a filter half a second
+ * after the typing stops, by replacing the rows with the filtered request's answer: a row found
+ * before then is about to unmount, and takes the menu opened on it along.
+ */
 async function filterPanel(page: Page, name: string) {
   const search = page.locator('#prompts-panel').getByRole('search').getByRole('textbox');
+  const filtered = page.waitForResponse(
+    (response) => {
+      const url = new URL(response.url());
+      return url.pathname === GROUPS_PATH && url.searchParams.get('name') === name;
+    },
+    { timeout: 15000 },
+  );
   await search.fill(name);
+  await (await filtered).finished();
 }
 
 test.describe('prompt row permissions', () => {
@@ -134,7 +148,7 @@ test.describe('prompt row permissions', () => {
       await filterPanel(page, name);
       expect(await rowActions(page, name)).toEqual(['Preview']);
     } finally {
-      await page.unroute(`**${BATCH_PATH}`);
+      await unroute(page, `**${BATCH_PATH}`);
       await deleteGroups(page, ids);
     }
   });
@@ -152,8 +166,8 @@ test.describe('prompt row permissions', () => {
       await page.getByRole('button', { name: 'Create Prompt' }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
-      await dialog.getByRole('textbox', { name: 'Prompt Name' }).fill(name);
-      await dialog.getByRole('textbox', { name: 'Prompt text input field' }).fill('Say hello.');
+      await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+      await dialog.getByRole('textbox', { name: 'Text', exact: true }).fill('Say hello.');
       const [created] = await Promise.all([
         page.waitForResponse(
           (response) =>
@@ -162,14 +176,19 @@ test.describe('prompt row permissions', () => {
             response.ok(),
           { timeout: 30000 },
         ),
-        dialog.getByRole('button', { name: 'Create Prompt' }).click(),
+        dialog.getByRole('button', { name: 'Create', exact: true }).click(),
       ]);
       const body = (await created.json()) as CreatedGroup;
       ids.push(body.group?._id ?? '');
-      await expect(page).toHaveURL(/\/prompts\//);
+      await expect(page).toHaveURL(/[?&]promptId=/);
+
+      // The URL changes before the edit dialog mounts. Wait for the new dialog before dismissing it.
+      await expect(dialog.getByRole('heading', { name: 'Edit prompt', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page).not.toHaveURL(/[?&]promptId=/);
+      await expect(dialog).toBeHidden();
 
       /** Same session, no reload: the batch map must already include the new group */
-      await page.goBack();
       await openPanel(page, 'prompts', 'Prompts');
       await filterPanel(page, name);
       await expect(async () => {

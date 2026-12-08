@@ -3,8 +3,16 @@ import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { RouterProvider } from 'react-router-dom';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { Toast, ToastViewport, ToastProvider, useInputModality } from '@librechat/client';
+import { LazyImportProvider } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
+import {
+  IconMotion,
+  Toast,
+  ToastViewport,
+  ToastProvider,
+  useInputModality,
+} from '@librechat/client';
+import { FilesHostProvider, appFilesHost } from '~/Providers/FilesHostContext';
 import Direction, { ToastSwipeProvider } from '~/Providers/Direction';
 import { ScreenshotProvider, useApiErrorBoundary } from './hooks';
 import WakeLockManager from '~/components/System/WakeLockManager';
@@ -12,10 +20,13 @@ import QueryDevtoolsGate from '~/components/QueryDevtoolsGate';
 import LanguageSync from '~/components/System/LanguageSync';
 import DeploymentTheme from '~/Providers/DeploymentTheme';
 import UiScaleSync from '~/components/System/UiScaleSync';
+import { importWithRecovery } from '~/lib/assets/lazy';
 import { initializeFontSize } from '~/store/fontSize';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { LiveAnnouncer } from '~/a11y';
 import { router } from './routes';
+import '~/Providers/MessagePartsHostContext';
+import '~/Providers/SubagentsHostContext';
 
 const App = () => {
   const { setError } = useApiErrorBoundary();
@@ -53,15 +64,16 @@ const App = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <RecoilRoot>
-        <LanguageSync />
-        <UiScaleSync />
-        <Direction>
-          <LiveAnnouncer>
-            <DeploymentTheme>
-              <ToastSwipeProvider>
-                <ToastProvider>
-                  <DndProvider backend={HTML5Backend}>
-                    {/* Location updates commit in the caller's own task instead
+        <IconMotion />
+        <LanguageSync>
+          <UiScaleSync />
+          <Direction>
+            <LiveAnnouncer>
+              <DeploymentTheme>
+                <ToastSwipeProvider>
+                  <ToastProvider>
+                    <DndProvider backend={HTML5Backend}>
+                      {/* Location updates commit in the caller's own task instead
                       of React's transition lane. A transition keeps the
                       OUTGOING route painted until the incoming one finishes
                       rendering, so switching conversations left the previous
@@ -80,17 +92,22 @@ const App = () => {
                       transition-safe reads are gated behind
                       `_TRANSITION_SUPPORT_UNSTABLE` hooks this app does not use.
                       Worth revisiting once that state has moved to Jotai. */}
-                    <RouterProvider router={router} useTransitions={false} />
-                    <WakeLockManager />
-                    <QueryDevtoolsGate />
-                    <Toast />
-                    <ToastViewport />
-                  </DndProvider>
-                </ToastProvider>
-              </ToastSwipeProvider>
-            </DeploymentTheme>
-          </LiveAnnouncer>
-        </Direction>
+                      <LazyImportProvider value={importWithRecovery}>
+                        <FilesHostProvider host={appFilesHost}>
+                          <RouterProvider router={router} useTransitions={false} />
+                        </FilesHostProvider>
+                      </LazyImportProvider>
+                      <WakeLockManager />
+                      <QueryDevtoolsGate />
+                      <Toast />
+                      <ToastViewport />
+                    </DndProvider>
+                  </ToastProvider>
+                </ToastSwipeProvider>
+              </DeploymentTheme>
+            </LiveAnnouncer>
+          </Direction>
+        </LanguageSync>
       </RecoilRoot>
     </QueryClientProvider>
   );

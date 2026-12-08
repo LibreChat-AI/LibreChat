@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Minus } from 'lucide-react';
 import { OTPInput, OTPInputContext, RenderProps } from 'input-otp';
-import { cn, disabledWithinFillClasses } from '~/utils';
+import { cn, disabledWithinFillClasses, disabledWithinPartsClasses } from '~/utils';
 
 const InputOTP: React.ForwardRefExoticComponent<
   (
@@ -72,6 +72,7 @@ const InputOTP: React.ForwardRefExoticComponent<
     containerClassName={cn(
       'flex items-center gap-2 has-[:disabled]:opacity-50',
       disabledWithinFillClasses,
+      props.disabled === true && disabledWithinPartsClasses,
       containerClassName,
     )}
     className={cn('disabled:cursor-not-allowed', className)}
@@ -110,7 +111,7 @@ const InputOTPSlot: React.ForwardRefExoticComponent<
     <div
       ref={ref}
       className={cn(
-        'border-border-control relative flex h-11 w-11 items-center justify-center border-y border-e text-base shadow-xs transition-all first:rounded-s-xl first:border-s last:rounded-e-xl',
+        'border-border-control relative flex h-11 w-11 items-center justify-center border-y border-e text-base shadow-xs transition-[box-shadow,border-color,background-color,color] first:rounded-s-xl first:border-s last:rounded-e-xl motion-reduce:transition-none',
         isActive && 'ring-focus-control z-10 ring-1',
         className,
       )}
@@ -119,7 +120,7 @@ const InputOTPSlot: React.ForwardRefExoticComponent<
       {char}
       {hasFakeCaret && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="animate-caret-blink bg-text-primary h-4 w-px duration-1000" />
+          <div className="animate-caret-blink bg-text-primary h-4 w-px duration-1000 motion-reduce:animate-none" />
         </div>
       )}
     </div>

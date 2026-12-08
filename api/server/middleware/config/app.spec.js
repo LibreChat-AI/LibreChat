@@ -42,7 +42,12 @@ describe('configMiddleware logging', () => {
       next,
     );
 
-    expect(next).toHaveBeenCalledWith(expect.any(Error));
+    expect(next).toHaveBeenCalledWith(secretError);
+    expect(mockLogger.error).toHaveBeenCalledWith('Strict config middleware error:', {
+      error: expect.any(Object),
+      userRole: 'USER',
+      path: '/x',
+    });
     expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('secret');
   });
 });

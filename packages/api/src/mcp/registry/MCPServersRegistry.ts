@@ -23,7 +23,7 @@ import { normalizeLegacyHeaderMaps, normalizeLegacyHeaderMapsIn } from './compat
 import { canBackfillSharedServerInstructions, isUserSourced } from '~/mcp/utils';
 import { ReadThroughAllCache } from './cache/ReadThroughAllCache';
 import { isPluginSourced, MCP_PLUGIN_SOURCE } from '~/utils/env';
-import { requireApiKeyReentryForRebinding } from './binding';
+import { requireApiKeyReentryForRebinding } from './reentry';
 import { ReadThroughCache } from './cache/ReadThroughCache';
 import { MCPServerInspector } from './MCPServerInspector';
 import { ServerConfigsDB } from './db/ServerConfigsDB';
@@ -143,6 +143,8 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'iconPath',
   'startup',
   'chatMenu',
+  'toolFilter',
+  'omitEmptyOptionalArgs',
   'serverInstructions',
   'customUserVars',
   'timeout',
@@ -513,11 +515,6 @@ export class MCPServersRegistry {
     return this.resolveHiddenServerNames({ userId, role, idOnTheSource: options?.idOnTheSource });
   }
 
-  /** Returns true when no explicit allowedDomains allowlist is configured, enabling SSRF TOCTOU protection */
-  public shouldEnableSSRFProtection(): boolean {
-    return !Array.isArray(this.allowedDomains) || this.allowedDomains.length === 0;
-  }
-
   /**
    * Resolves the effective domain/address allowlists for the current request.
    *
@@ -557,7 +554,7 @@ export class MCPServersRegistry {
     return {
       allowedDomains,
       allowedAddresses,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       mcpApps,
     };
   }
@@ -1328,6 +1325,18 @@ export class MCPServersRegistry {
       this.invalidateServerReadCaches(serverName, userId, storageLocation),
     );
     return persisted;
+  }
+
+  public async commitDBServerUpdate(
+    serverName: string,
+    parsedConfig: t.ParsedServerConfig,
+    userId: string,
+  ): Promise<{ previous: t.ParsedServerConfig; next: t.ParsedServerConfig }> {
+    const change = await this.dbConfigsRepo.updateWithPrevious(serverName, parsedConfig, userId);
+    await this.invalidateCommitted(change, () =>
+      this.invalidateServerReadCaches(serverName, userId, 'DB'),
+    );
+    return change;
   }
 
   public async updateServer(

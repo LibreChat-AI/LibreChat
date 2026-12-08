@@ -10,6 +10,8 @@ import type { TAgentsEndpoint, TFile } from 'librechat-data-provider';
 import type { IUser, AppConfig } from '@librechat/data-schemas';
 import type { Request as ServerRequest } from 'express';
 import type { TGetFiles, TFilterFilesByAgentAccess } from './resources';
+import { createDeleteFileWithSecondaryStorage } from '../files/storage';
+import { createFileProvisionRecovery } from '../files/operations';
 import { primeResources } from './resources';
 
 // Mock logger
@@ -139,10 +141,180 @@ describe('primeResources', () => {
       ]);
     });
 
+    it.each(['primary', 'code'])('re-provisions saved files on %s failure', async (failure) => {
+      const file = sharedContextFile(['agent-a']);
+      file.metadata = {
+        ...file.metadata,
+        codeEnvRef: {
+          kind: 'agent',
+          id: 'agent-a',
+          storage_session_id: 'session',
+          file_id: 'code-copy',
+        },
+      };
+      const providerError = new Error('provider unavailable');
+      const primary = jest.fn().mockResolvedValue(undefined);
+      const code = jest.fn().mockResolvedValue({ deleted: true });
+      (failure === 'primary' ? primary : code).mockRejectedValue(providerError);
+      const clearFileEmbeddings = jest.fn().mockResolvedValue(true);
+      const remove = createDeleteFileWithSecondaryStorage({
+        source: FileSources.local,
+        deleteFile: primary,
+        getDeleteFile: (source) =>
+          source === FileSources.vectordb ? async () => ({ deleted: true }) : code,
+        clearFileEmbeddings,
+        isFileStorageClean: jest.fn().mockResolvedValue(true),
+        fileStorage: {
+          recovery: createFileProvisionRecovery(),
+          acquireFileProvision: jest.fn().mockResolvedValue(true),
+          releaseFileProvision: jest.fn().mockResolvedValue(true),
+          commitFileProvision: jest.fn().mockResolvedValue(true),
+          acquireFileDeletion: jest.fn().mockResolvedValue({ resumed: false }),
+          releaseFileDeletion: jest.fn().mockResolvedValue(true),
+        },
+        logger: { warn: jest.fn() },
+      });
+      await expect(
+        remove(
+          { user: { id: 'user1' }, config: { fileConfig: { retainedFileCleanup: true } } },
+          file,
+        ),
+      ).rejects.toBe(providerError);
+      expect(file.embedded).toBe(false);
+      expect(file.metadata?.embeddedEntities).toBeUndefined();
+      expect(file.metadata?.codeEnvRef?.file_id).toBe('code-copy');
+      mockGetFiles.mockResolvedValue([file]);
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        requestFileSet,
+        attachments: undefined,
+        tool_resources: { [EToolResources.file_search]: { file_ids: [file.file_id] } },
+        agentId: 'agent-a',
+        enabledToolResources: new Set([EToolResources.file_search]),
+      });
+      expect(result.provisionState?.vectorDBFiles.map((candidate) => candidate.file_id)).toContain(
+        file.file_id,
+      );
+      expect(result.tool_resources?.file_search?.file_ids).toContain(file.file_id);
+    });
+
     it('does not re-embed for the agent that already provisioned it', async () => {
       const result = await primeFor('agent-a', sharedContextFile(['agent-a']));
 
       expect(result.provisionState).toBeUndefined();
+    });
+  });
+
+  describe('search destination after confirmed vector cleanup', () => {
+    const chatFile = (destinationChosen?: boolean): TFile => ({
+      user: 'user1',
+      file_id: 'chat-search',
+      filename: 'notes.pdf',
+      filepath: '/uploads/notes.pdf',
+      object: 'file',
+      type: 'application/pdf',
+      bytes: 1024,
+      usage: 0,
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      llmDeliveryPath: 'none',
+      embedded: true,
+      metadata: {
+        ...(destinationChosen !== undefined ? { destinationChosen } : {}),
+        embeddedEntities: ['user1'],
+      },
+    });
+
+    const primeChat = (file: TFile, enabledToolResources: Set<EToolResources>) =>
+      primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        requestFileSet,
+        attachments: Promise.resolve([file]),
+        tool_resources: {},
+        agentId: 'agent-a',
+        enabledToolResources,
+      });
+
+    it.each([true, undefined, false])(
+      'requeues search after primary failure with chooser marker %s',
+      async (destinationChosen) => {
+        const file = chatFile(destinationChosen);
+        const failure = new Error('primary unavailable');
+        const remove = createDeleteFileWithSecondaryStorage({
+          source: FileSources.local,
+          deleteFile: async () => {
+            throw failure;
+          },
+          getDeleteFile: () => async () => ({ deleted: true }),
+          clearFileEmbeddings: jest.fn().mockResolvedValue(true),
+          isFileStorageClean: jest.fn().mockResolvedValue(true),
+          fileStorage: {
+            recovery: createFileProvisionRecovery(),
+            acquireFileProvision: jest.fn().mockResolvedValue(true),
+            releaseFileProvision: jest.fn().mockResolvedValue(true),
+            commitFileProvision: jest.fn().mockResolvedValue(true),
+            acquireFileDeletion: jest.fn().mockResolvedValue({ resumed: false }),
+            releaseFileDeletion: jest.fn().mockResolvedValue(true),
+          },
+          logger: { warn: jest.fn() },
+        });
+        await expect(
+          remove(
+            { user: { id: 'user1' }, config: { fileConfig: { retainedFileCleanup: true } } },
+            file,
+          ),
+        ).rejects.toBe(failure);
+        expect(file.embedded).toBe(false);
+        expect(file.metadata?.embeddedEntities).toBeUndefined();
+        expect(file.metadata?.searchDestination).toBe(true);
+        expect(file.llmDeliveryPath).toBe('none');
+        const enabled = new Set([EToolResources.file_search, EToolResources.execute_code]);
+        const result = await primeChat(file, enabled);
+        expect(result.provisionState?.vectorDBFiles.map((candidate) => candidate.file_id)).toEqual([
+          file.file_id,
+        ]);
+        expect(result.provisionState?.agentScopedFileIds.has(file.file_id)).toBe(false);
+        expect(file.embedded).toBe(false);
+        if (destinationChosen !== false) {
+          expect(result.provisionState?.codeEnvFiles).toEqual([]);
+        }
+        expect(mockGetFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([true, undefined])(
+      'does not provision a declined search destination (%s)',
+      async (choice) => {
+        const file = chatFile(choice);
+        file.embedded = false;
+        file.metadata = {
+          destinationChosen: choice,
+          codeEnvRef: {
+            kind: 'user',
+            id: 'user1',
+            storage_session_id: 'session',
+            file_id: 'code-copy',
+          },
+        };
+        const result = await primeChat(file, new Set([EToolResources.file_search]));
+        expect(result.provisionState?.vectorDBFiles ?? []).toEqual([]);
+        expect(file.metadata.searchDestination).toBeUndefined();
+      },
+    );
+
+    it('does not enable a tool or provision search when File Search is disabled', async () => {
+      const file = chatFile(true);
+      file.embedded = false;
+      file.metadata = { destinationChosen: true, searchDestination: true };
+      const result = await primeChat(file, new Set([EToolResources.execute_code]));
+      expect(result.provisionState).toBeUndefined();
+      expect(result.tool_resources?.file_search).toBeUndefined();
     });
   });
 
@@ -300,7 +472,7 @@ describe('primeResources', () => {
         agentId: 'agent_shared',
       });
       expect(result.tool_resources?.[EToolResources.image_edit]).toEqual({
-        file_ids: ['accessible-image', 'inaccessible-image'],
+        file_ids: ['accessible-image'],
         files: [accessibleImage],
       });
     });
@@ -1224,6 +1396,7 @@ describe('primeResources', () => {
         [EToolResources.context]: {
           file_ids: ['ocr-file-1'],
         },
+        [EToolResources.file_search]: { file_ids: ['unverified'] },
       };
 
       const result = await primeResources({
@@ -1233,6 +1406,7 @@ describe('primeResources', () => {
         requestFileSet,
         attachments,
         tool_resources,
+        enabledToolResources: new Set([EToolResources.file_search]),
       });
 
       expect(logger.error).toHaveBeenCalledWith('Error priming resources', error);
@@ -3006,6 +3180,29 @@ describe('primeResources', () => {
       expect(result.provisionState?.codeEnvFiles).toEqual([]);
     });
 
+    it('suspends missing tool files for the turn while preserving the agent configuration', async () => {
+      mockGetFiles.mockResolvedValue([]);
+      const tool_resources = {
+        [EToolResources.execute_code]: { file_ids: ['trashed'] },
+        [EToolResources.file_search]: { file_ids: ['trashed'] },
+      };
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        tool_resources,
+        attachments: undefined,
+        requestFileSet,
+        agentId: 'agent1',
+        enabledToolResources: new Set([EToolResources.execute_code, EToolResources.file_search]),
+      });
+      for (const key of [EToolResources.execute_code, EToolResources.file_search] as const) {
+        expect(result.tool_resources?.[key]?.file_ids).toEqual([]);
+        expect(tool_resources[key].file_ids).toEqual(['trashed']);
+      }
+    });
+
     it('removes a screened-out file id from the runtime tool resources', async () => {
       /* The tool primers read these ids directly and re-check only access, so a record
        * the screen rejected still reaches the Code API unless its id goes with it. */
@@ -3294,6 +3491,41 @@ describe('primeResources', () => {
       expect(result.attachments?.map((f) => f?.file_id) ?? []).not.toContain('deferred-file');
     });
 
+    it('queues an image a tool generated on an earlier turn for the code environment', async () => {
+      /* A generated image never passes through the destination chooser, so its record names
+       * no destination at all. Read as a legacy upload that declined the sandbox, it was never
+       * queued, and a later code call ran without it. */
+      process.env.CODEAPI_AUTH_PROVIDER = 'librechat-jwt';
+      const generated = makeCodeFile({
+        file_id: 'generated-image',
+        filename: 'generated-image-image_gen_oai_img_abc.png',
+        type: 'image/png',
+        context: FileContext.image_generation,
+        llmDeliveryPath: undefined,
+        metadata: undefined,
+      });
+
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        tool_resources: {},
+        attachments: Promise.resolve([]),
+        requestFileSet,
+        agentId: 'agent1',
+        enabledToolResources: new Set([EToolResources.execute_code, EToolResources.file_search]),
+        provisionCandidates: [generated],
+      });
+
+      expect(result.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+        'generated-image',
+      ]);
+      /* An image is no search input, so the vector store is not asked to read it. */
+      expect(result.provisionState?.vectorDBFiles).toEqual([]);
+      expect(result.attachments?.map((f) => f?.file_id) ?? []).not.toContain('generated-image');
+    });
+
     it('does not double-queue a candidate that is already an attachment', async () => {
       process.env.CODEAPI_AUTH_PROVIDER = 'librechat-jwt';
       const file = makeCodeFile({ file_id: 'shared-file' });
@@ -3424,5 +3656,309 @@ describe('primeResources', () => {
       expect(searchResource?.files?.map((f) => f.file_id)).toContain('embedded-attachment');
       expect(searchResource?.file_ids ?? []).not.toContain('embedded-attachment');
     });
+  });
+});
+
+describe('primeResources snapshot upload receipts', () => {
+  const sha256 = 'a'.repeat(64);
+  const receipt = {
+    kind: 'user' as const,
+    id: 'user1',
+    storage_session_id: 'upload-session',
+    file_id: 'upload-object',
+    executionProfile: 'default' as const,
+    sandboxFilename: 'chart.csv',
+    provisionedAt: 1,
+    content: { sha256, md5: 'b'.repeat(32), bytes: 12 },
+  };
+  const snapshot = (overrides: Partial<TFile> = {}): TFile => ({
+    user: 'user1',
+    file_id: 'snapshot',
+    filename: 'chart.csv',
+    filepath: '/uploads/snapshot',
+    type: 'text/csv',
+    bytes: 12,
+    object: 'file' as const,
+    usage: 0,
+    embedded: false,
+    source: FileSources.local,
+    context: FileContext.execute_code_snapshot,
+    metadata: {
+      codeDestination: true,
+      sourceDispatchedAt: 1,
+      codeOutput: { messageId: 'message', sha256 },
+      codeEnvRefs: { default: receipt },
+    },
+    ...overrides,
+  });
+  const prime = (
+    file: TFile,
+    checkSessionsAlive: jest.Mock,
+    route: { codeRouteKey?: string; codeBaseUrl?: string } = {},
+  ) =>
+    primeResources({
+      req: { user: { id: 'user1', role: 'USER' } } as unknown as ServerRequest & { user?: IUser },
+      appConfig: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [] } as unknown as TAgentsEndpoint },
+      } as AppConfig,
+      getFiles: jest.fn(),
+      filterFiles: jest.fn().mockImplementation(({ files }) => Promise.resolve(files)),
+      tool_resources: {},
+      attachments: Promise.resolve([file]),
+      requestFileSet: new Set<string>(),
+      agentId: 'agent1',
+      enabledToolResources: new Set([EToolResources.execute_code]),
+      checkSessionsAlive,
+      ...route,
+    });
+
+  it('mounts a snapshot from its proven upload instead of queueing it again', async () => {
+    const file = snapshot();
+    const checkSessionsAlive = jest.fn().mockResolvedValue(new Set(['snapshot']));
+    const result = await prime(file, checkSessionsAlive);
+
+    expect(checkSessionsAlive).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [file], routeKey: 'default' }),
+    );
+    expect(result.provisionState).toBeUndefined();
+    expect(
+      result.tool_resources?.[EToolResources.execute_code]?.files?.map((f) => f.file_id),
+    ).toEqual(['snapshot']);
+  });
+
+  it.each([
+    ['the stored object could not be proven', snapshot(), new Set<string>(), true],
+    [
+      'the receipt is for other content',
+      snapshot({
+        metadata: {
+          ...snapshot().metadata,
+          codeOutput: { messageId: 'message', sha256: 'c'.repeat(64) },
+        },
+      }),
+      new Set(['snapshot']),
+      false,
+    ],
+    [
+      'the upload recorded no digest',
+      snapshot({
+        metadata: {
+          ...snapshot().metadata,
+          codeEnvRefs: { default: { ...receipt, content: undefined } },
+        },
+      }),
+      new Set(['snapshot']),
+      false,
+    ],
+    [
+      'the receipt belongs to another identity',
+      snapshot({
+        metadata: { ...snapshot().metadata, codeEnvRefs: { default: { ...receipt, id: 'other' } } },
+      }),
+      new Set(['snapshot']),
+      true,
+    ],
+    [
+      'the receipt was filed under an agent for a file the user owns this turn',
+      snapshot({
+        metadata: {
+          ...snapshot().metadata,
+          codeEnvRefs: { default: { ...receipt, kind: 'agent' as const, id: 'agent1' } },
+        },
+      }),
+      new Set(['snapshot']),
+      true,
+    ],
+  ])('queues the stored bytes when %s', async (_label, file, alive, probed) => {
+    const checkSessionsAlive = jest.fn().mockResolvedValue(alive);
+    const result = await prime(file, checkSessionsAlive);
+
+    expect(checkSessionsAlive).toHaveBeenCalledTimes(probed ? 1 : 0);
+    expect(result.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual(['snapshot']);
+    expect(result.tool_resources?.[EToolResources.execute_code]?.files ?? []).toEqual([]);
+  });
+
+  it('queues every turn on a route whose sandbox keeps its own copy', async () => {
+    const routeKey = 'stateful:workspace';
+    const file = snapshot({
+      metadata: {
+        ...snapshot().metadata,
+        codeEnvRefs: {
+          [routeKey]: { ...receipt, executionProfile: 'stateful', executionRouteKey: routeKey },
+        },
+      },
+    });
+    const checkSessionsAlive = jest.fn().mockResolvedValue(new Set(['snapshot']));
+    const result = await prime(file, checkSessionsAlive, {
+      codeRouteKey: routeKey,
+      codeBaseUrl: 'https://code.example',
+    });
+
+    expect(checkSessionsAlive).not.toHaveBeenCalled();
+    expect(result.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual(['snapshot']);
+  });
+});
+
+describe('primeResources: conversation image fallback for image-edit', () => {
+  const mockAppConfig = {
+    endpoints: {
+      agents: {
+        capabilities: [AgentCapabilities.context],
+      },
+    },
+  } as AppConfig;
+
+  const principal = { id: 'user1', role: 'USER' };
+
+  const imageFile: TFile = {
+    user: 'user1',
+    file_id: 'conv-image',
+    filename: 'conv.png',
+    filepath: '/uploads/conv.png',
+    object: 'file',
+    type: 'image/png',
+    bytes: 2048,
+    embedded: false,
+    usage: 0,
+    height: 800,
+    width: 600,
+  };
+
+  const documentFile: TFile = {
+    ...imageFile,
+    file_id: 'conv-doc',
+    filename: 'conv.pdf',
+    filepath: '/uploads/conv.pdf',
+    type: 'application/pdf',
+  };
+
+  let mockGetFiles: jest.Mock;
+  let mockFilterFiles: jest.Mock;
+
+  beforeEach(() => {
+    mockGetFiles = jest.fn().mockResolvedValue([]);
+    mockFilterFiles = jest.fn().mockImplementation(async ({ files }) => files);
+  });
+
+  it('primes conversation images when no image is primed yet without re-attaching them', async () => {
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile, documentFile],
+    });
+
+    expect(mockFilterFiles).toHaveBeenCalledWith({
+      files: [imageFile],
+      userId: 'user1',
+      role: 'USER',
+      agentId: 'agent_edit',
+    });
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+    expect(result.attachments).toBeUndefined();
+    expect(result.requestAttachments).toBeUndefined();
+  });
+
+  it('still primes conversation images when the current turn attaches a non-image file', async () => {
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set([documentFile.file_id]),
+      attachments: Promise.resolve([documentFile]),
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.attachments).toEqual([documentFile]);
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+  });
+
+  it('drops conversation images the requesting user cannot access', async () => {
+    mockFilterFiles.mockResolvedValue([]);
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]).toBeUndefined();
+  });
+
+  it('leaves an already primed image_edit resource untouched', async () => {
+    const existing: TFile = { ...imageFile, file_id: 'existing-image' };
+    mockGetFiles.mockResolvedValue([existing]);
+    mockFilterFiles.mockResolvedValue([existing]);
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: { [EToolResources.image_edit]: { file_ids: ['existing-image'] } },
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([existing]);
+  });
+
+  it('ignores conversation images missing dimensions', async () => {
+    const noDimensions: TFile = { ...imageFile, file_id: 'no-dimensions' };
+    delete (noDimensions as { height?: number }).height;
+    delete (noDimensions as { width?: number }).width;
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [noDimensions],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]).toBeUndefined();
+  });
+
+  it('screens accessible conversation images through screenConversationImageFiles before priming', async () => {
+    const blocked: TFile = { ...imageFile, file_id: 'blocked-image' };
+    const screenConversationImageFiles = jest.fn((files: TFile[]) =>
+      files.filter((file) => file.file_id !== blocked.file_id),
+    );
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [blocked, imageFile],
+      screenConversationImageFiles,
+    });
+
+    expect(screenConversationImageFiles).toHaveBeenCalledWith([blocked, imageFile]);
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
   });
 });

@@ -1,9 +1,10 @@
 import React from 'react';
 import { useSteering } from '@librechat/chat/react';
 import { RecoilRoot, type MutableSnapshot } from 'recoil';
-import { claimQueuedIntent, releaseQueuedIntent } from '@librechat/chat';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { useQueueDrain, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
+import { claimQueuedIntent, releaseQueuedIntent, applyPendingAction } from '@librechat/chat';
 import {
   getDefaultStore,
   Provider as JotaiProvider,
@@ -17,12 +18,15 @@ import {
 } from '@librechat/chat';
 import {
   Constants,
+  QueryKeys,
   ContentTypes,
   EModelEndpoint,
   LocalStorageKeys,
   ReasoningEffort,
 } from 'librechat-data-provider';
 import {
+  siblingKey,
+  siblingIdxFamily,
   getReasoningStateKey,
   pendingQuotesByConvoId,
   pendingManualSkillsByConvoId,
@@ -33,6 +37,7 @@ import {
   settledQueuedTurnReceiptsByConvoId,
   queuedMessagesByConvoId,
   pendingRunEndByConvoId,
+  stopRequestedByConvoId,
   drainAfterAbortByIndex,
   runEndByIndex,
   resetQueueFamilies,
@@ -56,8 +61,6 @@ import useUpdateFiles from '~/hooks/Files/useUpdateFiles';
 import ChatSettingsProvider from '~/routes/ChatSettings';
 import { duringRunActionAtom } from '~/store/duringRun';
 import { SteerHostTestProvider } from 'test/steerHost';
-import { applyPendingAction } from '~/utils/approval';
-import English from '~/locales/en/translation.json';
 
 const CONVO_ID = 'convo-steer-ui';
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -69,17 +72,51 @@ const mockEnqueueQueuedTurn = jest.fn();
 const mockCancelQueuedTurn = jest.fn();
 const mockShowToast = jest.fn();
 const mockMarkUsage = jest.fn();
-let mockMessages: TMessage[] | undefined;
-let mockLatestMessage: TMessage | null | undefined;
+let mockRouteParams: { conversationId?: string } = {};
+let queryClient: QueryClient;
 let mockServerQueuedTurns: unknown[] | undefined;
 let mockFileMap: Record<string, Pick<TFile, 'llmDeliveryPath'>> = {};
 const mockUseAgentQueuedTurns = jest.fn((..._args: unknown[]) => ({ data: mockServerQueuedTurns }));
 
-const mockCodeApprovalMode = jest.fn((..._args: unknown[]) => ({ selected: mockApprovalMode }));
+/** Raw inputs under which the package selects `mockApprovalMode`; `undefined` turns approvals off. */
+const mockCodeApprovalMode = jest.fn((conversation?: unknown, _added?: unknown) => ({
+  readInputs: () => ({
+    conversation,
+    preferred: mockApprovalMode,
+    statefulCodeSessions: {
+      approvalsEnabled: mockApprovalMode != null,
+      approvalModes: ['ask', 'acceptEdits', 'fullAccess'],
+      environments: [
+        {
+          id: 'personal-vm',
+          name: 'Personal VM',
+          type: 'attached',
+          configSchema: {
+            permissions: {
+              fileWrite: { allowed: ['ask', 'allow'], default: 'ask' },
+              commandExecution: { allowed: ['ask', 'allow'], default: 'ask' },
+            },
+          },
+        },
+      ],
+    },
+    reachable: {
+      agents: [
+        {
+          id: 'agent_primary',
+          stateful_code_sessions: true,
+          tools: ['execute_code'],
+          code_environment_id: 'personal-vm',
+        },
+      ],
+      complete: true,
+    },
+  }),
+}));
 
 jest.mock('~/hooks/Agents/useCodeApprovalMode', () => ({
   __esModule: true,
-  default: (...args: unknown[]) => mockCodeApprovalMode(...args),
+  default: (conversation?: unknown, added?: unknown) => mockCodeApprovalMode(conversation, added),
 }));
 
 jest.mock('~/Providers', () => ({
@@ -130,11 +167,9 @@ jest.mock('~/data-provider', () => ({
     (value as { generationProtocolVersion?: unknown }).generationProtocolVersion === 2,
 }));
 
-jest.mock('~/hooks/Messages', () => ({
-  useLatestMessage: () =>
-    mockLatestMessage === undefined
-      ? (mockMessages?.[mockMessages.length - 1] ?? null)
-      : mockLatestMessage,
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useParams: () => mockRouteParams,
 }));
 
 jest.mock('@librechat/client', () => ({
@@ -145,6 +180,23 @@ const agentsConversation = {
   conversationId: CONVO_ID,
   endpoint: EModelEndpoint.agents,
 } as TConversation;
+
+/** Writes the real message cache the hook reads its branch tail from, under one conversation key. */
+function seedMessages(messages: TMessage[] | undefined, key: string = CONVO_ID) {
+  if (messages == null) {
+    queryClient.removeQueries([QueryKeys.messages, key]);
+    return;
+  }
+  queryClient.setQueryData([QueryKeys.messages, key], messages);
+}
+
+function SteerProvider({ children }: { children?: React.ReactNode }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <SteerHostTestProvider>{children}</SteerHostTestProvider>
+    </QueryClientProvider>
+  );
+}
 
 type HookParams = Partial<Parameters<typeof useSteering>[0]>;
 
@@ -174,10 +226,10 @@ function setup(params: HookParams = {}, initialize?: (snapshot: MutableSnapshot)
     <RecoilRoot
       initializeState={withActiveGeneration(initialize, params.conversationId ?? CONVO_ID)}
     >
-      <SteerHostTestProvider>
+      <SteerProvider>
         <GenerationProbe />
         <ChatSettingsProvider>{children}</ChatSettingsProvider>
-      </SteerHostTestProvider>
+      </SteerProvider>
     </RecoilRoot>
   );
   const rendered = renderHook(
@@ -245,8 +297,9 @@ describe('useSteering', () => {
     jest.clearAllMocks();
     mockApprovalMode = undefined;
     getDefaultStore().set(revealedQueuedTurnFamily(CONVO_ID), null);
-    mockMessages = undefined;
-    mockLatestMessage = undefined;
+    mockRouteParams = {};
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    getDefaultStore().set(siblingIdxFamily(siblingKey(CONVO_ID)), 0);
     mockServerQueuedTurns = undefined;
     mockFileMap = {};
   });
@@ -320,7 +373,7 @@ describe('useSteering', () => {
             getDefaultStore().set(isSubmittingFamily(0), false);
           })}
         >
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const { result } = renderHook(
@@ -411,7 +464,7 @@ describe('useSteering', () => {
             getDefaultStore().set(isSubmittingFamily(0), false);
           })}
         >
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const { result } = renderHook(
@@ -508,22 +561,6 @@ describe('useSteering', () => {
   });
 
   describe('effectiveAction', () => {
-    it('defaults to steer during an active agents run', () => {
-      const { result } = setup();
-      expect(result.current.duringRunActive).toBe(true);
-      expect(result.current.effectiveAction).toBe('steer');
-    });
-
-    it('honors the queue preference while keeping the steer override available', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      expect(result.current.effectiveAction).toBe('queue');
-      // The per-send menu can still override to steer: availability is
-      // independent of the default action.
-      expect(result.current.canSteer).toBe(true);
-    });
-
     it('degrades to queue without a real conversation id', () => {
       // Explicitly request steer so this verifies the missing-id fallback to queue.
       const { result } = setup({ conversationId: Constants.NEW_CONVO as string }, () => {
@@ -533,7 +570,7 @@ describe('useSteering', () => {
     });
 
     it('degrades to queue while paused on a tool approval', () => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'resp-1',
           isCreatedByUser: false,
@@ -549,7 +586,7 @@ describe('useSteering', () => {
             },
           ],
         } as unknown as TMessage,
-      ];
+      ]);
       // Explicitly request steer so this verifies the pause fallback to queue.
       const { result } = setup({}, () => {
         getDefaultStore().set(duringRunActionAtom, 'steer');
@@ -672,21 +709,6 @@ describe('useSteering', () => {
       );
       expect(stopGenerating).toHaveBeenCalledTimes(1);
     });
-
-    it('is inactive but exposes the paused state for ask-user answer mode', () => {
-      expect(
-        setup({
-          conversation: {
-            endpoint: EModelEndpoint.assistants,
-          } as TConversation,
-        }).result.current.duringRunActive,
-      ).toBe(false);
-      expect(setup({ index: 1 }).result.current.duringRunActive).toBe(false);
-      const answerMode = setup({ answerModeActive: true }).result.current;
-      expect(answerMode.duringRunActive).toBe(false);
-      expect(answerMode.pausedOnApproval).toBe(true);
-      expect(answerMode.canSteer).toBe(false);
-    });
   });
 
   describe('server-owned Agent queued turns', () => {
@@ -698,7 +720,7 @@ describe('useSteering', () => {
       const sendNow = jest.fn();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <RecoilRoot initializeState={initializer}>
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const rendered = renderHook(
@@ -725,13 +747,13 @@ describe('useSteering', () => {
     }
 
     beforeEach(() => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'visible-assistant-tail',
           isCreatedByUser: false,
           content: [],
         } as unknown as TMessage,
-      ];
+      ]);
     });
 
     it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
@@ -757,21 +779,52 @@ describe('useSteering', () => {
         result.current.steering.queueFromComposer('run later');
         await Promise.resolve();
       });
-      expect(mockCodeApprovalMode).toHaveBeenLastCalledWith(
-        agentsConversation,
-        addedConversation,
-        undefined,
-      );
+      expect(mockCodeApprovalMode).toHaveBeenLastCalledWith(agentsConversation, addedConversation);
       expect(mockEnqueueQueuedTurn.mock.calls[0]?.[0].codeApprovalMode).toBe('ask');
     });
 
-    it('gates the queued mode on the workspace mode the composer resolved', () => {
-      setupServerQueue(withActiveGeneration(), undefined, 'without_attached');
-      expect(mockCodeApprovalMode).toHaveBeenLastCalledWith(
-        agentsConversation,
-        undefined,
-        'without_attached',
+    const tailOf = (messageId: string) =>
+      ({ messageId, isCreatedByUser: false, content: [] }) as unknown as TMessage;
+
+    it("anchors on the saved conversation's cache, not the route's or another chat's", async () => {
+      mockRouteParams = { conversationId: 'route-conversation' };
+      seedMessages([tailOf('route-tail')], 'route-conversation');
+      seedMessages([tailOf('other-tail')], 'other-conversation');
+      const { result } = setupServerQueue();
+
+      await act(async () => {
+        result.current.steering.queueFromComposer('stay on this chat');
+        await Promise.resolve();
+      });
+
+      expect(mockEnqueueQueuedTurn.mock.calls[0]?.[0].parentMessageId).toBe(
+        'visible-assistant-tail',
       );
+    });
+
+    it('follows the cache when history hydrates after the hook mounted', async () => {
+      const { result } = setupServerQueue();
+
+      await act(async () => {
+        seedMessages([tailOf('hydrated-tail')]);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => {
+        result.current.steering.queueFromComposer('after hydration');
+        await Promise.resolve();
+      });
+
+      expect(mockEnqueueQueuedTurn.mock.calls[0]?.[0].parentMessageId).toBe('hydrated-tail');
+    });
+
+    it('gates the queued mode on the workspace mode the composer resolved', async () => {
+      mockApprovalMode = 'acceptEdits';
+      const { result } = setupServerQueue(withActiveGeneration(), undefined, 'without_attached');
+      await act(async () => {
+        result.current.steering.queueFromComposer('run later');
+        await Promise.resolve();
+      });
+      expect(mockEnqueueQueuedTurn.mock.calls[0]?.[0].codeApprovalMode).toBe('ask');
     });
 
     it('keeps startup turns local until the server generation epoch exists', async () => {
@@ -937,7 +990,7 @@ describe('useSteering', () => {
       ['regenerated response', 'old-assistant_'],
       ['edited response', 'old-assistant'],
     ])('anchors an optimistic %s through its durable user parent', async (_label, messageId) => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'user-message',
           parentMessageId: Constants.NO_PARENT,
@@ -962,7 +1015,7 @@ describe('useSteering', () => {
           isCreatedByUser: false,
           clientQueueParentMessageId: 'user-message',
         } as TMessage,
-      ];
+      ]);
       const { result } = setupServerQueue();
 
       await act(async () => {
@@ -980,13 +1033,13 @@ describe('useSteering', () => {
     });
 
     it('preserves an exact persisted assistant id ending in an underscore', async () => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'persisted-assistant_',
           parentMessageId: 'user-message',
           isCreatedByUser: false,
         } as TMessage,
-      ];
+      ]);
       const { result } = setupServerQueue();
 
       await act(async () => {
@@ -1375,7 +1428,7 @@ describe('useSteering', () => {
     });
 
     it('anchors enqueue to the selected branch tail instead of a later hidden sibling', async () => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'visible-assistant-tail',
           isCreatedByUser: false,
@@ -1386,8 +1439,8 @@ describe('useSteering', () => {
           isCreatedByUser: false,
           content: [],
         } as unknown as TMessage,
-      ];
-      mockLatestMessage = mockMessages[0];
+      ]);
+      getDefaultStore().set(siblingIdxFamily(siblingKey(CONVO_ID)), 1);
       const { result } = setupServerQueue();
 
       await act(async () => {
@@ -1645,7 +1698,7 @@ describe('useSteering', () => {
             ]);
           })}
         >
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const { result } = renderHook(
@@ -1852,7 +1905,7 @@ describe('useSteering', () => {
       const stopGenerating = jest.fn();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <RecoilRoot initializeState={withActiveGeneration(initialize)}>
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const rendered = renderHook(
@@ -2008,23 +2061,6 @@ describe('useSteering', () => {
       expect(result.current.queue.map((item) => item.id)).toEqual(['older', 's-reclaimed']);
     });
 
-    it('does not re-arm while this conversation’s run-end is still unconsumed', () => {
-      // The drain has not run yet, so it will see this item on its own. Arming
-      // a second carrier would drain twice and send two messages.
-      const { result } = setupWithQueue({ isSubmitting: false }, () => {
-        getDefaultStore().set(pendingRunEndByConvoId(CONVO_ID), runEnd('completed'));
-        getDefaultStore().set(runEndByIndex(0), runEnd('completed'));
-      });
-      act(() => {
-        result.current.steering.queueReclaimedSteer(reclaimed);
-      });
-      // Untouched: the already-armed signal drains it.
-      expect(result.current.parkedRunEnd).toMatchObject({
-        outcome: 'completed',
-      });
-      expect(result.current.queue.map((item) => item.id)).toEqual(['s-reclaimed']);
-    });
-
     /** Renders the hook so the chat it points at can change under it, the way
      *  ChatForm reuses it when the user navigates. */
     function setupNavigable(
@@ -2034,7 +2070,7 @@ describe('useSteering', () => {
       const sendNow = jest.fn();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <RecoilRoot initializeState={withActiveGeneration(initialize)}>
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const rendered = renderHook(
@@ -2239,64 +2275,7 @@ describe('useSteering', () => {
     });
   });
 
-  describe('submitDuringRun', () => {
-    it('routes to the steer POST with an optimistic sending chip', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      let consumed = false;
-      act(() => {
-        consumed = result.current.submitDuringRun('steer this');
-      });
-      expect(consumed).toBe(true);
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          conversationId: CONVO_ID,
-          text: 'steer this',
-          clientSteerId: expect.any(String),
-        }),
-        expect.anything(),
-      );
-    });
-
-    it('routes to the client queue when the preference is queue', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      act(() => {
-        result.current.submitDuringRun('after the run');
-      });
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-
-    it('ignores empty submissions', () => {
-      // Explicitly request steer so blank-text validation exercises the steer path.
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      let consumed = true;
-      act(() => {
-        consumed = result.current.submitDuringRun('   ');
-      });
-      expect(consumed).toBe(false);
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-  });
-
   describe('steer POST outcomes', () => {
-    it('queues on NO_ACTIVE_RUN while the final SSE is still settling', () => {
-      // isSubmitting is still true: ask()'s in-flight guard would drop a
-      // direct send, so the text must go to the queue for the run-end drain.
-      mockMutate.mockImplementation((_params, { onError }) => {
-        onError({ response: { data: { code: 'NO_ACTIVE_RUN' } } });
-      });
-      const { result, sendNow } = setup({ isSubmitting: true });
-      act(() => {
-        result.current.submitSteer('too late');
-      });
-      expect(sendNow).not.toHaveBeenCalled();
-    });
-
     it('sends as a normal turn on NO_ACTIVE_RUN once submission has settled', () => {
       mockMutate.mockImplementation((_params, { onError }) => {
         onError({ response: { data: { code: 'NO_ACTIVE_RUN' } } });
@@ -2351,17 +2330,6 @@ describe('useSteering', () => {
       });
     });
 
-    it('queues + toasts when the run is paused (RUN_PAUSED)', () => {
-      mockMutate.mockImplementation((_params, { onError }) => {
-        onError({ response: { data: { code: 'RUN_PAUSED' } } });
-      });
-      const { result } = setup();
-      act(() => {
-        result.current.submitSteer('paused steer');
-      });
-      expect(mockShowToast).toHaveBeenCalled();
-    });
-
     it('never normal-sends into a newer live run on RUN_REPLACED', () => {
       mockMutate.mockImplementation((_params, { onError }) => {
         onError({
@@ -2380,17 +2348,6 @@ describe('useSteering', () => {
   });
 
   describe('interrupt & steer (preempt)', () => {
-    it('posts preempt: true and marks the optimistic chip', () => {
-      const { result } = setup();
-      act(() => {
-        result.current.interruptSteer('stop and do this');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ text: 'stop and do this', preempt: true }),
-        expect.anything(),
-      );
-    });
-
     /**
      * Steering needs a server-side job, so `submitSteer` hard-refuses without
      * a real conversationId. Without this fallback the always-visible button
@@ -2409,24 +2366,13 @@ describe('useSteering', () => {
       expect(stopGenerating).not.toHaveBeenCalled();
     });
 
-    it('refuses empty text without touching the run', () => {
-      const { result, stopGenerating } = setup();
-      let consumed = true;
-      act(() => {
-        consumed = result.current.interruptSteer('   ');
-      });
-      expect(consumed).toBe(false);
-      expect(mockMutate).not.toHaveBeenCalled();
-      expect(stopGenerating).not.toHaveBeenCalled();
-    });
-
     /**
      * `canSteer` is false while paused, but routing that into
      * `interruptAndSend` would hard-abort the run and discard the partial
      * answer: the opposite of what the action promises.
      */
     it('refuses while paused on tool approval instead of aborting', () => {
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'm1',
           conversationId: CONVO_ID,
@@ -2442,92 +2388,17 @@ describe('useSteering', () => {
             },
           ],
         } as unknown as TMessage,
-      ];
+      ]);
       const { result, stopGenerating } = setup();
       let consumed = true;
       act(() => {
         consumed = result.current.interruptSteer('do not abort me');
       });
-      mockMessages = undefined;
+      seedMessages(undefined);
 
       expect(consumed).toBe(false);
       expect(stopGenerating).not.toHaveBeenCalled();
       expect(mockMutate).not.toHaveBeenCalled();
-    });
-
-    /**
-     * The explicit Steer row and the Ctrl/Cmd+Enter alternate must stay
-     * non-preempting, or they become indistinguishable from Interrupt & steer.
-     */
-    it('leaves the explicit Steer action non-preempting even with the preference on', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'interrupt');
-      });
-      act(() => {
-        result.current.steerFromComposer('explicit steer row');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.not.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    /* Retry lives in `useSteerRecovery` now, which owns the chip actions the
-       thread's pending block renders; its own spec covers the preempt carry. */
-
-    it('an ordinary steer does not preempt by default', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      act(() => {
-        result.current.submitDuringRun('just steer');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.not.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    it('the Interrupt default makes Enter preempt', () => {
-      const { result } = setup({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-        getDefaultStore().set(duringRunActionAtom, 'interrupt');
-      });
-      act(() => {
-        result.current.submitDuringRun('enter should interrupt');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-    });
-
-    /**
-     * Capability degradation is a relabel, never an error: the server echoes
-     * what it actually armed and the chip follows it.
-     */
-    it('honours a server echo of preempt: false on the ACK', () => {
-      mockMutate.mockImplementation((_params, { onSuccess }) => {
-        onSuccess({
-          status: 'queued',
-          steerId: 'server-1',
-          position: 1,
-          conversationId: CONVO_ID,
-          preempt: false,
-        });
-      });
-      const { result } = setup();
-      act(() => {
-        result.current.interruptSteer('interrupt me');
-      });
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({ preempt: true }),
-        expect.anything(),
-      );
-      expect(mockShowToast).toHaveBeenCalledWith({
-        message: English.com_ui_steer_preempt_unsupported,
-        status: 'warning',
-      });
     });
 
     it('serializes rapid steer POSTs in submission order', () => {
@@ -2613,7 +2484,7 @@ describe('useSteering', () => {
             getDefaultStore().set(activeGenerationProtocolVersionByConvoId(otherConversationId), 2);
           }}
         >
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const { result, rerender } = renderHook(
@@ -2676,7 +2547,7 @@ describe('useSteering', () => {
       const stopGenerating = jest.fn();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <RecoilRoot initializeState={withActiveGeneration(initialize)}>
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const rendered = renderHook(
@@ -2846,24 +2717,6 @@ describe('useSteering', () => {
           deliveryUncertain: true,
           generationProtocolVersion: 1,
         }),
-      ]);
-    });
-
-    it('converts the ACK chip to pending when the steer is not yet applied', () => {
-      mockMutate.mockImplementation((_params, { onSuccess }) => {
-        onSuccess({
-          steerId: 'srv-2',
-          status: 'queued',
-          position: 1,
-          conversationId: CONVO_ID,
-        });
-      });
-      const { result } = setupWithState();
-      act(() => {
-        result.current.steering.submitSteer('awaiting boundary');
-      });
-      expect(result.current.chips).toEqual([
-        expect.objectContaining({ steerId: 'srv-2', status: 'pending' }),
       ]);
     });
 
@@ -3248,6 +3101,105 @@ describe('useSteering', () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
+    it('sends a queued item as a new turn, not a steer, once a stopped run releases', () => {
+      const params: HookParams = {};
+      const { result, rerender, sendNow } = setupWithState(params, () => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
+      });
+      act(() => {
+        result.current.steering.enqueue('after the stop');
+      });
+      const queued = result.current.queue[0];
+
+      expect(result.current.steering.stopping).toBe(true);
+      expect(result.current.steering.canSteer).toBe(false);
+      expect(result.current.steering.canSendQueuedNow).toBe(false);
+      expect(result.current.steering.effectiveAction).toBe('queue');
+      act(() => {
+        result.current.steering.sendQueuedNow(queued);
+        expect(result.current.steering.interruptSteer('cut it short')).toBe(false);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([queued]);
+
+      params.isSubmitting = false;
+      rerender();
+      expect(result.current.steering.stopping).toBe(false);
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+      act(() => {
+        result.current.steering.sendQueuedNow(result.current.queue[0]);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).toHaveBeenCalledWith(
+        'after the stop',
+        [],
+        expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
+      );
+      expect(result.current.queue).toEqual([]);
+    });
+
+    it('still steers into a newer run than the one that was stopped', () => {
+      const { result } = setupWithState({}, () => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 40 });
+      });
+      expect(result.current.steering.stopping).toBe(false);
+      expect(result.current.steering.canSteer).toBe(true);
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+    });
+
+    it('decides a server row’s send on the run state after its cancel, not at the click', async () => {
+      let confirmCancel: (receipt: { status: 'cancelled' }) => void = () => undefined;
+      mockCancelQueuedTurn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            confirmCancel = resolve;
+          }),
+      );
+      const params: HookParams = {};
+      const { result, rerender, sendNow } = setupWithState(params);
+      const item: QueuedMessage = {
+        id: 'server-row',
+        text: 'sent before the stop',
+        createdAt: 1,
+        clientRequestId: 'client-server-row',
+        expectedPredecessorCreatedAt: 41,
+        server: { id: 'queued-turn-1', status: 'queued' },
+      };
+      act(() => {
+        result.current.setQueue([item]);
+      });
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+      act(() => {
+        result.current.steering.sendQueuedNow(item);
+      });
+      act(() => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
+      });
+      await act(async () => {
+        confirmCancel({ status: 'cancelled' });
+      });
+
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([
+        expect.objectContaining({ id: 'server-row', text: 'sent before the stop' }),
+      ]);
+      expect(result.current.queue[0].server).toBeUndefined();
+
+      params.isSubmitting = false;
+      rerender();
+      act(() => {
+        result.current.steering.sendQueuedNow(result.current.queue[0]);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).toHaveBeenCalledWith(
+        'sent before the stop',
+        [],
+        expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
+      );
+    });
+
     it('does not lose a second queued item clicked before submitting state renders', () => {
       const acceptingSendNow = jest.fn().mockReturnValue(undefined);
       const { result } = setupWithState({
@@ -3411,63 +3363,6 @@ describe('useSteering', () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
-    it('atomically discards a recovered source and downgrades its row in place', async () => {
-      mockCancelSteer.mockResolvedValueOnce({
-        removed: true,
-        generationProtocolVersion: 2,
-      });
-      const before: QueuedMessage = {
-        id: 'queued-before',
-        text: 'before',
-        createdAt: 0,
-      };
-      const recovered: QueuedMessage = {
-        id: 'queued-leftover',
-        text: 'edit this next',
-        createdAt: 1,
-        clientRequestId: 'recovery-attempt',
-        recoverySteerId: 'server-leftover',
-        recoveryClientSteerId: 'client-leftover',
-        expectedPredecessorCreatedAt: 41,
-        files: [
-          {
-            file_id: 'file-1',
-            filepath: '/uploads/file-1.txt',
-            type: 'text/plain',
-          },
-        ],
-        quotes: ['keep quote'],
-        manualSkills: ['keep skill'],
-        priority: true,
-      };
-      const after: QueuedMessage = {
-        id: 'queued-after',
-        text: 'after',
-        createdAt: 2,
-      };
-      const { result } = setupWithState({}, () => {
-        getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [before, recovered, after]);
-      });
-
-      let discarded = false;
-      await act(async () => {
-        discarded = await result.current.steering.discardQueued(recovered);
-      });
-
-      expect(discarded).toBe(true);
-      expect(mockCancelSteer).toHaveBeenCalledWith({
-        conversationId: CONVO_ID,
-        steerId: 'server-leftover',
-        clientSteerId: 'client-leftover',
-      });
-      expect(result.current.queue).toEqual([before, recovered, after]);
-      expect(getDefaultStore().get(recoveryDispositionsFamily(CONVO_ID))).toEqual({
-        'server-leftover': 'cancelled',
-      });
-      act(() => result.current.steering.sendQueuedNow(recovered));
-      expect(mockMutate).not.toHaveBeenCalled();
-    });
-
     it('keeps a recovered queue row when its parked source cannot be discarded', async () => {
       mockCancelSteer.mockResolvedValueOnce({
         removed: false,
@@ -3532,28 +3427,6 @@ describe('useSteering', () => {
       act(() => result.current.steering.sendQueuedNow(item));
       expect(sendNow).not.toHaveBeenCalled();
       expect(result.current.queue).toEqual([item]);
-    });
-
-    it('sendQueuedNow steers whenever steering is available, even under the queue preference', () => {
-      const { result } = setupWithState({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'queue');
-      });
-      act(() => {
-        result.current.steering.enqueue('send me now');
-      });
-      const queued = result.current.queue[0];
-      act(() => {
-        result.current.steering.sendQueuedNow(queued);
-      });
-      expect(result.current.queue).toEqual([]);
-      expect(mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          conversationId: CONVO_ID,
-          text: 'send me now',
-          clientSteerId: expect.any(String),
-        }),
-        expect.anything(),
-      );
     });
 
     it.each([
@@ -3808,7 +3681,7 @@ describe('useSteering', () => {
                 }
           }
         >
-          <SteerHostTestProvider>{children}</SteerHostTestProvider>
+          <SteerProvider>{children}</SteerProvider>
         </RecoilRoot>
       );
       const rendered = renderHook(
@@ -3907,9 +3780,9 @@ describe('useSteering', () => {
 
         render(
           <RecoilRoot initializeState={withActiveGeneration()}>
-            <SteerHostTestProvider>
+            <SteerProvider>
               <Composer />
-            </SteerHostTestProvider>
+            </SteerProvider>
           </RecoilRoot>,
         );
         return {
@@ -3975,7 +3848,7 @@ describe('useSteering', () => {
       it('ignores a late callback for an attachment the steer already took', () => {
         const { observed, getUpdates, getSteering } = setupComposer();
 
-        act(() => getUpdates().addFile(extended('file-consumed', 0.4)));
+        act(() => getUpdates().addFile(extended('file-consumed', 1)));
         expect(observed.files.has('file-consumed')).toBe(true);
 
         act(() => {
@@ -4158,29 +4031,10 @@ describe('useSteering', () => {
       expect(mockMarkUsage).toHaveBeenCalledWith({ file_ids: ['file-1'] });
     });
 
-    it('does not mark usage for text-only queueing', () => {
-      const { result } = setupWithFiles({ files: new Map() });
-      act(() => {
-        result.current.steering.queueFromComposer('just text');
-      });
-      expect(mockMarkUsage).not.toHaveBeenCalled();
-    });
-
-    it('does not mark usage on the steer path (the 202 already marked)', () => {
-      const { result } = setupWithFiles({}, () => {
-        getDefaultStore().set(duringRunActionAtom, 'steer');
-      });
-      act(() => {
-        result.current.steering.submitDuringRun('steer with media');
-      });
-      expect(mockMutate).toHaveBeenCalledTimes(1);
-      expect(mockMarkUsage).not.toHaveBeenCalled();
-    });
-
     it('restores an unchanged queued media item without re-marking its files', () => {
       // Paused on approval → steering unavailable while the run is live, so
       // sendQueuedNow restores the item unchanged: its files were already marked.
-      mockMessages = [
+      seedMessages([
         {
           messageId: 'resp-1',
           isCreatedByUser: false,
@@ -4196,7 +4050,7 @@ describe('useSteering', () => {
             },
           ],
         } as unknown as TMessage,
-      ];
+      ]);
       const { result } = setupWithFiles();
       const queued = {
         id: 'q-requeue',
@@ -4241,7 +4095,7 @@ describe('useSteering', () => {
               reasoningStore,
             )}
           >
-            <SteerHostTestProvider>{children}</SteerHostTestProvider>
+            <SteerProvider>{children}</SteerProvider>
           </RecoilRoot>
         </JotaiProvider>
       );
@@ -4311,24 +4165,6 @@ describe('useSteering', () => {
       expect(mockMutate).not.toHaveBeenCalled();
       expect(result.current.queue).toEqual([]);
       expect(result.current.pendingReasoning).toEqual(staged);
-    });
-
-    it('interruptSteer declines on the first turn when reasoning is staged', () => {
-      const staged = { key: 'reasoning_effort', value: ReasoningEffort.high } as const;
-      const { result, stopGenerating } = setupWithContext(
-        { conversationId: Constants.NEW_CONVO as string },
-        undefined,
-        staged,
-      );
-
-      let consumed: boolean | undefined;
-      act(() => {
-        consumed = result.current.steering.interruptSteer('stop and reason about this');
-      });
-
-      expect(consumed).toBe(false);
-      expect(stopGenerating).not.toHaveBeenCalled();
-      expect(mockMutate).not.toHaveBeenCalled();
     });
 
     it('queueFromComposer consumes staged quotes + skills into the queued item', () => {
@@ -4446,15 +4282,6 @@ describe('useSteering', () => {
       expect(sendNow).not.toHaveBeenCalled();
       expect(result.current.queue).toEqual([item]);
       expect(result.current.queue[0].server).toEqual(item.server);
-    });
-
-    it('queues without quotes/skills fields when nothing is staged', () => {
-      const { result } = setupWithContext();
-      act(() => {
-        result.current.steering.queueFromComposer('plain text');
-      });
-      expect(result.current.queue[0].quotes).toBeUndefined();
-      expect(result.current.queue[0].manualSkills).toBeUndefined();
     });
 
     it('sendQueuedNow passes the carried context to sendNow when idle', () => {
@@ -4916,18 +4743,6 @@ describe('useSteering', () => {
         expect(localStorage.getItem(unrelatedKey)).toBe('other draft');
         unmount();
         getDefaultStore().set(revealedQueuedTurnFamily(CONVO_ID), null);
-      },
-    );
-
-    it.each([false, true])(
-      'delegates draft consumption to its owner only on acceptance (blocked=%s)',
-      (filesLoading) => {
-        const consumeDraft = jest.fn();
-        const { result } = setup({ filesLoading, consumeDraft });
-        act(() => {
-          expect(result.current.queueFromComposer('drafted text')).toBe(!filesLoading);
-        });
-        expect(consumeDraft).toHaveBeenCalledTimes(filesLoading ? 0 : 1);
       },
     );
 

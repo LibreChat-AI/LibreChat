@@ -1,7 +1,6 @@
 import React, { useMemo, useCallback } from 'react';
 import { Feather } from 'lucide-react';
 import { Sparkles, ProviderIcon } from '@librechat/client';
-import { useGetModelsQuery } from 'librechat-data-provider/react-query';
 import {
   Permissions,
   alternateName,
@@ -14,14 +13,17 @@ import type {
   TEndpointsConfig,
   TAssistantsMap,
   TStartupConfig,
+  ProviderId,
   Assistant,
   Agent,
 } from 'librechat-data-provider';
+import type { AgentCatalogQueryResult } from '~/data-provider/Agents/queries';
 import type { ProviderIconResolution } from './useProviderIcon';
 import type { Endpoint } from '~/common';
+import { useModelCatalog, useGetEndpointsQuery, useListAssistantsQuery } from '~/data-provider';
+import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
-import { resolveProviderIcon } from './useProviderIcon';
-import { useGetEndpointsQuery } from '~/data-provider';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;
@@ -35,6 +37,7 @@ export const createEndpointIcon = (
   endpoint: string,
   { provider, imageURL }: ProviderIconResolution,
   model?: string,
+  fallbackProvider?: ProviderId | null,
 ): React.ReactNode => {
   if (endpoint === EModelEndpoint.agents) {
     return React.createElement(Feather, { size: artSize, className: artClassName });
@@ -45,9 +48,13 @@ export const createEndpointIcon = (
   }
 
   if (imageURL != null) {
-    return React.createElement('img', {
-      src: imageURL,
-      alt: `${endpoint} Icon`,
+    return React.createElement(ResolvedProviderIcon, {
+      provider,
+      fallbackProvider,
+      imageURL,
+      model,
+      size: artSize,
+      alt: endpoint ? `${endpoint} Icon` : '',
       className: artClassName,
     });
   }
@@ -62,16 +69,31 @@ export const createEndpointIcon = (
 
 export const useEndpoints = ({
   agents,
+  agentsQuery,
   assistantsMap,
   endpointsConfig,
   startupConfig,
+  only,
 }: {
   agents?: Agent[] | null;
+  agentsQuery?: Pick<
+    AgentCatalogQueryResult<Agent[]>,
+    'isLoading' | 'isError' | 'isFetching' | 'hasNextPage' | 'refetch'
+  >;
   assistantsMap?: TAssistantsMap;
   endpointsConfig: TEndpointsConfig;
   startupConfig: TStartupConfig | undefined;
+  /** A host that stores its own endpoint, such as the agent builder, lists exactly these: what
+   *  the chat's model menu hides (`modelSelect`, `addedEndpoints`) does not limit it. */
+  only?: readonly string[];
 }) => {
-  const modelsQuery = useGetModelsQuery();
+  const modelsQuery = useModelCatalog(undefined, only ? { endpoints: only } : undefined);
+  const assistantsQuery = useListAssistantsQuery(EModelEndpoint.assistants, undefined, {
+    enabled: false,
+  });
+  const azureAssistantsQuery = useListAssistantsQuery(EModelEndpoint.azureAssistants, undefined, {
+    enabled: false,
+  });
   const { data: endpoints = [] } = useGetEndpointsQuery({ select: mapEndpoints });
   const interfaceConfig = startupConfig?.interface ?? defaultInterface;
   const includedEndpoints = useMemo(
@@ -96,6 +118,9 @@ export const useEndpoints = ({
   );
 
   const filteredEndpoints = useMemo(() => {
+    if (only) {
+      return endpoints.filter((ep) => only.includes(ep));
+    }
     if (!interfaceConfig.modelSelect) {
       return [];
     }
@@ -111,7 +136,7 @@ export const useEndpoints = ({
     }
 
     return result;
-  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect]);
+  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect, only]);
 
   const endpointRequiresUserKey = useCallback(
     (ep: string) => {
@@ -122,12 +147,29 @@ export const useEndpoints = ({
 
   const mappedEndpoints: Endpoint[] = useMemo(() => {
     return filteredEndpoints.reduce<Endpoint[]>((acc, ep) => {
+      let query: { isLoading: boolean; isError: boolean; refetch: () => unknown } | undefined =
+        modelsQuery.endpointQueries[ep];
+      if (ep === EModelEndpoint.agents) query = agentsQuery;
+      if (ep === EModelEndpoint.assistants) query = assistantsQuery;
+      if (ep === EModelEndpoint.azureAssistants) query = azureAssistantsQuery;
+      const isLoading =
+        query?.isLoading ??
+        (ep === EModelEndpoint.agents ? agents == null : modelsQuery.data[ep] === undefined);
+      const isUnavailable = query?.isError ?? false;
+      const modelLabels = getEndpointField(endpointsConfig, ep, 'modelLabels');
       const hasModels =
-        (ep === EModelEndpoint.agents && ((agents?.length ?? 0) > 0 || showAgentMarketplace)) ||
-        (ep === EModelEndpoint.assistants && assistants?.length > 0) ||
+        isLoading ||
+        isUnavailable ||
+        (ep === EModelEndpoint.agents &&
+          ((agents?.length ?? 0) > 0 ||
+            showAgentMarketplace ||
+            agentsQuery?.hasNextPage === true)) ||
+        (ep === EModelEndpoint.assistants && assistants.length > 0) ||
+        (ep === EModelEndpoint.azureAssistants && azureAssistants.length > 0) ||
         (ep !== EModelEndpoint.assistants &&
+          ep !== EModelEndpoint.azureAssistants &&
           ep !== EModelEndpoint.agents &&
-          (modelsQuery.data?.[ep]?.length ?? 0) > 0);
+          (modelsQuery.data[ep]?.length ?? 0) > 0);
 
       if (ep === EModelEndpoint.agents && !hasModels) {
         return acc;
@@ -138,7 +180,20 @@ export const useEndpoints = ({
         value: ep,
         label: alternateName[ep] || ep,
         hasModels,
-        icon: createEndpointIcon(ep, resolveProviderIcon({ endpoint: ep, endpointsConfig })),
+        isLoading,
+        isUnavailable,
+        onRetry: query
+          ? () => {
+              void query.refetch();
+            }
+          : undefined,
+        modelLabels,
+        icon: createEndpointIcon(
+          ep,
+          resolveProviderIcon({ endpoint: ep, endpointsConfig }),
+          undefined,
+          resolveFallbackProvider({ endpoint: ep, endpointsConfig }),
+        ),
       };
 
       if (ep === EModelEndpoint.agents && showAgentMarketplace) {
@@ -207,7 +262,8 @@ export const useEndpoints = ({
       else if (
         ep !== EModelEndpoint.agents &&
         ep !== EModelEndpoint.assistants &&
-        (modelsQuery.data?.[ep]?.length ?? 0) > 0
+        ep !== EModelEndpoint.azureAssistants &&
+        modelsQuery.data[ep] !== undefined
       ) {
         result.models = modelsQuery.data?.[ep]?.map((model) => ({
           name: model,
@@ -220,11 +276,15 @@ export const useEndpoints = ({
     }, []);
   }, [
     agents,
+    agentsQuery,
     assistants,
+    assistantsQuery,
+    azureAssistantsQuery,
     azureAssistants,
     endpointsConfig,
     filteredEndpoints,
     modelsQuery.data,
+    modelsQuery.endpointQueries,
     showAgentMarketplace,
   ]);
 

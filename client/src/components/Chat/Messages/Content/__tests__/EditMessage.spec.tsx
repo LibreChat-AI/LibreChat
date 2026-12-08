@@ -44,11 +44,10 @@ jest.mock('~/hooks/Conversations/useGetAddedConvo', () => ({
   default: () => () => null,
 }));
 
-jest.mock('../Container', () => ({
-  __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+jest.mock('@librechat/chat/components', () => ({
+  ...jest.requireActual('@librechat/chat/components'),
+  Container: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
-
 const message = {
   messageId: 'user-1',
   parentMessageId: 'root',
@@ -212,7 +211,7 @@ describe('EditMessage', () => {
           conversationId: message.conversationId,
         }),
         expect.objectContaining({
-          overrideFiles: message.files,
+          overrideFiles: message.files ?? [],
           overrideManualSkills: message.manualSkills,
           overrideQuotes: message.quotes,
         }),
@@ -242,7 +241,7 @@ describe('EditMessage', () => {
           parentMessageId: message.parentMessageId,
           conversationId: message.conversationId,
         }),
-        expect.objectContaining({ overrideFiles: message.files }),
+        expect.objectContaining({ overrideFiles: message.files ?? [] }),
       ),
     );
     expect(setSiblingIdx).toHaveBeenCalledWith(-1);
@@ -349,9 +348,10 @@ describe('EditMessage', () => {
 
     expect(screen.queryByRole('button', { name: 'com_ui_rerun' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'com_ui_update_rerun' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeInTheDocument();
-    /** The footer's status slot answers why the action it usually carries is gone. */
-    expect(screen.getByText('com_ui_rerun_needs_user_turn')).toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: 'com_ui_save' });
+    expect(saveButton).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_rerun_needs_user_turn')).toBeNull();
+    expect(saveButton.closest('footer')?.querySelector('span')?.textContent).toBe('');
 
     /** The shortcut cannot reach it either. */
     const editor = screen.getByTestId('message-text-editor');
@@ -360,6 +360,18 @@ describe('EditMessage', () => {
 
     expect(ask).not.toHaveBeenCalled();
     expect(editor).toHaveAttribute('aria-keyshortcuts', 'Control+S Meta+S Escape');
+
+    /** Edits can still be saved directly. */
+    await user.type(editor, ' revised');
+    await user.click(saveButton);
+    await waitFor(() =>
+      expect(mockMutateAsync).toHaveBeenCalledWith({
+        conversationId: 'conversation-1',
+        model: 'test-model',
+        text: 'A second answer with no user turn behind it revised',
+        messageId: chainedAnswer.messageId,
+      }),
+    );
   });
 
   /** The importer chains each saved message onto the previous one, so a thread whose
@@ -381,8 +393,10 @@ describe('EditMessage', () => {
 
     expect(screen.queryByRole('button', { name: 'com_ui_rerun' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'com_ui_update_rerun' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeInTheDocument();
-    expect(screen.getByText('com_ui_rerun_needs_user_turn')).toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: 'com_ui_save' });
+    expect(saveButton).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_rerun_needs_user_turn')).toBeNull();
+    expect(saveButton.closest('footer')?.querySelector('span')?.textContent).toBe('');
 
     const editor = screen.getByTestId('message-text-editor');
     await user.click(editor);
@@ -390,6 +404,17 @@ describe('EditMessage', () => {
 
     expect(ask).not.toHaveBeenCalled();
     expect(editor).toHaveAttribute('aria-keyshortcuts', 'Control+S Meta+S Escape');
+
+    await user.type(editor, ' saved');
+    await user.click(saveButton);
+    await waitFor(() =>
+      expect(mockMutateAsync).toHaveBeenCalledWith({
+        conversationId: 'conversation-1',
+        model: 'test-model',
+        text: 'An imported reply with nothing before it saved',
+        messageId: rootAnswer.messageId,
+      }),
+    );
   });
 
   /** The rerun-discards-changes warning describes an action this editor does not

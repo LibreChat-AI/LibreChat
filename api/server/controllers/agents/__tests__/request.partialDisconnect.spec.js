@@ -17,6 +17,7 @@ const mockTenantStorageRun = jest.fn(async (context, callback) => {
 const mockSaveMessage = jest.fn();
 const mockGetConvo = jest.fn();
 const mockGetMessages = jest.fn();
+const mockStampConvoLastResponse = jest.fn();
 const mockIsAgentTriggerPrincipalActive = jest.fn();
 const mockFilterPersistableAbortContent = jest.fn((content) => content);
 const mockCheckAndIncrementPendingRequest = jest.fn();
@@ -41,30 +42,52 @@ const mockGenerationJobManager = {
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
+  redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
   tenantStorage: {
     run: (...args) => mockTenantStorageRun(...args),
   },
 }));
 
 jest.mock('@librechat/api', () => ({
+  assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
+  partialAssistantFields: (...args) =>
+    jest.requireActual('@librechat/api').partialAssistantFields(...args),
+  projectsAccessFor: () => async () => true,
+  toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
+  getTrustedNewConversationId: (...args) =>
+    jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
+  buildGenerationStartedResponse: (...args) =>
+    jest.requireActual('@librechat/api').buildGenerationStartedResponse(...args),
+  describeCreatedTurn: (...args) =>
+    jest.requireActual('@librechat/api').describeCreatedTurn(...args),
+  admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
+  getUserFacingGenerationError: (...args) =>
+    jest.requireActual('@librechat/api').getUserFacingGenerationError(...args),
   stampPreliminaryPrivateTextMessage: (_req, message) => message,
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
   applyForcedTemporaryRequest: jest.fn(),
   resolveResumableRetention: jest.requireActual('@librechat/api').resolveResumableRetention,
-  markAbortedCompactionContent: (...args) =>
-    jest.requireActual('@librechat/api').markAbortedCompactionContent(...args),
-  resolveDisconnectSnapshotMode: (...args) =>
-    jest.requireActual('@librechat/api').resolveDisconnectSnapshotMode(...args),
+  planDisconnectSnapshot: (...args) =>
+    jest.requireActual('@librechat/api').planDisconnectSnapshot(...args),
+  createDisconnectSnapshotQueue: (...args) =>
+    jest.requireActual('@librechat/api').createDisconnectSnapshotQueue(...args),
+  announceDisconnectSnapshot: (...args) =>
+    jest.requireActual('@librechat/api').announceDisconnectSnapshot(...args),
   settleExistingRowsBeforeErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').settleExistingRowsBeforeErrorTurn(...args),
   sendEvent: jest.fn(),
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   isScheduleFireRequest: jest.fn(() => false),
+  subscriptionGenerationFence: jest.fn(() => undefined),
+  createTriggerExecutionContext: jest.fn(() => undefined),
+  toMessageTrigger: jest.fn(() => undefined),
+  stampMessageTrigger: (_req, message) => message,
   exemptFromConcurrencyLimiter: jest.fn(() => false),
   toPendingSteer: jest.fn((item) => item),
   isSteerPreemptSupported: jest.fn(() => true),
@@ -82,15 +105,27 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
+  attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
-  shouldPersistCodeWorkspaceInitializationError:
-    jest.requireActual('@librechat/api').shouldPersistCodeWorkspaceInitializationError,
+  canPersistEventFireError: jest.requireActual('@librechat/api').canPersistEventFireError,
+  ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
+  getInitializedAgentJobMetadata:
+    jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
+  shouldPersistEventInitializationError:
+    jest.requireActual('@librechat/api').shouldPersistEventInitializationError,
+  getConversationWriteContext: jest.requireActual('@librechat/api').getConversationWriteContext,
+  isExistingEventProjectTurn: jest.requireActual('@librechat/api').isExistingEventProjectTurn,
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
   getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
   logGenerationStartFailure: jest.requireActual('@librechat/api').logGenerationStartFailure,
   startAgentProjectContextResolution:
     jest.requireActual('@librechat/api').startAgentProjectContextResolution,
+  prepareForegroundAppend: jest.fn(async ({ parent }) => ({ parent })),
+  foregroundAppendRetry: jest.requireActual('@librechat/api').foregroundAppendRetry,
+  isCompletionTurn: jest.requireActual('@librechat/api').isCompletionTurn,
   assertChatProjectInstructions: jest.requireActual('@librechat/api').assertChatProjectInstructions,
   getChatProjectTurnFailure: jest.requireActual('@librechat/api').getChatProjectTurnFailure,
   GenerationJobManager: mockGenerationJobManager,
@@ -106,6 +141,8 @@ jest.mock('@librechat/api', () => ({
     pending: new Map(),
     cleanupStarted: false,
   })),
+  createChatFinalization: (...args) =>
+    jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),
   cleanupMCPRequestContextForReq: jest.fn(),
   decrementPendingRequest: (...args) => mockDecrementPendingRequest(...args),
@@ -122,6 +159,8 @@ jest.mock('@librechat/api', () => ({
   parseAgentEventActorDetachedCompletion: jest.fn(() => undefined),
 }));
 
+// Settles a triggered run that is not a schedule's; these requests are neither.
+jest.mock('~/server/services/Events/settle', () => jest.fn(async () => true));
 jest.mock('~/server/cleanup', () => ({
   disposeClient: jest.fn(),
 }));
@@ -134,16 +173,25 @@ jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
 }));
 
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
+
 jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
   getMessages: (...args) => mockGetMessages(...args),
   getConvo: (...args) => mockGetConvo(...args),
+  stampConvoLastResponse: (...args) => mockStampConvoLastResponse(...args),
   isAgentTriggerPrincipalActive: (...args) => mockIsAgentTriggerPrincipalActive(...args),
 }));
 
 const AgentController = require('../request');
 
 describe('ResumableAgentController tenant context', () => {
+  /** The anchor is persisted and no response or error row exists yet. */
+  const anchorOnly = () =>
+    mockGetMessages.mockImplementation(async (filter) =>
+      filter.messageId === 'user-message' ? [{ _id: 'existing-anchor' }] : [],
+    );
+
   beforeEach(() => {
     jest.clearAllMocks();
     activeTenantContext = undefined;
@@ -174,6 +222,7 @@ describe('ResumableAgentController tenant context', () => {
     fading: { v: 1, budgetTokens: 50_000, masked: true },
   };
 
+  let lastAllSubscribersLeftHandler;
   const firePartialDisconnect = async (
     user,
     jobRecord = { createdAt: 1000, contextMeta: partialContextMeta },
@@ -183,6 +232,7 @@ describe('ResumableAgentController tenant context', () => {
       conversationId: 'conversation-123',
       user: user.id,
       tenantId: user.tenantId,
+      messageHistoryRevision: 'observed-revision',
       createdAt: '2026-07-31T00:00:00.000Z',
     });
     let allSubscribersLeftHandler;
@@ -201,6 +251,7 @@ describe('ResumableAgentController tenant context', () => {
         on: jest.fn((event, handler) => {
           if (event === 'allSubscribersLeft') {
             allSubscribersLeftHandler = handler;
+            lastAllSubscribersLeftHandler = handler;
           }
         }),
       },
@@ -250,9 +301,10 @@ describe('ResumableAgentController tenant context', () => {
 
   it('carries the context meta the run published onto the partial response saved on disconnect', async () => {
     await firePartialDisconnect({ id: 'user-123', tenantId: 'tenant-a' });
+    expect(mockStampConvoLastResponse).not.toHaveBeenCalled();
 
     expect(mockSaveMessage).toHaveBeenCalledWith(
-      expect.any(Object),
+      expect.objectContaining({ messageHistoryRevision: 'observed-revision' }),
       expect.objectContaining({
         messageId: 'response-message',
         unfinished: true,
@@ -358,18 +410,227 @@ describe('ResumableAgentController tenant context', () => {
     expect(mockSaveMessage).not.toHaveBeenCalled();
   });
 
-  /** Ordinary turns keep the pre-change behavior exactly: their snapshot is
-   *  the fallback row even when the job record has settled, because the
-   *  terminal row write may still fail. */
-  it('still persists an ordinary partial save when the job record has settled', async () => {
+  /** An ordinary turn's record cannot prove its response row landed (a
+   *  terminal transition without a write leaves the same record), so its
+   *  snapshot stays the fallback row, in its live shape. */
+  it.each([
+    ['a settled record', {}],
+    ['a pending terminal write', { terminalPersistencePending: true }],
+    ['a reconciliation frame', { finalEvent: JSON.stringify({ final: true, reconcile: true }) }],
+  ])('keeps an ordinary partial save as the fallback behind %s', async (_label, record) => {
     await firePartialDisconnect(
       { id: 'user-123' },
-      { createdAt: 1000, status: 'error' },
+      { createdAt: 1000, status: 'complete', ...record },
       { aggregatedContent: [{ type: 'text', text: 'Partial response' }] },
     );
 
     expect(mockSaveMessage).toHaveBeenCalledTimes(1);
     const [, savedMessage] = mockSaveMessage.mock.calls[0];
     expect(savedMessage).toMatchObject({ unfinished: true, error: false });
+  });
+  /** The terminal write failed and settled for a reconciliation frame: the
+   *  snapshot is the turn's only row, so it persists with the terminal
+   *  outcome (the typed failure for content with no summary) and envelope. */
+  it('promotes a reconciled compaction snapshot to the terminal row', async () => {
+    anchorOnly();
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      {
+        body: { compact: true },
+        aggregatedContent: [{ type: 'think', think: 'Picking what to summarize' }],
+      },
+    );
+
+    expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+    const [, savedMessage] = mockSaveMessage.mock.calls[0];
+    expect(savedMessage).toMatchObject({ unfinished: false, error: true });
+    expect(savedMessage.content).toEqual([
+      { type: 'think', think: 'Picking what to summarize' },
+      expect.objectContaining({ type: 'error', initiatedBy: 'user' }),
+    ]);
+    expect(mockStampConvoLastResponse).toHaveBeenCalledWith(
+      'user-123',
+      'conversation-123',
+      'response-message',
+    );
+  });
+  /** A reconciliation frame does not prove the row is missing: an error turn
+   *  saved before it is a settled row the promotion must not overwrite. */
+  it('withholds a reconciled snapshot when a settled response row exists', async () => {
+    mockGetMessages.mockImplementation(async (filter) =>
+      filter.messageId === 'response-message'
+        ? [{ _id: 'error-row', unfinished: false }]
+        : [{ _id: 'existing-anchor' }],
+    );
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      {
+        body: { compact: true },
+        aggregatedContent: [{ type: 'text', text: 'Partial response' }],
+      },
+    );
+
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+  });
+  it('promotes a compaction snapshot on a later disconnect after a live save', async () => {
+    mockGetMessages.mockImplementation(async (filter) =>
+      filter.messageId === 'user-message' ? [{ _id: 'existing-anchor' }] : [],
+    );
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      { createdAt: 1000, status: 'running' },
+      { body: { compact: true } },
+    );
+    expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+    expect(mockSaveMessage.mock.calls[0][1]).toMatchObject({ unfinished: true });
+
+    mockGenerationJobManager.getJobStore.mockReturnValue({
+      getJob: jest.fn().mockResolvedValue({
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      }),
+    });
+    mockGetMessages.mockImplementation(async (filter) =>
+      filter.messageId === 'user-message'
+        ? [{ _id: 'existing-anchor' }]
+        : [{ _id: 'live-row', unfinished: true }],
+    );
+    await lastAllSubscribersLeftHandler([{ type: 'text', text: 'Partial response' }]);
+
+    expect(mockSaveMessage).toHaveBeenCalledTimes(2);
+    expect(mockSaveMessage.mock.calls[1][1]).toMatchObject({ unfinished: false, error: true });
+  });
+
+  it('logs a failed row read while planning the snapshot instead of rejecting the listener', async () => {
+    const readError = new Error('read failed');
+    mockGetMessages.mockImplementation(async (filter) => {
+      if (filter.messageId === 'user-message') {
+        return [{ _id: 'existing-anchor' }];
+      }
+      throw readError;
+    });
+    await expect(
+      firePartialDisconnect(
+        { id: 'user-123' },
+        {
+          createdAt: 1000,
+          status: 'error',
+          finalEvent: JSON.stringify({ final: true, reconcile: true }),
+        },
+        {
+          body: { compact: true },
+          aggregatedContent: [{ type: 'text', text: 'Partial response' }],
+        },
+      ),
+    ).resolves.not.toThrow();
+
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      '[ResumableAgentController] Error planning partial response:',
+      readError,
+    );
+  });
+  it('withholds a reconciled snapshot when the error turn saved its anchor-derived row', async () => {
+    mockGetMessages.mockImplementation(
+      async (filter) =>
+        ({
+          'user-message': [{ _id: 'existing-anchor' }],
+          'user-message_': [{ _id: 'error-row', unfinished: false }],
+        })[filter.messageId] ?? [],
+    );
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      {
+        body: { compact: true },
+        aggregatedContent: [{ type: 'text', text: 'Partial response' }],
+      },
+    );
+
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+  });
+
+  /** Without a persisted anchor the promotion is withheld: the fallback must
+   *  not recreate the orphan the absent-anchor abort suppressed. */
+  it('withholds a reconciled snapshot whose anchor was never persisted', async () => {
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      {
+        body: { compact: true },
+        aggregatedContent: [{ type: 'text', text: 'Partial response' }],
+      },
+    );
+
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+  });
+
+  /** An empty snapshot on a reconciled compaction still records the turn:
+   *  the terminal synthesis appends the typed failure from nothing. */
+  it('synthesizes the terminal outcome for an empty reconciled compaction snapshot', async () => {
+    anchorOnly();
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'error',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      { body: { compact: true }, aggregatedContent: [] },
+    );
+
+    expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+    const [, savedMessage] = mockSaveMessage.mock.calls[0];
+    expect(savedMessage).toMatchObject({ unfinished: false, error: true });
+    expect(savedMessage.content).toEqual([
+      expect.objectContaining({ type: 'error', initiatedBy: 'user' }),
+    ]);
+  });
+
+  /** A completed claim's promoted snapshot settles as a finished row, not an
+   *  error. */
+  it('settles a completed reconciled snapshot as a finished row', async () => {
+    anchorOnly();
+    await firePartialDisconnect(
+      { id: 'user-123' },
+      {
+        createdAt: 1000,
+        status: 'complete',
+        finalEvent: JSON.stringify({ final: true, reconcile: true }),
+      },
+      {
+        body: { compact: true },
+        aggregatedContent: [
+          {
+            type: 'summary',
+            content: [{ type: 'text', text: 'A finished checkpoint.' }],
+            boundary: { messageId: 'm', contentIndex: 0 },
+          },
+        ],
+      },
+    );
+
+    expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+    const [, savedMessage] = mockSaveMessage.mock.calls[0];
+    expect(savedMessage).toMatchObject({ unfinished: false, error: false });
   });
 });

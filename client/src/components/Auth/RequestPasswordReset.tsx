@@ -1,27 +1,44 @@
-import { useState, ReactNode } from 'react';
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
 import { loginPage } from 'librechat-data-provider';
-import { Spinner, Button, Alert, Input } from '@librechat/client';
 import { useRequestPasswordResetMutation } from 'librechat-data-provider/react-query';
-import type { TRequestPasswordReset, TRequestPasswordResetResponse } from 'librechat-data-provider';
-import type { FC } from 'react';
+import { FieldMessage, Spinner, Button, Alert, Input, floatingLabel } from '@librechat/client';
+import type { TRequestPasswordReset } from 'librechat-data-provider';
+import type { FC, ReactNode } from 'react';
 import type { TLoginLayoutContext } from '~/common';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
 import { useLocalize } from '~/hooks';
+import cn from '~/utils/cn';
 
-const BodyTextWrapper: FC<{ children: ReactNode }> = ({ children }) => {
+const BodyTextWrapper: FC<{ children: ReactNode; unavailable?: boolean }> = ({
+  children,
+  unavailable,
+}) => {
   return (
-    <Alert variant="success" icon={false} elevation="raised" size="roomy" className="mt-6">
+    <Alert
+      variant={unavailable ? 'info' : 'success'}
+      icon={false}
+      elevation="raised"
+      size="roomy"
+      className="mt-6"
+    >
       {children}
     </Alert>
   );
 };
 
-const ResetPasswordBodyText = () => {
+const ResetPasswordBodyText = ({ unavailable = false }: { unavailable?: boolean }) => {
   const localize = useLocalize();
   return (
     <div className="flex flex-col space-y-4">
-      <p>{localize('com_auth_reset_password_if_email_exists')}</p>
+      <p>
+        {localize(
+          unavailable
+            ? 'com_auth_reset_password_unavailable'
+            : 'com_auth_reset_password_if_email_exists',
+        )}
+      </p>
       <a
         className="text-accent-primary hover:text-accent-primary-hover inline-flex text-sm font-medium transition-colors"
         href={loginPage()}
@@ -47,22 +64,9 @@ function RequestPasswordReset() {
 
   const onSubmit = (data: TRequestPasswordReset) => {
     requestPasswordReset.mutate(data, {
-      onSuccess: (data: TRequestPasswordResetResponse) => {
-        if (data.link && !startupConfig?.emailEnabled) {
-          setHeaderText('com_auth_reset_password');
-          setBodyText(
-            <span>
-              {localize('com_auth_click')}{' '}
-              <a className="text-accent-primary hover:underline" href={data.link}>
-                {localize('com_auth_here')}
-              </a>{' '}
-              {localize('com_auth_to_reset_your_password')}
-            </span>,
-          );
-        } else {
-          setHeaderText('com_auth_reset_password_link_sent');
-          setBodyText(<ResetPasswordBodyText />);
-        }
+      onSuccess: () => {
+        setHeaderText('com_auth_reset_password_link_sent');
+        setBodyText(<ResetPasswordBodyText />);
       },
       onError: () => {
         setHeaderText('com_auth_reset_password_link_sent');
@@ -70,6 +74,18 @@ function RequestPasswordReset() {
       },
     });
   };
+
+  if (!startupConfig) {
+    return null;
+  }
+
+  if (!startupConfig.emailEnabled) {
+    return (
+      <BodyTextWrapper unavailable>
+        <ResetPasswordBodyText unavailable />
+      </BodyTextWrapper>
+    );
+  }
 
   if (bodyText) {
     return <BodyTextWrapper>{bodyText}</BodyTextWrapper>;
@@ -82,7 +98,7 @@ function RequestPasswordReset() {
       method="POST"
       onSubmit={handleSubmit(onSubmit)}
     >
-      <div className="space-y-2">
+      <div className="space-y-1">
         <div className="relative">
           <Input
             colorTransition
@@ -97,8 +113,8 @@ function RequestPasswordReset() {
                 message: localize('com_auth_email_min_length'),
               },
               maxLength: {
-                value: 120,
-                message: localize('com_auth_email_max_length'),
+                value: AUTH_EMAIL_MAX_LENGTH,
+                message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
               },
               pattern: {
                 value: /\S+@\S+\.\S+/,
@@ -106,21 +122,21 @@ function RequestPasswordReset() {
               },
             })}
             aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'email-error' : undefined}
             variant="floating"
             placeholder=" "
           />
           <label
             htmlFor="email"
-            className="bg-surface-primary text-text-secondary peer-placeholder-shown:text-text-tertiary peer-focus:text-accent-primary peer-placeholder-shown:top-theme-auth-label-rest absolute inset-s-2 -top-2 z-10 px-2 text-sm transition-all peer-placeholder-shown:text-base peer-focus:-top-2 peer-focus:text-sm"
+            className={cn(
+              floatingLabel,
+              'text-text-secondary peer-placeholder-shown:text-text-tertiary start-2 scale-90 text-base peer-focus:scale-90',
+            )}
           >
             {localize('com_auth_email_address')}
           </label>
         </div>
-        {errors.email && (
-          <p role="alert" className="text-text-destructive text-sm font-medium">
-            {errors.email.message}
-          </p>
-        )}
+        <FieldMessage id="email-error" message={errors.email?.message} className="mt-1" />
       </div>
       <div className="space-y-4">
         <Button

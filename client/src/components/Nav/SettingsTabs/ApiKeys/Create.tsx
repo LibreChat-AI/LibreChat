@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useCreateAgentApiKeyMutation } from 'librechat-data-provider/react-query';
-import { Button, Input, Label, Radio, Spinner, useToastContext } from '@librechat/client';
+import { cn, Button, Input, Label, Radio, Spinner, useToastContext } from '@librechat/client';
 import type { TAgentApiKeyCreateResponse } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import { computeExpiresAt, formatDate, DEFAULT_EXPIRY, EXPIRY_OPTIONS } from './utils';
@@ -13,6 +14,8 @@ type CreateProps = {
 
 export default function Create({ onCreated, onCancel }: CreateProps) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
   const { showToast } = useToastContext();
   const [name, setName] = useState('');
   const [nameError, setNameError] = useState(false);
@@ -63,7 +66,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
           placeholder={localize('com_ui_api_key_name_placeholder')}
         />
         {nameError && (
-          <p id="api-key-name-error" role="alert" className="text-xs text-text-destructive">
+          <p id="api-key-name-error" role="alert" className="text-text-destructive text-xs">
             {localize('com_ui_api_key_name_required')}
           </p>
         )}
@@ -72,6 +75,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
         <Label id="api-key-expiry-label">{localize('com_ui_api_key_expiration')}</Label>
         <Radio
           fullWidth
+          wrap
           value={expiry}
           onChange={setExpiry}
           aria-labelledby="api-key-expiry-label"
@@ -80,13 +84,13 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
             label: localize(labelKey),
           }))}
         />
-        <p className="text-xs text-text-secondary">
+        <p className="text-text-secondary text-xs">
           {expiresAt == null
             ? localize('com_ui_api_key_no_expiration')
-            : localize('com_ui_api_key_expires_on', { 0: formatDate(expiresAt) })}
+            : localize('com_ui_api_key_expires_on', { 0: formatDate(expiresAt, locale) })}
         </p>
       </div>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button
           type="button"
           variant="outline"
@@ -102,7 +106,17 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
           aria-busy={createMutation.isLoading}
           aria-label={localize('com_ui_create')}
         >
-          {createMutation.isLoading ? <Spinner className="h-4 w-4" /> : localize('com_ui_create')}
+          <span className="inline-grid place-items-center">
+            <span
+              aria-hidden={createMutation.isLoading || undefined}
+              className={cn('col-start-1 row-start-1', createMutation.isLoading && 'opacity-0')}
+            >
+              {localize('com_ui_create')}
+            </span>
+            {createMutation.isLoading && (
+              <Spinner size={16} className="col-start-1 row-start-1 size-4" />
+            )}
+          </span>
         </Button>
       </div>
     </form>

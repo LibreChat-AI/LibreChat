@@ -1,7 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getScoreDestinations, type LangfuseScoreDestination } from './destinations';
-import { isLangfuseTraceAllowed } from './policy';
+import type { LangfuseScoreDestination } from './destinations';
+import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
+import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
 import { redirectPolicyFor } from './utils';
 
@@ -15,6 +16,13 @@ export type LangfuseFeedbackMetadata = Record<string, string | number | boolean 
 
 export type SendFeedbackScoreParams = {
   traceId: string;
+  /** Stable source-specific identity; omitted for the existing browser feedback score. */
+  scoreId?: string;
+  /** Retained provider identity date for durable channel feedback updates. */
+  scoreTimestamp?: string;
+  signal?: AbortSignal;
+  /** Internal dispatch fence for callers holding a bounded export lease. Never serialized. */
+  assertActive?: () => void;
   sampled?: boolean;
   destinationIds?: string[];
   feedback?: LangfuseFeedback | null;
@@ -41,6 +49,7 @@ type LangfuseScorePayload = {
   id: string;
   traceId: string;
   name: 'user-feedback';
+  timestamp?: string;
   value: number;
   dataType: 'BOOLEAN';
   comment?: string;
@@ -64,59 +73,77 @@ function cleanMetadata(
   );
 }
 
-async function deleteScore(destination: LangfuseScoreDestination, scoreId: string): Promise<void> {
-  const res = await fetch(
-    `${destination.baseUrl}/api/public/scores/${encodeURIComponent(scoreId)}`,
-    {
-      method: 'DELETE',
-      headers: mergeHeaders(destination.headers, { Authorization: destination.authorization }),
-      ...redirectPolicyFor(destination.headers),
-    },
-  );
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`score delete ${res.status}: ${await res.text()}`);
-  }
-}
-
-async function createScore(
+async function dispatchScore(
   destination: LangfuseScoreDestination,
-  payload: LangfuseScorePayload,
-): Promise<void> {
-  const res = await fetch(`${destination.baseUrl}/api/public/scores`, {
-    method: 'POST',
+  scoreId: string,
+  method: 'POST' | 'DELETE',
+  body: string | undefined,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
+  const url = `${destination.baseUrl}/api/public/scores`;
+  const response = await fetch(method === 'POST' ? url : `${url}/${encodeURIComponent(scoreId)}`, {
+    method,
+    signal,
     headers: mergeHeaders(destination.headers, {
       Authorization: destination.authorization,
-      'Content-Type': 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
     }),
-    body: JSON.stringify(payload),
+    body,
     ...redirectPolicyFor(destination.headers),
   });
-  if (!res.ok) {
-    throw new Error(`score create ${res.status}: ${await res.text()}`);
+  // The body is not part of the score contract. Release it without reading or logging it.
+  void response.body?.cancel().catch(() => {});
+  if (response.ok || (method === 'DELETE' && response.status === 404)) {
+    return;
   }
+  return response.status;
+}
+
+/** Metadata keys carrying user-written or personal values, dropped under
+ *  metricsOnly: the sender is a person's display name, tag is user input. */
+const FEEDBACK_CONTENT_METADATA_KEYS = new Set(['sender', 'tag']);
+
+function stripFeedbackContent(
+  metadata: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  return Object.fromEntries(
+    Object.entries(metadata).filter(([key]) => !FEEDBACK_CONTENT_METADATA_KEYS.has(key)),
+  );
 }
 
 function buildScorePayload({
   scoreId,
+  scoreTimestamp,
   traceId,
   feedback,
   metadata,
   observationId,
+  metricsOnly,
 }: {
   scoreId: string;
+  scoreTimestamp?: string;
   traceId: string;
   feedback: LangfuseFeedback;
   metadata: LangfuseFeedbackMetadata;
   observationId?: string;
+  metricsOnly: boolean;
 }): LangfuseScorePayload {
+  const fullMetadata = cleanMetadata({
+    ...metadata,
+    rating: feedback.rating,
+    tag: feedback.tag,
+  });
   return {
     id: scoreId,
+    ...(scoreTimestamp ? { timestamp: scoreTimestamp } : {}),
     traceId,
     name: 'user-feedback',
     value: feedback.rating === 'thumbsUp' ? 1 : 0,
     dataType: 'BOOLEAN',
-    comment: [feedback.tag, feedback.text].filter(Boolean).join(' — ') || undefined,
-    metadata: cleanMetadata({ ...metadata, rating: feedback.rating, tag: feedback.tag }),
+    comment: metricsOnly
+      ? undefined
+      : [feedback.tag, feedback.text].filter(Boolean).join(': ') || undefined,
+    metadata: metricsOnly ? stripFeedbackContent(fullMetadata) : fullMetadata,
     ...(observationId ? { observationId } : {}),
     ...(ENVIRONMENT ? { environment: ENVIRONMENT } : {}),
   };
@@ -124,6 +151,10 @@ function buildScorePayload({
 
 export async function sendFeedbackScore({
   traceId,
+  scoreId: requestedScoreId,
+  scoreTimestamp,
+  signal,
+  assertActive,
   sampled,
   destinationIds,
   feedback,
@@ -133,6 +164,8 @@ export async function sendFeedbackScore({
   centralTraceExportEnabled,
   isTemporary,
 }: SendFeedbackScoreParams): Promise<void> {
+  assertActive?.();
+  signal?.throwIfAborted();
   if (!traceId || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
     return;
   }
@@ -141,28 +174,36 @@ export async function sendFeedbackScore({
   const destinations = (
     await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled })
   ).filter(({ id }) => destinationIdSet == null || (id != null && destinationIdSet.has(id)));
+  assertActive?.();
+  signal?.throwIfAborted();
   if (destinations.length === 0) {
     return;
   }
 
-  const scoreId = `feedback-${traceId}`;
+  const scoreId = requestedScoreId ?? `feedback-${traceId}`;
   const payload = feedback?.rating
-    ? buildScorePayload({ scoreId, traceId, feedback, metadata, observationId })
+    ? buildScorePayload({
+        scoreId,
+        scoreTimestamp,
+        traceId,
+        feedback,
+        metadata,
+        observationId,
+        metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
+      })
     : undefined;
 
+  const operation = payload ? 'create' : 'delete';
+  const method = payload ? 'POST' : 'DELETE';
+  const body = payload ? JSON.stringify(payload) : undefined;
   const results = await Promise.allSettled(
-    destinations.map((destination) =>
-      payload ? createScore(destination, payload) : deleteScore(destination, scoreId),
-    ),
+    destinations.map((destination) => dispatchScore(destination, scoreId, method, body, signal)),
   );
   const failures: string[] = [];
 
   results.forEach((result, index) => {
     const destination = destinations[index];
-    if (!destination) {
-      return;
-    }
-    if (result.status === 'fulfilled') {
+    if (result.status === 'fulfilled' && result.value === undefined) {
       logger.debug(
         `[langfuse] ${destination.name} feedback score ${
           payload ? 'sent' : 'deleted'
@@ -171,17 +212,10 @@ export async function sendFeedbackScore({
       return;
     }
 
-    logger.error(
-      `[langfuse] ${destination.name} feedback score ${
-        payload ? 'send' : 'delete'
-      } failed for trace ${traceId}:`,
-      result.reason,
-    );
-    failures.push(
-      `langfuse ${destination.name} score ${payload ? 'create' : 'delete'} failed: ${
-        result.reason instanceof Error ? result.reason.message : String(result.reason)
-      }`,
-    );
+    const status = result.status === 'fulfilled' ? `HTTP ${result.value}` : 'request failed';
+    const failure = `${destination.name} feedback score ${operation} failed: ${status}`;
+    logger.error(`[langfuse] ${failure}`);
+    failures.push(`langfuse ${failure}`);
   });
 
   if (failures.length > 0) {

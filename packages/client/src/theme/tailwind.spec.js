@@ -87,6 +87,20 @@ function tailwindDefault(variable) {
 }
 
 describe('LibreChat Tailwind preset', () => {
+  it('ships the phase ticker animation properties without changing transition easing', async () => {
+    const css = await generate([
+      'animation-ease-fold',
+      'animation-fill-forwards',
+      'fill-mode-forwards',
+    ]);
+
+    expect(rule(css, 'animation-ease-fold')).toBe(
+      'animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);',
+    );
+    expect(rule(css, 'animation-fill-forwards')).toBe('animation-fill-mode: forwards;');
+    expect(rule(css, 'animation-fill-forwards')).toBe(rule(css, 'fill-mode-forwards'));
+  });
+
   it('owns the loading-dot delay with a zero-delay fallback for plain preset consumers', async () => {
     const css = await generate(['animate-loading-dot']);
 
@@ -115,14 +129,63 @@ describe('LibreChat Tailwind preset', () => {
     expect(fallback).toContain('--theme-switch-width');
   });
 
+  it('publishes the chat motion roles the package components write', async () => {
+    const css = await generate([
+      'transition-reveal',
+      'transition-crossfade',
+      'transition-max-width',
+      'transition-stroke-dashoffset',
+      'transition-height',
+      'transition-grid-rows',
+      'transition-chevron',
+      'transition-grid-cols',
+      'transition-slide',
+      'transition-overlay',
+      'blur-crossfade',
+    ]);
+
+    expect(rule(css, 'transition-reveal')).toContain(
+      'transition-property: opacity, color, background-color',
+    );
+    expect(rule(css, 'transition-crossfade')).toContain(
+      'transition-property: opacity, transform, filter',
+    );
+    expect(rule(css, 'transition-max-width')).toContain('transition-property: max-width');
+    expect(rule(css, 'transition-stroke-dashoffset')).toContain(
+      'transition-property: stroke-dashoffset',
+    );
+    expect(rule(css, 'transition-height')).toContain('transition-property: height');
+    expect(rule(css, 'transition-grid-rows')).toContain('transition-property: grid-template-rows');
+    expect(rule(css, 'transition-chevron')).toContain(
+      'transition-property: opacity, transform, rotate',
+    );
+    expect(rule(css, 'transition-grid-cols')).toContain(
+      'transition-property: grid-template-columns',
+    );
+    expect(rule(css, 'transition-slide')).toContain('transition-property: opacity, translate');
+    expect(rule(css, 'transition-overlay')).toContain(
+      'transition-property: opacity, transform, visibility',
+    );
+    expect(rule(css, 'blur-crossfade')).toContain('blur(2px)');
+  });
+
   it('generates every component animation and its keyframes together', async () => {
-    const names = ['loading-dot', 'accordion-down', 'accordion-up', 'caret-blink'];
+    const names = [
+      'loading-dot',
+      'accordion-down',
+      'accordion-up',
+      'caret-blink',
+      'collapsible-down',
+      'collapsible-up',
+    ];
     const css = await generate(names.map((name) => `animate-${name}`));
 
     for (const name of names) {
       expect(css).toContain(`.animate-${name}`);
       expect(css).toContain(`@keyframes ${name}`);
     }
+    expect(rule(css, 'animate-collapsible-up')).toContain('cubic-bezier(0.23, 1, 0.32, 1)');
+    expect(rule(css, 'animate-collapsible-up')).not.toContain('cubic-bezier(0.4, 0, 1, 1)');
   });
 
   it('publishes the appearance roles without removing Tailwind defaults', async () => {
@@ -247,9 +310,7 @@ describe('LibreChat Tailwind preset', () => {
       expect(css).toContain(`var(${property}, ${fallback})`);
     });
 
-    expect(rule(css, 'max-h-theme-list')).toContain(
-      'var(--radix-select-content-available-height, 100dvh)',
-    );
+    expect(rule(css, 'max-h-theme-list')).toContain('var(--popover-available-height, 100dvh)');
 
     /** The tap-target floor is the role's reason to exist, so the floor itself is asserted
      *  rather than only the control-height variable it is built from. */
@@ -275,6 +336,19 @@ describe('LibreChat Tailwind preset', () => {
     );
     expect(buttons).toContain(
       `width: max(var(--theme-button-height, ${defaultAppearance.buttonHeight}), 24px)`,
+    );
+
+    /** The field heights hold the floor the field stylesheet sets on touch devices, and draw the
+     *  theme's own height wherever that floor is unset. */
+    const fields = await generate(['h-theme-field', 'h-theme-field-lg', 'h-theme-auth-field']);
+    [
+      ['--theme-field-height', defaultAppearance.fieldHeight],
+      ['--theme-field-height-lg', defaultAppearance.fieldHeightLg],
+      ['--theme-auth-field-height', defaultAppearance.authFieldHeight],
+    ].forEach(([property, fallback]) =>
+      expect(fields).toContain(
+        `height: max(var(${property}, ${fallback}), var(--lc-field-floor, 0px))`,
+      ),
     );
 
     /** A stylesheet that predates the control spacing roles pads controls with the shared
@@ -479,7 +553,7 @@ describe('radius, font and shadow scales', () => {
     expect(defaultAppearance.radius2xl).toBe(tailwindDefault('--radius-2xl'));
     expect(defaultAppearance.radius3xl).toBe(tailwindDefault('--radius-3xl'));
 
-    expect(defaultAppearance.fontFamily).toBe('Inter, sans-serif');
+    expect(defaultAppearance.fontFamily).toBe("Inter, 'Inter Fallback', sans-serif");
     expect(defaultAppearance.monoFontFamily).toBe(
       "'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, 'Cascadia Mono', 'Liberation Mono', Consolas, monospace",
     );

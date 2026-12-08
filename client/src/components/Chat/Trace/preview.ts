@@ -1,9 +1,13 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import {
+  hasParallelLanes,
+  getActivityLabelPart,
+  getActivityLabelText,
+  isPhaseActivityLabel,
+} from '@librechat/chat';
+import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { TraceModel } from './model';
-import { getActivityLabelPart, getActivityLabelText, isPhaseActivityLabel } from '~/utils';
 import { isModelCall, isToolWork } from './model';
-import { hasParallelLanes } from '~/utils/lanes';
 
 const PREVIEW_LENGTH = 160;
 const ELLIPSIS = '…';
@@ -120,7 +124,7 @@ function runStepOf(call: ToolCallPart | undefined): string | undefined {
  * another run step (consecutive tool-only calls). Parallel calls share a step.
  */
 export function buildMessagePreview(message: TMessage | undefined): MessagePreview {
-  const parts: TMessageContentParts[] = message?.content ?? [];
+  const parts: StoredContentPart[] = message?.content ?? [];
   const steps: StepPreview[] = [];
   let current: StepPreview | null = null;
   let afterToolCall = false;
@@ -137,7 +141,7 @@ export function buildMessagePreview(message: TMessage | undefined): MessagePrevi
     return current;
   };
   /** A handoff: output from another agent is that agent's own model call. */
-  const handoff = (part: TMessageContentParts): boolean => {
+  const handoff = (part: StoredContentPart): boolean => {
     const agentId = part.agentId;
     const changed = agentId != null && roundAgent != null && agentId !== roundAgent;
     roundAgent = agentId ?? roundAgent;

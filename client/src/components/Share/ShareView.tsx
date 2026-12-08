@@ -1,9 +1,11 @@
 import { memo, useState, useCallback, useContext } from 'react';
 import Cookies from 'js-cookie';
-import { useStore } from 'jotai';
 import { buildTree } from 'librechat-data-provider';
+import { useSetAtom, useAtom, useStore } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
 import { useParams, useNavigate } from 'react-router-dom';
+import { activeSubagentPanel } from '@librechat/chat/react';
+import { SharedSubagentActivityDialog } from '@librechat/chat/components';
 import { useGetSharedMessages } from 'librechat-data-provider/react-query';
 import { CalendarDays, ExternalLink, RefreshCw, Settings, MessageSquarePlus } from 'lucide-react';
 import {
@@ -24,10 +26,10 @@ import {
   CodeHighlightThrottleContext,
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
-import SharedSubagentActivityDialog from '~/components/Chat/Subagents/SharedSubagentActivityDialog';
-import { cn, DEFAULT_APP_TITLE, getResponseStatus, selectActiveBranchTail } from '~/utils';
+import { DEFAULT_APP_TITLE, getResponseStatus, selectActiveBranchTail } from '~/utils';
 import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
 import AnalyticsConsentToggle from '../Nav/SettingsTabs/Data/AnalyticsConsent';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useDeploymentThemeOverride } from '~/Providers/DeploymentTheme';
 import { useLocalize, useDocumentTitle, useAuthContext } from '~/hooks';
 import { ThemeSelector, LangSelector } from '~/components/Appearance';
@@ -53,7 +55,9 @@ function SharedView() {
   const { isAuthReady } = useAuthContext();
   const { theme, setTheme } = useContext(ThemeContext);
   const { shareId } = useParams();
+  const run = useSetAtom(runPlaygroundAction);
   const jotaiStore = useStore();
+  const [subagentSelection, setSubagentSelection] = useAtom(activeSubagentPanel);
   const {
     data: config,
     isError: configFailed,
@@ -127,12 +131,14 @@ function SharedView() {
     if (shareId == null || shareId === '') {
       return;
     }
-    forkSharedConvo({
-      shareId,
-      targetMessageIndex: getActiveTargetIndex(),
-      shareRevision: data?.updatedAt,
-    });
-  }, [shareId, forkSharedConvo, getActiveTargetIndex, data?.updatedAt]);
+    run(() =>
+      forkSharedConvo({
+        shareId,
+        targetMessageIndex: getActiveTargetIndex(),
+        shareRevision: data?.updatedAt,
+      }),
+    );
+  }, [run, shareId, forkSharedConvo, getActiveTargetIndex, data?.updatedAt]);
 
   // configure document title
   const chatTitleInTab = useRecoilValue(store.chatTitleInTab);
@@ -188,7 +194,11 @@ function SharedView() {
   let content: JSX.Element;
   if (!isAuthReady || isLoading || configLoading) {
     content = (
-      <div className="flex h-screen items-center justify-center">
+      <div
+        role="status"
+        aria-label={localize('com_ui_loading')}
+        className="flex h-screen items-center justify-center"
+      >
         <Spinner className="" />
       </div>
     );
@@ -208,7 +218,10 @@ function SharedView() {
           langfuseSessionUrl={data.langfuseSessionUrl}
           onContinue={handleContinue}
           isContinuing={forkShare.isLoading}
-          analyticsConfigured={hasAnalyticsGtmId(config?.analyticsGtmId)}
+          analyticsConfigured={
+            hasAnalyticsGtmId(config?.analyticsGtmId) &&
+            config?.interface?.analyticsConsent !== false
+          }
         />
         <ShareMessagesProvider messages={data.messages}>
           <MessagesView messagesTree={messagesTree} conversationId={SHARED_CONVO_KEY} />
@@ -240,7 +253,10 @@ function SharedView() {
       <div className="text-text-primary relative flex h-full min-h-0 flex-col" role="presentation">
         {content}
         {footer}
-        <AnalyticsConsent gtmId={config?.analyticsGtmId} />
+        <AnalyticsConsent
+          gtmId={config?.analyticsGtmId}
+          consentRequired={config?.interface?.analyticsConsent !== false}
+        />
       </div>
     </div>
   );
@@ -269,7 +285,12 @@ function SharedView() {
               {artifactsContainer}
             </main>
           </div>
-          <SharedSubagentActivityDialog shareId={shareId} messages={data?.messages} />
+          <SharedSubagentActivityDialog
+            shareId={shareId}
+            messages={data?.messages}
+            selected={subagentSelection}
+            setSelected={setSubagentSelection}
+          />
         </AppChatSurface>
       </ShareContext.Provider>
     </CodeHighlightThrottleContext.Provider>
@@ -359,7 +380,7 @@ export function ShareHeader({
 }: ShareHeaderProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsContent, setSettingsContent] = useState<HTMLDivElement | null>(null);
-  const isMobile = useMediaQuery('(max-width: 767px)');
+  const isDesktop = useMediaQuery('(min-width: 48rem)');
 
   const handleDialogOutside = useCallback((event: Event) => {
     const target = event.target as HTMLElement | null;
@@ -382,9 +403,14 @@ export function ShareHeader({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 md:flex-nowrap md:self-start">
+          <div className="flex flex-wrap items-center justify-end gap-2 md:shrink-0 md:flex-nowrap md:self-start">
             {langfuseSessionUrl && (
-              <Button asChild variant="outline" shape="round" className="border-border-medium">
+              <Button
+                asChild
+                variant="outline"
+                shape="round"
+                className="h-auto min-h-10 max-w-full text-center whitespace-normal md:whitespace-nowrap"
+              >
                 <a href={langfuseSessionUrl} target="_blank" rel="noopener noreferrer">
                   <span>{langfuseSessionLabel}</span>
                   <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
@@ -397,31 +423,27 @@ export function ShareHeader({
               onClick={onContinue}
               disabled={isContinuing}
               shape="round"
+              className="h-auto min-h-10 max-w-full text-center whitespace-normal md:whitespace-nowrap"
             >
               {isContinuing ? (
-                <Spinner className="size-4" />
+                <Spinner className="size-4 shrink-0" />
               ) : (
-                <MessageSquarePlus className="size-4" aria-hidden="true" />
+                <MessageSquarePlus className="size-4 shrink-0" aria-hidden="true" />
               )}
-              {continueLabel}
+              <span>{continueLabel}</span>
             </Button>
             <OGDialog open={settingsOpen} onOpenChange={setSettingsOpen}>
               <OGDialogTrigger asChild>
                 <Button
-                  size={isMobile ? 'icon' : 'default'}
+                  size={isDesktop ? 'default' : 'icon'}
                   type="button"
                   variant="outline"
                   shape="round"
                   aria-label={settingsLabel}
-                  className={cn(
-                    'border-border-medium transition-colors',
-                    isMobile
-                      ? 'absolute inset-e-4 bottom-4 justify-center p-0 shadow-lg'
-                      : 'gap-2 self-start px-4 py-2',
-                  )}
+                  className="shrink-0"
                 >
-                  <Settings className="size-4" aria-hidden="true" />
-                  <span className="hidden md:inline">{settingsLabel}</span>
+                  <Settings className="size-4 shrink-0" aria-hidden="true" />
+                  {isDesktop && <span>{settingsLabel}</span>}
                 </Button>
               </OGDialogTrigger>
               <OGDialogContent
@@ -441,7 +463,7 @@ export function ShareHeader({
                     portalElement={settingsContent}
                     popoverClassName="z-[150]"
                   />
-                  <Separator orientation="horizontal" className="bg-border-medium/60" />
+                  <Separator orientation="horizontal" />
                   <LangSelector
                     langcode={langcode}
                     onChange={onLangChange}

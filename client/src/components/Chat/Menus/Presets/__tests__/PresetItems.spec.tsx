@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
 import type { TPreset } from 'librechat-data-provider';
 import PresetItems from '../PresetItems';
+import store from '~/store';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -140,5 +141,59 @@ describe('PresetItems icons', () => {
     );
 
     expect(screen.getByRole('img')).toHaveAttribute('src', 'https://cdn.example.com/x.png');
+  });
+});
+
+describe('PresetItems default header', () => {
+  it('shows no active default when defaultPreset holds a model spec without a presetId', () => {
+    render(
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(store.defaultPreset, {
+            endpoint: 'openAI',
+            model: 'gpt-fast',
+            spec: 'fast-chat',
+          } as TPreset);
+        }}
+      >
+        <Popover.Root open={true}>
+          <PresetItems
+            presets={[preset]}
+            onSetDefaultPreset={jest.fn()}
+            onSelectPreset={jest.fn()}
+            onChangePreset={jest.fn()}
+            onDeletePreset={jest.fn()}
+            clearAllPresets={jest.fn()}
+            onFileSelected={jest.fn()}
+          />
+        </Popover.Root>
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByText('com_endpoint_preset_default_none')).toBeInTheDocument();
+  });
+
+  it('shows the saved title when defaultPreset holds a pinned preset', () => {
+    render(
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(store.defaultPreset, preset);
+        }}
+      >
+        <Popover.Root open={true}>
+          <PresetItems
+            presets={[preset]}
+            onSetDefaultPreset={jest.fn()}
+            onSelectPreset={jest.fn()}
+            onChangePreset={jest.fn()}
+            onDeletePreset={jest.fn()}
+            clearAllPresets={jest.fn()}
+            onFileSelected={jest.fn()}
+          />
+        </Popover.Root>
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByText('com_endpoint_preset_default_item A preset')).toBeInTheDocument();
   });
 });

@@ -1,16 +1,17 @@
+import { useId } from 'react';
 import { Check } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { MCPIcon } from '@librechat/client';
+import { MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
 import type { MCPServerStatusIconProps } from './MCPServerStatusIcon';
+import type { ConnectionStatusMap } from './mcpServerUtils';
 import {
   getStatusColor,
-  getStatusTextKey,
+  isTextTruncated,
+  getMCPStatusLabelKey,
   shouldShowActionButton,
-  type ConnectionStatusMap,
 } from './mcpServerUtils';
 import MCPServerStatusIcon from './MCPServerStatusIcon';
-import CustomIcon from '~/components/ui/CustomIcon';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -32,14 +33,24 @@ export default function MCPServerMenuItem({
   onToggle,
 }: MCPServerMenuItemProps) {
   const localize = useLocalize();
+  const descriptionId = useId();
   const displayName = server.config?.title || server.serverName;
-  const statusColor = getStatusColor(server.serverName, connectionStatus, isInitializing);
-  const statusTextKey = getStatusTextKey(server.serverName, connectionStatus, isInitializing);
-  const statusText = localize(statusTextKey as Parameters<typeof localize>[0]);
+  const description = server.config?.description?.trim() || undefined;
+  const statusColor = getStatusColor(
+    server.serverName,
+    connectionStatus,
+    isInitializing,
+    statusIconProps?.view,
+  );
+  const statusLabelKey = getMCPStatusLabelKey(
+    connectionStatus?.[server.serverName],
+    isInitializing?.(server.serverName),
+    statusIconProps?.view,
+  );
+  const accessibleLabel = statusLabelKey
+    ? `${displayName}, ${localize(statusLabelKey, { 0: server.serverName })}`
+    : displayName;
   const showActionButton = shouldShowActionButton(statusIconProps);
-
-  // Include status in aria-label so screen readers announce it
-  const accessibleLabel = `${displayName}, ${statusText}`;
 
   return (
     <Ariakit.MenuItemCheckbox
@@ -49,6 +60,7 @@ export default function MCPServerMenuItem({
       checked={isSelected}
       onChange={() => onToggle(server.serverName)}
       aria-label={accessibleLabel}
+      aria-describedby={description ? descriptionId : undefined}
       className={cn(
         'group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2',
         'outline-hidden transition-all duration-150',
@@ -84,8 +96,24 @@ export default function MCPServerMenuItem({
         <div className="flex items-center gap-1.5">
           <span className="text-text-primary truncate text-sm font-medium">{displayName}</span>
         </div>
-        {server.config?.description && (
-          <p className="text-text-secondary truncate text-xs">{server.config.description}</p>
+        {description && (
+          /** `focusable={false}` keeps focus on the parent MenuItemCheckbox so arrow-key
+           *  navigation through the menu stays intact; `aria-describedby` exposes the text. */
+          <TooltipAnchor
+            description={description}
+            side="bottom"
+            focusable={false}
+            showOnHover={(event) => isTextTruncated(event.currentTarget)}
+            className="cursor-pointer"
+            render={
+              <p
+                id={descriptionId}
+                className="text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate"
+              >
+                {description}
+              </p>
+            }
+          />
         )}
       </div>
 

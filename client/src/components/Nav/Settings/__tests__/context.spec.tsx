@@ -1,7 +1,15 @@
 import { RecoilRoot } from 'recoil';
 import { renderHook } from '@testing-library/react';
-import type { TPullRequestConnection, TStartupConfig, TUser } from 'librechat-data-provider';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import type {
+  EventSetupAccess,
+  TPullRequestConnection,
+  TStartupConfig,
+  TUser,
+} from 'librechat-data-provider';
 import type { PropsWithChildren } from 'react';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { settingsOpenAtom } from '../../Settings';
 import { useSettingsContext } from '../context';
 
 type LegacyProviderUser = Omit<TUser, 'provider'> & { provider?: string | null };
@@ -9,6 +17,7 @@ type LegacyProviderUser = Omit<TUser, 'provider'> & { provider?: string | null }
 let mockUser: LegacyProviderUser | undefined;
 let mockStartup: Partial<TStartupConfig> | undefined;
 let mockConnection: TPullRequestConnection | undefined;
+let mockEventSetup: { data?: EventSetupAccess; isError?: boolean } = {};
 
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
@@ -24,6 +33,10 @@ jest.mock('~/hooks/usePersonalizationAccess', () => () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartup }),
   usePullRequestConnectionStatus: () => mockConnection,
+}));
+
+jest.mock('~/data-provider/Events', () => ({
+  useEventSetupAccess: (enabled: boolean) => (enabled ? mockEventSetup : {}),
 }));
 
 jest.mock('../../SettingsTabs/ProviderKeys/useProviderKeys', () => () => []);
@@ -116,4 +129,81 @@ describe('useSettingsContext connected accounts', () => {
     mockConnection = { configured: true, provider: 'github', connected: false };
     expect(hasConnect()).toBe(false);
   });
+});
+
+describe('useSettingsContext event connections', () => {
+  afterEach(() => {
+    mockStartup = undefined;
+    mockEventSetup = {};
+  });
+
+  const hasEventConnections = () =>
+    renderHook(() => useSettingsContext(), { wrapper }).result.current.hasEventConnections;
+
+  it('hides event connections when agentEventsEnabled is off', () => {
+    mockStartup = { agentEventsEnabled: false };
+    mockEventSetup = { data: { read: true, manage: true } };
+    expect(hasEventConnections()).toBe(false);
+  });
+
+  it('shows event connections for read, manage, use, or access-read errors when enabled', () => {
+    mockStartup = { agentEventsEnabled: true };
+    mockEventSetup = { data: { read: false, manage: false } };
+    expect(hasEventConnections()).toBe(false);
+
+    mockEventSetup = { data: { read: true, manage: false } };
+    expect(hasEventConnections()).toBe(true);
+
+    mockEventSetup = { data: { read: false, manage: false, use: true } };
+    expect(hasEventConnections()).toBe(true);
+
+    mockEventSetup = { isError: true };
+    expect(hasEventConnections()).toBe(true);
+  });
+
+  it('keeps pending event connections dialog requests while Settings is open and clears when closed', () => {
+    const store = createStore();
+    store.set(settingsOpenAtom, true);
+    store.set(eventConnectionsDialogAtom, { nonce: 7, provider: 'github' });
+    const wrap = ({ children }: PropsWithChildren) => (
+      <RecoilRoot>
+        <JotaiProvider store={store}>{children}</JotaiProvider>
+      </RecoilRoot>
+    );
+    const { unmount } = renderHook(() => useSettingsContext(), { wrapper: wrap });
+    expect(store.get(eventConnectionsDialogAtom)).toEqual({ nonce: 7, provider: 'github' });
+    unmount();
+    expect(store.get(eventConnectionsDialogAtom)).toEqual({ nonce: 7, provider: 'github' });
+
+    store.set(settingsOpenAtom, false);
+    renderHook(() => useSettingsContext(), { wrapper: wrap });
+    expect(store.get(eventConnectionsDialogAtom)).toBeNull();
+  });
+});
+
+describe('useSettingsContext session rail auto-open', () => {
+  afterEach(() => {
+    mockStartup = undefined;
+  });
+
+  const allowed = (): boolean =>
+    renderHook(() => useSettingsContext(), { wrapper }).result.current.sessionRailAutoOpenAllowed;
+
+  it('withholds the switch until the deployment has answered', () => {
+    mockStartup = undefined;
+    expect(allowed()).toBe(false);
+  });
+
+  it('offers the switch by default', () => {
+    mockStartup = { interface: {} } as Partial<TStartupConfig>;
+    expect(allowed()).toBe(true);
+  });
+
+  it.each([{ sessionRail: false }, { sessionRailAutoOpen: false }])(
+    'withholds the switch when the deployment sets %o',
+    (ui) => {
+      mockStartup = { interface: ui } as Partial<TStartupConfig>;
+      expect(allowed()).toBe(false);
+    },
+  );
 });

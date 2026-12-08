@@ -14,13 +14,16 @@ jest.mock('./run', () => ({
 
 import { Readable } from 'stream';
 import { Types } from 'mongoose';
-import { createCodeApiUploadRegistry } from '~/utils';
-import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
+import { logger } from '@librechat/data-schemas';
 import type {
   PrimeInvokedSkillsDeps,
   PrimeInvokedSkillsForProfilesDeps,
   PrimeSkillFilesParams,
 } from './skillFiles';
+import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
+import { createSkillContentDigest } from './compatibility';
+import { buildSkillPrimeMessage } from './skills';
+import { createCodeApiUploadRegistry } from '~/utils';
 
 const SKILL_ID = new Types.ObjectId();
 const SKILL_VERSION = 7;
@@ -65,7 +68,10 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
     const result = await primeInvokedSkills(deps);
 
-    expect(result.skills?.get('brand-guidelines')).toBe('skill body');
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+    );
+    expect(result.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
     expect(deps.listSkillFiles).not.toHaveBeenCalled();
     expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
   });
@@ -883,7 +889,14 @@ describe('primeInvokedSkillsForProfiles', () => {
 
     const result = await primeInvokedSkillsForProfiles(deps);
 
-    expect(result.skills).toEqual(new Map([['brand-guidelines', 'skill body']]));
+    expect(result.skills).toEqual(
+      new Map([
+        [
+          'brand-guidelines',
+          buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+        ],
+      ]),
+    );
     expect(result.skillManifest).toEqual([
       {
         id: SKILL_ID.toString(),
@@ -892,6 +905,91 @@ describe('primeInvokedSkillsForProfiles', () => {
         contentDigest: expect.any(String),
       },
     ]);
+  });
+
+  it('formats primed skill bodies under $LIBRECHAT_CODE_DATA_DIR when all profiles use attached workspaces', async () => {
+    const baseDeps = makeDeps({
+      codeEnvAvailable: true,
+      listSkillFiles: jest.fn().mockResolvedValue([]),
+    });
+    const result = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [
+        {
+          codeExecutionContext: {
+            baseUrl: 'https://attached.example.com/v1',
+            codeSessionKey: 'execute_code:attached',
+            executionProfile: 'stateful',
+            statefulSessions: true,
+            environmentType: 'attached',
+            codeWorkspace: {
+              environmentId: 'env-1',
+              workspaceId: 'ws-1',
+              operations: ['execute_command'],
+            },
+          },
+          codeSessionKeys: ['execute_code:attached'],
+        },
+      ],
+    });
+
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'programmatic')
+        .content,
+    );
+    expect(result.skills?.get('brand-guidelines')).toContain(
+      'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/brand-guidelines',
+    );
+  });
+
+  it('uses the route-portable ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data} base directory for mixed attached and sandbox profiles regardless of order', async () => {
+    const baseDeps = makeDeps({
+      codeEnvAvailable: true,
+      listSkillFiles: jest.fn().mockResolvedValue([]),
+    });
+    const attachedProfile = {
+      codeExecutionContext: {
+        baseUrl: 'https://attached.example.com/v1',
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful' as const,
+        statefulSessions: true,
+        environmentType: 'attached' as const,
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command' as const],
+        },
+      },
+      codeSessionKeys: ['execute_code:attached'],
+    };
+    const sandboxProfile = {
+      codeExecutionContext: {
+        baseUrl: 'https://code.example.com/v1',
+        codeSessionKey: 'execute_code',
+        executionProfile: 'default' as const,
+        statefulSessions: false,
+      },
+      codeSessionKeys: ['execute_code'],
+    };
+
+    const attachedFirst = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [attachedProfile, sandboxProfile],
+    });
+    const sandboxFirst = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [sandboxProfile, attachedProfile],
+    });
+
+    const expected = buildSkillPrimeMessage(
+      { name: 'brand-guidelines', body: 'skill body' },
+      'mixed',
+    ).content;
+    expect(attachedFirst.skills?.get('brand-guidelines')).toBe(expected);
+    expect(sandboxFirst.skills?.get('brand-guidelines')).toBe(expected);
+    expect(expected).toContain(
+      'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/brand-guidelines',
+    );
   });
 });
 
@@ -931,6 +1029,51 @@ function makeSkillFilesDeps(overrides: Partial<PrimeSkillFilesParams> = {}): Pri
 describe('primeSkillFiles — resource identity propagation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('names the file whose stream failed and uploads the rest of the bundle', async () => {
+    const missingPathError = Object.assign(new Error('ENOENT: /srv/skills/secret/missing.dotx'), {
+      code: 'ENOENT',
+    });
+    const getDownloadStream = jest.fn(async (_req: unknown, filepath: string) => {
+      if (filepath.endsWith('missing.dotx')) {
+        throw missingPathError;
+      }
+      return Readable.from(Buffer.from('style'));
+    });
+    const deps = makeSkillFilesDeps({
+      skillFiles: [
+        {
+          relativePath: 'masters/missing.dotx',
+          filename: 'missing.dotx',
+          filepath: '/srv/skills/secret/missing.dotx',
+          source: 'deployment',
+          bytes: 16,
+        },
+        {
+          relativePath: 'references/style.md',
+          filename: 'style.md',
+          filepath: '/srv/skills/secret/style.md',
+          source: 'deployment',
+          bytes: 5,
+        },
+      ],
+      getStrategyFunctions: jest.fn().mockReturnValue({ getDownloadStream }),
+    });
+
+    const result = await primeSkillFiles(deps);
+
+    const { files } = (deps.batchUploadCodeEnvFiles as jest.Mock).mock.calls[0][0];
+    expect(files.map((file: { filename: string }) => file.filename)).toEqual([
+      'skills/brand-guidelines/SKILL.md',
+      'skills/brand-guidelines/references/style.md',
+    ]);
+    expect(result?.storage_session_id).toBe('session-fresh');
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[primeSkillFiles] Failed to get stream for "masters/missing.dotx":',
+      { type: 'Error' },
+    );
   });
 
   it('fresh-upload path: emits resource_id=skill._id, kind=skill, version on each file', async () => {

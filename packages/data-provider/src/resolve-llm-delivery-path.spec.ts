@@ -8,8 +8,10 @@ import type { EndpointFileConfig } from './types/files';
 import type { TEndpoint } from './config';
 import {
   hasTurnFileConsumer,
+  hasTextExtractionPath,
   isNativelyReadableText,
   hasToolResourceProvisioning,
+  hasToolResourceDestination,
   canToolResourceConsume,
   resolveUploadDestination,
   getCustomEndpointProvider,
@@ -200,10 +202,26 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/vnd.oasis.opendocument.spreadsheet',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      /* XLSB regression test: uses the shared excelMimeTypes pattern rather than
+       * a hand-duplicated Excel alternation so XLSB resolves to 'text' instead of 'none'. */
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
       'message/rfc822',
     ]) {
       expect(resolveDefaultLLMDeliveryPath(mimeType, undefined, undefined, 'openAI')).toBe('text');
     }
+  });
+
+  it.each(['openAI', 'anthropic', 'google', 'bedrock'])('routes XLSB to text on %s', (endpoint) => {
+    expect(
+      resolveDefaultLLMDeliveryPath(
+        'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+        undefined,
+        undefined,
+        endpoint,
+      ),
+    ).toBe('text');
   });
 
   it('still honors an explicit override for an unparsable type', () => {
@@ -702,9 +720,16 @@ describe('isNativelyReadableText', () => {
   });
 
   it('rejects types whose bytes are not text', () => {
-    for (const mimeType of ['application/zip', 'application/pdf', 'image/png']) {
+    for (const mimeType of [
+      'application/zip',
+      'application/pdf',
+      'image/png',
+      'application/vnd.ms-outlook',
+    ]) {
       expect(isNativelyReadableText(mimeType)).toBe(false);
     }
+    expect(hasTextExtractionPath('application/vnd.ms-outlook')).toBe(false);
+    expect(resolveDefaultLLMDeliveryPath('application/vnd.ms-outlook')).toBe('none');
   });
 
   it('ignores parameters and case, as browsers send both', () => {
@@ -714,6 +739,11 @@ describe('isNativelyReadableText', () => {
 });
 
 describe('canToolResourceConsume', () => {
+  it('accepts an SVG for the code interpreter, which lists it as supported', () => {
+    expect(canToolResourceConsume('execute_code', 'image/svg+xml')).toBe(true);
+    expect(canToolResourceConsume('execute_code', 'image/svg')).toBe(true);
+  });
+
   it('accepts a presentation for file search, which RAG handles', () => {
     /* The chooser offers file search for pptx from the retrieval set, so refusing it
      * here rejects the destination the user was just given. The extraction set omits
@@ -731,6 +761,19 @@ describe('canToolResourceConsume', () => {
         'application/vnd.openxmlformats-officedocument.presentationml.template',
       ),
     ).toBe(true);
+  });
+
+  it('accepts a macro-enabled workbook for code execution, file search, and text extraction', () => {
+    const canonical = 'application/vnd.ms-excel.sheet.macroEnabled.12';
+    const lowercase = 'application/vnd.ms-excel.sheet.macroenabled.12';
+    expect(hasTextExtractionPath(canonical)).toBe(true);
+    expect(hasTextExtractionPath(lowercase)).toBe(true);
+    expect(resolveDefaultLLMDeliveryPath(canonical)).toBe('text');
+    expect(resolveDefaultLLMDeliveryPath(canonical, undefined, undefined, 'bedrock')).toBe('text');
+    expect(canToolResourceConsume('execute_code', canonical)).toBe(true);
+    expect(canToolResourceConsume('execute_code', lowercase)).toBe(true);
+    expect(canToolResourceConsume('file_search', canonical)).toBe(true);
+    expect(canToolResourceConsume('file_search', lowercase)).toBe(true);
   });
 
   it('still accepts csv for file search, which the retrieval set omits', () => {
@@ -869,6 +912,17 @@ describe('hasToolResourceProvisioning', () => {
   });
 });
 
+describe('hasToolResourceDestination', () => {
+  it('retains search eligibility without claiming vectors or another destination exist', () => {
+    const file = { embedded: false, metadata: { searchDestination: true } };
+    expect(hasToolResourceDestination(file, EToolResources.file_search)).toBe(true);
+    expect(hasToolResourceProvisioning(file, EToolResources.file_search)).toBe(false);
+    expect(hasToolResourceDestination(file, EToolResources.execute_code)).toBe(false);
+    expect(hasToolResourceDestination({}, EToolResources.file_search)).toBe(false);
+    expect(hasToolResourceDestination({ embedded: true }, EToolResources.file_search)).toBe(true);
+  });
+});
+
 describe('hasInferredLLMDeliveryPath', () => {
   it('re-resolves only a route upload inferred', () => {
     expect(hasInferredLLMDeliveryPath({ llmDeliveryPath: 'none' })).toBe(true);
@@ -949,6 +1003,22 @@ describe('resolveTurnLLMDeliveryPath', () => {
         endpointConfig,
       }),
     ).toBe('none');
+  });
+
+  it('keeps the search route while confirmed vector cleanup awaits lazy repair', () => {
+    const file = {
+      ...routedCsv,
+      embedded: false,
+      metadata: { searchDestination: true },
+    };
+    expect(
+      resolveTurnLLMDeliveryPath({
+        file,
+        consumers: { executeCode: false, fileSearch: true },
+        endpointConfig,
+      }),
+    ).toBe('none');
+    expect(resolveTurnLLMDeliveryPath({ file, consumers: noReader, endpointConfig })).toBe('text');
   });
 
   it('delivers text when File Search is on but never received the file', () => {
@@ -1079,5 +1149,18 @@ describe('resolveTurnLLMDeliveryPath', () => {
         endpointConfig,
       }),
     ).toBe('none');
+  });
+});
+
+describe('retained code destination', () => {
+  it('preserves chosen code intent without claiming the deleted copy exists', () => {
+    const file: TurnDeliveryFile = {
+      type: 'text/plain',
+      llmDeliveryPath: 'none',
+      metadata: { destinationChosen: true, codeDestination: true },
+    };
+    expect(hasToolResourceProvisioning(file, EToolResources.execute_code)).toBe(false);
+    expect(hasToolResourceDestination(file, EToolResources.execute_code)).toBe(true);
+    expect(hasToolResourceDestination(file, EToolResources.file_search)).toBe(false);
   });
 });

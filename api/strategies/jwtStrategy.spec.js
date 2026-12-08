@@ -21,6 +21,8 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   AGENT_TRIGGER_SCOPE: 'agent_trigger',
+  loadJwtUser: jest.requireActual('@librechat/api').loadJwtUser,
+  getAuthUserDocCacheMode: () => 'off',
   isTokenRetired: jest.requireActual('@librechat/api').isTokenRetired,
   continueAfterBearerRetirement: jest.requireActual('@librechat/api').continueAfterBearerRetirement,
 }));
@@ -29,6 +31,8 @@ jest.mock('~/models', () => ({
   getUserById: jest.fn(),
   updateUser: jest.fn(),
 }));
+
+jest.mock('~/cache/getLogStores', () => jest.fn());
 
 const jwtLogin = require('./jwtStrategy');
 const { getUserById, updateUser } = require('~/models');
@@ -59,6 +63,16 @@ describe('jwtStrategy', () => {
     updateUser.mockResolvedValue({});
     jwtLogin();
   });
+
+  it.each([{}, { id: [] }, { id: { $ne: null } }, { id: 123 }, { id: ' ' }])(
+    'rejects malformed JWT user IDs without querying the database (%j)',
+    async (payload) => {
+      const { user } = await invokeVerify(payload);
+
+      expect(user).toBe(false);
+      expect(getUserById).not.toHaveBeenCalled();
+    },
+  );
 
   it('coerces missing idOnTheSource to null for local users', async () => {
     getUserById.mockResolvedValue({

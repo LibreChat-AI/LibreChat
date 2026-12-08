@@ -3,33 +3,31 @@ const {
   reportLocatorTraversalFailure,
   isEnabled,
   GenerationJobManager,
+  handleQueuedCompactionRequest,
+  createBackgroundChildAbortGuard,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
-  hasPersistableAbortContent,
-  announceStoppedReply,
-  resolveAbortedTurnPersistence,
-  buildAbortedResponseMetadata,
+  stopGeneration,
+  toStopResponse,
+  canStopGeneration,
   isPendingActionStale,
   toClientPendingAction,
   getGenerationElapsedMs,
-  isHITLEnabled,
-  captureAgentCheckpointGeneration,
-  deleteAgentCheckpoint,
-  attachAskUserQuestionAnswers,
-  attachAskUserQuestionArgs,
+  isTemporaryGeneration,
+  getJoblessStatus,
   createMessageFilterPii,
   createPrivateTextIngress,
   isPrivateTextChatSubmission,
   isPreDenialTextSubmission,
-  saveAbortedUserMessage,
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
-  exemptFromUserLimiter: exemptScheduleFromUserLimiter,
+  exemptTriggerFromUserLimiter,
   detectGenerationRetry,
   isConfirmedGenerationRetry,
   generationRetryProbeLimiter,
   generationRetryLimiter,
   startSseKeepalive,
+  rejectBatchedAssistantSteer,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -38,8 +36,9 @@ const {
   checkBan,
   moderateText,
   requireJwtAuth,
+  requireTermsAcceptance,
   messageIpLimiter,
-  configMiddleware,
+  strictConfigMiddleware,
   messageUserLimiter,
   loadStreamKeepaliveMs,
 } = require('~/server/middleware');
@@ -57,21 +56,16 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const {
-  getFiles,
-  getMessages,
-  saveMessage,
-  saveConvo,
-  getPersistedPrivateTextId,
-  getPrivateMessageTexts,
-} = require('~/models');
-const {
-  recordScheduleOutcome,
-  beginScheduledStop,
-  acknowledgeScheduledStopPersistence,
-} = require('~/server/services/Schedules');
+const { getFiles } = require('~/models');
+const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
+const {
+  reviewBackgroundResponse,
+  submitBackgroundResponseReview,
+  cancelOwnerBackgroundResponse,
+} = require('~/server/services/Responses');
 const management = require('./management');
+const conversations = require('./conversations');
 const skills = require('./skills');
 const openai = require('./openai');
 const { v1 } = require('./v1');
@@ -105,28 +99,15 @@ function sendGenerationJson(res, status, body, generationProtocolVersion) {
 }
 
 async function sendJoblessStatus(req, res, conversationId) {
-  // The default completeJob path deletes the job record immediately, so the
-  // jobless branch IS the common reload-after-terminal case — parked steers
-  // live under their own bounded-TTL key and authorize from their stored owner.
-  const requestedProtocolVersion = getRequestedGenerationProtocol(req);
-  const claimed = await GenerationJobManager.steering.claimDetailed(
+  const status = await getJoblessStatus(
+    GenerationJobManager,
     conversationId,
-    {
-      userId: req.user.id,
-      tenantId: req.user.tenantId,
-    },
-    requestedProtocolVersion,
+    req.user,
+    getRequestedGenerationProtocol(req),
+    getServerGenerationProtocol(),
   );
-  const generationProtocolVersion = Math.min(
-    requestedProtocolVersion,
-    claimed.steers.length > 0 ? claimed.generationProtocolVersion : getServerGenerationProtocol(),
-  );
-  res.set(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
-  return res.json({
-    active: false,
-    generationProtocolVersion,
-    ...(claimed.steers.length > 0 && { unrecoveredSteers: claimed.steers }),
-  });
+  res.set(GENERATION_PROTOCOL_HEADER, String(status.generationProtocolVersion));
+  return res.json(status);
 }
 
 const router = express.Router();
@@ -146,6 +127,7 @@ router.use('/v1/responses', responses);
  */
 router.use('/v1/agents', management);
 router.use('/v1/skills', skills);
+router.use('/v1/conversations', conversations);
 
 /**
  * OpenAI-compatible API routes (API key authentication handled in route file)
@@ -168,14 +150,31 @@ const privateTextIngress = createPrivateTextIngress({
   getLegacyPii: (req) => req.config?.messageFilter?.pii,
   getKey: () => process.env.CREDS_KEY ?? '',
 });
-const chatConfigMiddleware = unless((req) => req.config != null, configMiddleware);
+const chatConfigMiddleware = strictConfigMiddleware;
 router.use(
   '/chat',
-  unless((req) => !isPreDenialTextSubmission(req), configMiddleware),
+  unless((req) => !isPreDenialTextSubmission(req), strictConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
 router.use(checkBan);
 router.use(uaParser);
+router.get('/responses/:id/review', requireTermsAcceptance, reviewBackgroundResponse);
+router.post(
+  '/responses/:id/review',
+  requireTermsAcceptance,
+  chatConfigMiddleware,
+  ...(isEnabled(LIMIT_MESSAGE_IP) ? [messageIpLimiter] : []),
+  ...(isEnabled(LIMIT_MESSAGE_USER) ? [messageUserLimiter] : []),
+  submitBackgroundResponseReview,
+);
+router.post(
+  '/responses/:id/cancel',
+  requireTermsAcceptance,
+  chatConfigMiddleware,
+  ...(isEnabled(LIMIT_MESSAGE_IP) ? [messageIpLimiter] : []),
+  ...(isEnabled(LIMIT_MESSAGE_USER) ? [messageUserLimiter] : []),
+  cancelOwnerBackgroundResponse,
+);
 
 /**
  * Stream endpoints - mounted before chatRouter to bypass rate limiters
@@ -338,7 +337,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
     res.end();
   };
 
-  const onError = (error) => {
+  const onError = (error, conversation) => {
     if (!res.writableEnded) {
       streamTelemetry.recordErrorEventEmitted();
       if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
@@ -349,7 +348,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
         res.destroy();
         return;
       }
-      writeEvent({ error, generationProtocolVersion }, { eventName: 'error' });
+      writeEvent({ error, generationProtocolVersion, conversation }, { eventName: 'error' });
       res.end();
     }
   };
@@ -472,7 +471,7 @@ router.get('/chat/active', async (req, res) => {
  * @access Private
  * @returns { active, streamId, status, aggregatedContent, createdAt, resumeState }
  */
-router.get('/chat/status/:conversationId', async (req, res) => {
+router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res) => {
   const { conversationId } = req.params;
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
 
@@ -573,6 +572,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
 
   res.json({
     active: isActive,
+    terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
     generationProtocolVersion,
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
@@ -580,7 +580,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
     aggregatedContent: resumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
-    isTemporary: job.metadata?.isTemporary === true,
+    isTemporary: isTemporaryGeneration(req, job.metadata),
     resumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
@@ -599,6 +599,12 @@ router.get('/chat/status/:conversationId', async (req, res) => {
  * @access Private
  * @description Mounted before chatRouter to bypass buildEndpointOption middleware
  */
+router.post(
+  '/chat/abort',
+  createBackgroundChildAbortGuard({
+    getJob: (streamId) => GenerationJobManager.getJob(streamId),
+  }),
+);
 router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
   logger.debug(`[AgentStream] ========== ABORT ENDPOINT HIT ==========`);
   logger.debug(`[AgentStream] Method: ${req.method}, Path: ${req.path}`);
@@ -695,396 +701,37 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
     logger.debug(`[AgentStream] Computed jobStreamId: ${jobStreamId}`);
 
     if (job && jobStreamId) {
-      if (job.metadata?.userId !== userId) {
+      if (!canStopGeneration(job, req.user)) {
         logger.warn(
           `[AgentStream] Unauthorized abort attempt for ${jobStreamId} by user ${userId}`,
         );
         return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
       }
-
-      if (hasTenantMismatch(job, req.user)) {
-        return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
-      }
       const generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
       responseProtocolVersion = generationProtocolVersion;
       res.set(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
-      if (generationCreatedAt != null && job.createdAt !== generationCreatedAt) {
-        return res.status(409).json({ code: 'RUN_REPLACED', generationProtocolVersion });
-      }
 
-      logger.debug(`[AgentStream] Job found, aborting: ${jobStreamId}`);
-      // Re-attach a paused ask_user_question's args to the abort content BEFORE
-      // abortJob emits the final SSE. Redis reconstructs abort content from the
-      // chunk log, which never saw the pause-time stamp applied to the in-process
-      // contentParts — stamping inside abortJob (not after) means the LIVE client
-      // gets the question too, not just the saved message on reload.
-      const initialResolvedAskUserQuestions = job.metadata?.resolvedAskUserQuestions;
-      const agentsCfg = req.config?.endpoints?.agents;
-      const shouldPruneCheckpoint =
-        isHITLEnabled(agentsCfg?.toolApproval) ||
-        job.metadata?.pendingAction != null ||
-        initialResolvedAskUserQuestions?.length > 0;
-      const checkpointNamespace =
-        typeof job.metadata?.checkpointNamespace === 'string'
-          ? job.metadata.checkpointNamespace
-          : '';
-      /** New jobs have an immutable saver-level namespace, so the terminal
-       * owner can delete that entire namespace (including a checkpoint written
-       * after this route's initial read) without touching a replacement. Legacy
-       * jobs share the root namespace and still need an id snapshot before CAS. */
-      const checkpointGeneration =
-        shouldPruneCheckpoint && checkpointNamespace === ''
-          ? await captureAgentCheckpointGeneration(jobStreamId, agentsCfg?.checkpointer, {
-              throwOnError: true,
-            })
-          : undefined;
-      // Stamp a scheduled run's Stop BEFORE signalling the abort. `abortJob` flips the job
-      // to `aborted` immediately, then runs the partial-message/checkpoint persistence in
-      // `beforePublish`. Without this stamp the owner settlement, reconciliation, and
-      // schedule/account deletion could observe `aborted` and terminalize/erase the run
-      // mid-write. The stamp is serialized: a fresh Stop already owning it means another
-      // request is persisting, so we must not signal a second abort.
-      const stopScheduleId = job.metadata?.scheduleId;
-      const stopScheduledFor = job.metadata?.scheduledFor;
-      const isScheduledStop = stopScheduleId != null && stopScheduledFor != null;
-      let scheduledStopStamped = false;
-      if (isScheduledStop) {
-        const stopStamp = await beginScheduledStop({
-          scheduleId: stopScheduleId,
-          scheduledFor: stopScheduledFor,
-        });
-        if (stopStamp === 'in_progress') {
-          res.set('Retry-After', '1');
-          return res.status(409).json({ code: 'STOP_IN_PROGRESS', generationProtocolVersion });
-        }
-        scheduledStopStamped = stopStamp === true;
-      }
-      const abortResult = await GenerationJobManager.abortJob(jobStreamId, {
-        expectedCreatedAt: job.createdAt,
-        transformAbortContent: (content, abortJobData) => {
-          if (!Array.isArray(content)) {
-            return content;
-          }
-          const abortedAskPayload = abortJobData.pendingAction?.payload;
-          const resolvedAskUserQuestions = abortJobData.resolvedAskUserQuestions ?? [];
-          const answeredContent = attachAskUserQuestionAnswers(content, resolvedAskUserQuestions);
-          return abortedAskPayload?.type === 'ask_user_question'
-            ? attachAskUserQuestionArgs(
-                answeredContent,
-                Array.isArray(abortedAskPayload.questions)
-                  ? { questions: abortedAskPayload.questions }
-                  : abortedAskPayload.question,
-                abortedAskPayload.tool_call_id,
-              )
-            : answeredContent;
-        },
-        /** Persist every parent-row prerequisite before publishing the ordinary
-         * abort FINAL. That frame can immediately drain a queued follow-up, whose
-         * parent must already exist and whose graph must not see a stale HITL
-         * checkpoint. Throwing makes the manager publish a conservative
-         * reconciliation frame instead of an unsafe normal FINAL. */
-        beforePublish: async (pendingAbortResult) => {
-          const persistenceErrors = [];
-          const { jobData, text, content } = pendingAbortResult;
-          /** `abortJob` treats a delivered `created` event as a real turn even
-           * when every streamed part is filtered out (for example, an
-           * interrupt before the model's first non-whitespace token). Its
-           * normal FINAL therefore carries an empty unfinished assistant.
-           * Persist that same row before publishing, including when its id is
-           * the underscore-suffixed preliminary id rendered by `created`.
-           * Otherwise interrupt-and-send immediately posts that unsaved id as
-           * its parent and the preliminary-parent fence correctly rejects it. */
-          const shouldPersistAbortedTurn =
-            hasPersistableAbortContent(content) || jobData?.createdEventEmitted === true;
-          /** The stopped turn's persistence plan (which rows to write, and
-           *  whether the normal FINAL must be withheld for a reconciliation
-           *  frame instead) comes from @librechat/api, decided from the
-           *  compaction anchor this route reads. */
-          const abortPersistencePlan = await resolveAbortedTurnPersistence(
-            jobData,
-            shouldPersistAbortedTurn,
-            { userId: req?.user?.id, getMessages },
-          );
-          persistenceErrors.push(...abortPersistencePlan.persistenceErrors);
-
-          if (
-            jobData?.userMessage?.messageId &&
-            jobData?.responseMessageId &&
-            abortPersistencePlan.writeResponseRow
-          ) {
-            const messageContext = {
-              userId: req?.user?.id,
-              // Source from the job: the stop request does not carry the
-              // original temporary-chat flag.
-              isTemporary: jobData?.isTemporary ?? req?.body?.isTemporary,
-              expiredAt: jobData?.retentionExpiresAt
-                ? new Date(jobData.retentionExpiresAt)
-                : undefined,
-              interfaceConfig: req?.config?.interfaceConfig,
-            };
-            const requestMessage = {
-              ...jobData.userMessage,
-              conversationId: jobData.conversationId,
-              sender: 'User',
-              endpoint: jobData.endpoint,
-              isCreatedByUser: true,
-              user: userId,
-            };
-            const responseMessage = {
-              messageId: jobData.responseMessageId,
-              parentMessageId: jobData.userMessage.messageId,
-              conversationId: jobData.conversationId,
-              content: content || [],
-              text: text || '',
-              sender: jobData.sender || 'AI',
-              endpoint: jobData.endpoint,
-              iconURL: jobData.iconURL,
-              model: jobData.model,
-              unfinished: abortPersistencePlan.responseUnfinished,
-              error: false,
-              isCreatedByUser: false,
-              ...(Array.isArray(jobData.userSubmittedPaths) &&
-                jobData.userSubmittedPaths.length > 0 && {
-                  userSubmittedPaths: jobData.userSubmittedPaths,
-                }),
-              ...(Array.isArray(jobData.userSubmittedMessageFieldPaths) &&
-                jobData.userSubmittedMessageFieldPaths.length > 0 && {
-                  userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
-                }),
-              /** The run published its compact context meta onto the job ahead
-               * of each model call; the stopped response must carry it so the
-               * next turn seeds the same tiers. A job with none unsets what an
-               * earlier pause stored on this row, since omission would keep it. */
-              contextMeta: jobData.contextMeta ?? null,
-              user: userId,
-            };
-
-            const abortMetadata = buildAbortedResponseMetadata(jobData);
-            if (abortMetadata) {
-              responseMessage.metadata = abortMetadata;
-            }
-
-            /** `created` fires before BaseClient starts its asynchronous user
-             * write. A very early interrupt can therefore reach this barrier
-             * with neither row stored. Both writes are idempotent upserts;
-             * await the user prerequisite first, but still attempt the child
-             * write and checkpoint cleanup so every independently useful
-             * operation gets a chance to succeed. A compaction skips the
-             * prerequisite: its anchor is the persisted leaf itself. */
-            let persistedRequestId;
-            if (abortPersistencePlan.writeUserRow) {
-              try {
-                const persistedRequest = await saveAbortedUserMessage(
-                  { saveMessage, getPersistedPrivateTextId, getPrivateMessageTexts },
-                  messageContext,
-                  requestMessage,
-                  { context: 'api/server/routes/agents/index.js - abort user prerequisite' },
-                  req.user?.tenantId,
-                  pendingAbortResult.finalEvent,
-                );
-                if (!persistedRequest) {
-                  throw new Error('Abort user prerequisite was not persisted');
-                }
-                persistedRequestId = persistedRequest._id;
-              } catch (error) {
-                persistenceErrors.push(error);
-              }
-            }
-
-            try {
-              const persistedResponse = await saveMessage(messageContext, responseMessage, {
-                context: 'api/server/routes/agents/index.js - abort endpoint',
-              });
-              if (!persistedResponse) {
-                throw new Error('Abort response was not persisted');
-              }
-              logger.debug(`[AgentStream] Saved partial response for: ${jobStreamId}`);
-              /* When Stop wins the terminal claim the request controller returns before its
-                 own stamp, so this is the only place a stopped turn's reply reaches the
-                 unseen-reply indicator.
-                 The two rows this barrier just wrote are handed over directly: without them
-                 the conversation write reloads the entire message list to rebuild `messages`,
-                 and that serial read sits between Stop and the FINAL event. */
-              await announceStoppedReply(
-                { saveConvo },
-                {
-                  ctx: messageContext,
-                  conversationId: jobData.conversationId,
-                  endpoint: jobData.endpoint,
-                  model: jobData.model,
-                  reply: {
-                    messageId: persistedResponse.messageId,
-                    content,
-                    attachments: responseMessage.attachments,
-                  },
-                  appendMessageIds: [persistedRequestId, persistedResponse._id],
-                  context: 'api/server/routes/agents/index.js - abort reply stamp',
-                },
-              );
-            } catch (error) {
-              persistenceErrors.push(error);
-            }
-          }
-
-          /** Attempt checkpoint cleanup even when the message write failed, and
-           * attempt the message write even when cleanup will fail. Both are
-           * independently valuable; any failure still suppresses the normal
-           * FINAL after all required work has been attempted. */
-          if (shouldPruneCheckpoint) {
-            try {
-              await deleteAgentCheckpoint(
-                jobStreamId,
-                agentsCfg?.checkpointer,
-                checkpointGeneration,
-                checkpointNamespace !== ''
-                  ? { throwOnError: true, checkpointNamespace }
-                  : { throwOnError: true },
-              );
-            } catch (error) {
-              persistenceErrors.push(error);
-            }
-          }
-
-          if (persistenceErrors.length === 1) {
-            throw persistenceErrors[0];
-          }
-          if (persistenceErrors.length > 1) {
-            const error = new Error('Abort message persistence and checkpoint cleanup failed');
-            error.causes = persistenceErrors;
-            throw error;
-          }
-        },
-      });
-      // The abort did not land (replaced/still-active/already-settled), so no persistence
-      // is in flight: release the Stop barrier we armed rather than deferring this
-      // occurrence's settlement for the full stale-owner window. A retry or a replacement
-      // generation re-stamps its own; the acknowledgement is fenced to the occurrence, not
-      // a generation, so it cannot settle a successor through its predecessor.
-      if (scheduledStopStamped && !abortResult.success) {
-        await acknowledgeScheduledStopPersistence({
-          scheduleId: stopScheduleId,
-          scheduledFor: stopScheduledFor,
-        });
-        scheduledStopStamped = false;
-      }
-      if (abortResult.failureReason === 'generation_replaced') {
-        return res.status(409).json({ code: 'RUN_REPLACED', generationProtocolVersion });
-      }
-      if (abortResult.failureReason === 'job_still_active') {
-        res.set('Retry-After', '1');
-        return res.status(409).json({ code: 'RUN_STILL_ACTIVE', generationProtocolVersion });
-      }
-      if (!abortResult.success) {
-        // The route authorized a live generation, but the manager can lose its
-        // terminal CAS to natural completion/error (or observe deletion before
-        // its own lookup). Never claim that Stop won when no abort FINAL exists.
-        if (!abortResult.jobData) {
-          return res.status(404).json({
-            success: false,
-            error: 'Job not found',
-            streamId: jobStreamId,
-            generationProtocolVersion,
-          });
-        }
-
-        const currentJob = await GenerationJobManager.getJob(jobStreamId);
-        if (currentJob && currentJob.createdAt !== job.createdAt) {
-          return res.status(409).json({ code: 'RUN_REPLACED', generationProtocolVersion });
-        }
-        if (currentJob?.status === 'running' || currentJob?.status === 'requires_action') {
-          res.set('Retry-After', '1');
-          return res.status(409).json({ code: 'RUN_STILL_ACTIVE', generationProtocolVersion });
-        }
-
-        if (generationProtocolVersion < GENERATION_PROTOCOL_V2) {
-          return res.json({
-            success: true,
-            aborted: jobStreamId,
-            generationProtocolVersion,
-          });
-        }
-        return res.json({
-          success: false,
-          settled: true,
-          code: 'RUN_ALREADY_SETTLED',
+      const stopped = await stopGeneration(
+        {
           streamId: jobStreamId,
-          generationProtocolVersion,
-          ...(currentJob?.status && { terminalStatus: currentJob.status }),
-        });
-      }
-      logger.debug(`[AgentStream] Job aborted successfully: ${jobStreamId}`, {
-        abortResultSuccess: abortResult.success,
-        abortResultUserMessageId: abortResult.jobData?.userMessage?.messageId,
-        abortResultResponseMessageId: abortResult.jobData?.responseMessageId,
+          job,
+          user: req.user,
+          generationCreatedAt,
+          agents: req.config?.endpoints?.agents,
+          interfaceConfig: req.config?.interfaceConfig,
+          isTemporary: req.body?.isTemporary,
+        },
+        { ...stop, jobs: GenerationJobManager },
+      );
+      const { status, body, retryAfter } = toStopResponse(stopped, {
+        streamId: jobStreamId,
+        protocol: generationProtocolVersion,
+        legacy: generationProtocolVersion < GENERATION_PROTOCOL_V2,
       });
-
-      // `beforePublish` has run: its partial-message and checkpoint writes have either
-      // landed or failed. Acknowledge the Stop ONLY on success — that releases the owner's
-      // settlement barrier so the run can terminalize. On a persistence failure we leave
-      // the barrier unresolved: the run stays preserved (client retries; the stale-owner
-      // timeout is the bounded recovery) rather than settling over an incomplete write.
-      if (scheduledStopStamped && !abortResult.persistenceFailed) {
-        await acknowledgeScheduledStopPersistence({
-          scheduleId: stopScheduleId,
-          scheduledFor: stopScheduledFor,
-          // Re-drive the terminal outcome from here for a RUNNING generation: its owner
-          // calls recordScheduleOutcome once, and if that call's Stop barrier deferred
-          // (slow beforePublish), nothing would settle the run where no schedule
-          // reconciler is armed. recordRunOutcome is match-guarded and idempotent, so an
-          // owner that already settled makes this a no-op. A paused job is settled
-          // explicitly below and needs no re-drive here.
-          ...(job.status !== 'requires_action' && {
-            settle: {
-              status: 'interrupted',
-              conversationId: job.metadata?.conversationId ?? jobStreamId,
-              error: 'Scheduled run was stopped',
-            },
-          }),
-        });
+      if (retryAfter) {
+        res.set('Retry-After', retryAfter);
       }
-
-      // A paused generation has no live provider owner left to report the stop.
-      // Persist its scheduled occurrence here, after abortJob's required partial
-      // response/checkpoint work AND its acknowledgement above, while running generations
-      // continue to settle from their owning request/resume controller. A failed
-      // persistence skips settlement so the incomplete run is not terminalized.
-      if (
-        job.status === 'requires_action' &&
-        job.metadata?.scheduleId &&
-        !abortResult.persistenceFailed
-      ) {
-        await recordScheduleOutcome({
-          scheduleId: job.metadata.scheduleId,
-          scheduledFor: job.metadata.scheduledFor,
-          streamId: jobStreamId,
-          jobCreatedAt: job.createdAt,
-          status: 'interrupted',
-          conversationId: job.metadata.conversationId ?? jobStreamId,
-          clearConversationId: abortResult.jobData?.createdEventEmitted !== true,
-          error: 'Scheduled run was stopped while awaiting approval',
-        });
-      }
-
-      if (abortResult.persistenceFailed && generationProtocolVersion < GENERATION_PROTOCOL_V2) {
-        res.set('Retry-After', '1');
-        return res.status(409).json({
-          code: 'ABORT_PERSISTENCE_FAILED',
-          generationProtocolVersion,
-        });
-      }
-
-      return res.json({
-        success: true,
-        aborted: jobStreamId,
-        generationProtocolVersion,
-        ...(abortResult.persistenceFailed && { persistenceFailed: true }),
-        // Steers that never reached an injection boundary — restored client-side
-        // as queued chips so the user's words aren't dropped with the abort.
-        ...(!abortResult.persistenceFailed &&
-          abortResult.pendingSteers?.length > 0 && {
-            pendingSteers: abortResult.pendingSteers,
-          }),
-      });
+      return res.status(status).json(body);
     }
 
     logger.warn(`[AgentStream] Job not found for streamId: ${jobStreamId}`);
@@ -1126,8 +773,24 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
   steerLimiters.push(messageUserLimiter);
 }
 router.post(
+  '/chat/compact',
+  chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
+  requireTermsAcceptance,
+  ...steerLimiters,
+  (req, res) =>
+    handleQueuedCompactionRequest(
+      req,
+      res,
+      GenerationJobManager.getJobStore(),
+      SteerController.createAgentAccessCheck(req),
+    ),
+);
+
+router.post(
   '/chat/steer',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -1149,6 +812,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -1182,6 +846,7 @@ router.post(
 router.post(
   '/chat/steer/arm',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   SteerController.SteerArmController,
 );
@@ -1200,7 +865,7 @@ router.post(
   AgentQueuedTurnEnqueueController,
 );
 router.post(
-  '/chat/queued-turns/v2',
+  ['/chat/queued-turns/v2', '/chat/queued-turns/v3'],
   chatConfigMiddleware,
   ...steerLimiters,
   createMessageFilterPii({
@@ -1231,14 +896,14 @@ chatRouter.use(chatConfigMiddleware);
 if (useMessageIpLimiter || useMessageUserLimiter) {
   chatRouter.use(
     unless(
-      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptScheduleFromUserLimiter(req),
+      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptTriggerFromUserLimiter(req),
       generationRetryProbeLimiter,
     ),
   );
   chatRouter.use(detectGenerationRetry);
   chatRouter.use(
     unless(
-      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptScheduleFromUserLimiter(req),
+      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptTriggerFromUserLimiter(req),
       generationRetryLimiter,
     ),
   );
@@ -1251,7 +916,7 @@ if (useMessageIpLimiter) {
 if (useMessageUserLimiter) {
   chatRouter.use(
     unless(
-      (req) => exemptScheduleFromUserLimiter(req) || isConfirmedGenerationRetry(req),
+      (req) => exemptTriggerFromUserLimiter(req) || isConfirmedGenerationRetry(req),
       messageUserLimiter,
     ),
   );
