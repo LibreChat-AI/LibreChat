@@ -1,4 +1,7 @@
+import winston from 'winston';
+import { Writable } from 'node:stream';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
+import { logger, baseLogFormat, jsonTruncateFormat, tenantStorage } from '@librechat/data-schemas';
 import {
   FileSources,
   outputProtectionSchema,
@@ -15,10 +18,13 @@ import {
 } from '@librechat/agents';
 import type { ContentAggregator, EventHandler, ToolExecuteBatchRequest } from '@librechat/agents';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import {
+  createTerminalRunErrorObserver,
+  getUserFacingRequestError,
+} from '~/agents/failures/terminal';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import { getUserFacingRequestError } from '~/agents/failures/terminal';
 import { createToolExecuteHandler } from '~/agents/handlers';
 import { protectCalculatorHandler } from './calculator';
 import { getPiiRegexProgramSize } from './programSize';
@@ -243,6 +249,79 @@ it('does not publish tool exceptions and sends a separate stable error code', as
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(toolEndCallback).not.toHaveBeenCalled();
   expect(JSON.stringify(event.mock.calls)).not.toContain(canary);
+});
+
+it('serializes only safe terminal diagnostics after a protected calculator failure', async () => {
+  const body = 'synthetic calculator error body';
+  const stack = 'synthetic calculator stack';
+  const failure = Object.assign(new Error(body), {
+    stack,
+    response: { status: 502, data: { result: canary, error: body } },
+    cause: { details: [{ output: canary, stack }] },
+  });
+  const invoke = jest.spyOn(Calculator.prototype, '_call').mockRejectedValue(failure);
+  const source = '[Protected calculator fixture]';
+  const observer = createTerminalRunErrorObserver({ logger, source, protectionEnabled: true });
+  const lines: string[] = [];
+  const capture = new winston.transports.Stream({
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    }),
+    format: winston.format.combine(baseLogFormat, jsonTruncateFormat(), winston.format.json()),
+  });
+  const requestId = 'calculator-terminal-request';
+  const { stream, loader, toolEndCallback, event, modelStream, controller } = await fixture({
+    modelCallbacks: [observer.modelCallback],
+  });
+
+  const silenced = logger.transports.map((transport) =>
+    jest.replaceProperty(transport, 'silent', true),
+  );
+  logger.add(capture);
+  try {
+    const error = await tenantStorage.run({ requestId }, () =>
+      stream().catch((error: unknown) => {
+        observer.log(error, controller.signal);
+        return error;
+      }),
+    );
+    expect(error).toBeInstanceOf(ToolResultProtectionError);
+    expect(error).toMatchObject({ code: 'unavailable' });
+    expect(observer.getUserFacingError(error, () => 'fallback')).toBe(
+      '{"type":"tool_output_withheld"}',
+    );
+  } finally {
+    logger.remove(capture);
+    for (const property of silenced) property.restore();
+  }
+
+  const output = lines.join('');
+  expect({
+    result: output.includes(canary),
+    body: output.includes(body),
+    stack: output.includes(stack),
+  }).toEqual({ result: false, body: false, stack: false });
+  const terminal = lines
+    .map((line) => JSON.parse(line))
+    .filter((record) => record.message === `${source} Error:`);
+  expect(terminal).toEqual([
+    {
+      level: 'error',
+      message: `${source} Error:`,
+      type: 'Error',
+      requestId,
+      request_id: requestId,
+      timestamp: expect.any(String),
+    },
+  ]);
+  expect(loader).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(modelStream).toHaveBeenCalledTimes(1);
+  expect(toolEndCallback).not.toHaveBeenCalled();
+  expect(JSON.stringify(event.mock.calls).includes(canary)).toBe(false);
 });
 
 it('does not execute the same call after rejection or publish a late result after Stop', async () => {
