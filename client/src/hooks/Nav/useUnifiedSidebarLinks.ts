@@ -16,6 +16,7 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
+import { PROJECTS_PATH } from '~/components/Projects/links';
 import { useAuthContext, useProjectsAccess } from '~/hooks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
@@ -113,8 +114,8 @@ export default function useUnifiedSidebarLinks() {
       id: 'projects',
       navigates: true,
       onClick: () => {
-        if (!/^\/projects\/?$/.test(location.pathname)) {
-          navigate('/projects');
+        if (location.pathname.replace(/\/$/, '') !== PROJECTS_PATH) {
+          navigate(PROJECTS_PATH);
         }
       },
     };

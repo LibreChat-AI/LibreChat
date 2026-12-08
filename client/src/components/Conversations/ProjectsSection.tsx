@@ -50,6 +50,7 @@ import {
   useConversationsInfiniteQuery,
 } from '~/data-provider';
 import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
+import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
@@ -65,7 +66,7 @@ import Convo from './Convo';
 import store from '~/store';
 
 const INLINE_CHAT_LIMIT = 8;
-/** Maximum recent project rows shown inline in the sidebar; remaining projects open in `/projects`. */
+/** Maximum recent project rows shown inline in the sidebar; remaining projects open in the projects page. */
 const SIDEBAR_PROJECTS_LIMIT = 5;
 const PROJECTS_HINT_KEY = 'projectsSectionHint';
 
@@ -369,7 +370,7 @@ const ProjectItem = memo(
 
     const openProject = useCallback(() => {
       askBeforeLeaving(() => {
-        navigate(`/projects/${project._id}`);
+        navigate(projectPath(project._id));
         toggleNav();
       });
     }, [askBeforeLeaving, navigate, project._id, toggleNav]);
@@ -612,7 +613,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const conversationProjectId = conversation?.chatProjectId ?? null;
   /** A project workspace route wins so a leftover conversation scope cannot
    *  highlight a second row at the same time. */
-  const routeProjectId = /^\/projects\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+  const routeProjectId = projectIdFromPath(location.pathname);
   const highlightedProjectId = routeProjectId ?? conversationProjectId;
 
   const { data, error, isError, isFetching, isLoading, refetch } = useProjectsInfiniteQuery(
@@ -678,7 +679,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
 
   const openProjects = useCallback(() => {
     askBeforeLeaving(() => {
-      navigate('/projects');
+      navigate(PROJECTS_PATH);
       toggleNav();
     });
   }, [askBeforeLeaving, navigate, toggleNav]);
@@ -901,7 +902,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={setIsCreateOpen}
           onCreated={(project) =>
             askBeforeLeaving(() => {
-              navigate(`/projects/${project._id}`);
+              navigate(projectPath(project._id));
               toggleNav();
             })
           }
