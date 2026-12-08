@@ -117,6 +117,14 @@ describe('workspace chats page', () => {
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
   });
 
+  it('keeps an entry point to Projects now that the page has no Projects tab', () => {
+    mount();
+    expect(screen.getByRole('link', { name: 'com_ui_projects' })).toHaveAttribute(
+      'href',
+      '/projects',
+    );
+  });
+
   it('fetches the next page from the list and does not offer Load more', () => {
     mount();
     expect(screen.queryByRole('button', { name: 'com_ui_load_more' })).not.toBeInTheDocument();

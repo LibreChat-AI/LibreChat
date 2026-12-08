@@ -1,6 +1,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
 import { useAtomValue } from 'jotai';
+import { Link } from 'react-router-dom';
+import { Plus, Folder } from 'lucide-react';
 import { Button, FilterInput, TooltipAnchor } from '@librechat/client';
 import {
   chatSortAtom,
@@ -118,6 +119,23 @@ export default function Chats() {
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
+        <TooltipAnchor
+          description={localize('com_ui_projects')}
+          side="bottom"
+          render={
+            <Button
+              asChild
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={localize('com_ui_projects')}
+            >
+              <Link to="/projects">
+                <Folder className="size-4" aria-hidden="true" />
+              </Link>
+            </Button>
+          }
+        />
         <TooltipAnchor
           description={localize('com_ui_new_chat')}
           side="bottom"
