@@ -171,7 +171,6 @@ export * from './tools/approval';
 export * from './mcp/approval';
 
 export { createChannelStorageConfigReader } from './channels/config';
-export { createFixedScheduleStorageGate } from './schedules/storage';
 export * from './channels/service';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';

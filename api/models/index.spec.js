@@ -18,7 +18,6 @@ jest.mock('@librechat/api', () => ({
   findMatchingPattern: jest.fn(),
   isDeploymentSkillId: jest.fn(),
   isSharedLinksEnabled: jest.fn(() => false),
-  createFixedScheduleStorageGate: jest.fn(() => ({ enabled: jest.fn(), configure: jest.fn() })),
   createChannelStorageConfigReader: jest.fn(() => ({
     getConfig: jest.fn(),
     initialize: jest.fn(),

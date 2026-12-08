@@ -80,11 +80,10 @@ export type FixedScheduleClaim = (
 
 export interface FixedScheduleWrites {
   claimFixedScheduleWrite?: FixedScheduleClaim;
-  fixedScheduleWritesEnabled?: () => boolean;
 }
 
 export function fixedScheduleClaim(deps?: FixedScheduleWrites): FixedScheduleClaim | undefined {
-  return deps?.fixedScheduleWritesEnabled?.() === false ? undefined : deps?.claimFixedScheduleWrite;
+  return deps?.claimFixedScheduleWrite;
 }
 
 export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {

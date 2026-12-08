@@ -454,11 +454,10 @@ export function createMethods(
     createStructuredTransaction: transactionMethods.createStructuredTransaction,
   });
 
-  const { claimFixedScheduleWrite, fixedScheduleWritesEnabled } = deps;
+  const { claimFixedScheduleWrite } = deps;
   const playground = createPlaygroundMethods(mongoose, deps);
   const messageMethods = createMessageMethods(mongoose, {
     claimFixedScheduleWrite,
-    fixedScheduleWritesEnabled,
     readPlaygroundHistory: playground.readPlaygroundHistory,
     readPlaygroundMessage: playground.readPlaygroundMessage,
     getMCPAppMessageBudget: deps.getMCPAppMessageBudget,
@@ -476,7 +475,6 @@ export function createMethods(
   const conversationMethods = createConversationMethods(mongoose, {
     allowSharedLinks: deps.allowSharedLinks,
     claimFixedScheduleWrite,
-    fixedScheduleWritesEnabled,
     getMessages: messageMethods.getMessages,
     deleteMessages: messageMethods.deleteMessages,
     searchMessages: messageMethods.searchMessages,

@@ -524,7 +524,7 @@ export function createFixedDrainRecorder(
     getJob: IJobStoreV2['getJob'];
     recordPause: ScheduleMethods['recordFixedSchedulePause'];
   },
-): (job: SerializableJobData, paused?: true) => Promise<void> {
+): (job: SerializableJobData, paused?: true) => Promise<void | boolean> {
   return async (job, paused) => {
     if (job.fixedScheduleToken && job.streamId !== job.conversationId) {
       if (!paused || !privateJobs) return;
@@ -543,10 +543,9 @@ export function createFixedDrainRecorder(
         return;
       // The owner calls before publishing its provider drain, so resume cannot win
       // the job CAS ahead of this write. Mongo fences competing Stop and claims.
-      await tenantStorage.run({ tenantId: current.tenantId, userId: current.userId }, async () => {
-        await privateJobs.recordPause(current);
-      });
-      return;
+      return tenantStorage.run({ tenantId: current.tenantId, userId: current.userId }, () =>
+        privateJobs.recordPause(current),
+      );
     }
     const ref = fixedGeneration(job, job.createdAt);
     if (

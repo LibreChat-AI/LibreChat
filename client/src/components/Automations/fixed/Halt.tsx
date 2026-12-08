@@ -41,13 +41,13 @@ export default function Halt({
     retry: false,
     mutationFn: (reference: string) =>
       dataService.stopFixedSchedule(run, conversationId, reference),
+    onSuccess: () => {
+      void client.invalidateQueries([QueryKeys.messages, conversationId]);
+      void client.invalidateQueries([QueryKeys.conversation, conversationId]);
+    },
     onSettled: () => {
       void client.invalidateQueries([QueryKeys.scheduleRuns]);
       void client.invalidateQueries([QueryKeys.schedules]);
-      void client.invalidateQueries({
-        queryKey: [QueryKeys.messages, conversationId],
-        refetchType: 'none',
-      });
     },
   });
   const target = query.data;

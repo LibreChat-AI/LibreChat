@@ -27,6 +27,7 @@ import { createFixedApprovalResolver, createScheduleResume, FIXED_APPROVAL_HEADE
 import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { LazyMongoSaver, LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '~/agents/checkpointer';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
@@ -213,6 +214,121 @@ testRedis(
       } finally {
         redis.disconnect();
       }
+    }
+  },
+);
+
+testRedis(
+  'retries an exact failed private pause projection without publishing false drain',
+  async () => {
+    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const subscriber = redis.duplicate();
+    const store = new RedisJobStore(redis);
+    const transport = new RedisEventTransport(redis, subscriber);
+    const jobs = new GenerationJobManagerClass();
+    const owner = context();
+    const project = jest.fn(methods.recordFixedSchedulePause);
+    jobs.configure({
+      jobStore: store,
+      eventTransport: transport,
+      isRedis: true,
+      recordFixedDrain: createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
+        getJob: (id) => store.getJob(id),
+        recordPause: project,
+      }),
+    });
+    try {
+      await tenantStorage.run(owner, async () => {
+        const f = await fixture(owner, 24);
+        const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
+        const anchor = randomUUID();
+        await methods.saveMessage(
+          { userId: owner.userId },
+          { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
+        );
+        expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
+        const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs, {
+          initialMetadata: { endpoint: 'agents', agent_id: ref.agentId },
+        });
+        if (!entry?.initialProviderExecutionId) throw new Error('Missing private job');
+        const { streamId, createdAt, initialProviderExecutionId: provider } = entry;
+        expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
+        const action = buildPendingAction(buildToolApprovalPayload([]), {
+          streamId,
+          conversationId: ref.conversationId,
+          threadId: ref.conversationId,
+          runId: 'run',
+          responseMessageId: 'reply',
+          ttlMs: 120_000,
+        });
+        expect(
+          await jobs.approvals.pause(streamId, action, {
+            expectedCreatedAt: createdAt,
+            expectedProviderExecutionId: provider,
+            persistencePending: true,
+          }),
+        ).toBe(true);
+        expect(
+          await jobs.approvals.finishPausePersistence(
+            streamId,
+            action.actionId,
+            createdAt,
+            provider,
+          ),
+        ).toBe(true);
+        project.mockRejectedValueOnce(new Error('Mongo pause write unavailable'));
+        await expect(
+          jobs.markProviderExecutionDrained(streamId, createdAt, provider),
+        ).rejects.toThrow('Mongo pause write unavailable');
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 24 });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect((await store.getJob(streamId))?.providerDrained).toBe(false);
+        expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(false);
+
+        const peer = new GenerationJobManagerClass();
+        const peerRedis = redis.duplicate();
+        const peerSubscriber = redis.duplicate();
+        peer.configure({
+          jobStore: new RedisJobStore(peerRedis),
+          eventTransport: new RedisEventTransport(peerRedis, peerSubscriber),
+          isRedis: true,
+        });
+        try {
+          expect(await peer.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(
+            false,
+          );
+          expect(await jobs.markProviderExecutionDrained(streamId, createdAt, 'stale')).toBe(false);
+          expect(await transport.hasProviderDrain(streamId, createdAt, 'stale')).toBe(false);
+          expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(false);
+          expect(project).toHaveBeenCalledTimes(1);
+        } finally {
+          await peer.destroy({ settlementBudgetMs: 0 });
+          peerRedis.disconnect();
+          peerSubscriber.disconnect();
+        }
+
+        await jobs['retryFixedPauseDrains']();
+        expect(project).toHaveBeenCalledTimes(2);
+        expect(project).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            streamId,
+            createdAt,
+            providerExecutionId: provider,
+            actionId: action.actionId,
+          }),
+        );
+        expect(await f.run()).toMatchObject({ status: 'requires_action' });
+        expect(await f.run()).not.toHaveProperty('capacitySlot');
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect(await store.getJob(streamId)).toMatchObject({ providerDrained: true });
+        expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(true);
+        await jobs['retryFixedPauseDrains']();
+        expect(project).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      await jobs.destroy({ settlementBudgetMs: 0 });
+      redis.disconnect();
+      subscriber.disconnect();
     }
   },
 );

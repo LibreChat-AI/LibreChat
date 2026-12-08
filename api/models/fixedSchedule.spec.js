@@ -48,29 +48,29 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-it('fences real model and Responses writers after the deployment enables dispatch', async () => {
+it('fences real model and Responses writers on a fresh dispatch-disabled server', async () => {
   await run(async () => {
     const scope = { user: userId, conversationId: randomUUID() };
     const { conversationId } = scope;
     const convo = { conversationId, endpoint: 'agents', agent_id: 'agent-fixed' };
     await db.saveConvo(context, convo);
     const row = message(conversationId);
+    await expect(db.saveMessage(context, row)).resolves.toMatchObject(row);
     const token = randomUUID();
     expect(await hold.acquire(scope, token)).toBe(true);
-    const claim = jest.spyOn(mongoose.models.Conversation.collection, 'findOneAndUpdate');
+    // Reconnect to the same durable data. The production writers have never enabled dispatch.
+    await mongoose.disconnect();
+    await mongoose.connect(mongo.getUri());
+    const claim = jest
+      .spyOn(mongoose.models.Conversation.collection, 'findOneAndUpdate')
+      .mockRejectedValueOnce(new Error('Mongo unavailable'));
     try {
-      await expect(db.saveMessage(context, row)).resolves.toMatchObject(row);
-      await expect(
-        db.updateMessage(userId, { messageId: row.messageId, text: 'Default' }),
-      ).resolves.toMatchObject({ text: 'Default' });
-      expect(claim).not.toHaveBeenCalled();
+      const refused = message(conversationId);
+      await expect(db.saveMessage(context, refused)).rejects.toThrow('Mongo unavailable');
+      expect(await mongoose.models.Message.exists({ messageId: refused.messageId })).toBeNull();
     } finally {
       claim.mockRestore();
     }
-
-    db.configureFixedScheduleStorage({
-      interfaceConfig: { schedules: { fixed: true, fixedDispatch: true } },
-    });
     await expect(db.saveMessage(context, message(conversationId))).rejects.toMatchObject(conflict);
     for (const update of [
       { text: 'Edit' },
@@ -161,7 +161,6 @@ it('fences real model and Responses writers after the deployment enables dispatc
       expect(await mongoose.models.Message.exists({ messageId: responseId })).toBeNull();
       pending.push(finish);
     }
-    db.configureFixedScheduleStorage({ interfaceConfig: { schedules: false } });
     await expect(db.saveMessage(context, message(conversationId))).rejects.toMatchObject(conflict);
     await hold.release(scope, token);
     for (const finish of pending) await expect(finish()).resolves.toMatchObject({ ok: true });

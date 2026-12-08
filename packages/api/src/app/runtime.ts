@@ -22,11 +22,7 @@ export function applyStackTraceLimit(limit: number | undefined): void {
 }
 
 /** Applies process-wide settings only once the YAML-derived base config is published. */
-export function applyLoadedConfig(
-  appConfig: AppConfig,
-  configureFixedScheduleStorage?: (config: AppConfig) => void,
-): void {
-  configureFixedScheduleStorage?.(appConfig);
+export function applyLoadedConfig(appConfig: AppConfig): void {
   const { config } = appConfig;
   applyStackTraceLimit(config?.telemetry?.stackTraceLimit);
   const digest = config && loadedDigests.get(config);

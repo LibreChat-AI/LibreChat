@@ -1059,7 +1059,8 @@ class GenerationJobManagerClass {
       promise: Promise<void>;
       settle: () => void;
       redisRecovery?: RedisFinalizationRecovery;
-      pausedDrain?: Promise<void>;
+      drain?: Promise<boolean>;
+      retryPauseDrain?: () => Promise<boolean>;
     }
   >();
 
@@ -1070,7 +1071,7 @@ class GenerationJobManagerClass {
    * Off (the default) preserves the awaited per-event emitChunk contract exactly. */
   private _deltaCoalescingEnabled = false;
 
-  private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void>;
+  private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
   /** Whether to cleanup event transport immediately on job completion */
@@ -1179,7 +1180,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
-    recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void>;
+    recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
@@ -8968,20 +8969,28 @@ class GenerationJobManagerClass {
     terminalPersistencePending?: true,
     outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
-    try {
-      return await this.recordProviderExecutionDrain(
-        streamId,
-        expectedCreatedAt,
-        providerExecutionId,
-        terminalPersistencePending,
-        outcome,
-      );
-    } finally {
-      /** Settles the shutdown wait whether or not the record succeeded: a drain that failed
-       *  to write has nothing further to wait for, and holding shutdown open on it would only
-       *  push the process into the force-exit with the same unrecorded marker. */
-      this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
-    }
+    const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
+    const owner = this.openProviderExecutions.get(key);
+    const drain = async () => {
+      try {
+        const marked = await this.recordProviderExecutionDrain(
+          streamId,
+          expectedCreatedAt,
+          providerExecutionId,
+          terminalPersistencePending,
+          outcome,
+        );
+        if (owner) owner.retryPauseDrain = undefined;
+        return marked;
+      } finally {
+        if (owner) owner.drain = undefined;
+        if (!owner?.retryPauseDrain && this.openProviderExecutions.get(key) === owner) {
+          this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
+        }
+      }
+    };
+    if (owner && isPrivateScheduleStream(streamId)) return (owner.drain ??= drain());
+    return drain();
   }
 
   private async recordProviderExecutionDrain(
@@ -8999,29 +9008,43 @@ class GenerationJobManagerClass {
 
     const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
     const owner = this.openProviderExecutions.get(key);
+    const privateStream = isPrivateScheduleStream(streamId);
+    const store = this.jobStore;
+    const transport = this.eventTransport;
     const recover = async () => {
-      const job = await this.jobStore.getJob(streamId);
-      if (job?.createdAt === expectedCreatedAt && job.providerExecutionId === providerExecutionId) {
-        // Flush the run-step evidence before advertising that no more can arrive.
-        await this.persistAgentEventRunStepEvidence(streamId, job);
-        // Persist before the drain becomes visible to a resumer. An old owner must
-        // never overwrite a later paused segment's proof after handing off.
-        if (
-          job.fixedScheduleToken &&
-          job.status === 'requires_action' &&
-          job.providerDrained === false &&
-          job.providerExecutionStartedId === providerExecutionId &&
-          owner &&
-          this.recordFixedDrain &&
-          terminalPersistencePending !== true
-        ) {
-          owner.pausedDrain ??= this.recordFixedDrain(job, true);
-          await owner.pausedDrain;
+      const job = await store.getJob(streamId);
+      if (job?.createdAt !== expectedCreatedAt || job.providerExecutionId !== providerExecutionId) {
+        return !privateStream;
+      }
+      // An ownerless caller may not certify that a started private provider finished its writes.
+      if (privateStream && job.providerExecutionStartedId === providerExecutionId && !owner) {
+        return false;
+      }
+      // Flush the run-step evidence before advertising that no more can arrive.
+      await this.persistAgentEventRunStepEvidence(streamId, job);
+      if (
+        job.fixedScheduleToken &&
+        job.status === 'requires_action' &&
+        job.providerDrained === false &&
+        job.providerExecutionStartedId === providerExecutionId &&
+        owner &&
+        terminalPersistencePending !== true
+      ) {
+        if (privateStream) {
+          // The owner reached this call only after its trailing writes closed. Keep
+          // that authority on failure, but re-read the epoch, segment and pause before retry.
+          owner.retryPauseDrain ??= () =>
+            this.markProviderExecutionDrained(streamId, expectedCreatedAt, providerExecutionId);
+        }
+        const projected = await this.recordFixedDrain?.(job, true);
+        if (privateStream && projected !== true) {
+          throw new Error('Fixed schedule pause projection was not confirmed');
         }
       }
+      return true;
     };
     const mark = () =>
-      this.jobStore.markProviderExecutionDrained?.(
+      store.markProviderExecutionDrained?.(
         streamId,
         expectedCreatedAt,
         providerExecutionId,
@@ -9029,32 +9052,32 @@ class GenerationJobManagerClass {
         ...(outcome ? [outcome] : []),
       ) ?? Promise.resolve(false);
     const recovery = terminalPersistencePending !== true ? owner?.redisRecovery : undefined;
-    await retryRedisFinalization(recovery, recover);
+    if (!(await retryRedisFinalization(recovery, recover))) return false;
+    if (privateStream && this.openProviderExecutions.get(key) !== owner) return false;
     const record = () =>
       (recovery
-        ? this.eventTransport.recordProviderDrain?.(
+        ? transport.recordProviderDrain?.(
             streamId,
             expectedCreatedAt,
             providerExecutionId,
             recovery,
           )
-        : this.eventTransport.recordProviderDrain?.(
-            streamId,
-            expectedCreatedAt,
-            providerExecutionId,
-          )) ?? Promise.resolve(false);
+        : transport.recordProviderDrain?.(streamId, expectedCreatedAt, providerExecutionId)) ??
+      Promise.resolve(false);
     let marked: boolean;
     let recorded: boolean;
-    if (outcome) {
-      // Both the retained classification and its exact drain must be committed before
-      // notifying peers. A failed or stale write cannot publish the drain receipt.
+    if (outcome || privateStream) {
+      // Do not publish an exact receipt for a failed or superseded drain CAS.
       marked = await retryRedisFinalization(recovery, mark);
       if (!marked) return false;
       recorded = await record();
+      if (!recorded && owner?.retryPauseDrain) {
+        throw new Error('Fixed schedule pause drain receipt was not recorded');
+      }
     } else {
       [marked, recorded] = await Promise.all([retryRedisFinalization(recovery, mark), record()]);
     }
-    const job = await retryRedisFinalization(recovery, () => this.jobStore.getJob(streamId));
+    const job = await retryRedisFinalization(recovery, () => store.getJob(streamId));
     if (
       marked &&
       job?.fixedScheduleToken &&
@@ -10406,6 +10429,20 @@ class GenerationJobManagerClass {
     }
   }
 
+  private async retryFixedPauseDrains(): Promise<void> {
+    for (const owner of this.openProviderExecutions.values()) {
+      if (owner.drain || !owner.retryPauseDrain) continue;
+      try {
+        await owner.retryPauseDrain();
+      } catch (error) {
+        logger.warn(
+          '[GenerationJobManager] Fixed pause drain retry failed',
+          getSafeErrorMetadata(error),
+        );
+      }
+    }
+  }
+
   private async cleanup(): Promise<void> {
     // A crashed pause writer must never become resumable merely because its
     // lease elapsed. Give a locally-observed runtime the first chance to fail
@@ -10416,6 +10453,7 @@ class GenerationJobManagerClass {
     // client still attached to a paused stream gets a terminal event instead of a
     // connection that hangs open until it gives up.
     await this.expireStaleApprovals();
+    await this.retryFixedPauseDrains();
 
     const count = await this.jobStore.cleanup();
     let runningJobsChanged = false;
