@@ -1,4 +1,4 @@
-import { Constants, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
+import { Constants, ContentTypes, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
 import type {
   MessageFilterPiiConfig,
   TForkConvoResponse,
@@ -53,9 +53,14 @@ type Options = {
   interfaceConfig?: TInterfaceConfig;
 };
 
-type AnchorOptions = Omit<Options, 'records'> & { expectedLineage?: readonly string[] };
+type AnchorOptions = Omit<Options, 'records'> & {
+  expectedLineage?: readonly string[];
+  transcriptOnly?: boolean;
+};
 
-type Select = (messages: TMessage[], target: string) => TMessage[];
+type SourceMessage = TMessage & { privateTextTokens?: readonly string[] };
+
+type Select = (messages: SourceMessage[], target: string) => SourceMessage[];
 
 type Deps = {
   getConvo: (
@@ -67,9 +72,9 @@ type Deps = {
     scope: { user: string; conversationId: string },
     projection: string,
     options?: { sort: false },
-  ) => Promise<TMessage[]>;
+  ) => Promise<SourceMessage[]>;
   builderFactory: BuilderFactory;
-  directPath: (scope: { messages: TMessage[]; parentMessageId: string }) => TMessage[];
+  directPath: (scope: { messages: SourceMessage[]; parentMessageId: string }) => SourceMessage[];
   targetLevel: Select;
   splitAtLevel: Select;
   clone: (
@@ -122,6 +127,32 @@ function matchesSelection(rows: TMessage[], lineage: readonly string[], tip: str
   );
 }
 
+/** Project display text, never tool calls/results or fields that rehydrate a source run. */
+function transcript(message: SourceMessage): SourceMessage {
+  const { messageId, parentMessageId, createdAt, isCreatedByUser, sender, text } = message;
+  const content: TMessage['content'] = [];
+  if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if (part?.type !== ContentTypes.TEXT) continue;
+      const value = typeof part.text === 'string' ? part.text : part.text?.value;
+      if (typeof value === 'string') content.push({ type: ContentTypes.TEXT, text: value });
+    }
+  }
+  return {
+    messageId,
+    conversationId: null,
+    parentMessageId,
+    createdAt,
+    isCreatedByUser,
+    sender,
+    text,
+    ...(content.length > 0 && { content }),
+    // The native copy uses these only to inspect/reseal the retained text, not as clone fields.
+    privacyRevision: message.privacyRevision,
+    privateTextTokens: message.privateTextTokens,
+  };
+}
+
 export function createNativeFork(deps: Deps): NativeFork {
   function fork(options: Options, withAnchor: false): Promise<TForkConvoResponse>;
   function fork(options: AnchorOptions, withAnchor: true): Promise<NativeForkAnchorResult>;
@@ -141,6 +172,7 @@ export function createNativeFork(deps: Deps): NativeFork {
       builderFactory = deps.builderFactory,
       interfaceConfig,
       expectedLineage,
+      transcriptOnly = false,
     }: Options & AnchorOptions,
     withAnchor: boolean,
   ): Promise<TForkConvoResponse | NativeForkAnchorResult> {
@@ -161,7 +193,7 @@ export function createNativeFork(deps: Deps): NativeFork {
       }
       if (source == null) throw new Error('Source conversation not found.');
 
-      let selected: TMessage[] = [];
+      let selected: SourceMessage[] = [];
       if (option === ForkOptions.DIRECT_PATH) {
         selected = deps.directPath({ messages, parentMessageId: target });
       } else if (option === ForkOptions.INCLUDE_BRANCHES) {
@@ -183,9 +215,11 @@ export function createNativeFork(deps: Deps): NativeFork {
           ? builderFactory(user, interfaceConfig, filters)
           : builderFactory(user, interfaceConfig, filters, legacyPii);
       builder.sourceIsTemporary = isTemporaryRecord(source);
-      builder.startConversation(source.endpoint ?? EModelEndpoint.openAI);
+      builder.startConversation(
+        transcriptOnly ? EModelEndpoint.agents : (source.endpoint ?? EModelEndpoint.openAI),
+      );
       const messageId = deps
-        .clone(selected, builder, {
+        .clone(transcriptOnly ? selected.map(transcript) : selected, builder, {
           // Child execution state must not accompany its visible transcript.
           detachSubagentRuntime: source.subagentThread != null,
           nativeCopy: true,
@@ -198,7 +232,7 @@ export function createNativeFork(deps: Deps): NativeFork {
       const result = builder.finishConversation(
         title,
         new Date(),
-        forkFileScope(excludeFiles).conversation(source),
+        transcriptOnly ? {} : forkFileScope(excludeFiles).conversation(source),
       );
       const { conversationId } = result.conversation;
       if (conversationId == null) throw new Error('Fork builder did not assign a conversation ID.');

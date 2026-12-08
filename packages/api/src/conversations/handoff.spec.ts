@@ -59,6 +59,7 @@ it('claims once across peers; a stored fork is only a fact and never a start rec
         targetMessageId: 'tip',
         requestUserId: 'owner',
         expectedLineage: ['root', 'tip'],
+        transcriptOnly: true,
       }),
     );
     expect(authorize).toHaveBeenLastCalledWith(

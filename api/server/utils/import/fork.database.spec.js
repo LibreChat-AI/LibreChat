@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Constants, EModelEndpoint, ForkOptions } = require('librechat-data-provider');
-const { createSessionHandoff } = require('@librechat/api');
+const { createSessionHandoff, extractDiscoveredToolsFromHistory } = require('@librechat/api');
+const { formatAgentMessages, formatMessage } = require('@librechat/agents');
 const {
   createModels,
   createHandoffStore,
@@ -215,6 +216,107 @@ describe('forkConversation with excludeFiles (database)', () => {
       });
       expect(await mongoose.models.Conversation.countDocuments({ user: owner })).toBe(2);
     });
+  });
+
+  it('forks handoff history without carrying tool discoveries or source execution state', async () => {
+    const scope = { tenantId, userId: owner };
+    const tool = 'deferred_tool';
+    const search = 'tool_search';
+    const storedTool = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'discovery',
+        name: search,
+        args: '{}',
+        output: JSON.stringify({ tools: [{ name: tool }] }),
+      },
+    };
+    const format = (rows) =>
+      formatAgentMessages(
+        rows.map((message) => formatMessage({ message })),
+        {},
+        new Set([search]),
+      ).messages;
+    const runtime = () =>
+      runAsSystem(() =>
+        mongoose.models.Conversation.collection.findOne(
+          { user: owner, tenantId, conversationId: { $ne: conversationId } },
+          { projection: { agentEventBinding: 1, codeRunGrant: 1, subagentThreadLease: 1 } },
+        ),
+      );
+    await runAsSystem(async () => {
+      await mongoose.models.Conversation.collection.updateOne(
+        { conversationId, user: owner, tenantId },
+        {
+          $set: {
+            agent_id: 'source-agent',
+            codeApprovalMode: 'auto',
+            codeRunGrant: { token: 'fixture-token', fingerprint: 'fixture-fingerprint' },
+            subagentThreadLease: { token: 'source-lease', taskId: 'source-task' },
+            toolApprovalAllows: [tool],
+            agentEventBinding: { bindingId: 'binding', sourceKeyId: 'key', actorId: 'actor' },
+          },
+        },
+      );
+      await mongoose.models.Message.collection.updateOne(
+        { conversationId, user: owner, tenantId, messageId: 'assistant-1' },
+        {
+          $set: {
+            content: [
+              storedTool,
+              { type: 'text', text: 'A chart of weekly sales.', tool_call_ids: ['discovery'] },
+              { type: 'text', text: { value: 'The total is visible.', annotations: [chart] } },
+            ],
+            manualSkills: ['source-skill'],
+            alwaysAppliedSkills: ['source-skill'],
+            unfinished: true,
+          },
+        },
+      );
+    });
+    const source = await readPersisted(conversationId);
+    expect(extractDiscoveredToolsFromHistory(format(source.messages.slice(0, 2)))).toEqual(
+      new Set([tool]),
+    );
+
+    const store = await createHandoffStore(mongoose.connection.db);
+    const handoff = createSessionHandoff({
+      store,
+      authorize: async () => ({}),
+      fork: forkConversationWithAnchor,
+      logger: { error: jest.fn() },
+    });
+    const result = await tenantStorage.run(scope, async () => {
+      const input = 'Continue from this answer';
+      const { id } = await handoff.issue(scope, {
+        selection: { conversationId, anchor: 'assistant-1', lineage: ['user-1', 'assistant-1'] },
+        targetAgent: 'target-agent',
+        input,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      return handoff.copy(scope, id, input);
+    });
+    expect(result.status).toBe('copied');
+    const copy = await readPersisted(result.fact.conversationId);
+    const [question, answer] = copy.messages;
+    expect(answer.parentMessageId).toBe(question.messageId);
+    expect(answer.messageId).toBe(result.fact.anchor.messageId);
+    expect(answer.content).toEqual([
+      { type: 'text', text: 'A chart of weekly sales.' },
+      { type: 'text', text: 'The total is visible.' },
+    ]);
+    expect(answer.attachments ?? []).toEqual([]);
+    expect(question.files ?? []).toEqual([]);
+    expect(answer.manualSkills ?? []).toEqual([]);
+    expect(answer.alwaysAppliedSkills ?? []).toEqual([]);
+    expect(answer.unfinished).toBe(false);
+    expect(extractDiscoveredToolsFromHistory(format(copy.messages))).toEqual(new Set());
+    expect(copy.conversation.agent_id).toBeUndefined();
+    expect(copy.conversation.toolApprovalAllows).toBeUndefined();
+    expect(copy.conversation.codeApprovalMode).toBeUndefined();
+    expect(await runtime()).toEqual({ _id: copy.conversation._id });
+    expect(copy.conversation.lastResponseAt).toBeUndefined();
+    expect((await readPersisted(conversationId)).messages).toEqual(source.messages);
   });
 
   it('copies the visible branch with no uploads, code outputs or conversation file list', async () => {

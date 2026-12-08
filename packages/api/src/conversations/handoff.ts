@@ -87,6 +87,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
           requestUserId: scope.userId,
           option: ForkOptions.DIRECT_PATH,
           expectedLineage: lineage,
+          transcriptOnly: true,
         });
         if (result.status === 'anchor_not_selected') return { status: 'denied' };
         if (
