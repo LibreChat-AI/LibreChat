@@ -60,6 +60,7 @@ async function readLiveSteerTarget(
     return { ok: false, code: 'RUN_PAUSED' };
   }
   const executionId = job.providerExecutionId;
+  const expiry = job.retentionExpiresAt == null ? undefined : Date.parse(job.retentionExpiresAt);
   if (
     job.status !== 'running' ||
     job.streamId !== target.conversationId ||
@@ -67,7 +68,13 @@ async function readLiveSteerTarget(
     job.agent_id !== target.agentId ||
     !isAgentsEndpoint(job.endpoint) ||
     job.subagentTaskId ||
+    job.trigger != null ||
+    job.scheduleId != null ||
+    job.agentEventDeliveryKey != null ||
+    job.agentEventBindingId != null ||
+    job.isNewConversation === true ||
     job.isTemporary === true ||
+    (expiry != null && (!Number.isFinite(expiry) || expiry <= Date.now())) ||
     job.compact === true ||
     job.steersClosed === true ||
     job.generationProtocolVersion !== 2 ||
@@ -109,7 +116,11 @@ type Consume = (actor: Actor, scope: Scope) => Promise<ApprovalResult>;
 
 type Access = { agentId: string; tenantId: string; allowed: boolean };
 
-type ExecutionState = Execution & { userId: string; tenantId: string; signal: AbortSignal };
+export type LiveSteerExecution = Execution & {
+  userId: string;
+  tenantId: string;
+  signal: AbortSignal;
+};
 
 function sameExecution(candidate: Execution, binding: Execution): boolean {
   return (
@@ -141,7 +152,7 @@ export async function createLiveSteerApproval(
     /** Load the saved agent in this tenant and evaluate the owner's current ACL; null if missing. */
     readAccess: (owner: Readonly<Required<Actor>>, agentId: string) => Promise<Access | null>;
     /** Read the active owner-local execution, including its actual route and cancellation signal. */
-    readExecution: (conversationId: string) => Readonly<ExecutionState> | undefined;
+    readExecution: (conversationId: string) => Readonly<LiveSteerExecution> | undefined;
   },
 ): Promise<{ ok: true; consume: Consume } | Extract<ApprovalResult, { ok: false }>> {
   const { id: userId, tenantId } = actor;

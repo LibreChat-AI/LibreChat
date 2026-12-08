@@ -178,6 +178,10 @@ it.each<[Partial<SerializableJobData>, string]>([
   [{ agent_id: 'agent_other' }, 'NO_ACTIVE_RUN'],
   [{ compact: true }, 'NO_ACTIVE_RUN'],
   [{ isTemporary: true }, 'NO_ACTIVE_RUN'],
+  [{ retentionExpiresAt: '2020-01-01T00:00:00.000Z' }, 'NO_ACTIVE_RUN'],
+  [{ retentionExpiresAt: 'invalid' }, 'NO_ACTIVE_RUN'],
+  [{ scheduleId: 'schedule' }, 'NO_ACTIVE_RUN'],
+  [{ isNewConversation: true }, 'NO_ACTIVE_RUN'],
   [{ subagentTaskId: 'child' }, 'NO_ACTIVE_RUN'],
   [{ steersClosed: true }, 'NO_ACTIVE_RUN'],
 ])('rejects a changed durable job: %j', async (patch, code) => {

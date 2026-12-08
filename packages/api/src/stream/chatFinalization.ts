@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS } from 'librechat-data-provider';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { GenerationJobManagerClass, TerminalJobClaim } from './GenerationJobManager';
@@ -9,6 +10,7 @@ import { isRedisStreamInterrupted } from './redisOutage';
 type Jobs = Pick<
   GenerationJobManagerClass,
   | 'isRedis'
+  | 'supportsProviderStartOwnership'
   | 'beginProviderExecution'
   | 'claimTerminalJob'
   | 'completeJob'
@@ -29,7 +31,7 @@ type Failure<T> = {
 };
 
 export interface ChatFinalization {
-  begin(): Promise<void>;
+  begin(): Promise<string | undefined>;
   claim(response?: Response): Promise<TerminalJobClaim | null>;
   stopped(error: Error): boolean;
   fail(error: unknown, message: string): Promise<boolean>;
@@ -47,6 +49,7 @@ export function createChatFinalization<T>({
   streamId,
   createdAt,
   provider,
+  generationProtocolVersion,
   signal,
   failure,
 }: {
@@ -55,6 +58,7 @@ export function createChatFinalization<T>({
   streamId: string;
   createdAt: number;
   provider?: string;
+  generationProtocolVersion?: number;
   signal: AbortSignal;
   failure: Failure<T>;
 }): ChatFinalization {
@@ -81,15 +85,25 @@ export function createChatFinalization<T>({
       const timeout =
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
+      const ownerId =
+        generationProtocolVersion === 2 && jobs.supportsProviderStartOwnership
+          ? randomUUID()
+          : undefined;
       const started = redis
-        ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
-        : await jobs.beginProviderExecution(streamId, createdAt, provider);
+        ? await jobs.beginProviderExecution(streamId, createdAt, provider, ownerId, timeout)
+        : await jobs.beginProviderExecution(
+            streamId,
+            createdAt,
+            provider,
+            ...(ownerId == null ? [] : [ownerId]),
+          );
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',
           status: 409,
         });
       }
+      return ownerId;
     },
     async claim(response) {
       const wasInterrupted = interrupted();

@@ -5,6 +5,7 @@ const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/da
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
 const {
   createRun,
+  withLiveSteerGraph,
   isEnabled,
   settleOutputTruncation,
   checkAccess,
@@ -5083,11 +5084,25 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await run.processStream({ messages: invocationMessages }, config, {
-            callbacks: {
-              [Callback.TOOL_ERROR]: logToolError,
+          await withLiveSteerGraph(
+            GenerationJobManager,
+            run,
+            {
+              conversationId: streamId,
+              createdAt: this.jobCreatedAt,
+              executionId: this.providerExecutionId,
+              executionOwnerId: this.liveSteerOwnerId,
+              userId: this.options.req?.user?.id,
+              tenantId: this.options.req?.user?.tenantId,
+              signal: abortController.signal,
             },
-          });
+            () =>
+              run.processStream({ messages: invocationMessages }, config, {
+                callbacks: {
+                  [Callback.TOOL_ERROR]: logToolError,
+                },
+              }),
+          );
         } finally {
           reasoningLabel?.complete();
         }

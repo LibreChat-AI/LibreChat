@@ -1,9 +1,14 @@
 import { createChatFinalization } from './chatFinalization';
 import { REDIS_STREAM_INTERRUPTED } from './redisOutage';
 
-function fixture(redisFinalizationRecoveryTimeoutMs?: number, isRedis = true) {
+function fixture(
+  redisFinalizationRecoveryTimeoutMs?: number,
+  isRedis = true,
+  generationProtocolVersion?: number,
+) {
   const jobs = {
     isRedis,
+    supportsProviderStartOwnership: true,
     beginProviderExecution: jest.fn().mockResolvedValue(true),
     claimTerminalJob: jest.fn().mockResolvedValue({ status: 'aborted' }),
     completeJob: jest.fn().mockImplementation(async (_id, _message, _epoch, options) => {
@@ -24,6 +29,7 @@ function fixture(redisFinalizationRecoveryTimeoutMs?: number, isRedis = true) {
     streamId: 'chat',
     createdAt: 1,
     provider: 'provider',
+    generationProtocolVersion,
     signal: abort.signal,
     failure: { req, read, save, settle },
   });
@@ -128,4 +134,17 @@ it('keeps ordinary fallback completion epoch-scoped without starting another wri
   expect(read).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
   expect(jobs.completeJob).toHaveBeenCalledWith('chat', 'Generation failed', 1);
+});
+
+it.each([true, false])('stamps the v2 initial start receipt (Redis: %s)', async (isRedis) => {
+  const { finalization, jobs } = fixture(undefined, isRedis, 2);
+  const owner = await finalization.begin();
+  expect(owner).toEqual(expect.any(String));
+  expect(jobs.beginProviderExecution).toHaveBeenCalledWith(
+    'chat',
+    1,
+    'provider',
+    owner,
+    ...(isRedis ? [30_000] : []),
+  );
 });
