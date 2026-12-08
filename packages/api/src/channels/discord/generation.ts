@@ -38,6 +38,7 @@ type Message = {
   text?: string;
   content?: unknown[];
   files?: unknown[];
+  attachments?: unknown[];
   error?: boolean;
 };
 const partSchema = z.object({
@@ -45,6 +46,8 @@ const partSchema = z.object({
   text: z.union([z.string(), z.object({ value: z.string() })]).optional(),
 });
 const fileSchema = z.object({ filepath: z.string().optional(), url: z.string().optional() });
+/** Generated files persist as attachments with a file id; search and UI resources carry none. */
+const generatedSchema = fileSchema.extend({ file_id: z.string().min(1) });
 function output(message: Message) {
   const paths = new Set<string>();
   const file = (value: unknown) => {
@@ -59,6 +62,11 @@ function output(message: Message) {
   };
   let artifact = Boolean(message.files?.length);
   for (const value of message.files ?? []) file(value);
+  for (const value of message.attachments ?? []) {
+    if (!generatedSchema.safeParse(value).success) continue;
+    artifact = true;
+    file(value);
+  }
   const parts: string[] = [];
   for (const item of message.content ?? []) {
     const part = partSchema.safeParse(item);

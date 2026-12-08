@@ -62,6 +62,20 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     });
     expect(message).toHaveBeenCalledWith({ user: 'owner', messageId: 'reply' });
   });
+  it('links a generated file persisted only in attachments instead of dropping it', async () => {
+    message.mockResolvedValue({
+      conversationId,
+      isCreatedByUser: false,
+      content: [{ type: 'text', text: 'The report is ready.' }],
+      attachments: [
+        { type: 'web_search', web_search: { organic: [] } },
+        { file_id: 'report', filepath: '/files/owner/report.csv', type: 'text/csv' },
+      ],
+    });
+    expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'The report is ready.\n\nThe answer includes a file or image: <' + url + '>',
+    });
+  });
   it.each(['tool_approval', 'ask_user_question'])(
     'hands off %s without disclosure',
     async (type) => {
