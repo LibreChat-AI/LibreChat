@@ -28,12 +28,12 @@ import {
   convertInputToMessages,
 } from './service';
 import { createAgentTriggerService, createAgentTriggerProducerBinding } from '../triggers/service';
+import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { buildPendingBackgroundResponse } from './background';
-import { mintBackgroundResponseWorkerToken } from './worker';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { buildResponseInputChain } from './persistence';
@@ -172,6 +172,7 @@ async function fixture(
     getRole: async () =>
       new mongoose.models.Role({ name: 'USER', permissions: { REMOTE_AGENTS: { USE: true } } }),
     getConfig: async () => config,
+    getDeploymentConfig: async () => config,
     isPrincipalActive: async () => true,
     getAgentPermissions: async (agentId) => (agentId === 'agent' ? PermissionBits.VIEW : 0),
     getMessage: db.getMessage,
@@ -280,6 +281,7 @@ async function fixture(
   const browserAuth: RequestHandler = (req, _res, next) => {
     Object.assign(req, {
       user: browserUser,
+      config,
       _isAgentTrigger: browserMode === 'trigger',
       apiKeyId: browserMode === 'key' ? 'execution-key' : undefined,
     });
@@ -464,6 +466,81 @@ it('requires owner browser authentication and leaves submission closed without a
     await f.client.post(path).send({}).expect(401);
     await f.client.get(path).expect(401);
   }
+});
+
+it('refuses owner and trusted resume submissions before looking up the response', async () => {
+  const validate = jest.fn(async () => true);
+  const enqueue = jest.fn(async () => {});
+  const f = await fixture({ validate, enqueue });
+  const { id, action, owner } = await ownerPause(f.credential.id);
+  f.config.config!.outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
+  const path = `/api/agents/responses/${id}/review`;
+  const input = { actionId: action.actionId, answer: 'hello' };
+  const read = jest.spyOn(storage, 'read');
+
+  await f.client.post(path).send(input).expect(400, { error: 'assistant_output_unsupported' });
+  expect(await scoped(() => f.host.submitInteractiveReview(owner, id, input))).toEqual({
+    ok: false,
+    status: 400,
+    code: 'assistant_output_unsupported',
+  });
+  expect(read).not.toHaveBeenCalled();
+  expect(validate).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  await f.client.get(path).expect(200);
+});
+
+it('refuses an authenticated resume worker before it admits the saved intent', async () => {
+  const admitResume = jest.fn(async () => ({
+    ok: false as const,
+    code: 'response_resume_unavailable' as const,
+  }));
+  const f = await fixture(undefined, { validate: async () => true, admitResume });
+  const { id, action, owner } = await ownerPause(f.credential.id);
+  const record = await scoped(() => storage.read(owner, id));
+  if (!record?.generationCreatedAt) throw new Error('Missing paused response');
+  const saved = await scoped(() =>
+    storage.reserveResume(
+      owner,
+      id,
+      {
+        generationCreatedAt: record.generationCreatedAt!,
+        actionId: action.actionId,
+        previousProviderExecutionId: record.review!.providerExecutionId,
+        intentId: 'intent',
+        providerExecutionId: 'next-attempt',
+        fingerprint: 'fingerprint',
+        decisionJSON: '{}',
+        resolutionJSON: '{}',
+      },
+      Date.now(),
+    ),
+  );
+  if (!saved.ok) throw new Error('Missing saved resume');
+  const token = mintResponseResumeWorkerToken(saved.record, 'isolated-background-host-secret');
+  const submit = (key: string) =>
+    f.client
+      .post('/api/agents/v1/responses')
+      .set('x-lc-response-worker', '1')
+      .auth(key, { type: 'bearer' })
+      .send({});
+  await submit(token).expect(401);
+  expect(admitResume).toHaveBeenCalledTimes(1);
+  admitResume.mockClear();
+
+  f.config.config!.outputProtection = { version: 1, toolText: { timeoutMs: 5000 } };
+  await submit('invalid-worker-credential').expect(401);
+  const result = await submit(token).expect(400);
+  expect(result.body).toEqual({
+    error: {
+      type: 'invalid_request',
+      code: 'tool_output_unsupported',
+      message: expect.any(String),
+      param: null,
+    },
+  });
+  expect(admitResume).not.toHaveBeenCalled();
+  expect(f.inputs).toEqual([]);
 });
 
 it('submits an owner decision through HTTP once, rechecks the source key, and never executes from the control route', async () => {
