@@ -65,6 +65,12 @@ describe('Projects sidebar link', () => {
     },
   );
 
+  it('returns from a project to the list', () => {
+    const { result } = render('/projects/abc');
+    act(() => result.current.links[1].onClick?.());
+    expect(result.current.location.pathname).toBe('/projects');
+  });
+
   it('is hidden for a role without Chat Projects access', () => {
     mockCanUse = false;
     const { result } = render();

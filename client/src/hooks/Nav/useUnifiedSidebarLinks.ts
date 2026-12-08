@@ -113,7 +113,7 @@ export default function useUnifiedSidebarLinks() {
       id: 'projects',
       navigates: true,
       onClick: () => {
-        if (!location.pathname.startsWith('/projects')) {
+        if (!/^\/projects\/?$/.test(location.pathname)) {
           navigate('/projects');
         }
       },
