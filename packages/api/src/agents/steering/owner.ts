@@ -12,6 +12,13 @@ import { checkAccess } from '~/middleware/access';
 import { createLiveSteerApproval } from './live';
 
 type Approval = Parameters<typeof createLiveSteerApproval>;
+type Result = Awaited<ReturnType<typeof createLiveSteerApproval>>;
+type Consume = Extract<Result, { ok: true }>['consume'];
+const owned = new WeakMap<Consume, number>();
+
+export function isOwnedLiveSteerApproval(consume: Consume, expiresAt: number): boolean {
+  return Number.isSafeInteger(expiresAt) && owned.get(consume) === expiresAt;
+}
 type Methods = Pick<
   AllMethods,
   'getUserById' | 'getRoleByName' | 'getAgent' | 'getUserPrincipals' | 'findAccessibleResources'
@@ -91,7 +98,7 @@ export async function withLiveSteerGraph<T>(
 }
 
 /** Conservative ACL: AGENTS:USE and a current VIEW grant, with no capability bypass. */
-export function createOwnedLiveSteerApproval(
+export async function createOwnedLiveSteerApproval(
   actor: Approval[0],
   scope: Approval[1],
   expiresAt: Approval[2],
@@ -99,7 +106,7 @@ export function createOwnedLiveSteerApproval(
   db: Methods,
 ): ReturnType<typeof createLiveSteerApproval> {
   // Read through the manager on each check so a reconfigured manager can't use an old store.
-  return createLiveSteerApproval(actor, scope, expiresAt, {
+  const approval = await createLiveSteerApproval(actor, scope, expiresAt, {
     store: { getJob: (id) => jobs.getJobStore().getJob(id) },
     readExecution: (id) => jobs.readLiveSteerExecution(id),
     readAccess: (owner, agentId) => {
@@ -149,4 +156,6 @@ export function createOwnedLiveSteerApproval(
       });
     },
   });
+  if (approval.ok) owned.set(approval.consume, expiresAt);
+  return approval;
 }

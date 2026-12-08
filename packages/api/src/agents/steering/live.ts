@@ -21,7 +21,7 @@ type Result =
       code: 'INVALID_TARGET' | 'NO_ACTIVE_RUN' | 'UNAUTHORIZED' | 'RUN_REPLACED' | 'RUN_PAUSED';
     };
 
-function invalidTarget(target: Target): boolean {
+export function invalidLiveSteerTarget(target: Target): boolean {
   return (
     !target.conversationId ||
     target.conversationId === 'new' ||
@@ -38,7 +38,7 @@ function invalidTarget(target: Target): boolean {
 }
 
 /** Snapshot only. A positive read is not owner approval, ACL evidence, a spend lease, or a claim. */
-async function readLiveSteerTarget(
+export async function readLiveSteerTarget(
   store: Pick<IJobStore, 'getJob'>,
   target: Target,
 ): Promise<Result> {
@@ -171,7 +171,7 @@ export async function createLiveSteerApproval(
   const binding = Object.freeze({ ...scope });
   const owner = Object.freeze({ id: userId, tenantId });
   const target = { ...binding, userId, tenantId };
-  if (invalidTarget(target)) return { ok: false, code: 'INVALID_TARGET' };
+  if (invalidLiveSteerTarget(target)) return { ok: false, code: 'INVALID_TARGET' };
   const expired = () => Date.now() >= expiresAt;
   const revalidate = async (): Promise<ApprovalResult> => {
     if (expired()) return { ok: false, code: 'APPROVAL_EXPIRED' };

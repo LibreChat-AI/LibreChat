@@ -2,35 +2,34 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { initializeModel } from '@librechat/agents';
 import { isEphemeralAgentId } from 'librechat-data-provider';
+import type { OpenAIClientOptions } from '@librechat/agents';
 import type { ClientOptions } from 'openai';
 import type { LiveSteerExecution, createLiveSteerApproval } from './live';
 import { createSteerSpendLedger } from './ledger';
 import { sameExecution } from './live';
 
-const baseURL = 'https://api.openai.com/v1';
-const url = `${baseURL}/chat/completions`;
-const model = 'gpt-5.4-mini-2026-03-17';
+export const steerBaseURL = 'https://api.openai.com/v1';
+export const steerModel = 'gpt-5.4-mini-2026-03-17';
+export const steerMaxOutput = 128_000;
+const url = `${steerBaseURL}/chat/completions`;
 // Provider caps: developers.openai.com/api/docs/models/gpt-5.4-mini.
 const maxInput = 272_000;
-const maxOutput = 128_000;
 // Highest public global text rates (Fast, uncached), in tenths of a microdollar/token.
 // developers.openai.com/api/docs/pricing
 const inputRate = 15;
 const outputRate = 90;
 
+const message = z.strictObject({
+  role: z.enum(['system', 'developer', 'user', 'assistant']),
+  content: z.string(),
+});
+export type SteerMessage = z.infer<typeof message>;
 const payload = z.strictObject({
-  model: z.literal(model),
-  messages: z
-    .array(
-      z.strictObject({
-        role: z.enum(['system', 'developer', 'user', 'assistant']),
-        content: z.string(),
-      }),
-    )
-    .min(1),
+  model: z.literal(steerModel),
+  messages: z.array(message).min(1),
   service_tier: z.literal('default'),
   // Includes reasoning tokens, unlike a visible-text allowance.
-  max_completion_tokens: z.int().min(1).max(maxOutput),
+  max_completion_tokens: z.int().min(1).max(steerMaxOutput),
   n: z.literal(1).optional(),
   stream: z.boolean().optional(),
   stream_options: z.strictObject({ include_usage: z.boolean() }).optional(),
@@ -61,18 +60,26 @@ export function createSteerModel(
 ): ReturnType<typeof initializeModel> {
   return initializeModel({
     provider: 'openAI',
-    clientOptions: {
-      apiKey,
-      model,
-      firstPartyEndpoint: true,
-      useResponsesApi: false,
-      streaming: true,
-      maxTokens,
-      maxRetries: 0,
-      modelKwargs: { service_tier: 'default', store: false },
-      configuration: { ...configuration, baseURL, organization: null, project: null },
-    },
+    clientOptions: steerClientOptions(apiKey, maxTokens, configuration),
   });
+}
+
+export function steerClientOptions(
+  apiKey: string,
+  maxTokens: number,
+  configuration: Configuration,
+): OpenAIClientOptions {
+  return {
+    apiKey,
+    model: steerModel,
+    firstPartyEndpoint: true,
+    useResponsesApi: false,
+    streaming: true,
+    maxTokens,
+    maxRetries: 0,
+    modelKwargs: { service_tier: 'default', store: false },
+    configuration: { ...configuration, baseURL: steerBaseURL, organization: null, project: null },
+  };
 }
 type Approval = Parameters<typeof createLiveSteerApproval>;
 type Consume = Extract<
@@ -85,7 +92,7 @@ type Attestation = {
   noTransportReplay: boolean;
 };
 
-type Continuation = { scope: Approval[1]; expiresAt: Approval[2]; consume: Consume };
+export type SteerContinuation = { scope: Approval[1]; expiresAt: Approval[2]; consume: Consume };
 
 /** Unwired: the owner must prove exclusive ownership of all model paths and no wire replay. */
 export function createSteerRunSpend(
@@ -95,16 +102,21 @@ export function createSteerRunSpend(
     apiKey: string;
     /** Verify the actual path, the credential's pricing, and the transport's replay contract. */
     attest: (execution: Readonly<LiveSteerExecution>) => Attestation | undefined;
+    initialMessages?: readonly SteerMessage[];
     send: (request: Request) => Promise<Response>;
   },
 ): {
   initial: Configuration;
-  continuation: (approval: Continuation) => Configuration;
+  continuation: (approval: SteerContinuation, messages?: readonly SteerMessage[]) => Configuration;
 } {
   const owner = Object.freeze({ ...execution });
   const actor = Object.freeze({ id: owner.userId, tenantId: owner.tenantId });
   const { apiKey, attest, send } = deps;
-  if (isEphemeralAgentId(owner.agentId) || owner.provider !== 'openAI' || owner.model !== model) {
+  if (
+    isEphemeralAgentId(owner.agentId) ||
+    owner.provider !== 'openAI' ||
+    owner.model !== steerModel
+  ) {
     deny('SPEND_ROUTE');
   }
   const ledger = createSteerSpendLedger(limits);
@@ -120,7 +132,11 @@ export function createSteerRunSpend(
       deny('SPEND_ROUTE');
     }
   };
-  const configuration = (approval?: Continuation): Configuration => {
+  const configuration = (
+    approval?: SteerContinuation,
+    messages?: readonly SteerMessage[],
+  ): Configuration => {
+    const expected = messages?.map(({ role, content }) => ({ role, content }));
     let used = false;
     return {
       maxRetries: 0,
@@ -157,6 +173,15 @@ export function createSteerRunSpend(
         }
         const result = payload.safeParse(json);
         if (!result.success) deny('SPEND_PAYLOAD');
+        if (
+          expected != null &&
+          (result.data.messages.length !== expected.length ||
+            result.data.messages.some(
+              ({ role, content }, i) =>
+                role !== expected[i].role || content !== expected[i].content,
+            ))
+        )
+          deny('SPEND_PAYLOAD');
         const bound = Math.ceil(
           (maxInput * inputRate + result.data.max_completion_tokens * outputRate) / 10,
         );
@@ -210,11 +235,11 @@ export function createSteerRunSpend(
     };
   };
   return {
-    initial: configuration(),
-    continuation(approval) {
+    initial: configuration(undefined, deps.initialMessages),
+    continuation(approval, messages) {
       if (continued) deny('SPEND_USED');
       continued = true;
-      return configuration({ ...approval, scope: Object.freeze({ ...approval.scope }) });
+      return configuration({ ...approval, scope: Object.freeze({ ...approval.scope }) }, messages);
     },
   };
 }
