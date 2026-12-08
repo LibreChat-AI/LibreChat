@@ -164,7 +164,7 @@ export async function deliverReply(
     // A person asked the item to stop while the run went: it is told so, however the run ended.
     if (claimed.stopRequested === true) {
       const posted = await source.reply.post(
-        String(connection.installation),
+        connection,
         target,
         STOPPED_REPLY,
         input.key,
@@ -195,7 +195,7 @@ export async function deliverReply(
       return;
     }
     const posted = await source.reply.post(
-      String(connection.installation),
+      connection,
       target,
       bounded(body.length > 0 ? body : EMPTY_REPLY),
       input.key,
