@@ -785,7 +785,9 @@ export default defineConfig({
       env: {
         ...process.env,
         E2E_BASE_URL: baseURL,
-        ...(replicaCount === 1 ? { SCHEDULES_SINGLE_PROCESS: 'true' } : {}),
+        ...(replicaCount === 1
+          ? { SCHEDULES_SINGLE_PROCESS: 'true', E2E_SCHEDULE_TICK: 'true' }
+          : {}),
       },
       url: new URL('/readyz', baseURL).href,
       stdout: 'pipe',
