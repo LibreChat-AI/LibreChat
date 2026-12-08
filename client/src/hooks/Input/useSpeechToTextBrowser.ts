@@ -91,7 +91,7 @@ const useSpeechToTextBrowser = (
   const block = useBrowserSTTBlock();
   /** Why the mic cannot start a take, in words for the person looking at it. */
   const unavailable =
-    block != null || !browserSupportsSpeechRecognition
+    block != null
       ? localize(
           sttExternal ? 'com_ui_speech_not_supported_use_external' : 'com_ui_speech_not_supported',
         )
