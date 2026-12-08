@@ -132,7 +132,7 @@ realPostgres('delete-user CLI durable erasure recovery', () => {
       execute(
         (name) => (Object.hasOwn(modules, name) ? modules[name] : require(name)),
         path.resolve(__dirname, '..'),
-        { argv: ['node', 'delete-user.js', email] },
+        { argv: ['node', 'delete-user.js', email], env: {} },
         quiet,
         Clock,
       );
