@@ -89,7 +89,7 @@ describe('PanelContent', () => {
     /** jsdom reports every element as zero-height, so nothing overflows and the
      *  fade stays hidden. What this pins is that it renders, is decorative, and
      *  never intercepts a click aimed at the last row. */
-    const fade = container.querySelector('.pointer-events-none.absolute');
+    const fade = container.querySelector('.pointer-events-none.absolute.bottom-0');
     expect(fade).toBeInTheDocument();
     expect(fade).toHaveAttribute('aria-hidden', 'true');
     expect(fade).toHaveClass('opacity-0');
@@ -118,7 +118,8 @@ describe('PanelContent', () => {
         clientHeight: { value: 100, configurable: true },
         scrollHeight: { value: 200, configurable: true },
       });
-      const fade = container.querySelector('.pointer-events-none.absolute');
+      const fade = container.querySelector('.pointer-events-none.absolute.bottom-0');
+      const topFade = container.querySelector('.pointer-events-none.absolute.top-0');
       const resizeContent = () => {
         // Only live content boxes resize here; the scroller stays 100px tall.
         if ([...observed].some((node) => node !== scroller && scroller.contains(node))) {
@@ -137,10 +138,12 @@ describe('PanelContent', () => {
       });
       resizeContent();
       expect(fade).toHaveClass('opacity-100');
+      expect(topFade).toHaveClass('opacity-0');
 
       scroller.scrollTop = 100;
       fireEvent.scroll(scroller);
       expect(fade).toHaveClass('opacity-0');
+      expect(topFade).toHaveClass('opacity-100');
 
       Object.defineProperty(scroller, 'scrollHeight', { value: 300, configurable: true });
       await act(async () => {

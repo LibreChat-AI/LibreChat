@@ -2,6 +2,7 @@ import React from 'react';
 import type { ReactNode } from 'react';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize, useScrollFade } from '~/hooks';
+import EdgeFades from './EdgeFades';
 import { cn } from '~/utils';
 
 /**
@@ -27,7 +28,7 @@ const PanelContent = React.forwardRef<
 >(({ isLoading, isEmpty, skeleton, empty, children, className }, ref) => {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const { attach, hasMore } = useScrollFade<HTMLDivElement>();
+  const { attach, hasMore, hasAbove } = useScrollFade<HTMLDivElement>();
 
   /** The caller's ref and the fade's both need the same node. */
   const setNode = React.useCallback(
@@ -74,16 +75,7 @@ const PanelContent = React.forwardRef<
       >
         {renderContent()}
       </div>
-      {/* The last row fades rather than being cut off, so a list that continues
-          below the fold says so without a scrollbar having to appear. */}
-      <div
-        aria-hidden="true"
-        className={cn(
-          'pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
-          workspace ? 'from-surface-primary-alt' : 'from-surface-sidebar',
-          hasMore ? 'opacity-100' : 'opacity-0',
-        )}
-      />
+      <EdgeFades above={hasAbove} below={hasMore} surface={workspace ? 'page' : 'sidebar'} />
     </div>
   );
 });

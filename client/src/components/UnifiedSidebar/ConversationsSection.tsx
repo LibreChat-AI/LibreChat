@@ -35,8 +35,9 @@ import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
-import { cn, collectPinnedConversations } from '~/utils';
+import { collectPinnedConversations } from '~/utils';
 import SearchBar from '~/components/Nav/SearchBar';
+import EdgeFades from '~/components/ui/EdgeFades';
 import store from '~/store';
 
 const chatsHeaderTrailing = <ChatFilterMenu />;
@@ -216,7 +217,11 @@ const ConversationsSection = memo(() => {
    *  as a single surface: the chats list is virtualized against this viewport
    *  rather than scrolling inside a pane of its own. */
   const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
-  const { attach: attachScrollFade, hasMore: hasMoreBelow } = useScrollFade<HTMLDivElement>();
+  const {
+    attach: attachScrollFade,
+    hasMore: hasMoreBelow,
+    hasAbove: hasMoreAbove,
+  } = useScrollFade<HTMLDivElement>();
   /** The viewport is both the element sections measure against and the one that
    *  scrolls, so the fade and the state setter share one callback ref. */
   const setScrollViewportNode = useCallback(
@@ -318,15 +323,7 @@ const ConversationsSection = memo(() => {
                   />
                 </div>
               </div>
-              {/* The last row fades rather than being cut off, so a list that continues
-              below the fold says so without a scrollbar having to appear. */}
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'from-surface-sidebar pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
-                  hasMoreBelow ? 'opacity-100' : 'opacity-0',
-                )}
-              />
+              <EdgeFades above={hasMoreAbove} below={hasMoreBelow} surface="sidebar" />
             </div>
           </>
         )}

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const THRESHOLD = 4;
 
 /**
- * Whether a scroll container still has content below the fold, for the fade that
- * hints at it. Tracks three things because a list changes size in three ways: the
+ * Whether a scroll container has content above and below what it shows, for the
+ * fades that hint at it. Tracks three things because a list changes size in three ways: the
  * user scrolls, the panel is resized, and rows arrive from a query.
  *
  * Returns a callback ref so a caller can attach it to whichever element actually
@@ -15,8 +15,10 @@ const THRESHOLD = 4;
 export default function useScrollFade<T extends HTMLElement>(): {
   attach: (node: T | null) => void;
   hasMore: boolean;
+  hasAbove: boolean;
 } {
   const [hasMore, setHasMore] = useState(false);
+  const [hasAbove, setHasAbove] = useState(false);
   const nodeRef = useRef<T | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
   const contentObserverRef = useRef<MutationObserver | null>(null);
@@ -27,6 +29,7 @@ export default function useScrollFade<T extends HTMLElement>(): {
       return;
     }
     setHasMore(node.scrollHeight - node.scrollTop - node.clientHeight > THRESHOLD);
+    setHasAbove(node.scrollTop > THRESHOLD);
   }, []);
 
   const attach = useCallback(
@@ -40,6 +43,7 @@ export default function useScrollFade<T extends HTMLElement>(): {
 
       if (!node) {
         setHasMore(false);
+        setHasAbove(false);
         return;
       }
 
@@ -78,5 +82,5 @@ export default function useScrollFade<T extends HTMLElement>(): {
     [measure],
   );
 
-  return { attach, hasMore };
+  return { attach, hasMore, hasAbove };
 }
