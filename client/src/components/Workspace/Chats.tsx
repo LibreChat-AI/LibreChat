@@ -1,7 +1,6 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { useAtomValue } from 'jotai';
-import { Link } from 'react-router-dom';
-import { Plus, Folder } from 'lucide-react';
 import { Button, FilterInput, TooltipAnchor } from '@librechat/client';
 import {
   chatSortAtom,
@@ -17,7 +16,6 @@ import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversation
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
-import { PROJECTS_PATH } from '~/components/Projects/links';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import ChatList from './ChatList';
 
@@ -120,23 +118,6 @@ export default function Chats() {
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
-        <TooltipAnchor
-          description={localize('com_ui_projects')}
-          side="bottom"
-          render={
-            <Button
-              asChild
-              variant="ghost"
-              size="icon"
-              className="size-8 shrink-0"
-              aria-label={localize('com_ui_projects')}
-            >
-              <Link to={PROJECTS_PATH}>
-                <Folder className="size-4" aria-hidden="true" />
-              </Link>
-            </Button>
-          }
-        />
         <TooltipAnchor
           description={localize('com_ui_new_chat')}
           side="bottom"
