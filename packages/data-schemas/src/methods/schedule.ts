@@ -190,6 +190,7 @@ export type ScheduleMethods = {
   releaseFixedScheduleStop: (ref: FixedScheduleStopTarget & { attempt: string }) => Promise<void>;
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
+  recoverFixedScheduleStop: (ref: FixedSchedulePrivateDrain) => Promise<void>;
   recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
   recordFixedSchedulePause: (ref: FixedSchedulePause) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
@@ -1085,6 +1086,33 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
+  }
+
+  /** Caller has the exact private job's normal abort FINAL and provider drain receipt. */
+  async function recoverFixedScheduleStop(ref: FixedSchedulePrivateDrain): Promise<void> {
+    if (!validPrivateDrain(ref)) return;
+    const filter = {
+      $and: [fixedRun(ref)],
+      ...privateJob(ref),
+      jobCreatedAt: new Date(ref.createdAt),
+      fixedScheduleAdmission: 'admitted',
+      abortSource: 'stop',
+      abortPersistedAt: null,
+      fixedStopExecution: ref.providerExecutionId,
+    };
+    const row = await ScheduleRun()
+      .findOne(filter)
+      .select('fixedStopAttempt')
+      .read('primary')
+      .readConcern('majority')
+      .lean<Pick<IScheduleRun, 'fixedStopAttempt'>>();
+    const attempt = row?.fixedStopAttempt;
+    if (!attempt) return;
+    await ScheduleRun().updateOne(
+      { ...filter, fixedStopAttempt: attempt },
+      { $set: { abortPersistedAt: new Date(), fixedStopAcknowledged: attempt } },
+      admissionWrite,
+    );
   }
 
   async function recordFixedScheduleDrain(
@@ -3160,6 +3188,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     beginFixedScheduleStop,
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,
+    recoverFixedScheduleStop,
     recordFixedScheduleDrain,
     recordFixedSchedulePause,
     getScheduleHoldsForRelease,

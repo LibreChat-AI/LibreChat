@@ -1347,6 +1347,31 @@ export function createSchedulesService(
     });
   }
 
+  async function recoverPrivateStop(job: SerializableJobData): Promise<void> {
+    if (job.status !== 'aborted' || !job.finalEvent) return;
+    const proof = privateTerminalExecution(job, false);
+    if (!proof) return;
+    // Only abortJob's normal FINAL follows a successful beforePublish. A terminal
+    // status or stale-owner reconciliation frame does not certify the Stop writes.
+    const frame = JSON.parse(job.finalEvent) as {
+      final?: boolean;
+      aborted?: boolean;
+      reconcile?: boolean;
+    } | null;
+    if (frame?.final !== true || frame.aborted !== true || frame.reconcile === true) return;
+    if (
+      !(await GenerationJobManager.hasProviderDrainReceipt(
+        proof.streamId,
+        proof.createdAt,
+        proof.providerExecutionId,
+      ))
+    )
+      return;
+    await tenantStorage.run({ tenantId: proof.tenantId, userId: proof.userId }, () =>
+      methods.recoverFixedScheduleStop(proof),
+    );
+  }
+
   /** The job outbox survives both owner death and a crash after Mongo bookkeeping. Resolves how many
    *  retained jobs it examined, so the fallback sweep can tell an empty outbox from a busy one. */
   async function reconcileRetainedJobs(): Promise<number> {
@@ -1425,6 +1450,7 @@ export function createSchedulesService(
           ? { status: 'interrupted' as const, error: undefined }
           : retainedOutcome(job, job.status === 'complete' ? 'success' : 'error');
       try {
+        if (isPrivateScheduleStream(job.streamId)) await recoverPrivateStop(job);
         await recordScheduleOutcome({
           scheduleId: job.scheduleId,
           scheduledFor: job.scheduledFor,

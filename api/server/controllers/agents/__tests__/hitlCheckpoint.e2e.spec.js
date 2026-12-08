@@ -574,6 +574,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     'recover-step-limit',
     'race-step-limit',
     'stop-paused',
+    'stop-ack-failure',
     'stop-running',
   ])('only the owner can follow or stop the private checkpoint through HTTP: %s', fixedLifecycle);
 
@@ -973,9 +974,54 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     }
     expect((await issueStop('anonymous')).status).toBe(401);
     const assertStopped = async (reference, expectedText, execution) => {
-      const stopped = await stop(reference);
-      expect(stopped.status).toBe(204);
-      expect(stopped.text).toBe('');
+      if (mode === 'stop-ack-failure') {
+        const ack = jest
+          .spyOn(mockSchedule, 'acknowledgeFixedScheduleStop')
+          .mockRejectedValueOnce(new Error('Mongo acknowledgement unavailable'));
+        const stopped = await stop(reference);
+        expect(stopped.status).toBe(503);
+        const [attempt] = ack.mock.calls[0];
+        expect(await asOwner(() => mockMethods.getFixedScheduleJob(ref, 'drain'))).toBeNull();
+        const store = jobs.getJobStore();
+        const { finalEvent } = await store.getJob(streamId);
+        expect(JSON.parse(finalEvent)).toMatchObject({ final: true, aborted: true });
+        expect(
+          await asOwner(() =>
+            mockMethods.acknowledgeFixedScheduleStop({
+              ...attempt,
+              attempt: randomUUID(),
+            }),
+          ),
+        ).toBe(false);
+        await asOwner(() =>
+          mockMethods.recoverFixedScheduleStop({
+            ...attempt,
+            streamId,
+            checkpointNamespace,
+            providerExecutionId: randomUUID(),
+          }),
+        );
+        await store.updateJob(
+          streamId,
+          {
+            finalEvent: JSON.stringify({ final: true, reconcile: true, aborted: true }),
+          },
+          createdAt,
+        );
+        await mockSchedule.reconcileRetainedJobs();
+        expect(await asOwner(() => mockMethods.getFixedScheduleJob(ref, 'drain'))).toBeNull();
+        expect(await asOwner(() => mockMethods.getConvo(USER_ID, conversationId))).toMatchObject({
+          conversationId,
+        });
+        expect(await asOwner(() => mockMethods.hasFixedScheduleHoldForUser(USER_ID))).toBe(true);
+        await store.updateJob(streamId, { finalEvent }, createdAt);
+        await mockSchedule.reconcileRetainedJobs();
+        expect(ack).toHaveBeenCalledTimes(1);
+      } else {
+        const stopped = await stop(reference);
+        expect(stopped.status).toBe(204);
+        expect(stopped.text).toBe('');
+      }
       expect((await stop(reference)).status).toBe(404);
       const settled = await asOwner(() =>
         mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
@@ -1128,7 +1174,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect(denied.text).not.toContain(streamId);
     }
 
-    if (mode === 'stop-paused') {
+    if (mode === 'stop-paused' || mode === 'stop-ack-failure') {
       const privateStream = startSse(get(privatePath, streamToken));
       try {
         await privateStream.sync;
