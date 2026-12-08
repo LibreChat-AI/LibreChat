@@ -55,7 +55,7 @@ export function contentFilterModelBoundBlockResponse(
 }
 
 export class ContentFilterError extends Error {
-  public readonly code = ErrorTypes.CONTENT_FILTER_BLOCK;
+  public readonly code: ErrorTypes.CONTENT_FILTER_BLOCK = ErrorTypes.CONTENT_FILTER_BLOCK;
   public readonly statusCode = 400;
   public readonly body: ContentFilterBlockResponse;
 
