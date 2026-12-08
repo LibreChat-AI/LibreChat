@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { fixedOccurrenceToken, getTenantId, getUserId } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint, isAllDataRetention } from 'librechat-data-provider';
-import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { ScheduleMethods, logger } from '@librechat/data-schemas';
 import type { RequestHandler, Response } from 'express';
 import type { RecordScheduleOutcomeInput, ScheduleExecutionMethods } from './contracts';
 import type { CreateGenerationJobOptions } from '../stream/GenerationJobManager';
 import type { GenerationJobManagerClass } from '../stream/GenerationJobManager';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
+import type { createFixedOccurrenceWriter } from './occurrence';
 import type { ServerRequest } from '../types/http';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
 import { registerFixedOccurrenceJob } from './occurrence';
@@ -280,6 +281,11 @@ export function createFixedDispatchOutcome(
   };
 }
 
+type Owner = Parameters<NonNullable<ReturnType<typeof createFixedDispatchOutcome>>['settle']>[0];
+type Writer = Pick<ReturnType<typeof createFixedOccurrenceWriter>, 'drain'>;
+type Snapshots = Parameters<Writer['drain']>[0];
+type Log = Pick<typeof logger, 'warn'>;
+
 interface ScheduleDispatch {
   stage: (
     outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error'>,
@@ -287,9 +293,26 @@ interface ScheduleDispatch {
     createdAt: number | undefined,
     legacy: () => Promise<boolean>,
   ) => Promise<boolean>;
-  settle: (
-    owner: Parameters<NonNullable<ReturnType<typeof createFixedDispatchOutcome>>['settle']>[0],
-  ) => Promise<void> | undefined;
+  settle: (owner: Owner) => Promise<void> | undefined;
+  finish: (
+    owner: Owner,
+    writer: Writer,
+    snapshots: Snapshots,
+    drain: () => Promise<void>,
+  ) => Promise<void>;
+  drainInitialization: (
+    owner: Owner,
+    writer: Writer,
+    snapshots: Snapshots,
+    logger: Log,
+    phase: 'abort' | 'error',
+  ) => Promise<void>;
+  finishInitialization: (
+    owner: Owner,
+    writer: Writer,
+    snapshots: Snapshots,
+    logger: Log,
+  ) => Promise<void>;
   preflight: (scheduled: boolean, isNew: boolean, res: Response) => Promise<boolean> | boolean;
   usePublicClaim: (id?: string) => boolean;
   usePublicPredecessor: (error: { code?: string } | null) => boolean;
@@ -311,16 +334,46 @@ export function createScheduleDispatch(
   req: Parameters<typeof captureScheduleFireContext>[0],
   registry: Registry,
   jobs: Parameters<typeof createFixedDispatchJob>[4] &
-    Pick<GenerationJobManagerClass, 'updateMetadata'>,
+    Pick<GenerationJobManagerClass, 'updateMetadata'> &
+    Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained'>>,
   live: ScheduleExecutionMethods['isScheduleLive'],
   record: ScheduleExecutionMethods['recordScheduleOutcome'],
 ): ScheduleDispatch {
   const ref = readFixedDispatch(req);
   const outcome = createFixedDispatchOutcome(ref, jobs, record);
+  const settle = (owner: Owner) => outcome?.settle(owner);
+  const drainInitialization: ScheduleDispatch['drainInitialization'] = async (
+    { streamId, jobCreatedAt, providerExecutionId },
+    writer,
+    snapshots,
+    logger,
+    phase,
+  ) => {
+    if (streamId == null || jobCreatedAt == null || !providerExecutionId) return;
+    await writer.drain(snapshots);
+    await jobs
+      .markProviderExecutionDrained?.(streamId, jobCreatedAt, providerExecutionId)
+      .catch((error) => {
+        logger.warn(
+          `[ResumableAgentController] Failed to record initialization-${phase} provider drain`,
+          error,
+        );
+      });
+  };
   return {
     stage: (input, streamId, createdAt, legacy) =>
       outcome ? outcome.stage(input, streamId, createdAt) : legacy(),
-    settle: (owner) => outcome?.settle(owner),
+    settle,
+    async finish(owner, writer, snapshots, drain) {
+      await writer.drain(snapshots);
+      await drain();
+      await settle(owner);
+    },
+    drainInitialization,
+    async finishInitialization(owner, writer, snapshots, logger) {
+      await drainInitialization(owner, writer, snapshots, logger, 'error');
+      await settle(owner);
+    },
     preflight(isScheduledFire, isNewConvo, res) {
       if (ref) {
         return replayFixedDispatch(ref, registry).then((replay) => {

@@ -19,6 +19,7 @@ const { tryBindReplay } = require('./model-replay');
 const { runFileDeliveryResponses } = require('./run-files-model');
 const { createRunFileLifecycleResponses } = require('./run-files-lifecycle-model');
 const subagentHistory = require('../fixtures/subagent-history.cjs');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const runFileLifecycle = createRunFileLifecycleResponses({
   findLastToolMessage,
@@ -2455,7 +2456,7 @@ function subagentResultResponses(text) {
 
       const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
-        response: '',
+        response: marker.label === 'oauth-reconnect' ? 'Checking specialist access.' : '',
         toolCalls: [
           {
             id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
@@ -4481,7 +4482,7 @@ function resolveResponses({ graph, messages, text, toolNames }) {
 
 const calculatorAudits = new Map();
 
-function observeCalculator(prompt) {
+function observeCalculator(prompt, input) {
   if (calculatorAudits.size === 0) {
     const call = Calculator.prototype._call;
     Calculator.prototype._call = function (input) {
@@ -4490,7 +4491,6 @@ function observeCalculator(prompt) {
       return call.call(this, input);
     };
   }
-  const input = prompt.includes(':withhold:') ? '73000 + 31' : '62000 + 27';
   const filename = `${prompt.replaceAll(':', '-')}.calls`;
   calculatorAudits.set(input, path.resolve(__dirname, '../.generated', filename));
 }
@@ -4504,13 +4504,16 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  // This scenario exercises the native provider boundary; its endpoint runs locally.
-  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
+  // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
   if (
-    graph.toolResultProtection &&
-    /^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(text)
+    text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
+    (graph.providerTextProtection || /^E2E_ASSISTANT_OUTPUT: withhold [a-f0-9-]+$/.test(text))
   ) {
-    observeCalculator(text);
+    return;
+  }
+  const input = calculatorInput(text);
+  if (input != null) {
+    observeCalculator(text, input);
     return;
   }
   /** Recorded-session replay outranks marker routing: a conversation whose

@@ -4,10 +4,9 @@
  * Every HITL-specific component here is REAL: the `@librechat/agents` Run (driven by the
  * SDK's FakeChatModel scripted to call a gated tool), the PreToolUse approval hook +
  * `humanInTheLoop` wiring, the LazyMongoSaver over mongodb-memory-server, the
- * GenerationJobManager (in-memory services), and the `/agents/chat/resume` controller via
- * supertest. Only LibreChat's persistence adapters (`~/models`), request cleanup, and the
- * concurrency gate are mocked. This is the cross-layer seam none of the unit suites cover:
- * pause → durable checkpoint → HTTP approval → rebuilt-run resume → finalize prune.
+ * GenerationJobManager (in-memory services), and the production resume router/controller via
+ * supertest. The fixture supplies request config and stubs unrelated middleware, client
+ * initialization, message persistence adapters, request cleanup, and the concurrency gate.
  */
 const { randomUUID } = require('node:crypto');
 const express = require('express');
@@ -19,7 +18,7 @@ const { z } = require('zod');
 const { tool } = require('@langchain/core/tools');
 const { HumanMessage } = require('@langchain/core/messages');
 const { Run, Providers, FakeChatModel } = require('@librechat/agents');
-const { PermissionTypes, Permissions } = require('librechat-data-provider');
+const { PermissionTypes, Permissions, outputProtectionSchema } = require('librechat-data-provider');
 // Load the real transport and protocol without the browser barrel's Markdown dependencies.
 jest.mock(
   '@librechat/chat',
@@ -63,6 +62,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  generateCheckAccess: () => mockPass,
   checkAndIncrementPendingRequest: jest.fn(async () => ({ allowed: true })),
   decrementPendingRequest: jest.fn(async () => {}),
 }));
@@ -94,28 +94,34 @@ jest.mock('~/server/services/MCPRequestContext', () => ({
   cleanupMCPRequestContextForReq: jest.fn(),
 }));
 
-jest.mock('~/server/middleware', () => {
-  const pass = (_req, _res, next) => next();
-  return {
-    requireJwtAuth: (req, res, next) => (req.user ? next() : res.sendStatus(401)),
-    configMiddleware: pass,
-    uaParser: pass,
-    checkBan: pass,
-    moderateText: pass,
-    requireTermsAcceptance: pass,
-    messageIpLimiter: pass,
-    strictConfigMiddleware: pass,
-    messageUserLimiter: pass,
-    loadStreamKeepaliveMs: () => 0,
-  };
-});
+const mockPass = (_req, _res, next) => next();
+jest.mock('~/server/middleware', () => ({
+  requireJwtAuth: (req, res, next) => (req.user ? next() : res.sendStatus(401)),
+  configMiddleware: mockPass,
+  uaParser: mockPass,
+  checkBan: mockPass,
+  moderateText: mockPass,
+  validateConvoAccess: mockPass,
+  buildEndpointOption: mockPass,
+  canAccessAgentFromBody: () => mockPass,
+  requireTermsAcceptance: mockPass,
+  messageIpLimiter: mockPass,
+  strictConfigMiddleware: mockPass,
+  messageUserLimiter: mockPass,
+  loadStreamKeepaliveMs: () => 0,
+}));
+jest.mock('~/server/middleware/validate/subagentThreadTurn', () => mockPass);
+jest.mock('~/server/services/Endpoints/agents', () => ({ initializeClient: jest.fn() }));
+jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
+jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
+  createOpenIDSessionTokenProvider: jest.fn(),
+}));
 jest.mock('~/server/routes/agents/v1', () => ({ v1: require('express').Router() }));
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
 jest.mock('~/server/routes/agents/management', () => require('express').Router());
 jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
-jest.mock('~/server/routes/agents/chat', () => require('express').Router());
 jest.mock('~/server/services/Schedules/mcp', () => jest.fn());
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Schedules/consent', () => {
@@ -194,10 +200,16 @@ const ResumeAgentController = require('~/server/controllers/agents/resume');
 const agentsRouter = require('~/server/routes/agents');
 const schedulesRouter = require('~/server/routes/schedules');
 const canAccess = require('~/server/services/Schedules/pause');
+const { saveMessage } = require('~/models');
+const { initializeClient } = require('~/server/services/Endpoints/agents');
+const chatRouter = require('~/server/routes/agents/chat');
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const MONGO_CFG = { type: 'mongo', ttl: 3600 };
 const GATED_TOOL = 'guarded_echo';
+const CANARY = 'sk-e2eSyntheticOnly0123456789';
+const REPLY = `Done after approval: ${CANARY}`;
+const TOOL_RESULT = `echo:${CANARY}`;
 
 /** Side-effect counter: proves the gated tool runs exactly once across pause+resume. */
 let toolExecutions = 0;
@@ -212,7 +224,7 @@ guardedTool.func = async ({ text }) => {
 };
 
 /** Build a REAL run with the HITL wiring + durable checkpointer attached (mirrors createRun). */
-async function buildHitlRun({ saver, conversationId, responses, toolCalls, runId }) {
+async function buildHitlRun({ saver, conversationId, responses, toolCalls, runId, model }) {
   const hitl = buildHITLRunWiring(
     resolveToolApprovalPolicy({ endpoint: { enabled: true, ask: [GATED_TOOL] } }),
     { userId: USER_ID, conversationId, appConfig: {} },
@@ -237,7 +249,7 @@ async function buildHitlRun({ saver, conversationId, responses, toolCalls, runId
     indexTokenCountMap: {},
     ...(hitl && { humanInTheLoop: hitl.humanInTheLoop, hooks: hitl.hooks }),
   });
-  run.Graph.overrideModel = new FakeChatModel({ responses, toolCalls });
+  run.Graph.overrideModel = model ?? new FakeChatModel({ responses, toolCalls });
   return run;
 }
 
@@ -391,8 +403,12 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(await checkpointCounts(conversationId)).toEqual({ checkpoints: 0, writes: 0 });
   });
 
-  test('pause → approve over the REAL /resume controller → tool runs once → checkpoint pruned', async () => {
-    const conversationId = `e2e-resume-${Date.now()}`;
+  test.each([
+    ['policy off', undefined, undefined],
+    ['B2 assistantText', 'assistantText', 'assistant_output_unsupported'],
+    ['C2 toolText', 'toolText', 'tool_output_unsupported'],
+  ])('%s: resume admission on a real paused checkpoint', async (_label, policy, code) => {
+    const conversationId = `e2e-resume-${policy ?? 'control'}-${Date.now()}`;
     const responseMessageId = 'resp-pause-1';
     // Production creates the v2 generation before compiling/running the graph,
     // then scopes every checkpoint operation to that immutable generation.
@@ -408,7 +424,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       saver,
       conversationId,
       responses: ['Let me run that.'],
-      toolCalls: [{ name: GATED_TOOL, args: { text: 'hi' }, id: 'tc_1', type: 'tool_call' }],
+      toolCalls: [{ name: GATED_TOOL, args: { text: CANARY }, id: 'tc_1', type: 'tool_call' }],
       runId: responseMessageId,
     });
     await run.processStream(
@@ -438,6 +454,8 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(await GenerationJobManager.approvals.pause(conversationId, pendingAction)).toBe(true);
 
     // --- Turn 2: approve through the REAL controller; the thin client rebuilds a REAL run. ---
+    const model = new FakeChatModel({ responses: [REPLY] });
+    const provider = jest.spyOn(model, '_streamResponseChunks');
     const thinClient = {
       contentParts: [],
       artifactPromises: [],
@@ -448,10 +466,10 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         const resumed = await buildHitlRun({
           saver,
           conversationId,
-          responses: ['Done after approval.'],
+          model,
           runId: responseMessageId,
         });
-        await resumed.resume(resumeValue, {
+        const content = await resumed.resume(resumeValue, {
           ...runConfig(conversationId, checkpointNamespace),
           signal: (abortController ?? new AbortController()).signal,
         });
@@ -459,51 +477,95 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         if (reInterrupt?.payload) {
           this.pendingApproval = reInterrupt.payload;
         }
-        this.contentParts.push({ type: 'text', text: 'Done after approval.' });
+        this.contentParts.push(...content);
         return resumed;
       },
     };
-    const initializeClient = jest.fn(async () => ({ client: thinClient }));
-    const addTitle = jest.fn();
+    initializeClient.mockResolvedValue({ client: thinClient });
 
     const app = express();
+    let config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
     app.use(express.json());
     app.use((req, _res, next) => {
       req.user = { id: USER_ID };
-      req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
+      req.config = config;
       next();
     });
-    app.post('/api/agents/chat/resume', (req, res, next) =>
-      ResumeAgentController(req, res, next, initializeClient, addTitle),
-    );
+    app.use('/api/agents/chat', chatRouter);
+    const approve = () =>
+      request(app)
+        .post('/api/agents/chat/resume')
+        .send({
+          conversationId,
+          actionId: pendingAction.actionId,
+          agent_id: 'agent-e2e',
+          endpoint: 'agents',
+          decisions: [{ tool_call_id: 'tc_1', decision: 'approve' }],
+        });
 
-    const response = await request(app)
-      .post('/api/agents/chat/resume')
-      .send({
-        conversationId,
-        actionId: pendingAction.actionId,
-        agent_id: 'agent-e2e',
-        endpoint: 'agents',
-        decisions: [{ tool_call_id: 'tc_1', decision: 'approve' }],
-      });
+    const chunk = jest.fn();
+    const done = jest.fn();
+    const subscription = await GenerationJobManager.subscribe(conversationId, chunk, done);
+    expect(subscription).not.toBeNull();
 
-    // The controller ACKs immediately ({ status: 'resuming' }) and drives the resumed run
-    // asynchronously — wait for the terminal side effects before asserting.
+    if (policy) {
+      const replay = () => GenerationJobManager.getResumeState(conversationId, job.createdAt);
+      const before = structuredClone(await replay());
+      expect(before?.pendingAction?.actionId).toBe(pendingAction.actionId);
+      chunk.mockClear();
+      config = {
+        ...config,
+        config: {
+          outputProtection: outputProtectionSchema.parse({
+            version: 1,
+            [policy]: {
+              timeoutMs: 5_000,
+              starterPatterns: ['sk_prefix'],
+            },
+          }),
+        },
+      };
+
+      await approve()
+        .expect(400)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({ code, error: 'content_filter_block' });
+        });
+      expect(initializeClient).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+      expect(toolExecutions).toBe(0);
+      expect(saveMessage).not.toHaveBeenCalled();
+      expect(await replay()).toEqual(before);
+      expect(chunk).not.toHaveBeenCalled();
+      expect(done).not.toHaveBeenCalled();
+      expect(await GenerationJobManager.getJobStatus(conversationId)).toBe('requires_action');
+      expect(await checkpointCounts(conversationId)).toEqual(paused);
+
+      // The same approval still works once protection is no longer required.
+      delete config.config;
+    }
+    const response = await approve();
+
+    // The ACK precedes the detached continuation and its terminal publication.
     expect(response.status).toBe(200);
     expect(response.body.status).toBe('resuming');
-    await waitFor(async () => {
-      const liveJob = await GenerationJobManager.getJob(conversationId);
-      return liveJob?.status !== 'requires_action' && liveJob?.status !== 'running';
-    });
+    await waitFor(() => done.mock.calls.length > 0);
+    expect(await GenerationJobManager.getJobStatus(conversationId)).toBe('complete');
 
     expect(initializeClient).toHaveBeenCalledTimes(1);
     expect(toolExecutions).toBe(1); // approved tool ran exactly ONCE across pause+resume
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(saveMessage).toHaveBeenCalledTimes(1);
+    const saved = JSON.stringify(saveMessage.mock.calls[0][1].content);
+    expect(saved).toContain(REPLY);
+    expect(saved).toContain(TOOL_RESULT);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(done.mock.calls[0][0])).toContain(REPLY);
+    expect(JSON.stringify(done.mock.calls[0][0])).toContain(TOOL_RESULT);
 
     // Terminal state: the checkpoint was pruned by the REAL finalize path.
     await waitFor(async () => (await checkpointCounts(conversationId)).checkpoints === 0);
     expect(await checkpointCounts(conversationId)).toEqual({ checkpoints: 0, writes: 0 });
-
-    expect(job).toBeDefined();
   });
 
   test.each([

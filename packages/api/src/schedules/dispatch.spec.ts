@@ -1,0 +1,123 @@
+import { tenantStorage } from '@librechat/data-schemas';
+import type { Request, Response } from 'express';
+import { authenticateFixedDispatch, createScheduleDispatch, fixedDispatchDigest } from './dispatch';
+import { generateFixedScheduleToken } from '../crypto/jwt';
+
+const scope = { userId: 'owner', tenantId: 'tenant' };
+const owner = {
+  streamId: 'private-stream',
+  jobCreatedAt: 123,
+  providerExecutionId: 'provider',
+};
+const scheduledFor = new Date('2026-12-01T00:00:00Z');
+
+function setup() {
+  const body = {
+    fixedDispatchVersion: 1,
+    endpoint: 'agents',
+    conversationId: 'conversation',
+    isContinued: false,
+    isRegenerate: false,
+    agent_id: 'agent',
+    parentMessageId: 'b7feda9e-6a88-484c-9a0e-36ff52aafcdb',
+    clientRequestId: `trigger_${'a'.repeat(64)}`,
+    agentTrigger: {
+      version: 1,
+      event: {
+        type: 'schedule.occurrence',
+        occurredAt: scheduledFor.getTime(),
+        source: { type: 'schedule', id: 'schedule' },
+      },
+    },
+  };
+  const secret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'test-only-dispatch-secret';
+  const req = {
+    user: { id: scope.userId, tenantId: scope.tenantId },
+    headers: {
+      'x-lc-agent-trigger': '1',
+      authorization: `Bearer ${generateFixedScheduleToken(scope, fixedDispatchDigest(JSON.stringify(body)))}`,
+    },
+    body,
+  } as unknown as Request;
+  try {
+    tenantStorage.run(scope, () => authenticateFixedDispatch(req, {} as Response, jest.fn()));
+  } finally {
+    if (secret == null) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = secret;
+  }
+  const record = jest.fn(async () => true);
+  const mark = jest.fn(async () => true);
+  const dispatch = createScheduleDispatch(
+    req,
+    {
+      admitFixedScheduleRun: jest.fn(),
+      declineFixedScheduleRun: jest.fn(),
+      claimFixedScheduleJob: jest.fn(),
+      bindFixedScheduleJob: jest.fn(),
+      getFixedScheduleJob: jest.fn(),
+    },
+    {
+      createJob: jest.fn(),
+      getJob: jest.fn(),
+      getJobStore: jest.fn(),
+      updateMetadata: jest.fn(),
+      markProviderExecutionDrained: mark,
+    },
+    jest.fn(),
+    record,
+  );
+  return { dispatch, mark, record };
+}
+
+it.each(['background', 'initialization'] as const)(
+  'drains pending writes and the exact provider before settling %s',
+  async (phase) => {
+    const { dispatch, mark, record } = setup();
+    const outcome = { status: 'error', error: 'Provider failed' } as const;
+    const legacy = jest.fn(async () => false);
+    await dispatch.stage(outcome, owner.streamId, owner.jobCreatedAt, legacy);
+    expect(legacy).not.toHaveBeenCalled();
+    const writes = Promise.withResolvers<void>();
+    const provider = Promise.withResolvers<boolean>();
+    const started = Promise.withResolvers<void>();
+    mark.mockImplementationOnce(() => {
+      started.resolve();
+      return provider.promise;
+    });
+    const snapshots = { close: jest.fn() };
+    const writer = { drain: jest.fn(() => writes.promise) };
+    const finish =
+      phase === 'initialization'
+        ? dispatch.finishInitialization(owner, writer, snapshots, { warn: jest.fn() })
+        : dispatch.finish(owner, writer, snapshots, async () => {
+            await mark();
+          });
+    expect(writer.drain).toHaveBeenCalledWith(snapshots);
+    expect(mark).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+    writes.resolve();
+    await started.promise;
+    if (phase === 'initialization') {
+      expect(mark).toHaveBeenCalledWith(
+        owner.streamId,
+        owner.jobCreatedAt,
+        owner.providerExecutionId,
+      );
+    }
+    expect(record).not.toHaveBeenCalled();
+    provider.resolve(true);
+    await finish;
+    expect(record.mock.calls).toEqual([
+      [
+        {
+          ...outcome,
+          ...owner,
+          scheduleId: 'schedule',
+          scheduledFor,
+          conversationId: 'conversation',
+        },
+      ],
+    ]);
+  },
+);

@@ -1664,7 +1664,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let releaseEventChildLease;
   let disconnectSnapshots;
   const occurrence = createFixedOccurrenceWriter(userId, conversationId);
-  const settleFixed = () => dispatch.settle({ streamId, jobCreatedAt, providerExecutionId });
+  const scheduleOwner = () => ({ streamId, jobCreatedAt, providerExecutionId });
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
@@ -2279,21 +2279,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           disposeClient(client);
         }
         client = null;
-        if (providerExecutionId) {
-          await occurrence.drain(disconnectSnapshots);
-          await GenerationJobManager.markProviderExecutionDrained?.(
-            streamId,
-            jobCreatedAt,
-            providerExecutionId,
-          ).catch((drainError) => {
-            logger.warn(
-              '[ResumableAgentController] Failed to record initialization-abort provider drain',
-              drainError,
-            );
-          });
-        }
+        await dispatch.drainInitialization(
+          scheduleOwner(),
+          occurrence,
+          disconnectSnapshots,
+          logger,
+          'abort',
+        );
       }
-      await settleFixed();
+      await dispatch.settle(scheduleOwner());
       return;
     }
 
@@ -3584,9 +3578,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         /** The title is the conversation's own task now: follow-up turns waiting on this
          *  provider's drain never wait for it. */
         await title?.release();
-        await occurrence.drain(disconnectSnapshots);
-        await finalization.drain(releaseEventChildLease);
-        await settleFixed();
+        await dispatch.finish(scheduleOwner(), occurrence, disconnectSnapshots, () =>
+          finalization.drain(releaseEventChildLease),
+        );
       })
       .catch((drainError) => {
         logger.warn(
@@ -3753,20 +3747,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     if (client) {
       disposeClient(client);
     }
-    if (jobCreatedAt != null && providerExecutionId) {
-      await occurrence.drain(disconnectSnapshots);
-      await GenerationJobManager.markProviderExecutionDrained?.(
-        streamId,
-        jobCreatedAt,
-        providerExecutionId,
-      ).catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record initialization-error provider drain',
-          drainError,
-        );
-      });
-    }
-    await settleFixed();
+    await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
   }
 };

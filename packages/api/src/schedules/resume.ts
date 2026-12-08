@@ -152,7 +152,14 @@ interface ResumeExecution {
     slot: number | undefined,
     release: Release,
   ) => Promise<void>;
-  recoverClaim: () => Promise<{ owned: boolean; current: GenerationJob | null | undefined }>;
+  recoverClaim: (
+    error: unknown,
+    cleanup: {
+      rollback: (job: GenerationJob | null | undefined) => Promise<void>;
+      releaseFence: () => Promise<void>;
+      decrementPending: (userId: string) => Promise<void>;
+    },
+  ) => Promise<boolean>;
   previousProvider: ProviderArgs;
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
@@ -318,14 +325,20 @@ function createResumeExecution(
         );
       }
     },
-    async recoverClaim() {
+    async recoverClaim(error, cleanup) {
       const current = await jobs.getJob(streamId).catch(() => null);
-      const owned =
-        !!fixed &&
+      if (
+        fixed &&
         current?.createdAt === job.createdAt &&
         current.status === 'running' &&
-        current.metadata?.providerExecutionId === provider;
-      return { owned, current };
+        current.metadata?.providerExecutionId === provider
+      )
+        return true;
+      await cleanup.rollback(current);
+      await cleanup.releaseFence();
+      await cleanup.decrementPending(userId);
+      logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(error));
+      return false;
     },
     previousProvider: fixed ? [fixed.pause.providerExecutionId] : [],
     provider: fixed ? [provider] : [],

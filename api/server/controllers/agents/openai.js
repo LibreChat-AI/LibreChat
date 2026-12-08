@@ -43,6 +43,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
+  withChatCompletionOutputAdmission,
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
@@ -1193,7 +1194,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
  *
  * POST /v1/chat/completions
  */
-const OpenAIChatCompletionController = async (req, res) => {
+const handleOpenAIChatCompletion = async (req, res) => {
   const receivedAt = Date.now();
   const validation = validateRequest(req.body);
   if (isChatCompletionValidationFailure(validation)) {
@@ -1340,7 +1341,7 @@ const GetModelController = async (req, res) => {
 };
 
 module.exports = {
-  OpenAIChatCompletionController,
+  OpenAIChatCompletionController: withChatCompletionOutputAdmission(handleOpenAIChatCompletion),
   ListModelsController,
   GetModelController,
 };

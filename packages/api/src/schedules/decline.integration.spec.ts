@@ -1387,6 +1387,35 @@ async function expectPrivateSettlement(outcome: Outcome, redis?: Redis) {
           ...execution.previousProvider,
         ),
       ).toBe(true);
+      if (outcome === 'success') {
+        const cleanup = {
+          rollback: jest.fn(async () => {}),
+          releaseFence: jest.fn(async () => {}),
+          decrementPending: jest.fn(async () => {}),
+        };
+        const lost = new Error('Approval CAS acknowledgement lost');
+        await expect(execution.recoverClaim(lost, cleanup)).resolves.toBe(true);
+        expect(cleanup.rollback).not.toHaveBeenCalled();
+        expect(cleanup.releaseFence).not.toHaveBeenCalled();
+        expect(cleanup.decrementPending).not.toHaveBeenCalled();
+
+        const stale = schedule.start(approved, winner.attempt, ref.userId);
+        await expect(stale.recoverClaim(lost, cleanup)).resolves.toBe(false);
+        expect(cleanup.rollback).toHaveBeenCalledWith(
+          expect.objectContaining({
+            createdAt,
+            status: 'running',
+            metadata: expect.objectContaining({ providerExecutionId: next }),
+          }),
+        );
+        expect(cleanup.rollback.mock.invocationCallOrder[0]).toBeLessThan(
+          cleanup.releaseFence.mock.invocationCallOrder[0],
+        );
+        expect(cleanup.releaseFence.mock.invocationCallOrder[0]).toBeLessThan(
+          cleanup.decrementPending.mock.invocationCallOrder[0],
+        );
+        expect(cleanup.decrementPending).toHaveBeenCalledWith(ref.userId);
+      }
       if (outcome === 'refused-resume' || outcome === 'racing-resume') {
         expect(await jobs.hasProviderDrainReceipt(streamId, createdAt, provider)).toBe(true);
         jobs.prepareForShutdown();

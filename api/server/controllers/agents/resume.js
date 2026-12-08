@@ -1724,12 +1724,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ]);
       }
     } catch (err) {
-      const recovery = await execution.recoverClaim();
-      if (!recovery.owned) {
-        await rollbackUnconsumedScheduleClaim(recovery.current);
-        await releaseScheduleFence();
-        await decrementPendingRequest(userId);
-        logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(err));
+      claimed = await execution.recoverClaim(err, {
+        rollback: rollbackUnconsumedScheduleClaim,
+        releaseFence: releaseScheduleFence,
+        decrementPending: decrementPendingRequest,
+      });
+      if (!claimed) {
         return sendGenerationJson(
           res,
           500,
@@ -1737,7 +1737,6 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           generationProtocolVersion,
         );
       }
-      claimed = recovery.owned;
     }
     if (!claimed) {
       await decrementPendingRequest(userId);
@@ -2031,7 +2030,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           agents: [client.options?.agent, ...(client.agentConfigs?.values() ?? [])],
           approvalsEnabled:
             req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
-          triggered: Boolean(scheduleId || job.metadata?.agentEventSuspension),
+          run: job.metadata,
           persist: !client.skipSaveConvo,
           userId,
           conversationId,
