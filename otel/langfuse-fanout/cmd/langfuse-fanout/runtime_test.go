@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -36,7 +37,7 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	authA := "Basic " + base64.StdEncoding.EncodeToString([]byte("pk-test-a:sk-test-a"))
 	authB := "Basic " + base64.StdEncoding.EncodeToString([]byte("pk-test-b:sk-test-b"))
 	type export struct {
-		tenant, auth, route, enabled, payload string
+		tenant, auth, route, enabled, payload, trace string
 	}
 	var mu sync.Mutex
 	var seen []export
@@ -65,10 +66,9 @@ func TestRuntimeTraceLogs(t *testing.T) {
 		tenant := fields[tenantIDAttribute]
 		seen = append(seen, export{
 			tenant, r.Header.Get("Authorization"), fields[tenantDestAttribute],
-			fields[tenantExportAttribute], fields["fixture.payload"],
+			fields[tenantExportAttribute], fields["fixture.payload"], hex.EncodeToString(spans[0].TraceId),
 		})
 		if tenant == "tenant-a" && outage {
-			outage = false
 			http.Error(w, canary, http.StatusServiceUnavailable)
 			return
 		}
@@ -187,10 +187,23 @@ func TestRuntimeTraceLogs(t *testing.T) {
 
 	path := tenantPrefix + "eu" + otelTracePath
 	a := buildTraceRequest(t, map[string]string{tenantIDAttribute: "tenant-a", "fixture.payload": canary})
-	b := buildTraceRequest(t, map[string]string{tenantIDAttribute: "tenant-b", "fixture.payload": "synthetic-tenant-b"})
+	var traceB tracepb.ExportTraceServiceRequest
+	if err := proto.Unmarshal(buildTraceRequest(t, map[string]string{
+		tenantIDAttribute: "tenant-b", "fixture.payload": "synthetic-tenant-b",
+	}), &traceB); err != nil {
+		t.Fatal(err)
+	}
+	collectorSpans(&traceB)[0].TraceId = []byte("2345678901234567")
+	b, err := proto.Marshal(&traceB)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Retry at the gateway ingress; exporter-managed retry is covered by the real Collector test.
 	post(path, "application/x-protobuf", authA, a, http.StatusBadGateway, "trace collector export failed")
 	post(path, "application/x-protobuf", authB, b, http.StatusOK, "")
+	mu.Lock()
+	outage = false
+	mu.Unlock()
 	post(path, "application/x-protobuf", authA, a, http.StatusOK, "")
 
 	if err := stop(); err != nil {
@@ -199,9 +212,9 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := []export{
-		{"tenant-a", authA, "eu", "true", canary},
-		{"tenant-b", authB, "eu", "true", "synthetic-tenant-b"},
-		{"tenant-a", authA, "eu", "true", canary},
+		{"tenant-a", authA, "eu", "true", canary, hex.EncodeToString([]byte("1234567890123456"))},
+		{"tenant-b", authB, "eu", "true", "synthetic-tenant-b", hex.EncodeToString([]byte("2345678901234567"))},
+		{"tenant-a", authA, "eu", "true", canary, hex.EncodeToString([]byte("1234567890123456"))},
 	}
 	if !slices.Equal(seen, want) {
 		t.Errorf("Collector received %+v, want %+v", seen, want)
