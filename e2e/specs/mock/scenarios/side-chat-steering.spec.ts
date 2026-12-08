@@ -242,6 +242,45 @@ test('stopping a side chat’s reply leaves what was queued behind it for the re
   await expect(turns.nth(5)).toContainText(MOCK_REPLY_TEXT, { timeout: 30_000 });
 });
 
+test('a queued message sent while a stopped side chat reply is still releasing goes out as its own turn @scenario:side-chat-send-while-stopping', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const { sideChat, side, turns, queued, send, write } = await openBeside(page, 'stopping');
+  const label = uniqueLabel('stopping');
+  const followUp = `Sent while stopping ${label}`;
+  /** Stop hides its button at the click; the run it stops goes on releasing until the abort
+   *  lands. Holding the abort open keeps that window wide enough to act in. */
+  let releaseAbort = () => {};
+  const abortHeld = new Promise<void>((resolve) => {
+    releaseAbort = resolve;
+  });
+  await page.route('**/api/agents/chat/abort', async (route) => {
+    await abortHeld;
+    await route.continue();
+  });
+
+  await send(`E2E_SLOW_REPLY:${label}`);
+  await expect(sideChat).toContainText('chunk-010', { timeout: 30_000 });
+  await write(followUp);
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(queued.filter({ hasText: followUp })).toHaveCount(1);
+
+  await side.getByRole('button', { name: 'Stop generating' }).click();
+  await expect(side.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+
+  /** The stopping run takes no steer, so the row waits for it instead of being steered in. */
+  const sendNow = queued.getByRole('button', { name: 'Send now' });
+  await expect(sendNow).toBeDisabled();
+  releaseAbort();
+  await sendNow.click();
+  await expect(queued).toHaveCount(0, { timeout: 30_000 });
+  await expect(turns).toHaveCount(6, { timeout: 30_000 });
+  await expect(turns.nth(4)).toContainText(followUp);
+  await expect(turns.nth(5)).toContainText(MOCK_REPLY_TEXT, { timeout: 30_000 });
+  await expect(sideChat.getByText(SLOW_REPLY_LAST_CHUNK)).toHaveCount(0);
+});
+
 /**
  * Whether the server reports a conversation's run as active, or `null` while it answers 503
  * `SERVER_NOT_READY`: it does so, with `Retry-After`, whenever it cannot vouch for the run's state
