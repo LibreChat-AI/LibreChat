@@ -296,8 +296,8 @@ jest.mock('@librechat/api', () => ({
   }),
   getBalanceConfig: mockGetBalanceConfig,
   createErrorResponse: jest.fn(),
-  rejectChatCompletionOutputProtection: (...args) =>
-    jest.requireActual('@librechat/api').rejectChatCompletionOutputProtection(...args),
+  withChatCompletionOutputAdmission: (...args) =>
+    jest.requireActual('@librechat/api').withChatCompletionOutputAdmission(...args),
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),

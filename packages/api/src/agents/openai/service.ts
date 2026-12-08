@@ -716,7 +716,7 @@ export function buildNonStreamingResponse(
   };
 }
 
-export function rejectChatCompletionOutputProtection(
+function rejectChatCompletionOutputProtection(
   res: ServerResponse,
   config?: AssistantConfig,
 ): boolean {
@@ -739,6 +739,20 @@ export const admitChatCompletionOutputProtection: RequestHandler = (req, res, ne
   const { config } = req as Request & { config?: AssistantConfig };
   if (!rejectChatCompletionOutputProtection(res, config)) next();
 };
+
+type ChatCompletionController = (
+  req: Request & { config?: AssistantConfig },
+  res: ServerResponse,
+) => Promise<void>;
+
+export function withChatCompletionOutputAdmission(
+  controller: ChatCompletionController,
+): ChatCompletionController {
+  return async (req, res) => {
+    if (rejectChatCompletionOutputProtection(res, req.config)) return;
+    await controller(req, res);
+  };
+}
 
 /**
  * Main handler for OpenAI-compatible chat completions with agents.

@@ -38,7 +38,7 @@ export * from './types';
 export * from './handlers';
 export {
   createAgentChatCompletion,
-  rejectChatCompletionOutputProtection,
+  withChatCompletionOutputAdmission,
   admitChatCompletionOutputProtection,
   listAgentModels,
   convertMessages,
