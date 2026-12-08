@@ -16,6 +16,7 @@
  */
 const http = require('http');
 const { keepIdleConnections } = require('./keepalive');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const PORT = Number(process.env.E2E_LABEL_PORT) || 8889;
 const PHASE_PROMPT_MARKER = 'Summarize what this phase of an agent run accomplished';
@@ -159,8 +160,8 @@ function sendProtectedReplay(res, model, recorded) {
 
 /** Script the model, not the saved Agent's calculator or output inspector. */
 function sendCalculatorTurn(res, body, prompt, recorded) {
-  if (!/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+(?::restart)?$/.test(prompt))
-    return false;
+  const input = calculatorInput(prompt);
+  if (input == null) return false;
   if (body.messages.at(-1)?.role === 'tool') {
     if (prompt.endsWith(':restart')) {
       // The calculator result already crossed inspection. Leave the next model turn open.
@@ -186,9 +187,7 @@ function sendCalculatorTurn(res, body, prompt, recorded) {
     type: 'function',
     function: {
       name: 'calculator',
-      arguments: JSON.stringify({
-        input: prompt.includes(':withhold:') ? '73000 + 31' : '62000 + 27',
-      }),
+      arguments: JSON.stringify({ input }),
     },
   };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
