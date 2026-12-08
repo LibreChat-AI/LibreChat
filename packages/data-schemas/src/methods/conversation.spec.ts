@@ -71,6 +71,9 @@ beforeAll(async () => {
   methods = createConversationMethods(mongoose, { getMessages, deleteMessages, searchMessages });
 
   await mongoose.connect(mongoUri);
+  /** Tests below record the exact commands sent to this collection; the background index
+   * build must finish first or its `createIndex` calls land inside a recording window. */
+  await Conversation.init();
 });
 
 afterAll(async () => {
