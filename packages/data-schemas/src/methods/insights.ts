@@ -36,8 +36,9 @@ export type InsightsMethods = {
 };
 
 type CountResult = { total: number };
-/** A bucket of the timeline, keyed `2026-12-08` or `2026-12-08T14`. */
-type BucketRow = { _id: string };
+/** A bucket of the timeline, keyed `2026-12-08` or `2026-12-08T14`, and the window it is in:
+ *  a zone with a half-hour offset can split one key across the two windows. */
+type BucketRow = { _id: { date: string; current: boolean } };
 type ConversationBucket = BucketRow & { conversations: number };
 type MessageBucket = BucketRow & { users: number; messages: number; totalTokens: number };
 type PersonRow = {
@@ -506,7 +507,9 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     ] = await Promise.all([
       Conversation.aggregate<ConversationBucket>([
         ...conversations(both),
-        { $group: { _id: bucketKey, conversations: { $sum: 1 } } },
+        {
+          $group: { _id: { date: bucketKey, current: isCurrent }, conversations: { $sum: 1 } },
+        },
       ]),
       scope === 'all'
         ? Conversation.aggregate<EndpointCount>([
@@ -533,14 +536,14 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         ...messages({ createdAt: both }),
         {
           $group: {
-            _id: { date: bucketKey, user: '$user' },
+            _id: { date: bucketKey, current: isCurrent, user: '$user' },
             messages: { $sum: 1 },
             totalTokens: { $sum: tokenCount },
           },
         },
         {
           $group: {
-            _id: '$_id.date',
+            _id: { date: '$_id.date', current: '$_id.current' },
             users: { $sum: 1 },
             messages: { $sum: '$messages' },
             totalTokens: { $sum: '$totalTokens' },
@@ -668,8 +671,6 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       findUsers(User, tenant, [...userRows.map(({ _id }) => _id), ...churnedIds]),
     ]);
 
-    /** Buckets before the window's first key belong to the comparison window. */
-    const firstKey = bucket === 'hour' ? hourKey(from, timeZone) : dateKey(from, timeZone);
     const timeline = emptyTimeline(from, to, bucket, timeZone);
     const previousLine = emptyTimeline(
       previousFrom,
@@ -677,10 +678,9 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       bucket,
       timeZone,
     );
-    /** A bucket key belongs to the window it sorts into; a key the empty line lacks (a DST
-     *  hour) is still counted in its window's totals. */
-    const into = (key: string) => {
-      const line = key < firstKey ? previousLine : timeline;
+    /** A key the empty line lacks (a DST hour) is still counted in its window's totals. */
+    const into = ({ date: key, current: inCurrent }: BucketRow['_id']) => {
+      const line = inCurrent ? timeline : previousLine;
       const existing = line.get(key);
       if (existing) {
         return existing;

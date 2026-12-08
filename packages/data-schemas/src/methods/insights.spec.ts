@@ -1264,4 +1264,64 @@ describe('Insights methods', () => {
       spies.forEach((spy) => spy.mockRestore());
     }
   });
+
+  it('keeps the two 24 hour windows apart in a zone with a half-hour offset', async () => {
+    const now = new Date('2026-03-10T12:20:00.000Z');
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      /** The window opens on the UTC hour, 13:00 UTC yesterday, which is half past the hour in
+       *  Kolkata: these two messages share a local hour but not a window. */
+      const before = new Date('2026-03-09T12:50:00.000Z');
+      const after = new Date('2026-03-09T13:10:00.000Z');
+      const user = new mongoose.Types.ObjectId().toString();
+      await mongoose.models.Conversation.collection.insertOne({
+        conversationId: 'kolkata',
+        user,
+        endpoint: 'openAI',
+        createdAt: before,
+      });
+      await mongoose.models.Message.collection.insertMany([
+        {
+          messageId: 'k1',
+          conversationId: 'kolkata',
+          user,
+          isCreatedByUser: true,
+          createdAt: before,
+        },
+        {
+          messageId: 'k2',
+          conversationId: 'kolkata',
+          user,
+          isCreatedByUser: true,
+          createdAt: after,
+        },
+      ]);
+
+      const result = await createInsightsMethods(mongoose).getInsights({
+        scope: 'all',
+        range: '24h',
+        timeZone: 'Asia/Kolkata',
+      });
+
+      expect(result.summary.totalMessages).toBe(1);
+      expect(result.previous.totalMessages).toBe(1);
+      expect(result.timeline.reduce((sum, point) => sum + point.messages, 0)).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
