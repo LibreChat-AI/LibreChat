@@ -19,11 +19,11 @@ const maxInput = 272_000;
 const inputRate = 15;
 const outputRate = 90;
 
-const message = z.strictObject({
+export type SteerMessage = { role: 'system' | 'developer' | 'user' | 'assistant'; content: string };
+const message: z.ZodType<SteerMessage> = z.strictObject({
   role: z.enum(['system', 'developer', 'user', 'assistant']),
   content: z.string(),
 });
-export type SteerMessage = z.infer<typeof message>;
 const payload = z.strictObject({
   model: z.literal(steerModel),
   messages: z.array(message).min(1),

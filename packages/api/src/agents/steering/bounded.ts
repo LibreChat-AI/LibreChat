@@ -19,9 +19,9 @@ import {
 } from './spend';
 import { invalidLiveSteerTarget, readLiveSteerTarget, sameExecution } from './live';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
-import { takeAuthorizedPrimaryAgent } from '../authorized';
 import { resolveModelTransportTimeouts } from '../config';
 import { createAgentExecutionContext } from '../runtime';
+import { takeBoundedPrimaryAgent } from '../authorized';
 import { isOwnedLiveSteerApproval } from './owner';
 import { getProxyEnvConfig } from '~/utils/proxy';
 import { initializeAgent } from '../initialize';
@@ -64,7 +64,7 @@ export async function withBoundedSteer<T>(
   const limits = { ...input.limits };
   const { db, jobs, publicGlobalPricing } = deps;
   const { user, config } = req;
-  const agent = takeAuthorizedPrimaryAgent(req, owner.agentId);
+  const agent = takeBoundedPrimaryAgent(req, owner.agentId);
   if (
     agent == null ||
     invalidLiveSteerTarget(owner) ||

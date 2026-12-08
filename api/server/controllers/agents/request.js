@@ -29,6 +29,7 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
+  prepareBoundedSteerTurn,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -818,7 +819,10 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Resumable Agent Controller - Generation runs independently of HTTP connection.
  * Returns streamId immediately, client subscribes separately via SSE.
  */
-/** @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only. */
+/**
+ * @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only.
+ * @param {import('@librechat/api').BoundedSteerHost} [boundedHost] Private host only.
+ */
 const ResumableAgentController = async (
   req,
   res,
@@ -826,6 +830,7 @@ const ResumableAgentController = async (
   initializeClient,
   generateTitle,
   handoff,
+  boundedHost,
 ) => {
   applyForcedTemporaryRequest(req);
   const startupTelemetry = getAgentStartupTelemetry(req);
@@ -1010,6 +1015,7 @@ const ResumableAgentController = async (
       initializeClient,
       generateTitle,
       handoff,
+      boundedHost,
       dispatch,
       isScheduledFire,
       isNewConvo,
@@ -1047,6 +1053,7 @@ async function continueRequest({
   initializeClient,
   generateTitle,
   handoff,
+  boundedHost,
   dispatch,
   isScheduledFire,
   isNewConvo,
@@ -1999,12 +2006,45 @@ async function continueRequest({
     }
     const legacySchedule = dispatch.checkLegacy(scheduleId, scheduleConfigRevision, scheduledFor);
     if (legacySchedule) await legacySchedule;
+    const bounded =
+      boundedHost &&
+      prepareBoundedSteerTurn(boundedHost, req, {
+        agentId: endpointOption.agent_id,
+        endpoint: endpointOption.endpoint,
+        protocol: generationProtocolVersion,
+        text,
+        exclusions: [
+          handoff,
+          generateTitle,
+          isNewConvo,
+          isScheduledFire,
+          req._isAgentTrigger,
+          isCompaction,
+          isContinued,
+          isRegenerate,
+          editedContent,
+          editedResponseMessageId,
+          overrideParentMessageId,
+          rawOverrideUserMessageId,
+          rawOverrideConversationId,
+          isRecoveredSteerRequest,
+          hasQueuedTurnAdmissionSource,
+          req.resolvedConversation?.chatProjectId,
+          endpointOption.chatProjectId,
+          req.chatProjectContext,
+          req.body.files?.length,
+          req.body.quotes?.length,
+          req.body.manualSkills?.length,
+          req.body.reasoningOverride,
+        ],
+      });
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
+      claimProviderOwner: bounded != null,
       signal: job.abortController.signal,
       failure: {
         req,
@@ -2029,7 +2069,17 @@ async function continueRequest({
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    await beginOrdinaryTurn(handoff, finalization.begin);
+    const executionOwnerId = await beginOrdinaryTurn(handoff, finalization.begin);
+    const boundedCompletion = bounded?.(
+      {
+        conversationId: streamId,
+        createdAt: jobCreatedAt,
+        executionId: providerExecutionId,
+        executionOwnerId,
+        signal: job.abortController.signal,
+      },
+      GenerationJobManager,
+    );
     const recheckDispatch = dispatch.checkLive();
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
@@ -2649,6 +2699,7 @@ async function continueRequest({
           overrideParentMessageId,
           isEdited: !!editedContent,
           beforeResponsePersistence: claimBeforeResponsePersistence,
+          boundedCompletion,
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
           preallocatedUserMessageId,

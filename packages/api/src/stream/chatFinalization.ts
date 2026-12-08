@@ -63,7 +63,10 @@ export function createChatFinalization<T>({
   failure: Failure<T>;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
-  const scope = redis ? { expectedProviderExecutionId: provider } : undefined;
+  const scope =
+    provider != null && (redis || claimProviderOwner === true)
+      ? { expectedProviderExecutionId: provider }
+      : undefined;
   const interrupted = () => isRedisStreamInterrupted(signal);
   const fail = (error: unknown, message: string) =>
     jobs.completeJob(streamId, message, createdAt, {
