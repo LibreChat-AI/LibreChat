@@ -3,7 +3,7 @@ import path from 'node:path';
 import Redis from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { Constants, ErrorTypes } from 'librechat-data-provider';
+import { Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { AgentDetail } from './agents.helpers';
 import {
@@ -11,6 +11,7 @@ import {
   restoreRuntimeFilters,
   setRuntimeAssistantProtection,
 } from './content-filters.helpers';
+import { restartRejected } from '../../fixtures/calculator.cjs';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
 import { getAccessToken, requestJson, sendMessage } from './helpers';
 import { withMongo } from './db';
@@ -20,6 +21,10 @@ const endpoint = 'Protected Restart Fixture';
 const approved = 'Approved replay prefix. '.repeat(6);
 const toolResult = '62027';
 const toolWithheld = JSON.stringify({ type: ErrorTypes.TOOL_OUTPUT_WITHHELD });
+const approvedCall = {
+  type: ContentTypes.TOOL_CALL,
+  tool_call: expect.objectContaining({ name: 'calculator', output: toolResult }),
+};
 
 type Start = { conversationId: string; streamId: string; generationCreatedAt: number };
 type Frame = {
@@ -55,6 +60,23 @@ test.skip(
   'Requires the two-process Redis recovery fixture',
 );
 
+test('distinguishes the rejected calculator result from numeric event timing', () => {
+  const sse = (event: object) => `data: ${JSON.stringify(event)}\n\n`;
+  const timing = sse({ event: 'on_tool_preparation', data: { observed_at: 1796730318801 } });
+  const result = sse({
+    event: 'on_run_step_completed',
+    data: {
+      result: {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { name: 'calculator', output: restartRejected },
+      },
+    },
+  });
+  expect(timing).toContain('73031');
+  expect(timing).not.toContain(restartRejected);
+  expect(timing + result).toContain(restartRejected);
+});
+
 for (const policy of ['assistantText', 'toolText'] as const) {
   test(`${policy} fails closed when its generation owner is killed`, async ({ page, request }) => {
     test.setTimeout(120_000);
@@ -67,8 +89,7 @@ for (const policy of ['assistantText', 'toolText'] as const) {
       retryStrategy: () => null,
     });
     const assistant = policy === 'assistantText';
-    const rejected = assistant ? 'private' : '73031';
-    const protectedOutput = assistant ? approved : toolResult;
+    const rejected = assistant ? 'private' : restartRejected;
     let agentId: string | undefined;
     const audits: string[] = [];
     const replica = async (action: 'stop' | 'restart') => {
@@ -157,11 +178,15 @@ for (const policy of ['assistantText', 'toolText'] as const) {
             .find({ conversationId: run.conversationId })
             .toArray(),
         );
+      const expectRetained = (content: Agents.ResumeState['aggregatedContent']) => {
+        if (assistant) expect(JSON.stringify(content)).toContain(approved);
+        else expect(content).toContainEqual(expect.objectContaining(approvedCall));
+      };
       const control = async (allow: boolean) => {
         const id = randomUUID();
         const prompt = assistant
           ? `E2E_ASSISTANT_OUTPUT: ${allow ? 'approved' : 'withhold'} ${id}`
-          : `E2E_CALCULATOR_RESULT:${allow ? 'allow' : 'withhold'}:${id}`;
+          : `E2E_CALCULATOR_RESULT:${allow ? 'allow' : 'withhold'}:${id}:restart-control`;
         if (!assistant) audits.push(auditPath(prompt));
         const run = await start(prompt);
         const response = await request.get(`/api/agents/chat/stream/${run.streamId}?resume=true`, {
@@ -179,11 +204,22 @@ for (const policy of ['assistantText', 'toolText'] as const) {
         for (const row of [message, saved]) {
           const output = JSON.stringify(row);
           expect(output).not.toContain(rejected);
-          if (allow) expect(output).toContain(assistant ? 'approved answer.' : toolResult);
-          else if (assistant)
-            expect(row?.finish_reason).toBe(Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON);
-          else
-            expect(row?.content).toContainEqual(expect.objectContaining({ error: toolWithheld }));
+          if (assistant) {
+            if (allow) expect(output).toContain('approved answer.');
+            else expect(row?.finish_reason).toBe(Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON);
+            continue;
+          }
+          const calls = row?.content?.filter((part) => part.type === ContentTypes.TOOL_CALL);
+          const errors = row?.content?.filter((part) => part.type === ContentTypes.ERROR);
+          expect(calls).toHaveLength(1);
+          expect(calls?.[0].tool_call).toMatchObject({ name: 'calculator' });
+          if (allow) {
+            expect(calls?.[0].tool_call).toMatchObject({ output: toolResult });
+            expect(errors).toHaveLength(0);
+          } else {
+            expect(calls?.[0].tool_call).not.toHaveProperty('output');
+            expect(errors).toEqual([expect.objectContaining({ error: toolWithheld })]);
+          }
         }
         if (!assistant) expect(fs.readFileSync(auditPath(prompt), 'utf8')).toBe('call\n');
       };
@@ -200,11 +236,24 @@ for (const policy of ['assistantText', 'toolText'] as const) {
       const key = `stream:{${run.streamId}}`;
       await expect
         .poll(async () => {
-          const rows = JSON.stringify(await redis.xrange(`${key}:chunks`, '-', '+'));
-          expect(rows).not.toContain(rejected);
-          return rows;
+          const rows = await redis.xrange(`${key}:chunks`, '-', '+');
+          const payload = JSON.stringify(rows);
+          expect(payload).not.toContain(rejected);
+          if (assistant) return payload.includes(approved);
+          return rows.some(([, fields]) => {
+            const event = JSON.parse(fields[fields.indexOf('event') + 1]) as {
+              event: string;
+              data?: { result?: Agents.ToolEndEvent };
+            };
+            const call = event.data?.result?.tool_call;
+            return (
+              event.event === 'on_run_step_completed' &&
+              call?.name === 'calculator' &&
+              call.output === toolResult
+            );
+          });
         })
-        .toContain(protectedOutput);
+        .toBe(true);
       const generationCalls = async () => (await calls()).slice(before);
       await expect
         .poll(async () => (await generationCalls()).map((call) => call.messages.at(-1)?.role))
@@ -257,7 +306,7 @@ for (const policy of ['assistantText', 'toolText'] as const) {
           expect(events.some((frame) => frame.final)).toBe(false);
           sync = events.find((frame) => frame.sync);
         }
-        expect(JSON.stringify(sync.resumeState?.aggregatedContent)).toContain(protectedOutput);
+        expectRetained(sync.resumeState?.aggregatedContent);
       } finally {
         clearTimeout(timeout);
         abort.abort();
@@ -265,7 +314,7 @@ for (const policy of ['assistantText', 'toolText'] as const) {
 
       const recovered = await status();
       expect(recovered).toMatchObject({ createdAt: run.generationCreatedAt, status: 'running' });
-      expect(JSON.stringify(recovered.aggregatedContent)).toContain(protectedOutput);
+      expectRetained(recovered.aggregatedContent);
       expect(JSON.stringify(recovered)).not.toContain('Calculation complete.');
 
       // Move only the liveness clock past the 20-minute Redis failsafe. The other
