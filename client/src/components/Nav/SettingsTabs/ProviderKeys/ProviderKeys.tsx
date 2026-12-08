@@ -52,7 +52,7 @@ export default function ProviderKeys() {
             </div>
           </OGDialogHeader>
           {endpointsConfig && (
-            <div className="divide-border-light divide-y">
+            <div>
               {endpoints.map((endpoint) => (
                 <ProviderKeyRow
                   key={endpoint}
