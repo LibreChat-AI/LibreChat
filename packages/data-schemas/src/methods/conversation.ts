@@ -382,6 +382,13 @@ export type ConversationTitleState = Pick<
   'title' | 'titleSetByUser' | 'titleRevision'
 >;
 
+/** A conversation's code approval mode, and when its owner last chose it outside a turn. */
+export interface StoredCodeApprovalMode {
+  mode?: CodeApprovalMode;
+  /** Epoch ms; absent when no choice was made outside a turn. */
+  changedAt?: number;
+}
+
 type SaveConversationContext = {
   userId: string;
   isTemporary?: boolean;
@@ -445,6 +452,27 @@ export interface ConversationMethods {
     conversationId: string,
     mode: CodeApprovalMode,
   ): Promise<void>;
+  /**
+   * Records the owner's choice made outside a turn, stamped so a turn already running reads it
+   * and its own later writes leave it in place. False when the caller owns no such conversation.
+   */
+  changeConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<boolean>;
+  /** The stored mode and when the owner last changed it outside a turn. */
+  getConvoCodeApprovalMode(user: string, conversationId: string): Promise<StoredCodeApprovalMode>;
+  /**
+   * Records a turn's mode unless the owner changed it at or after `since` (epoch ms), so a
+   * turn's late write never undoes a choice made while it ran. True when the mode was written.
+   */
+  recordTurnCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+    since: number,
+  ): Promise<boolean>;
   setConvoPinned(
     user: string,
     conversationId: string,
@@ -2586,6 +2614,7 @@ export function createConversationMethods(
         ...(convo.codeWorkspaces != null && { codeWorkspaces: convo.codeWorkspaces }),
       };
       delete update.codeEnvironmentRevision;
+      delete update.codeApprovalModeChangedAt;
       delete update.codeEnvironmentMode;
       delete update.codeWorkspaces;
       stripActorCheckpointFields(update);
@@ -2607,6 +2636,7 @@ export function createConversationMethods(
       delete unsetFields.excludedFiles;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
       delete unsetFields.codeEnvironmentRevision;
+      delete unsetFields.codeApprovalModeChangedAt;
       delete unsetFields.codeEnvironmentMode;
       delete unsetFields.codeWorkspaces;
       stripActorCheckpointFields(unsetFields);
@@ -3143,6 +3173,56 @@ export function createConversationMethods(
       { $set: { codeApprovalMode: mode } },
       { timestamps: false },
     );
+  }
+
+  async function changeConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      { conversationId, user },
+      { $set: { codeApprovalMode: mode, codeApprovalModeChangedAt: new Date() } },
+      { timestamps: false },
+    );
+    return result.matchedCount > 0;
+  }
+
+  async function getConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+  ): Promise<StoredCodeApprovalMode> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const stored = await Conversation.findOne({ conversationId, user })
+      .select('codeApprovalMode +codeApprovalModeChangedAt -_id')
+      .lean<Pick<IConversation, 'codeApprovalMode' | 'codeApprovalModeChangedAt'>>();
+    return {
+      mode: stored?.codeApprovalMode ?? undefined,
+      changedAt: stored?.codeApprovalModeChangedAt?.getTime(),
+    };
+  }
+
+  async function recordTurnCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+    since: number,
+  ): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      {
+        conversationId,
+        user,
+        $or: [
+          { codeApprovalModeChangedAt: { $exists: false } },
+          { codeApprovalModeChangedAt: { $lt: new Date(since) } },
+        ],
+      },
+      { $set: { codeApprovalMode: mode } },
+      { timestamps: false },
+    );
+    return result.modifiedCount > 0;
   }
 
   /**
@@ -3812,6 +3892,7 @@ export function createConversationMethods(
         delete sanitized.isMarkedUnread;
         delete sanitized.lastSeenAt;
         delete sanitized.codeApprovalMode;
+        delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
@@ -5069,6 +5150,9 @@ export function createConversationMethods(
     saveConvo,
     setConvoPinned,
     setConvoCodeApprovalMode,
+    changeConvoCodeApprovalMode,
+    getConvoCodeApprovalMode,
+    recordTurnCodeApprovalMode,
     getConvoExcludedFiles,
     setConvoFileExclusion,
     appendConvoMessageReference,

@@ -372,6 +372,86 @@ export function resolveAttachedCodeApprovalMode(
   return resolved;
 }
 
+/** A conversation's stored approval mode, and when its owner last chose it outside a turn. */
+export interface StoredCodeApprovalModeChange {
+  mode?: CodeApprovalMode;
+  /** Epoch ms; absent when no choice was made outside a turn. */
+  changedAt?: number;
+}
+
+/** Where a run reads the mode its owner chooses while it runs. */
+export interface LiveCodeApprovalModeSource {
+  /** Epoch ms the generation started. A choice stored before then is already the run's own. */
+  since: number;
+  read: () => Promise<StoredCodeApprovalModeChange>;
+}
+
+/**
+ * The source a run its owner follows reads their mode choices from: their own conversation,
+ * read under their id. Undefined for a run nobody follows (a schedule's or a trigger's), which
+ * keeps the mode it started with, and for a run without a known start.
+ */
+export function createConversationCodeApprovalModeSource({
+  follows,
+  userId,
+  conversationId,
+  since,
+  read,
+}: {
+  follows: boolean;
+  userId?: string | null;
+  conversationId?: string | null;
+  since?: number | null;
+  read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
+}): LiveCodeApprovalModeSource | undefined {
+  if (!follows || !userId || !conversationId || since == null) return undefined;
+  return { since, read: () => read(userId, conversationId) };
+}
+
+/** Reads the mode a gated call runs under, each time one is gated. */
+export type CurrentCodeApprovalMode = () => Promise<CodeApprovalMode | undefined>;
+
+/**
+ * The mode each gated call runs under: the run's own until its owner chooses another while it
+ * runs, then that choice, validated against the same attached targets as the run's own mode.
+ * A choice those targets refuse, or one that cannot be read, resolves to `ask`: a narrowed mode is
+ * never missed, and a widened one only reaches calls proposed after it was stored. An approval
+ * already pending is not re-evaluated here; it still waits for the owner's decision.
+ */
+export function createLiveCodeApprovalMode({
+  initial,
+  source,
+  policies,
+  approvalsEnabled = true,
+  onReadError,
+}: {
+  /** The mode the run started under (`resolveAttachedCodeApprovalMode`). */
+  initial?: CodeApprovalMode;
+  source: LiveCodeApprovalModeSource;
+  policies: readonly AttachedCodeEnvironmentPolicySettings[];
+  approvalsEnabled?: boolean;
+  onReadError?: (error: unknown) => void;
+}): CurrentCodeApprovalMode {
+  return async () => {
+    let stored: StoredCodeApprovalModeChange;
+    try {
+      stored = await source.read();
+    } catch (error) {
+      onReadError?.(error);
+      return 'ask';
+    }
+    if (stored.mode == null || stored.changedAt == null || stored.changedAt < source.since) {
+      return initial;
+    }
+    try {
+      return resolveAttachedCodeApprovalMode(stored.mode, policies, approvalsEnabled) ?? 'ask';
+    } catch (error) {
+      if (!(error instanceof CodeApprovalModeError)) throw error;
+      return 'ask';
+    }
+  };
+}
+
 /** Approvals are on and no agent the turn can reach runs, or may be routed, on an attached
  *  machine. */
 function makesNoCodeApprovalDecision(
@@ -586,8 +666,14 @@ export function createAttachedCodeEnvironmentPolicyHook(
   settingsByAgentId: ReadonlyMap<string, AttachedCodeEnvironmentPolicySettings> = new Map(),
   mode?: CodeApprovalMode,
   canAsk = true,
+  /** Reads the mode at each gated call instead of using `mode` (`createLiveCodeApprovalMode`). */
+  currentMode?: CurrentCodeApprovalMode,
 ): HookCallback<'PreToolUse'> {
-  const hook = attachedCodeEnvironmentPolicyHook(attachedAgentIds, settingsByAgentId, mode);
+  const hook = attachedCodeEnvironmentPolicyHook(
+    attachedAgentIds,
+    settingsByAgentId,
+    currentMode ?? (async () => mode),
+  );
   if (canAsk) return hook;
   return async (input, signal) => {
     const output = await hook(input, signal);
@@ -603,7 +689,7 @@ export function createAttachedCodeEnvironmentPolicyHook(
 function attachedCodeEnvironmentPolicyHook(
   attachedAgentIds: ReadonlySet<string>,
   settingsByAgentId: ReadonlyMap<string, AttachedCodeEnvironmentPolicySettings>,
-  mode?: CodeApprovalMode,
+  currentMode: CurrentCodeApprovalMode,
 ): HookCallback<'PreToolUse'> {
   return async (input) => {
     const lifecycle = isWorktreeLifecycleTool(input.toolName);
@@ -638,6 +724,7 @@ function attachedCodeEnvironmentPolicyHook(
       };
     }
     const settings = settingsByAgentId.get(input.executingAgentId);
+    const mode = await currentMode();
     let decision = permissionDecision(settings, category, mode);
     if (lifecycle && decision !== 'deny') {
       const command = permissionDecision(settings, 'commandExecution', mode);

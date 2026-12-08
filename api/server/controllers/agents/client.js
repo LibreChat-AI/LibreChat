@@ -81,6 +81,7 @@ const {
   resolveAttachedCodeApprovalMode,
   resolvePersistedCodeApprovalMode,
   getCodeApprovalPreservedFields,
+  createConversationCodeApprovalModeSource,
   markNativeCodeToolApprovalRequests,
   markToolApprovalAllowAlways,
   resolveRunToolApprovalAllows,
@@ -381,6 +382,22 @@ function captureRunContextMeta(client) {
     fadingTier: source?.getFadingTier?.(),
     fadingTiers: source?.getFadingTiers?.(),
     getEncoding: () => client.getEncoding(),
+  });
+}
+
+/** When the client's generation started: a mode chosen since then is newer than the turn's. */
+function getCodeApprovalModeSince(client) {
+  return client.jobCreatedAt ?? client.options?.req?.turnStartedAt;
+}
+
+/** Where a run its owner follows reads the mode they choose while it runs. */
+function getLiveCodeApprovalModeSource(client, follows) {
+  return createConversationCodeApprovalModeSource({
+    follows,
+    userId: client.options?.req?.user?.id,
+    conversationId: client.conversationId,
+    since: getCodeApprovalModeSince(client),
+    read: db.getConvoCodeApprovalMode,
   });
 }
 
@@ -2015,6 +2032,7 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         options.req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
       ),
+      codeApprovalModeSince: getCodeApprovalModeSince(this),
     };
   }
 
@@ -4997,6 +5015,10 @@ class AgentClient extends BaseClient {
           requestBody: config.configurable.requestBody,
           promptClock: this.options.req,
           codeApprovalMode,
+          liveCodeApprovalMode: getLiveCodeApprovalModeSource(
+            this,
+            showsApprovalCard(this.options.req),
+          ),
           user: createSafeUser(this.options.req?.user),
           traceContext: buildTraceContext(this.options),
           tenantId: resolveRequestTenantId(this.options.req ?? {}),
@@ -5353,6 +5375,7 @@ class AgentClient extends BaseClient {
     invokedSkills,
     activityPhaseSnapshot,
     compactionSemanticIndex,
+    followsCodeApprovalMode = false,
   }) {
     restoreAuthoredSkills(
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
@@ -5834,6 +5857,7 @@ class AgentClient extends BaseClient {
         requestBody: config.configurable.requestBody,
         promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
+        liveCodeApprovalMode: getLiveCodeApprovalModeSource(this, followsCodeApprovalMode),
         user: createSafeUser(this.options.req?.user),
         traceContext: buildTraceContext(this.options),
         tenantId: resolveRequestTenantId(this.options.req ?? {}),

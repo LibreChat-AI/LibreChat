@@ -324,6 +324,8 @@ export interface IConversation extends Document {
   imageDetail?: string;
   agent_id?: string;
   codeApprovalMode?: CodeApprovalMode;
+  /** When the owner last chose `codeApprovalMode` outside a turn; server-written only. */
+  codeApprovalModeChangedAt?: Date;
   /** Private fence advanced when an admitted generation reads its decision. */
   codeEnvironmentRevision?: number;
   codeEnvironmentMode?: CodeEnvironmentMode;

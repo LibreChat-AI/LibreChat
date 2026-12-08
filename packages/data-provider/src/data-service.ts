@@ -1820,6 +1820,13 @@ export function setFileExclusion(
   return request.post(endpoints.fileExclusion(conversationId), body);
 }
 
+export function setCodeApprovalMode(
+  conversationId: string,
+  body: t.TCodeApprovalModeRequest,
+): Promise<t.TCodeApprovalModeResponse> {
+  return request.post(endpoints.codeApprovalMode(conversationId), body);
+}
+
 export function getConversationPullRequest(
   conversationId: string,
   options?: { signal?: AbortSignal },

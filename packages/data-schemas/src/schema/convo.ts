@@ -68,6 +68,7 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeApprovalModeChangedAt: { type: Date, select: false },
     codeRestoreGrant: {
       type: new Schema({ token: String, fingerprint: String }, { _id: false }),
       select: false,

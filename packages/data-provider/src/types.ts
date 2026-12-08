@@ -595,6 +595,16 @@ export type TFileExclusionRequest = {
   excluded: boolean;
 };
 
+/** The code approval mode the owner picks for a saved conversation, run in progress included. */
+export type TCodeApprovalModeRequest = {
+  mode: CodeApprovalMode;
+};
+
+export type TCodeApprovalModeResponse = {
+  conversationId: string;
+  codeApprovalMode: CodeApprovalMode;
+};
+
 export type TForkConvoResponse = {
   conversation: TConversation;
   messages: TMessage[];
