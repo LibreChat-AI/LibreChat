@@ -2,8 +2,8 @@ import React, { memo, useRef, useMemo, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { ComposerChip as Chip } from '@librechat/chat/components';
 import { Mic, Plus, Check, Square, ChevronDown } from 'lucide-react';
-import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
 import { useElementSize, useElementSizeSelect } from '@librechat/chat/react';
+import { IconButton, TooltipAnchor, SendIcon, useMenuEscape } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
 import type { Dictation } from '~/hooks/Input/useDictation';
@@ -133,9 +133,11 @@ export function ChipModes({ modes }: ChipModesProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const active = modes.find((mode) => mode.active);
+  const menu = Ariakit.useMenuStore({ open, setOpen, placement: 'bottom' });
+  const handleEscape = useMenuEscape(menu);
 
   return (
-    <Ariakit.MenuProvider open={open} setOpen={setOpen} placement="bottom">
+    <Ariakit.MenuProvider store={menu}>
       <Ariakit.MenuButton
         aria-label={
           active != null
@@ -157,6 +159,7 @@ export function ChipModes({ modes }: ChipModesProps) {
       <Ariakit.Menu
         portal
         gutter={6}
+        hideOnEscape={handleEscape}
         unmountOnHide
         onClick={(event) => event.stopPropagation()}
         className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1 shadow-lg outline-hidden"

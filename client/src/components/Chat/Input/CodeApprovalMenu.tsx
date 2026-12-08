@@ -1,9 +1,9 @@
 import { useStore } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { TooltipAnchor } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { submissionByIndex } from '@librechat/chat/react';
+import { TooltipAnchor, useMenuEscape } from '@librechat/client';
 import { hasConcreteConversationId, isInitialNewConversation } from '@librechat/chat';
 import { Check, ChevronDown, FilePen, FileQuestionMark, FileTerminal } from 'lucide-react';
 import type { TConversation, CodeApprovalMode, CodeEnvironmentMode } from 'librechat-data-provider';
@@ -72,6 +72,7 @@ export default function CodeApprovalMenu({
   const preference = useCodeApprovalModePreference();
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const isOpen = menuStore.useState('open');
+  const handleEscape = useMenuEscape(menuStore);
 
   if (!available || selected == null) {
     return null;
@@ -141,7 +142,13 @@ export default function CodeApprovalMenu({
           aria-hidden="true"
         />
       </TooltipAnchor>
-      <Ariakit.Menu portal={true} gutter={8} unmountOnHide={true} className={chipMenuClasses}>
+      <Ariakit.Menu
+        portal={true}
+        gutter={8}
+        unmountOnHide={true}
+        hideOnEscape={handleEscape}
+        className={chipMenuClasses}
+      >
         {/* Names the menu without adding an `h1` to the page outline. */}
         <Ariakit.MenuHeading render={<div />} className={chipMenuHeadingClasses}>
           {localize('com_ui_code_approval_mode')}
