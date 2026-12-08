@@ -24,6 +24,8 @@ import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
 type Scoped = {
   tenantId?: string;
   agents?: TInsightsAgent[];
+  /** Rows in each ranking, from `interface.insights.limit`. */
+  limit?: number;
 };
 
 export type InsightsOptions = TInsightsParams & Scoped;
@@ -102,12 +104,13 @@ type UserSummary = {
 const rangeDays = { '24h': 1, '7d': 7, '30d': 30 };
 const defaultRange = '7d';
 const churnedUserWindowDays = 28;
-const churnedUserLimit = 8;
 const hourMs = 60 * 60 * 1000;
 const dayMs = 24 * hourMs;
 /** Transactions record spend in credits, one million to the US dollar. */
 const creditsPerDollar = 1_000_000;
-const breakdownLimit = 8;
+/** Rows in each ranking when the deployment sets none, and the most it may ask for. */
+const defaultLimit = 8;
+const maxLimit = 50;
 
 function tenantMatch(tenantId?: string) {
   return tenantId ? { tenantId } : { tenantId: { $exists: false } };
@@ -474,6 +477,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const { scope, agentIds } = resolveScope(options);
     const { from, to } = resolveRange(options);
     const timeZone = validTimeZone(options.timeZone);
+    const limit = Math.min(maxLimit, Math.max(1, Math.floor(options.limit ?? defaultLimit)));
     const bucket = options.range === '24h' ? 'hour' : 'day';
     /** The comparison window is the same length, ending where this one starts. */
     const previousFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
@@ -545,7 +549,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         },
         { $project: { conversations: 1, users: { $size: '$users' } } },
         { $sort: { conversations: -1, _id: 1 } },
-        { $limit: breakdownLimit },
+        { $limit: limit },
       ]),
       Message.aggregate<MessageBucket>([
         ...messages({ createdAt: both }),
@@ -644,7 +648,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         { $group: { _id: '$user', lastSeen: { $max: '$createdAt' } } },
         { $match: { lastSeen: { $gte: churnedActivityFrom, $lte: churnedCutoff } } },
         { $sort: { lastSeen: -1, _id: 1 } },
-        { $limit: churnedUserLimit },
+        { $limit: limit },
       ]),
     ]);
 
@@ -656,7 +660,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         conversations: row.conversations.filter((id) => id != null).length,
       }))
       .sort((a, b) => b.messages - a.messages || a._id.localeCompare(b._id))
-      .slice(0, breakdownLimit);
+      .slice(0, limit);
     const churnedIds = churnedRows.map(({ _id }) => _id);
     const [churnedSummaries, users] = await Promise.all([
       churnedIds.length === 0
@@ -749,7 +753,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const spent = spendRows
       .filter(({ _id }) => _id.current)
       .sort((a, b) => b.cost - a.cost || b.promptTokens - a.promptTokens)
-      .slice(0, breakdownLimit);
+      .slice(0, limit);
     /** Recorded spend names the model that ran; without transactions, fall back to the
      *  responses, whose model is the agent id for agent conversations. */
     const modelRows: TInsightsModel[] =
@@ -762,7 +766,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             totalTokens: row.promptTokens + row.completionTokens,
             cost: row.cost / creditsPerDollar,
           }))
-        : responseModels.slice(0, breakdownLimit).map((row) => ({
+        : responseModels.slice(0, limit).map((row) => ({
             model: agentNames.get(row._id ?? '') ?? row._id ?? '',
             messages: row.messages,
             promptTokens: 0,

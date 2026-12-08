@@ -189,6 +189,17 @@ function Sparkline({
       }),
     [locale],
   );
+  /** The 24 hour range buckets by hour, so its points name the hour as well. */
+  const hourFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  );
 
   useEffect(
     () => () => {
@@ -302,7 +313,10 @@ function Sparkline({
   const tooltipRatio = Math.max(0.14, Math.min(0.86, xRatio));
   const usePixelTransforms = bounds != null && bounds.width > 0 && bounds.height > 0;
   const formattedActiveDate = activePoint
-    ? formatDateWithFormatter(activePoint.date, formatter)
+    ? formatDateWithFormatter(
+        activePoint.date,
+        activePoint.date.includes('T') ? hourFormatter : formatter,
+      )
     : '';
 
   return (
@@ -784,10 +798,10 @@ export default function InsightsView() {
     [urlSearchParams],
   );
   const insightsParams = useMemo<TInsightsParams>(() => {
-    /** Picked agents narrow to them; otherwise the server's default scope applies, which is
-     *  the whole deployment for an administrator. */
+    /** This page reads agents, as it always has; the whole deployment arrives with the
+     *  redesigned page. */
     const params: TInsightsParams = {
-      scope: selectedAgentIds.length > 0 ? 'agents' : undefined,
+      scope: 'agents',
       timeZone,
       ...(selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
     };

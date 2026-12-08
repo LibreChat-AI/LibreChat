@@ -1299,6 +1299,16 @@ describe('Insights methods', () => {
     expect(result.heatmap.flat().reduce((sum, value) => sum + value, 0)).toBe(2);
     expect(result.quality).toEqual({ responses: 2, errors: 1, positive: 1, negative: 1 });
     expect(result.timeline).toHaveLength(7);
+    const trimmed = await createInsightsMethods(mongoose).getInsights({
+      scope: 'all',
+      range: 'custom',
+      fromTimestamp: '2026-02-08T00:00:00.000Z',
+      toTimestamp: '2026-02-14T23:59:59.999Z',
+      timeZone: 'UTC',
+      limit: 1,
+    });
+    expect(trimmed.topUsers).toHaveLength(1);
+    expect(trimmed.summary).toEqual(result.summary);
     const list = await createInsightsMethods(mongoose).getInsightsConversations({
       scope: 'all',
       range: 'custom',

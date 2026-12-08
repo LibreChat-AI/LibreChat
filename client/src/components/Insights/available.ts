@@ -10,5 +10,7 @@ export function insightsAvailable(config: TStartupConfig | undefined, role?: str
   if (config?.insightsEnabled === true) {
     return true;
   }
-  return role === SystemRoles.ADMIN && config?.interface?.insights !== false;
+  const setting = config?.interface?.insights;
+  const enabled = typeof setting === 'object' ? setting.enabled !== false : setting !== false;
+  return role === SystemRoles.ADMIN && enabled;
 }

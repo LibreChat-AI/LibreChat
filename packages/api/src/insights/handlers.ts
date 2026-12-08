@@ -64,9 +64,17 @@ const timeZoneValue = (value: unknown): string | undefined => {
   }
 };
 
-/** The deployment's `interface.insights`, which turns the administrator default off. */
+/** The deployment's `interface.insights`: `false`, or `{ enabled: false }`, turns the
+ *  administrator default off, and `{ limit }` sets the rows in each ranking. */
+const insightsConfig = (req: ServerRequest) => {
+  const setting = req.config?.interfaceConfig?.insights;
+  return typeof setting === 'object' && setting != null
+    ? { enabled: setting.enabled !== false, limit: setting.limit }
+    : { enabled: setting !== false, limit: undefined };
+};
+
 const accessOptions = (req: ServerRequest): InsightsAccessOptions => ({
-  adminDefault: req.config?.interfaceConfig?.insights !== false,
+  adminDefault: insightsConfig(req).enabled,
 });
 
 const refusals = {
@@ -106,9 +114,6 @@ async function readRequest(
   ) {
     return { status: 403 as const };
   }
-  if (scope === 'agents' && authorizedAgentIds.size === 0) {
-    return { status: 403 as const };
-  }
   return {
     status: 200 as const,
     options: {
@@ -116,6 +121,7 @@ async function readRequest(
       agents: access.agents,
       agentIds: requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds],
       tenantId: stringValue(req.user.tenantId),
+      limit: insightsConfig(req).limit,
       range: insightsRange(req.query.range),
       fromTimestamp: stringValue(req.query.fromTimestamp),
       toTimestamp: stringValue(req.query.toTimestamp),

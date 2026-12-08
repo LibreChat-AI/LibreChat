@@ -457,6 +457,10 @@ interface:
   feedback: true
   # Show administrators the Insights dashboard (default: true). false leaves Insights to the
   # ENABLE_INSIGHTS environment variable, which opens it to everyone with agent access.
+  # The object form also sets how many rows each ranking (models, agents, people) returns:
+  # insights:
+  #   enabled: true
+  #   limit: 8
   insights: true
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and

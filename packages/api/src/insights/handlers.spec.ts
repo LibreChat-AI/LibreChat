@@ -82,6 +82,30 @@ describe('Insights handlers', () => {
     expect(resolveAccess).toHaveBeenCalledWith(expect.anything(), { adminDefault: false });
   });
 
+  it('reads the opt-out and the ranking limit from the object form of interface.insights', async () => {
+    const access = createInsightsAccessHandler({ resolveAccess });
+    const { handler, getInsights } = dashboard();
+
+    await access(createRequest({}, { insights: { enabled: false } }), createResponse().response);
+    await handler(createRequest({}, { insights: { limit: 3 } }), createResponse().response);
+
+    expect(resolveAccess).toHaveBeenNthCalledWith(1, expect.anything(), { adminDefault: false });
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ limit: 3 }));
+  });
+
+  it('answers an agents scope without agents with its empty numbers, not a refusal', async () => {
+    resolveAccess.mockResolvedValue({ ...adminAccess, agents: [] });
+    const { handler, getInsights } = dashboard();
+    const { response, status } = createResponse();
+
+    await handler(createRequest({ scope: 'agents' }), response);
+
+    expect(status).not.toHaveBeenCalled();
+    expect(getInsights).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'agents', agentIds: [] }),
+    );
+  });
+
   it('returns 403 from the access endpoint when no agent is accessible', async () => {
     resolveAccess.mockResolvedValueOnce({ enabled: true, scopes: [], agents: [] });
     const handler = createInsightsAccessHandler({ resolveAccess });
@@ -119,6 +143,7 @@ describe('Insights handlers', () => {
       agents,
       agentIds: ['agent-a', 'agent-b'],
       tenantId: 'tenant-a',
+      limit: undefined,
       range: '30d',
       fromTimestamp: undefined,
       toTimestamp: undefined,
