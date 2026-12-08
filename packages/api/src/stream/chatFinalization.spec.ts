@@ -4,10 +4,19 @@ import { REDIS_STREAM_INTERRUPTED } from './redisOutage';
 function fixture(
   redisFinalizationRecoveryTimeoutMs?: number,
   isRedis = true,
-  redisGenerationLease?: false,
+  {
+    claimProviderOwner,
+    redisGenerationLease,
+    legacyHandoff,
+  }: {
+    claimProviderOwner?: boolean;
+    redisGenerationLease?: false;
+    legacyHandoff?: boolean;
+  } = {},
 ) {
   const jobs = {
     isRedis,
+    supportsProviderStartOwnership: true,
     beginProviderExecution: jest.fn().mockResolvedValue(true),
     beginFencedChatProvider: jest.fn().mockResolvedValue(true),
     claimTerminalJob: jest.fn().mockResolvedValue({ status: 'aborted' }),
@@ -29,6 +38,8 @@ function fixture(
     streamId: 'chat',
     createdAt: 1,
     provider: 'provider',
+    claimProviderOwner,
+    legacyHandoff,
     signal: abort.signal,
     failure: { req, read, save, settle },
   });
@@ -52,7 +63,7 @@ it.each([
 });
 
 it('uses the legacy provider start when leases are explicitly disabled', async () => {
-  const { finalization, jobs } = fixture(1250, true, false);
+  const { finalization, jobs } = fixture(1250, true, { redisGenerationLease: false });
   await finalization.begin();
   expect(jobs.beginFencedChatProvider).not.toHaveBeenCalled();
   expect(jobs.beginProviderExecution).toHaveBeenCalledWith('chat', 1, 'provider', undefined, 1250);
@@ -141,3 +152,36 @@ it('keeps ordinary fallback completion epoch-scoped without starting another wri
   expect(save).not.toHaveBeenCalled();
   expect(jobs.completeJob).toHaveBeenCalledWith('chat', 'Generation failed', 1);
 });
+
+it('passes the owner receipt through default-on Redis fencing', async () => {
+  const { finalization, jobs } = fixture(undefined, true, { claimProviderOwner: true });
+  const owner = await finalization.begin();
+  expect(owner).toEqual(expect.any(String));
+  expect(jobs.beginFencedChatProvider).toHaveBeenCalledWith(
+    'chat',
+    1,
+    'provider',
+    30_000,
+    undefined,
+    owner,
+  );
+  expect(jobs.beginProviderExecution).not.toHaveBeenCalled();
+});
+
+it.each([
+  [false, {}, []],
+  [true, { redisGenerationLease: false as const }, [30_000]],
+  [true, { legacyHandoff: true }, [30_000]],
+])(
+  'stamps a provider receipt on the unfenced path (Redis: %s, %j)',
+  async (redis, options, rest) => {
+    const { finalization, jobs } = fixture(undefined, redis, {
+      ...options,
+      claimProviderOwner: true,
+    });
+    const owner = await finalization.begin();
+    expect(owner).toEqual(expect.any(String));
+    expect(jobs.beginProviderExecution).toHaveBeenCalledWith('chat', 1, 'provider', owner, ...rest);
+    expect(jobs.beginFencedChatProvider).not.toHaveBeenCalled();
+  },
+);

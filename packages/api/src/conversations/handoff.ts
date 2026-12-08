@@ -97,11 +97,11 @@ export function checkHandoffRequest(
   }
 }
 
-export async function beginOrdinaryTurn(
+export async function beginOrdinaryTurn<T>(
   handoff: HandoffAdmission | undefined,
-  begin: () => Promise<void>,
-): Promise<void> {
-  if (handoff == null) await begin();
+  begin: () => Promise<T>,
+): Promise<T | undefined> {
+  if (handoff == null) return begin();
 }
 
 export function sendEarlyGenerationStarted(

@@ -50,6 +50,7 @@ import type {
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
+import type { LiveSteerExecution } from '~/agents/steering/live';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { RecoveredSteerPayload } from './SteerRecovery';
@@ -837,6 +838,7 @@ interface RuntimeJobState {
   recoverRedisFinalization?: boolean;
   createdAt: number;
   abortController: AbortController;
+  liveSteerExecution?: Readonly<LiveSteerExecution>;
   /** Removes this generation's cross-replica abort listener without touching a replacement. */
   abortUnsubscribe?: () => void;
   /** A durable successor has stopped this provider but has not yet activated
@@ -1077,6 +1079,9 @@ class GenerationJobManagerClass {
       redisRecovery?: RedisFinalizationRecovery;
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
+      ownerId?: string;
+      signal?: AbortSignal;
+      liveSteerPublished?: true;
       stopLease?: () => void;
     }
   >();
@@ -9313,15 +9318,60 @@ class GenerationJobManagerClass {
     return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
   }
 
+  get supportsProviderStartOwnership(): boolean {
+    return this.jobStore.providerStartOwnership === true;
+  }
+
+  /** Only a confirmed local provider owner can publish, never a reattached subscriber. */
+  publishLiveSteerExecution(proof: LiveSteerExecution): (() => void) | undefined {
+    const { conversationId, createdAt, executionId, executionOwnerId, signal } = proof;
+    const runtime = this.runtimeState.get(conversationId);
+    const entry = this.openProviderExecutions.get(
+      this.providerExecutionKey(conversationId, createdAt, executionId),
+    );
+    if (
+      this.shuttingDown ||
+      runtime?.createdAt !== createdAt ||
+      runtime.abortController.signal !== signal ||
+      signal.aborted ||
+      !executionOwnerId ||
+      entry?.ownerId !== executionOwnerId ||
+      entry.signal !== signal ||
+      entry.liveSteerPublished === true ||
+      runtime.liveSteerExecution != null
+    ) {
+      return undefined;
+    }
+    const published = Object.freeze({ ...proof });
+    entry.liveSteerPublished = true;
+    runtime.liveSteerExecution = published;
+    return () => {
+      if (runtime.liveSteerExecution === published) runtime.liveSteerExecution = undefined;
+    };
+  }
+
+  /** Local half of the proof; callers must independently validate the durable job. */
+  readLiveSteerExecution(conversationId: string): Readonly<LiveSteerExecution> | undefined {
+    const runtime = this.runtimeState.get(conversationId);
+    const proof = runtime?.liveSteerExecution;
+    if (proof == null || proof.signal.aborted || this.shuttingDown) return undefined;
+    const key = this.providerExecutionKey(conversationId, proof.createdAt, proof.executionId);
+    const entry = this.openProviderExecutions.get(key);
+    return entry?.ownerId === proof.executionOwnerId && entry.signal === proof.signal
+      ? proof
+      : undefined;
+  }
+
   async beginFencedChatProvider(
     streamId: string,
     createdAt: number,
     provider: string,
     recovery: number | undefined,
     policy: false | { ttlMs: number; graceMs: number } | undefined,
+    ownerId?: string,
   ): Promise<boolean> {
     if (!this._isRedis) {
-      return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
+      return this.beginProviderExecution(streamId, createdAt, provider, ownerId, recovery);
     }
     const job = await this.jobStore.getJob(streamId);
     if (
@@ -9343,7 +9393,7 @@ class GenerationJobManagerClass {
       (job.mcpRequestBody?.conversationId != null &&
         job.mcpRequestBody.conversationId !== job.conversationId)
     ) {
-      return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
+      return this.beginProviderExecution(streamId, createdAt, provider, ownerId, recovery);
     }
     const scope = {
       user: job.userId,
@@ -9357,7 +9407,7 @@ class GenerationJobManagerClass {
       streamId,
       createdAt,
       provider,
-      undefined,
+      ownerId,
       recovery,
       lease,
     );
@@ -9403,6 +9453,13 @@ class GenerationJobManagerClass {
         : undefined;
     if (!this.openProviderExecution(streamId, expectedCreatedAt, providerExecutionId, recovery))
       return false;
+    const entry =
+      ownerId == null
+        ? undefined
+        : this.openProviderExecutions.get(
+            this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId),
+          );
+    const runtime = entry == null ? undefined : this.runtimeState.get(streamId);
     let started: boolean;
     try {
       if (leasePolicy != null) {
@@ -9480,8 +9537,8 @@ class GenerationJobManagerClass {
           current.providerExecutionId === providerExecutionId &&
           current.providerExecutionStartedId === providerExecutionId &&
           current.providerExecutionOwnerId === ownerId;
-        if (confirmed) return true;
-        throw error;
+        if (!confirmed) throw error;
+        started = true;
       } finally {
         if (!confirmed)
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
@@ -9489,7 +9546,13 @@ class GenerationJobManagerClass {
     }
     if (!started) {
       this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
-    } else if (recovery) {
+      return false;
+    }
+    if (entry != null && runtime?.createdAt === expectedCreatedAt) {
+      entry.ownerId = ownerId;
+      entry.signal = runtime.abortController.signal;
+    }
+    if (recovery) {
       const runtime = this.runtimeState.get(streamId);
       if (runtime?.createdAt === expectedCreatedAt) {
         runtime.recoverRedisFinalization = true;

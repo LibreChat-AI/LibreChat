@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS } from 'librechat-data-provider';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { GenerationJobManagerClass, TerminalJobClaim } from './GenerationJobManager';
@@ -9,6 +10,7 @@ import { isRedisStreamInterrupted } from './redisOutage';
 type Jobs = Pick<
   GenerationJobManagerClass,
   | 'isRedis'
+  | 'supportsProviderStartOwnership'
   | 'beginProviderExecution'
   | 'claimTerminalJob'
   | 'completeJob'
@@ -30,7 +32,7 @@ type Failure<T> = {
 };
 
 export interface ChatFinalization {
-  begin(): Promise<void>;
+  begin(): Promise<string | undefined>;
   claim(response?: Response): Promise<TerminalJobClaim | null>;
   stopped(error: Error): boolean;
   fail(error: unknown, message: string): Promise<boolean>;
@@ -48,6 +50,7 @@ export function createChatFinalization<T>({
   streamId,
   createdAt,
   provider,
+  claimProviderOwner,
   signal,
   legacyHandoff,
   failure,
@@ -59,12 +62,16 @@ export function createChatFinalization<T>({
   streamId: string;
   createdAt: number;
   provider?: string;
+  claimProviderOwner?: boolean;
   signal: AbortSignal;
   legacyHandoff?: boolean;
   failure: Failure<T>;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
-  const scope = redis ? { expectedProviderExecutionId: provider } : undefined;
+  const scope =
+    provider != null && (redis || claimProviderOwner === true)
+      ? { expectedProviderExecutionId: provider }
+      : undefined;
   const interrupted = () => isRedisStreamInterrupted(signal);
   const fail = (error: unknown, message: string) =>
     jobs.completeJob(streamId, message, createdAt, {
@@ -86,20 +93,36 @@ export function createChatFinalization<T>({
       const timeout =
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
+      const ownerId =
+        claimProviderOwner === true && jobs.supportsProviderStartOwnership
+          ? randomUUID()
+          : undefined;
       const lease = redis ? config?.redisGenerationLease : undefined;
-      let started: boolean | undefined;
+      let started: boolean;
       if (redis && !legacyHandoff && jobs.beginFencedChatProvider && lease !== false) {
-        started = await jobs.beginFencedChatProvider(streamId, createdAt, provider, timeout, lease);
+        started = await jobs.beginFencedChatProvider(
+          streamId,
+          createdAt,
+          provider,
+          timeout,
+          lease,
+          ...(ownerId == null ? [] : [ownerId]),
+        );
       } else if (redis) {
         started = await jobs.beginProviderExecution(
           streamId,
           createdAt,
           provider,
-          undefined,
+          ownerId,
           timeout,
         );
       } else {
-        started = await jobs.beginProviderExecution(streamId, createdAt, provider);
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          ...(ownerId == null ? [] : [ownerId]),
+        );
       }
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
@@ -107,6 +130,7 @@ export function createChatFinalization<T>({
           status: 409,
         });
       }
+      return ownerId;
     },
     async claim(response) {
       const wasInterrupted = interrupted();
