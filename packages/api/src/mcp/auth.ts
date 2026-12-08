@@ -133,3 +133,30 @@ export function getMCPAuthEntries(auth: TUpdateUserPlugins['auth']): MCPAuthEntr
   }
   return entries;
 }
+
+/** Stores and clears one MCP server's customUserVars; both return the error instead of throwing. */
+export interface MCPAuthWriter<T> {
+  update: (field: string, value: string) => Promise<T | Error>;
+  /** Must delete the field for this server only: servers can share a variable name. */
+  remove: (field: string) => Promise<T | Error>;
+}
+
+/**
+ * Applies a customUserVars save in order. A failed field does not stop the rest, so every
+ * committed write is in `results` for the authorization fence; `error` is the last failure.
+ */
+export async function saveMCPAuthEntries<T>(
+  entries: MCPAuthEntry[],
+  writer: MCPAuthWriter<T>,
+): Promise<{ results: Array<T | Error>; error?: Error }> {
+  const results: Array<T | Error> = [];
+  let error: Error | undefined;
+  for (const [field, value] of entries) {
+    const result = value === null ? await writer.remove(field) : await writer.update(field, value);
+    if (result instanceof Error) {
+      error = result;
+    }
+    results.push(result);
+  }
+  return error ? { results, error } : { results };
+}

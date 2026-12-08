@@ -132,5 +132,49 @@ describe('CustomUserVarsSection', () => {
 
       await waitFor(() => expect(onSave).toHaveBeenCalledWith({}));
     });
+
+    it('keeps a pending clear when the save fails, so the retry still clears', async () => {
+      mockAuthValueFlags.current = { KEY_A: true, KEY_B: true };
+      const onSave = renderSection();
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_clear_var:Key B' }));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+
+      expect(screen.getByLabelText(/^Key B/)).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+      expect(onSave).toHaveBeenNthCalledWith(2, { KEY_B: null });
+    });
+
+    it('drops the pending clear once the saved value is gone', async () => {
+      mockAuthValueFlags.current = { KEY_A: true, KEY_B: true };
+      const onSave = jest.fn();
+      /** A fresh element each time, so the section renders again and reads the new flags. */
+      const section = () => (
+        <CustomUserVarsSection
+          serverName="test-server"
+          fields={twoFields}
+          onSave={onSave}
+          onRevoke={jest.fn()}
+        />
+      );
+      const { rerender } = render(section());
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_clear_var:Key B' }));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith({ KEY_B: null }));
+
+      mockAuthValueFlags.current = { KEY_A: true, KEY_B: false };
+      rerender(section());
+      expect(screen.queryByRole('button', { name: /Key B/ })).toBeNull();
+
+      mockAuthValueFlags.current = { KEY_A: true, KEY_B: true };
+      rerender(section());
+      expect(screen.getByLabelText(/^Key B/)).toBeEnabled();
+      expect(
+        screen.getByRole('button', { name: 'com_ui_mcp_clear_var:Key B' }),
+      ).toBeInTheDocument();
+    });
   });
 });

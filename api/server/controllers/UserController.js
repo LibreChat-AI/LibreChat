@@ -27,6 +27,7 @@ const {
   revokeUserCodeEnvironmentWorkers,
   finalizeMCPAuthorizationMutation,
   getMCPAuthEntries,
+  saveMCPAuthEntries,
   clearSessionHintCookie,
   compareSecret,
   sanitizeUserForResponse,
@@ -221,30 +222,41 @@ const updateUserPluginsController = async (req, res) => {
           : getWebSearchUninstallFields(webSearchConfig).map((field) => [field, '']);
     }
 
-    if (action === 'install') {
-      for (const [field, value] of authEntries) {
-        if (isMCPTool && value === null) {
-          authService = await deleteUserPluginAuth(user.id, field, false, pluginKey);
-        } else if (pluginKey === Tools.web_search && value === '') {
-          authService = await deleteUserPluginAuth(user.id, field);
-        } else {
-          authService = await updateUserPluginAuth(
+    if (action === 'install' && isMCPTool) {
+      const saved = await saveMCPAuthEntries(authEntries, {
+        update: (field, value) =>
+          updateUserPluginAuth(
             user.id,
             field,
             pluginKey,
             value,
             appConfig?.credentials?.writeFormat,
-          );
-        }
+          ),
+        remove: (field) => deleteUserPluginAuth(user.id, field, false, pluginKey),
+      });
+      mcpCredentialMutationResults.push(...saved.results);
+      if (saved.error) {
+        logger.error('[authService]', saved.error);
+        ({ status, message } = normalizeHttpError(saved.error));
+      }
+    } else if (action === 'install') {
+      for (const [field, value] of authEntries) {
+        authService =
+          pluginKey === Tools.web_search && value === ''
+            ? await deleteUserPluginAuth(user.id, field)
+            : await updateUserPluginAuth(
+                user.id,
+                field,
+                pluginKey,
+                value,
+                appConfig?.credentials?.writeFormat,
+              );
         if (authService instanceof Error) {
           logger.error('[authService]', authService);
           ({ status, message } = normalizeHttpError(authService));
           if (pluginKey === Tools.web_search) {
             break;
           }
-        }
-        if (isMCPTool) {
-          mcpCredentialMutationResults.push(authService);
         }
       }
     } else if (action === 'uninstall') {

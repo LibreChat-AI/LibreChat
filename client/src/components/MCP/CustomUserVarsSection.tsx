@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { Label, Input, Button, SecretInput } from '@librechat/client';
 import type { Control, FieldErrors } from 'react-hook-form';
@@ -163,6 +163,19 @@ export default function CustomUserVarsSection({
   const { data: authValuesData } = useMCPAuthValuesQuery(serverName, {
     enabled: !!serverName,
   });
+  const flags = authValuesData?.authValueFlags;
+
+  /** A pending clear lasts until the saved value is gone. The flags refetch only after a
+   *  successful save, so a failed one keeps the clear for the next attempt. */
+  useEffect(() => {
+    setClearing((previous) => {
+      const kept = Object.keys(previous).filter((key) => previous[key] && flags?.[key] === true);
+      if (kept.length === Object.keys(previous).length) {
+        return previous;
+      }
+      return Object.fromEntries(kept.map((key) => [key, true]));
+    });
+  }, [flags]);
 
   const {
     reset,
@@ -187,11 +200,10 @@ export default function CustomUserVarsSection({
       const value = data[key];
       if (value) {
         changes[key] = value;
-      } else if (clearing[key] === true && authValuesData?.authValueFlags?.[key] === true) {
+      } else if (clearing[key] === true && flags?.[key] === true) {
         changes[key] = null;
       }
     }
-    setClearing({});
     onSave(changes);
   };
 
@@ -204,7 +216,6 @@ export default function CustomUserVarsSection({
 
   const handleRevokeClick = () => {
     onRevoke();
-    setClearing({});
     reset();
   };
 
@@ -216,7 +227,7 @@ export default function CustomUserVarsSection({
     <div className="flex-1 space-y-4">
       <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
         {Object.entries(fields).map(([key, config], index) => {
-          const hasValue = authValuesData?.authValueFlags?.[key] || false;
+          const hasValue = flags?.[key] || false;
           const isClearing = hasValue && clearing[key] === true;
 
           return (
