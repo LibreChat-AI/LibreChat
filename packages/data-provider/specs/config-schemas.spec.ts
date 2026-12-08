@@ -1965,6 +1965,24 @@ describe('interfaceSchema', () => {
   });
 });
 
+describe('summarization compaction policy', () => {
+  it.each([
+    { threshold: 0.85 },
+    { threshold: 1 },
+    { threshold: false },
+    { overflowRecovery: false },
+  ])('accepts %j', (compaction) => {
+    expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(true);
+  });
+
+  it.each([{ threshold: 0 }, { threshold: 1.5 }, { threshold: true }, { overflowRecovery: 'no' }])(
+    'rejects %j',
+    (compaction) => {
+      expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(false);
+    },
+  );
+});
+
 describe('summarizationTriggerSchema', () => {
   it.each([
     ['token_ratio', 0.8],
