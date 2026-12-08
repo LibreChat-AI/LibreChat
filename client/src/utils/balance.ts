@@ -96,7 +96,9 @@ export type UsageUnit =
  * The balance's figure in the unit the deployment chose to show: what has been used, measured
  * against the allowance. Without an allowance there is nothing to measure a percent against and
  * an amount cannot be told from the whole, so an amount falls back to what remains; a percent
- * has no such fallback and is null. `compact` shortens an amount too long for a tight spot.
+ * has no such fallback and is null. Credits above the allowance (a grant or top-up) leave
+ * nothing to count as used, so an amount reads what remains there too rather than "0 used".
+ * `compact` shortens an amount too long for a tight spot.
  */
 export function usageFigure(
   summary: BalanceSummary,
@@ -107,13 +109,13 @@ export function usageFigure(
   if (display === 'percent') {
     return usedPercent == null ? null : { value: `${usedPercent}%`, unit: 'com_ui_usage_used' };
   }
-  if (allotment == null) {
+  if (allotment == null || credits > allotment) {
     return {
       value: formatBalanceAmount(credits, display, currency, { compact }),
       unit: 'com_ui_usage_remaining',
     };
   }
-  const used = Math.min(Math.max(allotment - credits, 0), allotment);
+  const used = Math.min(allotment - credits, allotment);
   return {
     value: formatBalanceAmount(used, display, currency, { compact }),
     unit: display === 'credits' ? 'com_ui_usage_credits_used' : 'com_ui_usage_used',

@@ -24,7 +24,8 @@ export const TONE_VARIANT = {
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What has been used, in the unit the deployment chose to show (what remains without an allowance). */
+/** What has been used, in the unit the deployment chose to show (what remains without an
+ *  allowance, or above it). */
 export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   const localize = useLocalize();
   const figure = usageFigure(summary, currency);
