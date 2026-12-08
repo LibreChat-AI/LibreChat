@@ -428,20 +428,22 @@ export default function ProjectsView() {
           ) : undefined
         }
         search={
-          <FilterInput
-            inputId="projects-search"
-            label={localize('com_ui_search_projects')}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <div
+            role="search"
+            className="flex min-w-0 items-center gap-2 overflow-clip [overflow-clip-margin:0.25rem]"
+          >
+            <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
+            <FilterInput
+              inputId="projects-search"
+              label={localize('com_ui_search_projects')}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              containerClassName="min-w-0 flex-1"
+              className="min-w-0"
+            />
+          </div>
         }
-      >
-        {/* Below the bar, as the Chats page keeps its filters, so the bar holds only the search
-            and fits a narrow or zoomed screen. */}
-        <div className="flex justify-end">
-          <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
-        </div>
-      </PanelHeader>
+      />
 
       <ProjectCreateDialog
         open={isCreating && canCreate}
