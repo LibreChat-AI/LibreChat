@@ -10,23 +10,19 @@ type Target = {
   tenantId: string;
   agentId: string;
   /** Required by the consuming owner to reject a pause/resume of the same generation. */
-  executionId?: string;
-  executionOwnerId?: string;
+  executionId: string;
+  executionOwnerId: string;
 };
 
 type Result =
-  | { ok: true; value: { executionId: string } }
+  | { ok: true }
   | {
       ok: false;
       code: 'INVALID_TARGET' | 'NO_ACTIVE_RUN' | 'UNAUTHORIZED' | 'RUN_REPLACED' | 'RUN_PAUSED';
     };
 
-/** Snapshot only. A positive read is not owner approval, ACL evidence, a spend lease, or a claim. */
-export async function readLiveSteerTarget(
-  store: Pick<IJobStore, 'getJob'>,
-  target: Target,
-): Promise<Result> {
-  if (
+function invalidTarget(target: Target): boolean {
+  return (
     !target.conversationId ||
     target.conversationId === 'new' ||
     !Number.isSafeInteger(target.createdAt) ||
@@ -36,12 +32,16 @@ export async function readLiveSteerTarget(
     target.tenantId === SYSTEM_TENANT_ID ||
     target.tenantId === '_' ||
     isEphemeralAgentId(target.agentId) ||
-    target.executionId === '' ||
-    target.executionOwnerId === ''
-  ) {
-    return { ok: false, code: 'INVALID_TARGET' };
-  }
+    !target.executionId ||
+    !target.executionOwnerId
+  );
+}
 
+/** Snapshot only. A positive read is not owner approval, ACL evidence, a spend lease, or a claim. */
+async function readLiveSteerTarget(
+  store: Pick<IJobStore, 'getJob'>,
+  target: Target,
+): Promise<Result> {
   const job = await store.getJob(target.conversationId);
   if (job == null) {
     return { ok: false, code: 'NO_ACTIVE_RUN' };
@@ -52,7 +52,11 @@ export async function readLiveSteerTarget(
   if (job.createdAt !== target.createdAt) {
     return { ok: false, code: 'RUN_REPLACED' };
   }
-  if (job.status === 'requires_action' || job.pendingAction != null || job.pendingActionId != null) {
+  if (
+    job.status === 'requires_action' ||
+    job.pendingAction != null ||
+    job.pendingActionId != null
+  ) {
     return { ok: false, code: 'RUN_PAUSED' };
   }
   const executionId = job.providerExecutionId;
@@ -64,8 +68,11 @@ export async function readLiveSteerTarget(
     !isAgentsEndpoint(job.endpoint) ||
     job.subagentTaskId ||
     job.isTemporary === true ||
+    job.compact === true ||
+    job.steersClosed === true ||
     job.generationProtocolVersion !== 2 ||
     !executionId ||
+    !job.providerExecutionOwnerId ||
     job.providerExecutionStartedId !== executionId ||
     job.providerDrained !== false ||
     job.providerAbortReady !== true
@@ -73,20 +80,21 @@ export async function readLiveSteerTarget(
     return { ok: false, code: 'NO_ACTIVE_RUN' };
   }
   if (
-    (target.executionId != null && executionId !== target.executionId) ||
-    (target.executionOwnerId != null && job.providerExecutionOwnerId !== target.executionOwnerId)
+    executionId !== target.executionId ||
+    job.providerExecutionOwnerId !== target.executionOwnerId
   ) {
     return { ok: false, code: 'RUN_REPLACED' };
   }
-  return { ok: true, value: { executionId } };
+  return { ok: true };
 }
 
 type Actor = { id?: string; tenantId?: string };
-type Scope = Pick<Target, 'conversationId' | 'agentId' | 'createdAt'> & {
-  executionId: string;
-  executionOwnerId: string;
+type Execution = Omit<Target, 'userId' | 'tenantId'> & {
   provider: string;
   model: string;
+};
+
+type Scope = Execution & {
   /** Digest of the exact normalized, text-only live-steer payload. */
   digest: string;
   maxSpendMicrousd: number;
@@ -97,7 +105,23 @@ type ApprovalResult =
   | Extract<Result, { ok: false }>
   | { ok: false; code: 'APPROVAL_EXPIRED' | 'APPROVAL_USED' | 'APPROVAL_MISMATCH' };
 
-type Revalidate = (actor: Actor, scope: Scope) => Promise<ApprovalResult>;
+type Consume = (actor: Actor, scope: Scope) => Promise<ApprovalResult>;
+
+type Access = { agentId: string; tenantId: string; allowed: boolean };
+
+type ExecutionState = Execution & { userId: string; tenantId: string; signal: AbortSignal };
+
+function sameExecution(candidate: Execution, binding: Execution): boolean {
+  return (
+    candidate.conversationId === binding.conversationId &&
+    candidate.createdAt === binding.createdAt &&
+    candidate.agentId === binding.agentId &&
+    candidate.executionId === binding.executionId &&
+    candidate.executionOwnerId === binding.executionOwnerId &&
+    candidate.provider === binding.provider &&
+    candidate.model === binding.model
+  );
+}
 
 /**
  * Owner-local only. The caller supplies an authenticated owner and a scope resolved by the
@@ -108,18 +132,21 @@ export async function createLiveSteerApproval(
   actor: Actor,
   scope: Scope,
   expiresAt: number,
-  deps: {
+  {
+    store,
+    readAccess,
+    readExecution,
+  }: {
     store: Pick<IJobStore, 'getJob'>;
-    checkAccess: (actor: Readonly<Actor>, scope: Readonly<Scope>) => Promise<boolean>;
-    /** Check the owner-local execution and resolved route, not the job's display model. */
-    matchesExecution: (scope: Readonly<Scope>) => boolean;
+    /** Load the saved agent in this tenant and evaluate the owner's current ACL; null if missing. */
+    readAccess: (owner: Readonly<Required<Actor>>, agentId: string) => Promise<Access | null>;
+    /** Read the active owner-local execution, including its actual route and cancellation signal. */
+    readExecution: (conversationId: string) => Readonly<ExecutionState> | undefined;
   },
-): Promise<{ ok: true; consume: Revalidate } | Extract<ApprovalResult, { ok: false }>> {
+): Promise<{ ok: true; consume: Consume } | Extract<ApprovalResult, { ok: false }>> {
   const { id: userId, tenantId } = actor;
   if (!userId || !tenantId) return { ok: false, code: 'UNAUTHORIZED' };
   if (
-    !scope.executionId ||
-    !scope.executionOwnerId ||
     !scope.provider ||
     !scope.model ||
     !/^[a-f0-9]{64}$/.test(scope.digest) ||
@@ -133,15 +160,35 @@ export async function createLiveSteerApproval(
   const binding = Object.freeze({ ...scope });
   const owner = Object.freeze({ id: userId, tenantId });
   const target = { ...binding, userId, tenantId };
+  if (invalidTarget(target)) return { ok: false, code: 'INVALID_TARGET' };
+  const expired = () => Date.now() >= expiresAt;
   const revalidate = async (): Promise<ApprovalResult> => {
-    if (Date.now() >= expiresAt) return { ok: false, code: 'APPROVAL_EXPIRED' };
-    if (!(await deps.checkAccess(owner, binding))) return { ok: false, code: 'UNAUTHORIZED' };
-    return readLiveSteerTarget(deps.store, target);
+    if (expired()) return { ok: false, code: 'APPROVAL_EXPIRED' };
+    const access = await readAccess(owner, binding.agentId);
+    if (expired()) return { ok: false, code: 'APPROVAL_EXPIRED' };
+    if (
+      access?.allowed !== true ||
+      access.agentId !== binding.agentId ||
+      access.tenantId !== tenantId
+    ) {
+      return { ok: false, code: 'UNAUTHORIZED' };
+    }
+    // Take the durable snapshot after the ACL read, then check local state before commit.
+    return readLiveSteerTarget(store, target);
   };
   const checkLocal = (): ApprovalResult => {
-    if (Date.now() >= expiresAt) return { ok: false, code: 'APPROVAL_EXPIRED' };
-    if (!deps.matchesExecution(binding)) return { ok: false, code: 'RUN_REPLACED' };
-    return { ok: true };
+    if (expired()) return { ok: false, code: 'APPROVAL_EXPIRED' };
+    const current = readExecution(binding.conversationId);
+    if (
+      current == null ||
+      current.signal.aborted ||
+      current.userId !== userId ||
+      current.tenantId !== tenantId ||
+      !sameExecution(current, binding)
+    ) {
+      return { ok: false, code: 'RUN_REPLACED' };
+    }
+    return expired() ? { ok: false, code: 'APPROVAL_EXPIRED' } : { ok: true };
   };
   const initial = await revalidate();
   if (!initial.ok) return initial;
@@ -157,13 +204,7 @@ export async function createLiveSteerApproval(
         return { ok: false, code: 'UNAUTHORIZED' };
       }
       if (
-        scope.conversationId !== binding.conversationId ||
-        scope.createdAt !== binding.createdAt ||
-        scope.agentId !== binding.agentId ||
-        scope.executionId !== binding.executionId ||
-        scope.executionOwnerId !== binding.executionOwnerId ||
-        scope.provider !== binding.provider ||
-        scope.model !== binding.model ||
+        !sameExecution(scope, binding) ||
         scope.digest !== binding.digest ||
         scope.maxSpendMicrousd !== binding.maxSpendMicrousd
       ) {

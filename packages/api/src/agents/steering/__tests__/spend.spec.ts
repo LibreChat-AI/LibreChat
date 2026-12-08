@@ -62,11 +62,17 @@ async function setup({
     providerDrained: false,
     providerAbortReady: true,
   };
-  const checkAccess = jest.fn(async () => true);
+  const access = { agentId, tenantId: actor.tenantId, allowed: true };
+  const readAccess = jest.fn(async () => access);
   const approval = await createLiveSteerApproval(actor, bound, expiresAt, {
     store: { getJob: async () => job },
-    checkAccess,
-    matchesExecution: () => true,
+    readAccess,
+    readExecution: () => ({
+      ...bound,
+      userId: actor.id,
+      tenantId: actor.tenantId,
+      signal: new AbortController().signal,
+    }),
   });
   if (!approval.ok) throw new Error(approval.code);
   const reservation = jest.fn((_ceiling: number) => reserve);
@@ -95,7 +101,7 @@ async function setup({
       headers: { authorization: `Bearer ${apiKey}`, 'x-stainless-retry-count': '0', ...headers },
       ...options,
     });
-  return { call, configuration, requests, reservation, send, checkAccess, job };
+  return { call, configuration, requests, reservation, send, readAccess, job };
 }
 
 it('reserves the full approved ceiling before the real SDK sends one sealed request', async () => {
@@ -193,18 +199,18 @@ it('rejects unverified prices, stale identity, unapproved text, and reservation 
 
 it('rechecks expiry after approval starts and blocks concurrent calls without reserving', async () => {
   const now = jest.spyOn(Date, 'now').mockReturnValue(10);
-  const { call, checkAccess, reservation, send } = await setup({ expiresAt: 20 });
-  let release = (_allowed: boolean) => {};
-  checkAccess.mockImplementationOnce(
+  const { call, readAccess, reservation, send } = await setup({ expiresAt: 20 });
+  let release = () => {};
+  readAccess.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
-        release = resolve;
+        release = () => resolve({ agentId, tenantId: actor.tenantId, allowed: true });
       }),
   );
   const first = call();
   await expect(call()).rejects.toMatchObject({ code: 'SPEND_USED' });
   now.mockReturnValue(20);
-  release(true);
+  release();
   await expect(first).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
   expect(reservation).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
@@ -248,8 +254,42 @@ it('rejects an expired or cancelled call before consuming approval', async () =>
     cancelled.call(body, url, {}, { signal: AbortSignal.abort() }),
   ).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
   for (const denied of [expired, cancelled]) {
-    expect(denied.checkAccess).toHaveBeenCalledTimes(1);
+    expect(denied.readAccess).toHaveBeenCalledTimes(1);
     expect(denied.reservation).not.toHaveBeenCalled();
     expect(denied.send).not.toHaveBeenCalled();
   }
+});
+
+it('does not send or reserve when cancellation wins during approval revalidation', async () => {
+  const { call, readAccess, reservation, send } = await setup();
+  const controller = new AbortController();
+  readAccess.mockImplementationOnce(async () => {
+    controller.abort();
+    return { agentId, tenantId: actor.tenantId, allowed: true };
+  });
+  await expect(call(body, url, {}, { signal: controller.signal })).rejects.toMatchObject({
+    code: 'SPEND_ROUTE',
+  });
+  expect(reservation).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('does not repeat a reserved request when the SDK receives a retryable response', async () => {
+  const { configuration, send, reservation } = await setup();
+  const client = new OpenAI({
+    ...configuration,
+    baseURL: 'https://api.openai.com/v1',
+    apiKey,
+    organization: null,
+    project: null,
+  });
+  send.mockResolvedValueOnce(
+    Response.json(
+      { error: { message: 'try again' } },
+      { status: 429, headers: { 'retry-after': '0' } },
+    ),
+  );
+  await expect(client.chat.completions.create(body)).rejects.toBeInstanceOf(OpenAI.RateLimitError);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(reservation.mock.calls).toEqual([[410_000]]);
 });
