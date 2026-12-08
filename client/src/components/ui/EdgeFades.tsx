@@ -8,7 +8,8 @@ const surfaces = {
 /**
  * The fades at the edges of a scroll container: a list that continues past either edge
  * says so without a scrollbar having to appear, and the rows meet the header above them
- * without a hard line. The parent positions them, so it needs `relative`.
+ * without a hard line. The top one is absent at rest and steady once anything is scrolled.
+ * The parent positions them, so it needs `relative`.
  */
 export default function EdgeFades({
   above,
@@ -19,8 +20,8 @@ export default function EdgeFades({
   below: boolean;
   surface: keyof typeof surfaces;
 }) {
-  const fade =
-    'pointer-events-none absolute inset-x-0 to-transparent transition-opacity duration-200 motion-reduce:transition-none';
+  /** No transition: a fade is there or not, so it never pops or pulses while scrolling. */
+  const fade = 'pointer-events-none absolute inset-x-0 to-transparent';
   return (
     <>
       <div

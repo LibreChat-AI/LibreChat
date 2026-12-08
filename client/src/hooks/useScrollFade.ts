@@ -29,7 +29,8 @@ export default function useScrollFade<T extends HTMLElement>(): {
       return;
     }
     setHasMore(node.scrollHeight - node.scrollTop - node.clientHeight > THRESHOLD);
-    setHasAbove(node.scrollTop > THRESHOLD);
+    /** Any scroll at all hides content above, and the top always rests at exactly 0. */
+    setHasAbove(node.scrollTop > 0);
   }, []);
 
   const attach = useCallback(
