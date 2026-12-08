@@ -1,9 +1,12 @@
 import { RecoilRoot } from 'recoil';
+import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ProjectsView from '../ProjectsView';
 import store from '~/store';
 
@@ -35,7 +38,15 @@ jest.mock('~/hooks', () => ({
     },
 }));
 
-jest.mock('../ProjectCreateDialog', () => () => null);
+const mockCreateDialog: { onCreated?: (project: TChatProject) => void } = {};
+jest.mock(
+  '../ProjectCreateDialog',
+  () =>
+    ({ onCreated }: { onCreated: (project: TChatProject) => void }) => {
+      mockCreateDialog.onCreated = onCreated;
+      return null;
+    },
+);
 jest.mock(
   '../ProjectEditDialog',
   () =>
@@ -106,12 +117,15 @@ const createQueryClient = () =>
     },
   });
 
-const renderView = (queryClient = createQueryClient()) =>
+/** The page by default; `workspace: false` is the side panel. */
+const renderView = (queryClient = createQueryClient(), workspace = true) =>
   render(
     <QueryClientProvider client={queryClient}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
         <MemoryRouter>
-          <ProjectsView />
+          <WorkspaceContext.Provider value={workspace}>
+            <ProjectsView />
+          </WorkspaceContext.Provider>
         </MemoryRouter>
       </RecoilRoot>
     </QueryClientProvider>,
@@ -319,7 +333,9 @@ describe('ProjectsView', () => {
       <QueryClientProvider client={queryClient}>
         <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
           <MemoryRouter>
-            <ProjectsView />
+            <WorkspaceContext.Provider value={true}>
+              <ProjectsView />
+            </WorkspaceContext.Provider>
           </MemoryRouter>
         </RecoilRoot>
       </QueryClientProvider>,
@@ -362,5 +378,33 @@ describe('ProjectsView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_delete' }));
     expect(screen.getByRole('dialog', { name: 'delete-dialog' })).toHaveTextContent('Project 1');
+  });
+
+  it('opens a project from its side panel row', async () => {
+    handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
+
+    renderView(createQueryClient(), false);
+    fireEvent.click(await screen.findByRole('link', { name: 'Project 1' }));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-1'));
+  });
+
+  it('asks an unsaved editor before opening a project created from the side panel', async () => {
+    const leave: { go?: () => void } = {};
+    const guard = jest.fn((go: () => void) => {
+      leave.go = go;
+    });
+    /* A function is read as an updater, so the guard is what the updater returns. */
+    getDefaultStore().set(leaveGuardAtom, () => guard);
+
+    renderView(createQueryClient(), false);
+    await screen.findByText('com_ui_no_projects');
+    act(() => mockCreateDialog.onCreated?.(makeProject(9)));
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    act(() => leave.go?.());
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-9');
+    getDefaultStore().set(leaveGuardAtom, null);
   });
 });

@@ -90,7 +90,8 @@ test.describe('Chat Projects permissions in the client', () => {
       const { page } = member;
       await reloadCounting(page);
       await page.getByTestId('nav-panel-projects').click();
-      await expect(page).toHaveURL(/\/projects$/);
+      const panel = page.getByRole('region', { name: 'Projects', exact: true });
+      await expect(panel.getByRole('link', { name, exact: true })).toBeVisible({ timeout: 15000 });
       await page.goto('/projects?new=1', { timeout: 10000 });
       await expect(page.getByRole('main').getByText(name)).toBeVisible({ timeout: 15000 });
       await expect(page.getByRole('button', { name: 'New project' })).toHaveCount(0);

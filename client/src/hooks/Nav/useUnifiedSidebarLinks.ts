@@ -16,7 +16,6 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
-import { PROJECTS_PATH } from '~/components/Projects/links';
 import { useAuthContext, useProjectsAccess } from '~/hooks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { ProjectIcon } from '~/components/Projects/icon';
@@ -26,6 +25,8 @@ import store from '~/store';
 
 const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Chats'));
 const WorkspaceAgents = lazyWithRecovery(() => import('~/components/Workspace/Agents'));
+/** One component for both presentations: tiles on its page, a compact list in the panel. */
+const ProjectsPanel = lazyWithRecovery(() => import('~/components/Projects/ProjectsView'));
 const workspaceTitles: Record<string, NavLink['title']> = {
   agents: 'com_ui_agents',
 };
@@ -105,28 +106,26 @@ export default function useUnifiedSidebarLinks() {
       id: 'conversations',
       Component: presentation === 'workspace' ? WorkspaceChats : ConversationsSection,
     };
-
-    /** Chat Projects is a routed page, so its link opens it as Insights does. A role without
-     *  the permission never sees it: `/api/projects` would refuse everything behind it. */
-    const projectsLink: NavLink = {
-      title: 'com_ui_projects',
-      label: '',
-      icon: ProjectIcon,
-      id: 'projects',
-      navigates: true,
-      onClick: () => {
-        if (location.pathname.replace(/\/$/, '') !== PROJECTS_PATH) {
-          navigate(PROJECTS_PATH);
-        }
-      },
-    };
-    const head = canUseProjects ? [conversationLink, projectsLink] : [conversationLink];
+    /** Projects sit beside Chats. On a page the link opens `/workspace/projects`, which
+     *  serves the same component in either presentation. */
+    const leading: NavLink[] = canUseProjects
+      ? [
+          conversationLink,
+          {
+            title: 'com_ui_projects',
+            label: '',
+            icon: ProjectIcon,
+            id: 'projects',
+            Component: ProjectsPanel,
+          },
+        ]
+      : [conversationLink];
 
     if (
       !insightsFeatureEnabled ||
       (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
     ) {
-      return [...head, ...sideNavLinks];
+      return [...leading, ...sideNavLinks];
     }
 
     const insightsLink: NavLink = {
@@ -146,7 +145,7 @@ export default function useUnifiedSidebarLinks() {
     const nextLinks = [...sideNavLinks];
     nextLinks.splice(mcpIndex >= 0 ? mcpIndex + 1 : nextLinks.length, 0, insightsLink);
 
-    return [...head, ...nextLinks];
+    return [...leading, ...nextLinks];
   }, [
     canUseProjects,
     insightsAccess?.access,

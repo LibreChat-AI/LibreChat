@@ -8,33 +8,29 @@ import {
   useRef,
   useState,
 } from 'react';
-import * as Ariakit from '@ariakit/react';
+import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import {
-  Button,
-  Skeleton,
-  EmptyState,
-  FilterInput,
-  DropdownPopup,
-  TooltipAnchor,
-  buttonVariants,
-} from '@librechat/client';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, Skeleton, EmptyState, FilterInput, TooltipAnchor } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { ProjectDialogOpener } from './ProjectActions';
 import type { ProjectSort } from './ProjectsSortMenu';
-import type { MenuItemProps } from '~/common';
+import { ErrorCard, NoMatches, PanelContent, PanelHeader, VirtualGrid } from '~/components/ui';
 import { formatProjectActivity, formatProjectCount, getProjectErrorStatus } from './format';
-import { ErrorCard, NoMatches, PanelContent, PanelHeader } from '~/components/ui';
 import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { useLocalize, useProjectsAccess } from '~/hooks';
+import { projectIdFromPath, projectPath } from './links';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
+import useRevealChat from '~/hooks/Nav/useRevealChat';
 import ProjectEditDialog from './ProjectEditDialog';
 import ProjectsSortMenu from './ProjectsSortMenu';
-import { projectPath } from './links';
+import ProjectActions from './ProjectActions';
+import ProjectRow from './ProjectRow';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
@@ -46,98 +42,44 @@ type ProjectDialogRequest = {
   closeMenu: () => void;
 };
 
-type ProjectDialogOpener = (
-  project: TChatProject,
-  triggerRef: RefObject<HTMLButtonElement>,
-  closeMenu: () => void,
-) => void;
-
-/** Edit and delete for one project. The dialogs live with the list, so a menu only asks. */
-function ProjectActions({
-  project,
-  onEdit,
-  onDelete,
-}: {
-  project: TChatProject;
-  onEdit: ProjectDialogOpener;
-  onDelete: ProjectDialogOpener;
-}) {
-  const localize = useLocalize();
-  const menuId = useId();
-  const editRef = useRef<HTMLButtonElement>(null);
-  const deleteRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const closeMenu = useCallback(() => setOpen(false), []);
-  const items = useMemo<MenuItemProps[]>(
-    () => [
-      {
-        id: `${menuId}-edit`,
-        label: localize('com_ui_edit_project'),
-        icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onEdit(project, editRef, closeMenu),
-        hideOnClick: false,
-        ref: editRef,
-        render: (props) => <button {...props} />,
-      },
-      {
-        id: `${menuId}-delete`,
-        label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onDelete(project, deleteRef, closeMenu),
-        hideOnClick: false,
-        ref: deleteRef,
-        render: (props) => <button {...props} />,
-      },
-    ],
-    [closeMenu, localize, menuId, onDelete, onEdit, project],
-  );
-  return (
-    <DropdownPopup
-      portal={true}
-      focusLoop={true}
-      unmountOnHide={true}
-      menuId={menuId}
-      isOpen={open}
-      setIsOpen={setOpen}
-      className="z-[125]"
-      minWidth="11rem"
-      trigger={
-        <Ariakit.MenuButton
-          aria-label={localize('com_ui_more_options')}
-          className={cn(
-            buttonVariants({ variant: 'row-action', size: 'icon-sm' }),
-            open && 'bg-surface-hover-alt text-text-primary',
-          )}
-        >
-          <Ellipsis className="size-4" aria-hidden="true" />
-        </Ariakit.MenuButton>
-      }
-      items={items}
-    />
-  );
-}
-
-const ProjectTile = memo(function ProjectTile({
-  project,
-  locale,
-  showDescription,
-  onEdit,
-  onDelete,
-}: {
+type ProjectItemProps = {
   project: TChatProject;
   locale?: string;
   showDescription: boolean;
+  active: boolean;
   onEdit: ProjectDialogOpener;
   onDelete: ProjectDialogOpener;
-}) {
+};
+
+/** A page tile on the workspace page, a compact row in the side panel. */
+const ProjectItem = memo(function ProjectItem({
+  project,
+  locale,
+  showDescription,
+  active,
+  onEdit,
+  onDelete,
+}: ProjectItemProps) {
   const localize = useLocalize();
-  const activity = formatProjectActivity(project, locale);
+  const workspace = useWorkspace();
   const count =
     project.conversationCount === 1
       ? localize('com_ui_project_chat_count_single')
       : localize('com_ui_project_chat_count', {
           replace: { count: formatProjectCount(project.conversationCount, locale) },
         });
+  if (!workspace) {
+    return (
+      <ProjectRow
+        project={project}
+        count={count}
+        active={active}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+    );
+  }
+  const activity = formatProjectActivity(project, locale);
   return (
     <Tile
       icon={ProjectIcon}
@@ -161,8 +103,22 @@ const ProjectTile = memo(function ProjectTile({
   );
 });
 
-/** Mirrors the grid: the tile's mark, name, description and meta line. */
+/** Mirrors the list: on the page the tile's mark, name, description and meta line, in the
+ *  side panel a row's mark and name. */
 function ProjectsSkeleton() {
+  const workspace = useWorkspace();
+  if (!workspace) {
+    return (
+      <div className="flex flex-col gap-1" aria-hidden="true">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index} className="flex items-center gap-2.5 px-3 py-2">
+            <Skeleton className="size-4 shrink-0 rounded" />
+            <Skeleton className="h-4 w-2/3 rounded" />
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div
       className="grid auto-rows-fr grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
@@ -182,17 +138,26 @@ function ProjectsSkeleton() {
   );
 }
 
-/** The projects section: search, sort and create in the page bar, the projects as tiles. */
+/** The projects section. On a page, search, sort and create sit in the page bar and the
+ *  projects are tiles; in the side panel the same header heads a compact list of rows. */
 export default function ProjectsView() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
+  const { pathname } = useLocation();
+  const activeId = projectIdFromPath(pathname);
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
   const titleId = useId();
+  const searchId = useId();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const reveal = useRevealChat();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
-  const [isCreating, setIsCreating] = useState(searchParams.get('new') === '1');
+  /** `?new=1` belongs to the page: the panel beside it must not open a second dialog. */
+  const askedToCreate = workspace && searchParams.get('new') === '1';
+  const [isCreating, setIsCreating] = useState(askedToCreate);
   const [dialog, setDialog] = useState<ProjectDialogRequest | null>(null);
   const dialogRef = useRef<ProjectDialogRequest | null>(null);
   dialogRef.current = dialog;
@@ -280,14 +245,14 @@ export default function ProjectsView() {
   }, [deferredSearch, sortBy]);
 
   useEffect(() => {
-    if (searchParams.get('new') === '1') {
+    if (askedToCreate) {
       setIsCreating(true);
     }
-  }, [searchParams]);
+  }, [askedToCreate]);
 
   const handleCreateDialogChange = (open: boolean) => {
     setIsCreating(open);
-    if (!open && searchParams.get('new') === '1') {
+    if (!open && askedToCreate) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('new');
       setSearchParams(nextParams, { replace: true });
@@ -403,8 +368,40 @@ export default function ProjectsView() {
     />
   );
 
+  const filter = (
+    <FilterInput
+      inputId={searchId}
+      label={localize('com_ui_search_projects')}
+      value={search}
+      onChange={(event) => setSearch(event.target.value)}
+      containerClassName="min-w-0 flex-1"
+      className="min-w-0"
+    />
+  );
+  const paging = {
+    label: localize('com_ui_your_projects'),
+    hasMore: hasNextPage === true && !isPreviousData && !isSearchPending,
+    loading: isFetchingNextPage,
+    disabled: isError || isFetching || nextPageFailed,
+    onLoadMore: loadNextPage,
+  };
+  const items = projects.map((project) => (
+    <ProjectItem
+      key={project._id}
+      project={project}
+      locale={locale}
+      showDescription={showDescription}
+      active={project._id === activeId}
+      onEdit={openEditDialog}
+      onDelete={openDeleteDialog}
+    />
+  ));
+
   return (
-    <section aria-labelledby={titleId} className="flex h-full min-h-0 flex-col">
+    <section
+      aria-labelledby={titleId}
+      className={cn('flex h-full min-h-0 flex-col', !workspace && 'pt-2')}
+    >
       <PanelHeader
         title={localize('com_ui_projects')}
         titleId={titleId}
@@ -433,14 +430,7 @@ export default function ProjectsView() {
             className="flex min-w-0 items-center gap-2 overflow-clip [overflow-clip-margin:0.25rem]"
           >
             <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
-            <FilterInput
-              inputId="projects-search"
-              label={localize('com_ui_search_projects')}
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              containerClassName="min-w-0 flex-1"
-              className="min-w-0"
-            />
+            {filter}
           </div>
         }
       />
@@ -448,7 +438,12 @@ export default function ProjectsView() {
       <ProjectCreateDialog
         open={isCreating && canCreate}
         onOpenChange={handleCreateDialogChange}
-        onCreated={(project) => navigate(projectPath(project._id))}
+        onCreated={(project) => {
+          const open = () => navigate(projectPath(project._id));
+          /* Beside the chat an editor may hold unsaved edits, and a phone's drawer covers the
+             page the new project opens on, as a row's click knows. */
+          askBeforeLeaving(() => (workspace ? open() : reveal(open)));
+        }}
       />
 
       {dialog?.kind === 'edit' && activeDialogProject != null ? (
@@ -469,7 +464,12 @@ export default function ProjectsView() {
         />
       ) : null}
 
-      <PanelContent ref={scrollRef} isLoading={showSkeleton} skeleton={<ProjectsSkeleton />}>
+      <PanelContent
+        ref={scrollRef}
+        isLoading={showSkeleton}
+        skeleton={<ProjectsSkeleton />}
+        className={workspace ? undefined : 'px-3 pb-3'}
+      >
         <div
           ref={listHostRef}
           tabIndex={-1}
@@ -478,24 +478,13 @@ export default function ProjectsView() {
           {isError && projects.length === 0 && errorCard}
           {projects.length > 0 && (
             <>
-              <TileGrid
-                label={localize('com_ui_your_projects')}
-                hasMore={hasNextPage === true && !isPreviousData && !isSearchPending}
-                loading={isFetchingNextPage}
-                disabled={isError || isFetching || nextPageFailed}
-                onLoadMore={loadNextPage}
-              >
-                {projects.map((project) => (
-                  <ProjectTile
-                    key={project._id}
-                    project={project}
-                    locale={locale}
-                    showDescription={showDescription}
-                    onEdit={openEditDialog}
-                    onDelete={openDeleteDialog}
-                  />
-                ))}
-              </TileGrid>
+              {workspace ? (
+                <TileGrid {...paging}>{items}</TileGrid>
+              ) : (
+                <VirtualGrid {...paging} gap={1} estimateSize={32}>
+                  {items}
+                </VirtualGrid>
+              )}
               {isError && <div className="mt-4">{errorCard}</div>}
             </>
           )}
