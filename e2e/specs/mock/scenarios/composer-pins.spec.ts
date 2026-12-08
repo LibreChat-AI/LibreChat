@@ -175,49 +175,55 @@ test.describe('composer pins', () => {
     await expect(chip).toHaveCount(0);
   });
 
-  test('the palette pin adds and removes a tool chip from the keyboard alone @scenario:palette-pin-toggles-from-keyboard', async ({
-    page,
-  }) => {
-    test.setTimeout(90000);
-    await withDefaultPinnedTools(page, undefined);
-    await openMockChat(page);
+  test.describe('from a desktop keyboard', () => {
+    /* A touch layout adds a clear button to the search field, ahead of the row actions in the
+       tab order; this journey is the hardware keyboard's. */
+    test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
 
-    const chip = toolChip(page, 'File Search');
-    await expect(chip).toHaveCount(0);
+    test('the palette pin adds and removes a tool chip from the keyboard alone @scenario:palette-pin-toggles-from-keyboard', async ({
+      page,
+    }) => {
+      test.setTimeout(90000);
+      await withDefaultPinnedTools(page, undefined);
+      await openMockChat(page);
 
-    const messageInput = page.getByRole('textbox', { name: 'Message input' });
-    await messageInput.focus();
-    await page.keyboard.press('Tab');
-    await expect(page.getByRole('button', { name: PALETTE_NAME, exact: true })).toBeFocused();
-    await page.keyboard.press('Enter');
-    await expect(paletteSearch(page)).toBeFocused();
-    await settleCatalog(page);
-    await expect(paletteSearch(page)).toBeFocused();
-    await page.keyboard.type('File Search');
-    await expect(
-      palette(page).getByRole('button', { name: 'File Search', exact: true }),
-    ).toBeVisible();
-    await settleRows(page);
+      const chip = toolChip(page, 'File Search');
+      await expect(chip).toHaveCount(0);
 
-    /* The row's own actions follow the search field in the tab order, the pin first. */
-    const pin = palette(page).getByRole('button', { name: 'Pin File Search', exact: true });
-    await page.keyboard.press('Tab');
-    await expect(pin).toBeFocused();
-    await expect(pin).toHaveAttribute('aria-pressed', 'false');
-    await page.keyboard.press('Space');
-    await expect(pin).toHaveAttribute('aria-pressed', 'true');
-    await expect(chip).toBeVisible();
-    await expect(chip.getByRole('button', { name: 'File Search', exact: true })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
+      const messageInput = page.getByRole('textbox', { name: 'Message input' });
+      await messageInput.focus();
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('button', { name: PALETTE_NAME, exact: true })).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(paletteSearch(page)).toBeFocused();
+      await settleCatalog(page);
+      await expect(paletteSearch(page)).toBeFocused();
+      await page.keyboard.type('File Search');
+      await expect(
+        palette(page).getByRole('button', { name: 'File Search', exact: true }),
+      ).toBeVisible();
+      await settleRows(page);
 
-    await page.keyboard.press('Space');
-    await expect(pin).toHaveAttribute('aria-pressed', 'false');
-    await expect(chip).toHaveCount(0);
+      /* The row's own actions follow the search field in the tab order, the pin first. */
+      const pin = palette(page).getByRole('button', { name: 'Pin File Search', exact: true });
+      await page.keyboard.press('Tab');
+      await expect(pin).toBeFocused();
+      await expect(pin).toHaveAttribute('aria-pressed', 'false');
+      await page.keyboard.press('Space');
+      await expect(pin).toHaveAttribute('aria-pressed', 'true');
+      await expect(chip).toBeVisible();
+      await expect(chip.getByRole('button', { name: 'File Search', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
 
-    await closePalette(page);
-    await expect(messageInput).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(pin).toHaveAttribute('aria-pressed', 'false');
+      await expect(chip).toHaveCount(0);
+
+      await closePalette(page);
+      await expect(messageInput).toBeFocused();
+    });
   });
 
   test('the MCP header pin removes and restores the MCP Servers chip @scenario:palette-pin-restores-mcp-chip', async ({
