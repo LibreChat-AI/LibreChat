@@ -203,6 +203,67 @@ describe('SettingsDialog', () => {
     }
   });
 
+  describe('focus after the exit', () => {
+    function Page({ open, restoreFocus }: { open: boolean; restoreFocus?: boolean }) {
+      return (
+        <>
+          <button type="button">Opener</button>
+          <button type="button">Elsewhere</button>
+          <SettingsDialog open={open} restoreFocus={restoreFocus} onOpenChange={jest.fn()} />
+        </>
+      );
+    }
+
+    /** Opens Settings from a focused opener, then starts the exit once the enter has settled. */
+    async function openThenClose(transitions: ReturnType<typeof fakeTransitions>) {
+      const { rerender } = render(<Page open={false} />);
+      const opener = screen.getByRole('button', { name: 'Opener' });
+      opener.focus();
+      rerender(<Page open />);
+      const scrim = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+      await waitFor(() => {
+        transitions.drain();
+        expect(scrim).not.toHaveAttribute('data-transition');
+      });
+      expect(opener).not.toHaveFocus();
+      rerender(<Page open={false} />);
+      await waitFor(() => expect(scrim).toHaveAttribute('data-leave', ''));
+      return { rerender, opener };
+    }
+
+    const drainUntilUnmounted = (transitions: ReturnType<typeof fakeTransitions>) =>
+      waitFor(() => {
+        transitions.drain();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+    it('returns focus to the opener once the exit finishes', async () => {
+      const transitions = fakeTransitions();
+      try {
+        const { opener } = await openThenClose(transitions);
+        await drainUntilUnmounted(transitions);
+        expect(opener).toHaveFocus();
+      } finally {
+        transitions.restore();
+      }
+    });
+
+    it('leaves focus on a control the user moved to during the exit', async () => {
+      const transitions = fakeTransitions();
+      try {
+        const { rerender, opener } = await openThenClose(transitions);
+        const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+        elsewhere.focus();
+        rerender(<Page open={false} restoreFocus={false} />);
+        await drainUntilUnmounted(transitions);
+        expect(elsewhere).toHaveFocus();
+        expect(opener).not.toHaveFocus();
+      } finally {
+        transitions.restore();
+      }
+    });
+  });
+
   it('keeps current tab while closing and resets tab/search when reopened mid-exit', async () => {
     const user = userEvent.setup();
     const { rerender } = render(<SettingsDialog open onOpenChange={jest.fn()} />);
