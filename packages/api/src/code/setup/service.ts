@@ -389,17 +389,19 @@ export function createSetupService(deps: SetupServiceDependencies): {
       const current = await deps.store.get(initial.attemptId);
       if (current == null) throw new SetupError(404, 'SETUP_NOT_FOUND');
       const completing = redemptionSignature != null && stop == null;
+      if (completing && settled(current, initial.requestHash))
+        return await redeemSettled(current, redemptionSignature);
       // A lease taken and released after the caller's read only moved the revision; nobody holds it
       // now. Approval froze ownership before the key could sign, so retry once from current state.
+      // A completed enrollment is never run through completion again from here.
       if (
         completing &&
         !refreshed &&
+        current.status !== 'completed' &&
         current.requestHash === initial.requestHash &&
         !leased(current)
       )
         return await advance(current, redemptionSignature, stop, denyOwner, denyTenant, true);
-      if (completing && settled(current, initial.requestHash))
-        return await redeemSettled(current, redemptionSignature);
       if (redemptionSignature != null || stop != null) throw new SetupError(409, 'SETUP_BUSY');
       return { session: current };
     }
