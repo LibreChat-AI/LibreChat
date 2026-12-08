@@ -880,6 +880,7 @@ const RESUME_REQUEST_CONTROL_KEYS = new Set<string>([
   'generationProtocolVersion',
   'actionId',
   'decisions',
+  'resumeCodeApprovalMode',
   'answer',
   'answers',
   'isTemporary',

@@ -76,6 +76,8 @@ export type ServerRequest = Request<unknown, unknown, RequestBody> & {
    *  Derived per request from the sealed decision and never persisted. */
   codeWorkspaceInheritance?: ReadonlyMap<string, string>;
   authStrategy?: string;
+  /** Browser's explicit approval choice, separate from the replayed checkpoint fields. */
+  requestedResumeCodeApprovalMode?: unknown;
   /** Trusted snapshot used to keep a request-scoped override out of saved conversation defaults. */
   reasoningOverrideBase?: {
     key: TReasoningOverride['key'];
