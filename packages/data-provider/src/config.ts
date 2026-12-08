@@ -6765,6 +6765,10 @@ export enum ErrorTypes {
   TOOL_OUTPUT_UNSUPPORTED = 'tool_output_unsupported',
   ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
   /**
+   * Submitted content blocked by a content filter.
+   */
+  CONTENT_FILTER_BLOCK = 'content_filter_block',
+  /**
    * No User-provided Key.
    */
   NO_USER_KEY = 'no_user_key',
