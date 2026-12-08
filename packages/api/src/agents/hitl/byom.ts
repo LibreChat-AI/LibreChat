@@ -386,6 +386,24 @@ export interface LiveCodeApprovalModeSource {
   read: () => Promise<StoredCodeApprovalModeChange>;
 }
 
+/** The fields of an agent run that say whose conversation it is and when its generation began. */
+export interface CodeApprovalModeRun {
+  /** Epoch ms the generation's job was created; a resume of the same generation keeps it. */
+  jobCreatedAt?: number | null;
+  conversationId?: string | null;
+  options?: {
+    req?: { turnStartedAt?: number | null; user?: { id?: string | null } | null } | null;
+  } | null;
+}
+
+/**
+ * When the run's generation started: the job's creation, else the request's turn start. A mode
+ * chosen at or after it is newer than the one the turn was sent with.
+ */
+export function getCodeApprovalModeSince(run: CodeApprovalModeRun): number | undefined {
+  return run.jobCreatedAt ?? run.options?.req?.turnStartedAt ?? undefined;
+}
+
 /**
  * The source a run its owner follows reads their mode choices from: their own conversation,
  * read under their id. Undefined for a run nobody follows (a schedule's or a trigger's), which
@@ -393,17 +411,16 @@ export interface LiveCodeApprovalModeSource {
  */
 export function createConversationCodeApprovalModeSource({
   follows,
-  userId,
-  conversationId,
-  since,
+  run,
   read,
 }: {
   follows: boolean;
-  userId?: string | null;
-  conversationId?: string | null;
-  since?: number | null;
+  run: CodeApprovalModeRun;
   read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
 }): LiveCodeApprovalModeSource | undefined {
+  const userId = run.options?.req?.user?.id;
+  const conversationId = run.conversationId;
+  const since = getCodeApprovalModeSince(run);
   if (!follows || !userId || !conversationId || since == null) return undefined;
   return { since, read: () => read(userId, conversationId) };
 }

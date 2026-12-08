@@ -11,6 +11,7 @@ import {
   collectAttachedCodeEnvironmentPolicySettings,
   createAttachedCodeEnvironmentPolicyHook,
   createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
   createLiveCodeApprovalMode,
   isStatefulCodeEnvironmentToolName,
   markNativeCodeToolApprovalRequests,
@@ -112,15 +113,31 @@ describe('a mode chosen while the run runs', () => {
 
   test('is read only for a run its owner follows', async () => {
     const read = jest.fn();
-    const base = { userId: 'user-1', conversationId: 'convo-1', since, read };
+    const run = {
+      jobCreatedAt: since,
+      conversationId: 'convo-1',
+      options: { req: { user: { id: 'user-1' } } },
+    };
 
-    expect(createConversationCodeApprovalModeSource({ ...base, follows: false })).toBeUndefined();
+    expect(createConversationCodeApprovalModeSource({ run, read, follows: false })).toBeUndefined();
     expect(
-      createConversationCodeApprovalModeSource({ ...base, follows: true, since: undefined }),
+      createConversationCodeApprovalModeSource({
+        run: { ...run, jobCreatedAt: undefined },
+        read,
+        follows: true,
+      }),
     ).toBeUndefined();
-    const source = createConversationCodeApprovalModeSource({ ...base, follows: true });
+    const source = createConversationCodeApprovalModeSource({ run, read, follows: true });
+    expect(source?.since).toBe(since);
     await source?.read();
     expect(read).toHaveBeenCalledWith('user-1', 'convo-1');
+  });
+
+  test("starts from the generation's job, else the request's turn", () => {
+    const req = { turnStartedAt: since - 5 };
+    expect(getCodeApprovalModeSince({ jobCreatedAt: since, options: { req } })).toBe(since);
+    expect(getCodeApprovalModeSince({ options: { req } })).toBe(since - 5);
+    expect(getCodeApprovalModeSince({})).toBeUndefined();
   });
 });
 

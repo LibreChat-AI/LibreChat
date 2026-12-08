@@ -82,6 +82,7 @@ const {
   resolvePersistedCodeApprovalMode,
   getCodeApprovalPreservedFields,
   createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
   markNativeCodeToolApprovalRequests,
   markToolApprovalAllowAlways,
   resolveRunToolApprovalAllows,
@@ -382,22 +383,6 @@ function captureRunContextMeta(client) {
     fadingTier: source?.getFadingTier?.(),
     fadingTiers: source?.getFadingTiers?.(),
     getEncoding: () => client.getEncoding(),
-  });
-}
-
-/** When the client's generation started: a mode chosen since then is newer than the turn's. */
-function getCodeApprovalModeSince(client) {
-  return client.jobCreatedAt ?? client.options?.req?.turnStartedAt;
-}
-
-/** Where a run its owner follows reads the mode they choose while it runs. */
-function getLiveCodeApprovalModeSource(client, follows) {
-  return createConversationCodeApprovalModeSource({
-    follows,
-    userId: client.options?.req?.user?.id,
-    conversationId: client.conversationId,
-    since: getCodeApprovalModeSince(client),
-    read: db.getConvoCodeApprovalMode,
   });
 }
 
@@ -5015,10 +5000,11 @@ class AgentClient extends BaseClient {
           requestBody: config.configurable.requestBody,
           promptClock: this.options.req,
           codeApprovalMode,
-          liveCodeApprovalMode: getLiveCodeApprovalModeSource(
-            this,
-            showsApprovalCard(this.options.req),
-          ),
+          liveCodeApprovalMode: createConversationCodeApprovalModeSource({
+            follows: showsApprovalCard(this.options.req),
+            run: this,
+            read: db.getConvoCodeApprovalMode,
+          }),
           user: createSafeUser(this.options.req?.user),
           traceContext: buildTraceContext(this.options),
           tenantId: resolveRequestTenantId(this.options.req ?? {}),
@@ -5857,7 +5843,11 @@ class AgentClient extends BaseClient {
         requestBody: config.configurable.requestBody,
         promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
-        liveCodeApprovalMode: getLiveCodeApprovalModeSource(this, followsCodeApprovalMode),
+        liveCodeApprovalMode: createConversationCodeApprovalModeSource({
+          follows: followsCodeApprovalMode,
+          run: this,
+          read: db.getConvoCodeApprovalMode,
+        }),
         user: createSafeUser(this.options.req?.user),
         traceContext: buildTraceContext(this.options),
         tenantId: resolveRequestTenantId(this.options.req ?? {}),

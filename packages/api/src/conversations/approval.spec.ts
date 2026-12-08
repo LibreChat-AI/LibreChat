@@ -92,12 +92,9 @@ async function createConversation(userId: string, codeApprovalMode: CodeApproval
 
 /** The hook `createRun` builds for a run its owner follows, reading this conversation. */
 function followingHook(userId: string, conversationId: string, mode: CodeApprovalMode) {
-  const since = Date.now();
   const source = createConversationCodeApprovalModeSource({
     follows: true,
-    userId,
-    conversationId,
-    since,
+    run: { jobCreatedAt: Date.now(), conversationId, options: { req: { user: { id: userId } } } },
     read: store.getConvoCodeApprovalMode,
   });
   const initial = resolveAttachedCodeApprovalMode(mode, settings.values());
