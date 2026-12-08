@@ -1144,11 +1144,12 @@ describe('Insights methods', () => {
           createdAt: at('2026-02-10T09:00:00Z'),
         },
         {
+          /** Opened before both windows, still written in the current one. */
           conversationId: 'thread',
           user: recent.toString(),
           endpoint: 'agents',
           subagentThread: { parentConversationId: 'direct' },
-          createdAt: at('2026-02-10T09:20:00Z'),
+          createdAt: at('2026-01-30T09:20:00Z'),
         },
       ].map((conversation) => ({ ...conversation, ...written() })),
     );
