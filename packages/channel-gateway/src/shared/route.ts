@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { SharedSlackRouteLookup } from 'librechat-data-provider';
 import type { SlackWebhookRequest } from '../events';
 import { interactionSchema } from '../app';
+import { isSlackMessage } from '../events';
 
 const reference = z.object({ runId: z.string().min(1).max(256) });
 const linkReference = z.object({ linkId: z.string().min(1).max(256) });
@@ -26,14 +27,7 @@ export function slackRouteLookup(
         target: { kind: 'message', externalMessageKey: `${item.data.channel}:${item.data.ts}` },
       };
     }
-    if (
-      !(
-        event.type === 'app_mention' ||
-        (event.type === 'message' && event.channel_type === 'im') ||
-        event.type === 'agent_session_stopped'
-      )
-    )
-      return;
+    if (!isSlackMessage(event) && event.type !== 'agent_session_stopped') return;
     const timestamp =
       event.thread_ts ?? (event.type !== 'agent_session_stopped' ? event.ts : undefined);
     if (!event.channel || !timestamp) throw new Error('Missing Slack thread');

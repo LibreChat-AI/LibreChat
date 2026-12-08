@@ -26,7 +26,7 @@ describe('PublicSharingToggle', () => {
     const collapse = permissionLabel.closest('[aria-hidden="true"]');
 
     expect(collapse).toHaveClass('grid-rows-[0fr]');
-    expect(permissionLabel.closest('.overflow-hidden')).toBeInTheDocument();
+    expect(permissionLabel.closest('.overflow-clip')).toBeInTheDocument();
 
     rerender(
       <PublicSharingToggle
@@ -51,7 +51,7 @@ describe('PublicSharingToggle', () => {
     );
 
     const permissionLabel = screen.getByText('com_ui_everyone_permission_level');
-    expect(permissionLabel.closest('.overflow-hidden')).toBeInTheDocument();
+    expect(permissionLabel.closest('.overflow-clip')).toBeInTheDocument();
     expect(permissionLabel.closest('.overflow-visible')).toBeNull();
   });
 });

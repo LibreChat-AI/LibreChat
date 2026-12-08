@@ -202,6 +202,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     },
     backgroundToolResultErasedAt: { type: Date, select: false },
     backgroundToolResultDeletionPendingAt: { type: Date, select: false },
+    completionSettleUntil: Date,
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
     envelopeBytes: { type: Number, min: 0 },
@@ -274,11 +275,25 @@ triggerDeliverySchema.index({
   laneSequence: 1,
 });
 triggerDeliverySchema.index({ batchRootId: 1 }, { sparse: true });
+/** Batch-receipt recovery: roots whose members are not yet settled, oldest settlement first.
+ *  Partial on batch roots, so ordinary deliveries never write to it and the idle pass reads
+ *  only unsettled roots instead of every succeeded or dead delivery. */
+triggerDeliverySchema.index(
+  { batchMembersSettledAt: 1, settledAt: 1, _id: 1 },
+  { partialFilterExpression: { batchMemberIds: { $exists: true } } },
+);
 triggerDeliverySchema.index(
   { orderingKey: 1, coalesceKey: 1, status: 1, coalesceUntil: 1 },
   { sparse: true },
 );
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
+/** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads
+ *  with the field the whole `$or` ran as a collection scan on every maintenance pass. Partial,
+ *  not sparse: a sparse compound index still holds every row that has `updatedAt` or `_id`. */
+triggerDeliverySchema.index(
+  { capabilityStatus: 1, updatedAt: 1, _id: 1 },
+  { partialFilterExpression: { capabilityStatus: { $exists: true } } },
+);
 /** One user's waiting deliveries, read when that user's generation settles. */
 triggerDeliverySchema.index({ user: 1, status: 1, availableAt: 1 });
 /** Bounded background-result polls by owner, conversation, capability and status. */

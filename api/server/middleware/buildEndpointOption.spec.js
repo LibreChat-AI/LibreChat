@@ -79,6 +79,31 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     jest.clearAllMocks();
   });
 
+  it.each([false, true])(
+    'loads a saved agent provider only for a reasoning override (%s)',
+    async (override) => {
+      const provider = 'ClaudeProxy';
+      mockGetEndpointsConfig.mockImplementation(async (_req, name) =>
+        name === provider ? { [provider]: { customParams: { reasoningFormat: 'disabled' } } } : {},
+      );
+      mockAgentBuildOptions.mockReturnValueOnce({
+        agent: Promise.resolve({ provider, model: 'fixture-model' }),
+        model_parameters: {},
+      });
+      const req = createReq({
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'fixture-agent',
+        ...(override && { reasoningOverride: { key: 'reasoning_effort', value: 'low' } }),
+      });
+      const next = jest.fn();
+      await buildEndpointOption(req, createRes(), next);
+      expect(mockGetEndpointsConfig.mock.calls.map(([, name]) => name)).toEqual(
+        override ? [EModelEndpoint.agents, provider] : [EModelEndpoint.agents],
+      );
+      expect(next).toHaveBeenCalledTimes(override ? 0 : 1);
+    },
+  );
+
   it('should pass defaultParamsEndpoint to parseCompactConvo and preserve maxOutputTokens', async () => {
     mockGetEndpointsConfig.mockResolvedValue({
       AnthropicClaude: {
@@ -634,6 +659,64 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     expect(req.body.endpointOption.promptPrefix).toBe('Administrator text BLOCK-STATIC. Help Ada.');
     expect(mockBuildOptions).toHaveBeenCalledTimes(1);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks a filtered LIBRECHAT_USER_* value substituted into a non-agent promptPrefix', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+
+    const req = createReq(
+      {
+        endpoint: EModelEndpoint.assistants,
+        spec: 'guarded-assistant',
+        assistant_id: 'asst_123',
+      },
+      {
+        filters: {
+          prompts: {
+            pii: {
+              fields: ['preset_text'],
+              starterPatterns: [],
+              customPatterns: [
+                {
+                  id: 'submitted-content',
+                  label: 'submitted content',
+                  regex: 'BLOCK-[A-Z]+',
+                },
+              ],
+            },
+          },
+        },
+        modelSpecs: {
+          enforce: false,
+          list: [
+            {
+              name: 'guarded-assistant',
+              preset: {
+                endpoint: EModelEndpoint.assistants,
+                assistant_id: 'asst_123',
+                promptPrefix: 'User={{LIBRECHAT_USER_USERNAME}} ID={{LIBRECHAT_USER_ID}}',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.user = { _id: 'u-1', name: 'Ada', username: 'BLOCK-USER' };
+    const res = createRes();
+    const next = jest.fn();
+
+    await buildEndpointOption(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'content_filter_block',
+        source: 'prompt',
+        field: 'preset_text',
+      }),
+    );
+    expect(mockBuildOptions).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('should leave restored agent promptPrefix variables for agent initialization', async () => {

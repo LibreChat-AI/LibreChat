@@ -65,6 +65,13 @@ const mockProbeResourceMetadataHint = probeResourceMetadataHint as jest.MockedFu
   typeof probeResourceMetadataHint
 >;
 
+function mockClaimCallback() {
+  return jest.fn(async (_id: string, flow: { callbackClaimed?: boolean }) => {
+    flow.callbackClaimed = true;
+    return 'claimed' as const;
+  });
+}
+
 describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
   const mockServerName = 'test-server';
   const mockServerUrl = 'https://example.com/mcp';
@@ -210,6 +217,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       const failFlowIfCurrent = jest.fn().mockResolvedValue('updated');
       const flowManager = {
         getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
           createdAt: 123,
           metadata: {
             serverName: mockServerName,
@@ -220,6 +228,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             metadata: {},
           },
         }),
+        claimCallback: mockClaimCallback(),
         failFlowIfCurrent,
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockRejectedValueOnce(error);
@@ -1946,12 +1955,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -1974,7 +1985,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         expect.any(Number),
-        '',
+        'flow-state',
         expect.objectContaining({ credential_set_id: result.credential_set_id }),
       );
     });
@@ -1985,12 +1996,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'verifier',
             clientInfo: {},
             metadata: {},
           },
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -2020,12 +2033,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -2054,7 +2069,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         expect.any(Number),
-        '',
+        'flow-state',
         result,
       );
     });
@@ -2065,6 +2080,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2072,6 +2088,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('stale'),
         failFlowIfCurrent: jest.fn().mockResolvedValue('stale'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
@@ -2101,7 +2118,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'test-flow-id',
         'mcp_oauth',
         123,
-        '',
+        'flow-state',
         expect.objectContaining({ access_token: 'test-token' }),
       );
     });
@@ -2112,12 +2129,14 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             codeVerifier: 'test-verifier',
             clientInfo: {},
             metadata: {},
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
       mockExchangeAuthorization.mockResolvedValue({
@@ -2235,6 +2254,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2253,6 +2273,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -2305,6 +2326,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2323,6 +2345,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -2355,6 +2378,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
           status: 'PENDING',
           createdAt: 123,
           metadata: {
+            state: 'flow-state',
             serverName: 'test-server',
             serverUrl: 'https://example.com/mcp',
             codeVerifier: 'test-verifier',
@@ -2372,6 +2396,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -3455,6 +3480,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             },
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         failFlowIfCurrent: mockFailFlow,
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -3498,6 +3524,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             ...(sendResourceParameter !== undefined && { sendResourceParameter }),
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       }) as unknown as FlowStateManager<MCPOAuthTokens>;
 
@@ -3542,6 +3569,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
             sendResourceParameter: false,
           } as MCPOAuthFlowMetadata,
         }),
+        claimCallback: mockClaimCallback(),
         completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
       } as unknown as FlowStateManager<MCPOAuthTokens>;
 

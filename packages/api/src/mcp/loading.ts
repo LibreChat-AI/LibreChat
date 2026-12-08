@@ -1,4 +1,6 @@
 import { logger } from '@librechat/data-schemas';
+import type { TFileConfig } from 'librechat-data-provider';
+import { resolveMCPImageInputMimeTypes } from './imageInput';
 import { isMCPInitializationError } from './errors';
 
 interface MCPToolRequest<Config> {
@@ -12,16 +14,20 @@ interface MCPToolParameters<Config> {
   index: number;
   serverName: string;
   config: Config;
+  imageInputMimeTypes?: string[];
 }
 
 interface MCPLoadContext {
   signal?: AbortSignal;
+  provider?: string;
 }
 
 interface MCPToolLoadOptions<Tool, Catalog, Config, Context extends MCPLoadContext> {
   userId: string;
   requestedTools: Record<string, MCPToolRequest<Config>[]>;
   context: Context;
+  fileConfig?: TFileConfig;
+  endpoint?: string;
   availableTools?: Record<string, Catalog>;
   getAvailableTools: (
     userId: string,
@@ -48,12 +54,18 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
   userId,
   requestedTools,
   context,
+  fileConfig,
+  endpoint,
   availableTools: catalogs,
   getAvailableTools,
   createTools,
   createTool,
 }: MCPToolLoadOptions<Tool, Catalog, Config, Context>): Promise<Tool[]> {
   const { signal } = context;
+  const imageInputMimeTypes =
+    fileConfig !== undefined
+      ? resolveMCPImageInputMimeTypes({ config: { fileConfig } }, endpoint, context.provider)
+      : undefined;
   const loaded: Tool[] = [];
   const pending: Promise<Tool[] | null | undefined>[] = [];
   const failedServers = new Set<string>();
@@ -73,7 +85,13 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
         break;
       }
       try {
-        const params = { ...context, index, serverName: config.serverName, config: config.config };
+        const params = {
+          ...context,
+          ...(imageInputMimeTypes !== undefined ? { imageInputMimeTypes } : {}),
+          index,
+          serverName: config.serverName,
+          config: config.config,
+        };
         if (config.type === 'all' && configs.length === 1) {
           pending.push(
             createTools(params).catch((error: unknown) => {

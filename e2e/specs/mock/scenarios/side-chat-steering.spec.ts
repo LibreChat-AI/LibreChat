@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { getAccessToken, MOCK_REPLY_TEXT, conversationRow } from '../helpers';
+import { getAccessToken, keepQueueLocal, MOCK_REPLY_TEXT, conversationRow } from '../helpers';
 import { openChatHistory } from './sidebar';
 import {
   PROVIDER_C,
@@ -275,6 +275,8 @@ test('a message queued in a side chat is sent when the panel is opened again aft
   page,
 }) => {
   test.setTimeout(180_000);
+  /** The panel's own queue is what must outlive it, so its rows stay in the tab. */
+  await keepQueueLocal(page);
   const { earlierUrl, sideChat, turns, queued, send, write } = await openBeside(page, 'closed');
   const label = uniqueLabel('unseen');
   const followUp = `Queued, then the panel closed ${label}`;
@@ -287,7 +289,8 @@ test('a message queued in a side chat is sent when the panel is opened again aft
       return;
     }
     const body = request.postDataJSON() as { conversationId?: string; text?: string } | null;
-    if (!pathname.endsWith('/abort') && body?.conversationId === conversationId) {
+    const generation = !pathname.endsWith('/abort') && !pathname.endsWith('/queued-turns');
+    if (generation && body?.conversationId === conversationId) {
       starts.push(body.text ?? '');
     }
   });

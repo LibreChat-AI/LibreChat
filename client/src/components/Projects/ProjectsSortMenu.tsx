@@ -73,7 +73,7 @@ export default function ProjectsSortMenu({ sortBy, onSortChange }: ProjectsSortM
         <Ariakit.MenuButton
           aria-label={localize('com_ui_sort_projects_by')}
           className={cn(
-            'border-border-light text-text-secondary inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
+            'border-border-light text-text-secondary inline-flex h-8 max-w-full shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors',
             'hover:bg-surface-hover hover:text-text-primary',
             'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
             isOpen && 'bg-surface-hover text-text-primary',

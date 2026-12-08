@@ -1,6 +1,6 @@
 import { EModelEndpoint } from 'librechat-data-provider';
-import { getPresetTitle, removeUnavailableTools } from '../presets';
 import type { TPreset, TPlugin } from 'librechat-data-provider';
+import { getPresetTitle, removeUnavailableTools } from '../presets';
 
 describe('presets utils', () => {
   describe('getPresetTitle', () => {
@@ -252,6 +252,17 @@ describe('presets utils', () => {
         const result = getPresetTitle(preset);
 
         expect(result).toBe('');
+      });
+
+      it('should use an explicit modelDisplayName when provided', () => {
+        const preset = {
+          ...basePreset,
+          title: 'Gateway Preset',
+          model: 'claude-opus-4-8',
+        };
+
+        expect(getPresetTitle(preset, false, 'Opus 4.8')).toBe('Gateway Preset: Opus 4.8');
+        expect(getPresetTitle(preset, true, 'Opus 4.8')).toBe('Opus 4.8');
       });
     });
   });

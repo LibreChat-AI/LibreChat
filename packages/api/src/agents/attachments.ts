@@ -580,6 +580,39 @@ export function partitionRequestAttachments<T extends FileWithId>(
   return { named, primed };
 }
 
+/** Keep tool-primed images in the inventory, not on the latest model message. */
+export function selectChatMessageAttachments<T extends FileWithId & { type?: string | null }>(
+  config: {
+    requestAttachments?: T[];
+    attachments?: T[];
+    currentRequestAttachments?: readonly FileWithId[];
+  },
+  isResume?: boolean,
+): { attachments?: T[]; primedImageIds?: string[] } {
+  const primed = config.requestAttachments ?? config.attachments;
+  const requested = config.currentRequestAttachments;
+  if (isResume || !primed?.length || requested == null || primed === requested) {
+    return { attachments: primed };
+  }
+  const requestedIds = new Set(requested.map((file) => file.file_id));
+  const primedImageIds: string[] = [];
+  const attachments = primed.filter(({ type, file_id }) => {
+    if (!file_id || !type?.startsWith('image/') || requestedIds.has(file_id)) return true;
+    primedImageIds.push(file_id);
+    return false;
+  });
+  return primedImageIds.length > 0 ? { attachments, primedImageIds } : { attachments: primed };
+}
+
+/** The conversation also tracks authorized images primed for tools in this turn. */
+export function includePrimedChatImageIds<T extends { files?: string[] }>(
+  saveOptions: T | undefined,
+  primedImageIds: readonly string[] | undefined,
+): T | undefined {
+  if (!saveOptions?.files || !primedImageIds?.length) return saveOptions;
+  return { ...saveOptions, files: [...new Set([...saveOptions.files, ...primedImageIds])] };
+}
+
 export function collectHistoricalAttachmentIds(
   historicalFiles: Iterable<FileWithId | string | null | undefined>,
   currentFiles: Iterable<FileWithId | null | undefined> = [],

@@ -1459,3 +1459,180 @@ describe('Agent queued-turn delivery scheduling', () => {
     );
   });
 });
+
+describe('Agent queued turns in a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    spec: 'fast',
+    settings: { model: 'gpt-5', promptPrefix: 'Be terse.' },
+    ephemeralAgent: { web_search: true, mcp: ['docs'] },
+    tools: ['web_search'],
+  };
+  const ephemeralEnvelope = (): AgentContinueTriggerEnvelope => {
+    const delivery = envelope();
+    delivery.target.agentId = 'ephemeral';
+    return delivery;
+  };
+  const ephemeralMethods = (endpoint = 'openAI') => {
+    const { methods, spies } = resolverMethods();
+    spies.getConvo.mockResolvedValue({ tenantId: 'tenant-1', endpoint } as never);
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: { ...claim(), agentId: 'ephemeral', ephemeralRun },
+    });
+    return { methods, spies };
+  };
+
+  it('replays the frozen run once its tools are still allowed', async () => {
+    const { methods, spies } = ephemeralMethods();
+    const authorizeEphemeralRun = jest.fn(async () => 'allowed' as const);
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      authorizeEphemeralRun,
+    });
+
+    const prepared = await resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1' });
+
+    expect(authorizeEphemeralRun).toHaveBeenCalledWith(USER_ID, ephemeralRun);
+    expect(prepared).toMatchObject({
+      status: 'ready',
+      ephemeral: {
+        endpoint: 'openAI',
+        body: {
+          model: 'gpt-5',
+          promptPrefix: 'Be terse.',
+          spec: 'fast',
+          ephemeralAgent: { web_search: true, mcp: ['docs'] },
+        },
+      },
+    });
+    expect(spies.beginAgentQueuedTurnAdmission).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a tool is no longer allowed', jest.fn(async () => 'denied' as const), {}],
+    ['no access check is wired', undefined, {}],
+    [
+      'an MCP server is still unreachable on the last attempt',
+      jest.fn(async () => 'unreachable' as const),
+      { attempt: 5, maxAttempts: 5 },
+    ],
+  ])('holds the turn for review when %s', async (_case, authorizeEphemeralRun, attempts) => {
+    const { methods, spies } = ephemeralMethods();
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
+    });
+
+    await expect(
+      resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1', ...attempts }),
+    ).resolves.toEqual({
+      status: 'settled',
+    });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disposition: 'dead',
+        failure: expect.objectContaining({ code: 'EPHEMERAL_TOOL_UNAVAILABLE' }),
+      }),
+    );
+    expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+  });
+
+  it('retries an unreachable MCP server as a counted attempt before holding the turn', async () => {
+    const { methods, spies } = ephemeralMethods();
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      authorizeEphemeralRun: async () => 'unreachable',
+    });
+
+    /** A catalog that failed to resolve in part looks the same as a revoked server. */
+    await expect(
+      resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1', attempt: 2, maxAttempts: 5 }),
+    ).rejects.toMatchObject({
+      code: 'EPHEMERAL_MCP_UNREACHABLE',
+      retryable: true,
+      deferWithoutAttempt: false,
+    });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.not.objectContaining({ disposition: 'dead' }),
+    );
+    expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim and defers while the access check is unavailable', async () => {
+    const { methods, spies } = ephemeralMethods();
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      authorizeEphemeralRun: async () => {
+        throw new Error('role store down');
+      },
+    });
+
+    await expect(
+      resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1' }),
+    ).rejects.toMatchObject({ code: 'EPHEMERAL_RUN_ACCESS_UNAVAILABLE', retryable: true });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.not.objectContaining({ disposition: 'dead' }),
+    );
+  });
+
+  it.each(['agents', 'assistants'])(
+    'refuses the turn once the conversation moved to the %s endpoint',
+    async (endpoint) => {
+      const { methods, spies } = ephemeralMethods(endpoint);
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+        authorizeEphemeralRun: async () => 'allowed',
+      });
+
+      await expect(
+        resolve(ephemeralEnvelope(), { idempotencyKey: 'trigger-1' }),
+      ).rejects.toMatchObject({ code: 'PARENT_NOT_FOUND' });
+      expect(spies.claimNextAgentQueuedTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('publishes only under the v4 identity, which an older replica cannot compute', async () => {
+    const { claimId: _id, claimBy: _by, claimUntil: _until, ...record } = claim();
+    const input: AgentQueuedTurnRecord = {
+      ...record,
+      agentId: 'ephemeral',
+      status: 'queued',
+      ephemeralRun,
+    };
+    const reservation = createQueuedTurnDeliveryReservation(input);
+    const row = { ...input, ...reservation, deliveryState: 'publishing' as const };
+    const reserve = jest.fn().mockResolvedValue({ outcome: 'already_reserved', turn: row });
+    const envelopes: AgentContinueTriggerEnvelope[] = [];
+    const enqueue = jest.fn(async (value: unknown) => {
+      envelopes.push(value as AgentContinueTriggerEnvelope);
+      return { deliveryKey: getAgentTriggerIdempotencyKey(value as AgentContinueTriggerEnvelope) };
+    });
+    const scheduler = createAgentQueuedTurnScheduler({
+      methods: {
+        reserveAgentQueuedTurnDelivery: reserve,
+        markQueuedTurnScheduled: jest.fn(async () => ({ outcome: 'scheduled', turn: row })),
+      } as unknown as AgentQueuedTurnMethods,
+      enqueue,
+      getGenerationAdmissionEvidence: async () => null,
+    });
+
+    await scheduler.schedule(row);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ requiredWorkerCapability: 'agent_queued_turn_v4' }),
+    );
+    expect(envelopes[0].event.id).toBe(`${row.queuedTurnId}:v4`);
+    /** An older replica projects the row without the run and derives another key. */
+    const { ephemeralRun: _run, ...legacyProjection } = row;
+    reserve.mockResolvedValueOnce({ outcome: 'conflict', turn: row });
+    await expect(scheduler.schedule(legacyProjection)).rejects.toThrow();
+    expect(reserve.mock.calls[1]?.[0].deliveryKey).not.toBe(reservation.deliveryKey);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+});

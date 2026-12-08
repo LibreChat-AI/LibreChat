@@ -31,7 +31,7 @@ export function ErrorBox({
       role="alert"
       aria-live="assertive"
       className={cn(
-        'border-status-error-border bg-status-error-subtle text-text-secondary rounded-xl border p-3 text-sm',
+        'border-status-error-border bg-status-error-subtle text-text-secondary max-w-full min-w-0 rounded-xl border p-3 text-sm wrap-anywhere',
         className,
       )}
     >
@@ -50,7 +50,12 @@ function ConnectionError({ message }: { message?: TMessage }): ReactNode {
         <Container message={message}>
           {/* The quiet variant: this card sits in the transcript beside `ErrorBox`, and every
               other failure there states itself in the ordinary copy color. */}
-          <Alert variant="error-quiet" icon={false} elevation="raised" className="mt-2">
+          <Alert
+            variant="error-quiet"
+            icon={false}
+            elevation="raised"
+            className="mt-2 max-w-full wrap-anywhere"
+          >
             {localize(online ? 'com_ui_error_connection' : 'com_ui_error_offline')}
           </Alert>
         </Container>

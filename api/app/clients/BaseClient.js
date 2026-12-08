@@ -35,7 +35,7 @@ const {
   seedTurnConversation,
   announceReply,
   needsRetentionConversation,
-  getConversationWriteContext,
+  saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
   stampPrivateTextMessage,
@@ -47,7 +47,7 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
-  indexHistoryRows,
+  orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
 } = require('@librechat/api');
@@ -1358,23 +1358,33 @@ class BaseClient {
     if (needsRetentionConversation(req)) {
       req.resolvedConversation = await db.getConvo(req.user.id, message.conversationId);
     }
-    const reqCtx = getConversationWriteContext(req);
-    const savedMessage = await savePrivateTextMessage(
-      db.saveMessage,
-      req,
-      reqCtx,
-      {
-        ...message,
-        endpoint: options.endpoint,
-        unfinished: false,
-        user,
-        ...(hasAddedConvo && { addedConvo: true }),
-      },
-      getTurnSaveMetadata(
-        req,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
-        message,
-      ),
+    const conversationFields = this.getTurnConversationFields(
+      options,
+      message.conversationId,
+      endpointOptions,
+      'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
+    );
+    const { ctx: reqCtx, message: savedMessage } = await saveTurnMessageAfterConversation(
+      db,
+      conversationFields,
+      (context) =>
+        savePrivateTextMessage(
+          db.saveMessage,
+          req,
+          context,
+          {
+            ...message,
+            endpoint: options.endpoint,
+            unfinished: false,
+            user,
+            ...(hasAddedConvo && { addedConvo: true }),
+          },
+          getTurnSaveMetadata(
+            req,
+            'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+            message,
+          ),
+        ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write
@@ -1407,12 +1417,7 @@ class BaseClient {
     }
 
     const { conversation, initialized } = await saveTurnConversation(db, {
-      ...this.getTurnConversationFields(
-        options,
-        message.conversationId,
-        endpointOptions,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
-      ),
+      ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,
@@ -1481,54 +1486,15 @@ class BaseClient {
    * @param {string} options.parentMessageId - The ID of the parent message to start the traversal from.
    * @param {Function} [options.mapMethod] - An optional function to map over the ordered messages. Applied conditionally based on mapCondition.
    * @param {(message: TMessage) => boolean} [options.mapCondition] - An optional function to determine whether mapMethod should be applied to a given message. If not provided and mapMethod is set, mapMethod applies to all messages.
+   * @param {(message: TMessage) => boolean} [options.omit] - Skip a row without cutting its ancestry.
    * @param {boolean} [options.summary=false] - If set to true, the traversal modifies messages with 'summary' and 'summaryTokenCount' properties and stops at the message with a 'summary' property.
    * @returns {TMessage[]} An array containing the messages in the order they should be displayed, starting with the most recent message with a 'summary' property if the 'summary' option is true, and ending with the message identified by 'parentMessageId'.
    */
-  static getMessagesForConversation({
-    messages,
-    parentMessageId,
-    mapMethod = null,
-    mapCondition = null,
-    summary = false,
-    reusedUserMessage,
-  }) {
-    if (!messages || messages.length === 0) {
-      return [];
-    }
-
-    const orderedMessages = [];
-    let currentMessageId = parentMessageId;
-    const visitedMessageIds = new Set();
-    const messagesById = indexHistoryRows(messages, reusedUserMessage);
-
-    while (currentMessageId) {
-      if (visitedMessageIds.has(currentMessageId)) {
-        break;
-      }
-      const message = messagesById.get(currentMessageId);
-
-      visitedMessageIds.add(currentMessageId);
-
-      if (!message) {
-        break;
-      }
-
-      const checkpoint = summary ? resolveCheckpointMessage(message) : null;
-      const resolved = checkpoint ?? message;
-      const shouldMap = mapMethod != null && (mapCondition != null ? mapCondition(resolved) : true);
-      const processedMessage = shouldMap ? mapMethod(resolved) : resolved;
-      orderedMessages.push(processedMessage);
-
-      if (checkpoint) {
-        break;
-      }
-
-      currentMessageId =
-        message.parentMessageId === Constants.NO_PARENT ? null : message.parentMessageId;
-    }
-
-    orderedMessages.reverse();
-    return orderedMessages;
+  static getMessagesForConversation(options) {
+    return orderHistory({
+      ...options,
+      checkpointFor: options.summary ? resolveCheckpointMessage : undefined,
+    });
   }
 
   /**

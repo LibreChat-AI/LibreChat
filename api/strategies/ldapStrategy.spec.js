@@ -23,7 +23,8 @@ jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
   updateProviderUser: jest.fn(),
-  countUsers: jest.fn(),
+  countUsersForBootstrap: jest.fn(),
+  withUserBootstrapLock: (operation) => operation(jest.fn().mockResolvedValue(undefined)),
   findBalanceByUser: jest.fn(),
 }));
 
@@ -45,7 +46,7 @@ const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/ap
 const {
   findUser,
   updateProviderUser: updateUser,
-  countUsers,
+  countUsersForBootstrap,
   createUserIfAbsent,
 } = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
@@ -82,7 +83,7 @@ describe('ldapStrategy', () => {
       .mockReset()
       .mockImplementation(async (data) => ({ ok: true, value: { _id: 'newUserId', ...data } }));
     updateUser.mockReset().mockImplementation(async (id, user) => ({ _id: id, ...user }));
-    countUsers.mockReset().mockResolvedValue(0);
+    countUsersForBootstrap.mockReset().mockResolvedValue(0);
     isEmailDomainAllowed.mockReset().mockReturnValue(true);
     getAppConfig.mockReset().mockResolvedValue({});
     resolveAppConfigForUser.mockReset().mockResolvedValue({});
@@ -244,7 +245,7 @@ describe('ldapStrategy', () => {
   });
 
   it("refuses a first sign-in the USER role's domain list excludes, creating nothing", async () => {
-    countUsers.mockResolvedValue(3);
+    countUsersForBootstrap.mockResolvedValue(3);
     isEmailDomainAllowed.mockImplementation(
       jest.requireActual('@librechat/api').isEmailDomainAllowed,
     );

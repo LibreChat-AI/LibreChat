@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { createTxMethods } from '@librechat/data-schemas';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { AccountingQuote } from './accounting';
 import type { PricingFns } from '../transactions';
@@ -9,6 +11,8 @@ import {
   createApplicationBillingQuote,
   createResponseAccountingCollector,
 } from './accounting';
+import { toFreeTokenConfig } from '~/endpoints/custom/initialize';
+import { matchModelName, findMatchingPattern } from '~/utils';
 import { computeUsageCostUSD } from '../usage';
 
 const usage: UsageMetadata = {
@@ -349,6 +353,31 @@ describe('application-billing quotes', () => {
       resolveEndpointTokenConfig: () => ({ custom: { prompt: 2, completion: 4, context: 1000 } }),
     });
     expect(quote({ ...usage, model: 'custom' })?.basis).toBe('application_billing');
+  });
+
+  it('quotes zero application billing for an unlisted local model on a freeOfCharge endpoint', () => {
+    const realPricing = createTxMethods(mongoose, {
+      matchModelName: (model, endpoint) =>
+        matchModelName(model, endpoint as Parameters<typeof matchModelName>[1]),
+      findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+    });
+    const freeConfig = toFreeTokenConfig();
+    const quote = createApplicationBillingQuote({
+      pricing: {
+        getMultiplier: realPricing.getMultiplier,
+        getCacheMultiplier: realPricing.getCacheMultiplier,
+      },
+      getValueKey: () => undefined,
+      resolveEndpointTokenConfig: () => freeConfig,
+    });
+    const collector = createResponseAccountingCollector({ quote });
+    collector.record({ ...usage, model: 'my-local-llama', provider: 'LocalOllama' });
+
+    expect(collector.snapshot()).toMatchObject({
+      status: 'available',
+      basis: 'application_billing',
+      amount: '0',
+    });
   });
 });
 

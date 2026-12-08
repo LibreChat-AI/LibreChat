@@ -1,4 +1,6 @@
+import { Tools } from 'librechat-data-provider';
 import type { TAttachment, TFile, WorkspaceChange } from 'librechat-data-provider';
+import { BACKGROUND_STATUS_ATTACHMENT_TYPE } from './parts/handle';
 
 /** The file an attachment stands for: its `file_id`, else its `filepath`. */
 export function attachmentFileKey(attachment: TAttachment): string | undefined {
@@ -179,19 +181,131 @@ export function mergeAttachments(
   return liveOnly.length > 0 ? [...merged, ...liveOnly] : merged;
 }
 
-/** Maps Attachments by `toolCallId` for quick lookup */
+function isNonFileAttachmentType(type: string | undefined): boolean {
+  if (type == null) {
+    return false;
+  }
+  return (
+    type === BACKGROUND_STATUS_ATTACHMENT_TYPE ||
+    type === Tools.web_search ||
+    type === Tools.ui_resources ||
+    type === Tools.file_search ||
+    type === Tools.memory
+  );
+}
+
+function dedupFileKey(attachment: TAttachment): string | undefined {
+  const { type } = attachment as { type?: string };
+  if (isNonFileAttachmentType(type)) {
+    return undefined;
+  }
+  const key = attachmentFileKey(attachment);
+  return key && key.length > 0 ? key : undefined;
+}
+
+/** `updatedAt ?? createdAt`, parsed to ms; missing or unparseable returns 0. */
+function writeTimeMs(attachment: TAttachment): number {
+  const file = attachment as Partial<TFile>;
+  const value = file.updatedAt ?? file.createdAt;
+  if (value == null) {
+    return 0;
+  }
+  const ms = new Date(value as string | number | Date).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function distinctReusedCallOwners(left: TAttachment, right: TAttachment): boolean {
+  if (left.toolCallId !== right.toolCallId) {
+    return false;
+  }
+  const leftStep = left.stepId;
+  const rightStep = right.stepId;
+  if (leftStep != null && rightStep != null && leftStep !== rightStep) {
+    return true;
+  }
+  const leftAgent = agentIdOf(left);
+  const rightAgent = agentIdOf(right);
+  return leftAgent != null && rightAgent != null && leftAgent !== rightAgent;
+}
+
+/**
+ * Maps Attachments by `toolCallId` for quick lookup. Attachments are assumed
+ * to belong to one message: when the same file repeats (e.g. a tool call
+ * rewrites the file it produced earlier in the message), only the copy with
+ * the newest write time survives (ties keep the higher array index), so a
+ * message never shows the same file twice. Two executions that reuse the same
+ * provider `toolCallId` under distinct `stepId` or `agentId` owners stay
+ * separate so `filterAttachmentsForPart` can route each step's own output.
+ * Array order is not guaranteed to be chronological (a background-run harvest
+ * can append an older copy after a newer foreground rewrite), so only entries
+ * that will actually be grouped (non-empty `toolCallId`) compete for
+ * survivorship; an unlinked duplicate is dropped as always and never hides a
+ * linked copy. Non-file attachments (synthetic status markers, web search,
+ * MCP UI resources, or entries without `file_id`/`filepath`) never collapse.
+ */
 export function mapAttachments(
   attachments: Array<TAttachment | null | undefined>,
 ): Record<string, TAttachment[] | undefined> {
   const attachmentMap: Record<string, TAttachment[] | undefined> = {};
 
-  for (const attachment of attachments) {
+  const identities = attachments.map((attachment) =>
+    attachment == null ? undefined : dedupFileKey(attachment),
+  );
+  const survivorsByIdentity = new Map<
+    string,
+    Array<{ index: number; time: number; attachment: TAttachment }>
+  >();
+  attachments.forEach((attachment, index) => {
+    if (attachment == null) {
+      return;
+    }
+    const identity = identities[index];
+    if (identity == null || !attachment.toolCallId) {
+      return;
+    }
+    const time = writeTimeMs(attachment);
+    const group = survivorsByIdentity.get(identity);
+    if (!group) {
+      survivorsByIdentity.set(identity, [{ index, time, attachment }]);
+      return;
+    }
+    const kept: Array<{ index: number; time: number; attachment: TAttachment }> = [];
+    let candidateWins = true;
+    for (const current of group) {
+      if (distinctReusedCallOwners(current.attachment, attachment)) {
+        kept.push(current);
+        continue;
+      }
+      if (time > current.time || (time === current.time && index > current.index)) {
+        continue;
+      }
+      candidateWins = false;
+      kept.push(current);
+    }
+    if (candidateWins) {
+      kept.push({ index, time, attachment });
+    }
+    survivorsByIdentity.set(identity, kept);
+  });
+
+  const survivingIndices = new Set<number>();
+  for (const group of survivorsByIdentity.values()) {
+    for (const entry of group) {
+      survivingIndices.add(entry.index);
+    }
+  }
+
+  attachments.forEach((attachment, index) => {
     if (attachment === null || attachment === undefined) {
-      continue;
+      return;
+    }
+    const identity = identities[index];
+    if (identity != null && !survivingIndices.has(index)) {
+      return;
     }
     const key = attachment.toolCallId || '';
     if (key.length === 0) {
-      continue;
+      return;
     }
 
     if (!attachmentMap[key]) {
@@ -199,7 +313,7 @@ export function mapAttachments(
     }
 
     attachmentMap[key]?.push(attachment);
-  }
+  });
 
   return attachmentMap;
 }

@@ -2025,8 +2025,11 @@ describe('SubagentThreadTaskStore', () => {
     const parentConversationId = randomUUID();
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
-    let releaseParent = (_value: unknown): void => undefined;
-    const parentPersistence = new Promise<unknown>((resolve) => {
+    let releaseParent: (value: {
+      message: { messageId: string; conversationId: string };
+      conversation: IConversation;
+    }) => void = () => undefined;
+    const parentPersistence = new Promise<Parameters<typeof releaseParent>[0]>((resolve) => {
       releaseParent = resolve;
     });
     const run = jest.fn(taskRequest(config.scopeId).run);
@@ -2038,8 +2041,9 @@ describe('SubagentThreadTaskStore', () => {
     expect(run).not.toHaveBeenCalled();
     expect(await methods.getConvo(userId, requireThreadId(started))).toBeNull();
 
-    await saveParent(userId, parentConversationId);
+    const conversation = await saveParent(userId, parentConversationId);
     releaseParent({
+      conversation,
       message: { messageId: 'parent-message', conversationId: parentConversationId },
     });
     await waitForSettled(store, config.scopeId, started);
@@ -2116,7 +2120,7 @@ describe('SubagentThreadTaskStore', () => {
   it('retains a resolved-but-unsaved parent failure until a valid write supersedes it', async () => {
     const userId = 'parent-empty-result-user';
     const parentConversationId = randomUUID();
-    await saveParent(userId, parentConversationId);
+    const conversation = await saveParent(userId, parentConversationId);
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
     const rejectedRun = jest.fn(taskRequest(config.scopeId).run);
@@ -2132,6 +2136,7 @@ describe('SubagentThreadTaskStore', () => {
     store.registerParentPersistence(
       config.scopeId,
       Promise.resolve({
+        conversation,
         message: { messageId: 'next-parent-message', conversationId: parentConversationId },
       }),
     );

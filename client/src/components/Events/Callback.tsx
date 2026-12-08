@@ -1,23 +1,24 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Input, Label, Spinner } from '@librechat/client';
-import type { EventSetupAccess } from 'librechat-data-provider';
+import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { Pending } from './pending';
-import { clear, isInstallation, leave, providerLabels, returnPath } from './pending';
 import { useEventBind, useEventSetupMutations } from '~/data-provider/Events';
+import { clear, isInstallation, leave, providerLabels } from './pending';
 import { canRetry, setupErrorText } from './errors';
 import { useLocalize } from '~/hooks';
 
 /**
- * Finishes a connection a provider sent back: posts the callback once, and says what came of
- * it. The callback is dropped from the tab as soon as it can no longer be used.
+ * Posts the callback once and reports failures. Drops the callback when it can no longer be used.
  */
 export default function Callback({
   pending,
   access,
+  onBound,
   go = (url: string) => window.location.assign(url),
 }: {
   pending: Pending;
   access: EventSetupAccess;
+  onBound: (connection: AdminConnection) => void;
   go?: (url: string) => void;
 }) {
   const localize = useLocalize();
@@ -27,7 +28,7 @@ export default function Callback({
   // An authorization made for an install that already existed names no installation.
   const [installation, setInstallation] = useState(pending.installation);
   const [blocked, setBlocked] = useState(false);
-  const back = returnPath();
+  const finished = useRef(false);
   const { code, state, provider } = pending;
   const title = localize(providerLabels[provider]);
   const usable = access.manage && !pending.cancelled && code != null;
@@ -46,7 +47,11 @@ export default function Callback({
     if (spent) {
       clear();
     }
-  }, [spent]);
+    if (usable && bind.isSuccess && !finished.current) {
+      finished.current = true;
+      onBound(bind.data);
+    }
+  }, [spent, usable, bind.isSuccess, bind.data, onBound]);
 
   const again = () => {
     setBlocked(false);
@@ -70,26 +75,6 @@ export default function Callback({
         <Alert variant="warning">{localize('com_ui_events_connect_cancelled', { 0: title })}</Alert>
         {restart}
         {stuck}
-      </div>
-    );
-  }
-  if (bind.isSuccess) {
-    const active = bind.data.status === 'active';
-    return (
-      <div className="flex flex-col items-start gap-3">
-        <Alert variant={active ? 'success' : 'warning'}>
-          {active
-            ? localize('com_ui_events_connect_done', { 0: bind.data.account.name })
-            : localize('com_ui_events_connect_done_suspended', {
-                0: bind.data.account.name,
-                1: title,
-              })}
-        </Alert>
-        {back != null && (
-          <a className="text-text-primary text-sm underline" href={back}>
-            {localize('com_ui_events_connect_back')}
-          </a>
-        )}
       </div>
     );
   }

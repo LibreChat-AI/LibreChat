@@ -9,6 +9,7 @@ import {
   GraphEvents,
   HookRegistry,
   ProviderTextProtectionError,
+  ToolResultProtectionError,
 } from '@librechat/agents';
 import {
   hasActivePiiPatterns,
@@ -83,6 +84,7 @@ import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { RunFileSession } from './files/session';
+import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
@@ -129,6 +131,11 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  assertCalculatorSurface,
+  createCalculatorProtection,
+  protectCalculatorHandler,
+} from '~/protection/calculator';
+import {
   createAssistantModel,
   createAssistantProtection,
   inspectAssistantHistory,
@@ -145,6 +152,7 @@ import {
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
@@ -2473,16 +2481,19 @@ export async function createRun({
   subagentTasks,
   runFiles,
   watch,
+  sessionReads,
   steering,
   activityLabel,
   activityPhase,
   eventActorCheckpointing = false,
   hitlCapable = false,
+  approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
   toolApprovalStorage,
   reviewedToolApprovals,
   grantExecution,
+  granted = false,
   recordGrantDenial,
   toolApprovalAllows,
   toolInputValidationErrors,
@@ -2596,6 +2607,7 @@ export async function createRun({
   runFiles?: RunFileSession;
   /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
   watch?: { agentId: string; tools: GenericTool[] };
+  sessionReads?: SessionTools;
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -2643,6 +2655,11 @@ export async function createRun({
    */
   hitlCapable?: boolean;
   /**
+   * Whether a person follows this run and sees its approval cards (`showsApprovalCard`).
+   * Builder write tools that ask are offered only then, and only with `hitlCapable`.
+   */
+  approvalCard?: boolean;
+  /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
    * its ask-user tool is left out and a call that needs approval is refused. Only that
@@ -2658,6 +2675,11 @@ export async function createRun({
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
+  /**
+   * Whether the run is under a saved grant that is not passed as `grantExecution`: an API key's
+   * on the Agents API routes. An enrolled `grantExecution` implies it.
+   */
+  granted?: boolean;
   recordGrantDenial?: (error: RunGrantPolicyError) => Promise<boolean>;
   /** Plugin-hook SessionStart lifecycle source: 'startup' (default) or 'resume' on HITL-rebuild paths. */
   sessionStartSource?: string;
@@ -2690,8 +2712,43 @@ export async function createRun({
       ) === true,
   );
   const output = appConfig?.config?.outputProtection;
+  const toolText = output?.toolText;
+  if (toolText != null) {
+    if (
+      output?.version !== 1 ||
+      output.assistantText != null ||
+      !interactiveAssistant ||
+      registration != null ||
+      !streaming ||
+      summarizeOnly ||
+      initialSummary != null ||
+      eventActorCheckpointing ||
+      grantExecution != null ||
+      granted ||
+      sdkResumeState != null ||
+      sessionStartSource === 'resume' ||
+      watch != null ||
+      clientToolNames?.size ||
+      agents.length !== 1 ||
+      agents[0].edges?.length ||
+      agents[0].subagents?.enabled ||
+      agents[0].subagentAgentConfigs?.length ||
+      agents[0].hasDeferredTools ||
+      agents[0].backgroundToolNames?.length ||
+      agents[0].intentToolNames?.length ||
+      agents[0].codeEnvAvailable ||
+      agentRequestsAskUserQuestion(agents[0]) ||
+      getPluginHookSource()?.hasHooks() === true
+    ) {
+      throw new ToolResultProtectionError('unsupported');
+    }
+    hitlCapable = false;
+    steering = undefined;
+  }
+  const toolProtection = toolText == null ? undefined : createCalculatorProtection(toolText);
   if (
     output !== undefined &&
+    toolText == null &&
     (!interactiveAssistant ||
       output?.version !== 1 ||
       output.assistantText == null ||
@@ -2705,12 +2762,15 @@ export async function createRun({
   ) {
     throw new ProviderTextProtectionError('unsupported');
   }
-  const protection = output == null ? undefined : createAssistantProtection(output.assistantText!);
+  const protection =
+    output?.assistantText == null ? undefined : createAssistantProtection(output.assistantText);
   if (protection != null) {
     hitlCapable = false;
+    if (protection.batching != null) steering = undefined;
     if (messages != null) inspectAssistantHistory(protection, messages, signal);
   }
   const runFilesActive =
+    toolProtection == null &&
     runFiles?.activate(
       resolvedRunId,
       conversationId ?? requestBody?.conversationId ?? '',
@@ -2734,7 +2794,8 @@ export async function createRun({
   // hooks and narrowed tools, and its completion turn resolves the schedule's grant afresh.
   // A grant whose completion turn could not find it again (`detaches` false) still does.
   const foregroundOnly = grantExecution?.enrolled === true && grantExecution.detaches !== true;
-  const activeSubagentTasks = runFilesActive || foregroundOnly ? undefined : subagentTasks;
+  const activeSubagentTasks =
+    toolProtection != null || runFilesActive || foregroundOnly ? undefined : subagentTasks;
   /**
    * Only extract discovered tools if:
    * 1. We have message history to parse
@@ -2782,6 +2843,18 @@ export async function createRun({
   for (const agent of codeFileAgents.values()) {
     prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
   }
+
+  /**
+   * Builder writes ask before each call, only in a run that holds one now and shows cards. A
+   * run under a saved grant holds none.
+   */
+  const builderApproval = resolveAgentBuilderRunApproval({
+    config: appConfig?.endpoints?.[EModelEndpoint.agents],
+    agents: [...codeFileAgents.values()],
+    approvalCard: approvalCard && hitlCapable,
+    grant: granted || grantExecution?.enrolled === true,
+  });
+  removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
@@ -3068,7 +3141,11 @@ export async function createRun({
       vision: agent.vision,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
-      summarizationEnabled: protection == null && summarization.enabled && summarizationViable,
+      summarizationEnabled:
+        protection == null &&
+        toolProtection == null &&
+        summarization.enabled &&
+        summarizationViable,
       summarizationConfig: summarization.config,
       ...(!isSubagent && compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
       initialSummary: isSubagent ? undefined : initialSummary,
@@ -3083,6 +3160,27 @@ export async function createRun({
     // Following a pull request continues this conversation, so only its own agent is offered it.
     if (watch != null && !isSubagent && agent.id === watch.agentId) {
       graphTools = [...(graphTools ?? []), ...watch.tools];
+    }
+    if (
+      appConfig?.endpoints?.agents?.sessionReads === true &&
+      sessionReads != null &&
+      !isSubagent &&
+      agent === agents[0] &&
+      sessionReads.agentId === agent.id &&
+      !summarizeOnly &&
+      !isTemporary &&
+      !granted &&
+      grantExecution == null &&
+      !eventActorCheckpointing &&
+      registration == null &&
+      !sessionReads.tools.some(
+        ({ name }) =>
+          toolRegistry?.has(name) ||
+          toolDefinitions.some((def) => def.name === name) ||
+          tools?.some((tool) => tool?.name === name),
+      )
+    ) {
+      graphTools = [...(graphTools ?? []), ...sessionReads.tools];
     }
     if (graphTools) {
       /**
@@ -3242,6 +3340,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
+    asks: builderApproval.asks,
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3313,6 +3412,8 @@ export async function createRun({
     ? createRunPolicy(grantExecution, agents, agents[0].edges ?? [], recordGrantDenial)
     : undefined;
   registerResolvedMCPToolAliases = (resolvedAgent) => {
+    /** The policy was fixed at run start; a write tool it does not ask about cannot arrive. */
+    removeAgentBuilderTools([resolvedAgent], builderApproval.removed);
     /**
      * The machine policy hook exists only if a machine was known when the run was built,
      * and adding to its collections below does nothing without it. An agent that reaches a
@@ -3496,18 +3597,28 @@ export async function createRun({
     preemption = undefined;
   }
   const toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
-  const runHandlers =
-    toolHandler != null && preemption != null && isSteerPreemptSupported()
-      ? {
-          ...customHandlers,
-          [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
-        }
-      : customHandlers;
+  if (toolProtection != null) assertCalculatorSurface(agentInputs[0], messages);
+  let runHandlers = customHandlers;
+  if (toolProtection != null) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: protectCalculatorHandler(toolHandler, agents[0].id, signal),
+    };
+  } else if (toolHandler != null && preemption != null && isSteerPreemptSupported()) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+    };
+  }
 
   const assistantModel =
     protection == null
       ? undefined
-      : createAssistantModel(agentInputs, graphConfig.type !== 'standard');
+      : createAssistantModel(
+          agentInputs,
+          graphConfig.type !== 'standard',
+          protection.batching == null ? undefined : protection.maxCharacters,
+        );
   const compactionControl =
     registration == null &&
     graphConfig.type === 'standard' &&
@@ -3522,6 +3633,7 @@ export async function createRun({
     tokenCounter,
     customHandlers: runHandlers,
     ...(protection != null && { providerTextProtection: protection }),
+    ...(toolProtection != null && { toolResultProtection: toolProtection }),
     initialSessions,
     calibrationRatio,
     fadingTier,
@@ -3547,7 +3659,7 @@ export async function createRun({
     // `interrupt()` from its tool body, which must run inside the Pregel task
     // frame — a speculative eager execution could never pause the run.
     eagerEventToolExecution: {
-      enabled: eagerToolExecution,
+      enabled: toolProtection == null && eagerToolExecution,
       excludeToolNames: [
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
@@ -3593,7 +3705,7 @@ export async function createRun({
     // feedback route in api/server/routes/messages.js). No-op unless Langfuse
     // tracing is enabled. Requires @librechat/agents >= 3.2.21.
     langfuse:
-      protection != null
+      protection != null || toolProtection != null
         ? { enabled: false }
         : buildLangfuseConfig({
             appConfig,
@@ -3647,6 +3759,9 @@ export async function createRun({
         },
       })
     : await Run.create(runConfig);
+  if (toolProtection != null && run.Graph?.toolResultProtection !== toolProtection) {
+    throw new ToolResultProtectionError('incompatible');
+  }
   if (assistantModel != null) {
     if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
       throw new ProviderTextProtectionError('incompatible');

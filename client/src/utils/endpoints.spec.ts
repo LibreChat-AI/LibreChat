@@ -5,11 +5,25 @@ import {
   getAvailableEndpoints,
   getConvoSwitchLogic,
   getEndpointsFilter,
+  getModelLabel,
   getSpecAgentAvatarURL,
   mapEndpoints,
   normalizeModelSpecs,
   switchesInPlace,
 } from './endpoints';
+
+describe('getModelLabel', () => {
+  it('trims labels and treats whitespace-only labels as absent', () => {
+    const labels = { labelled: ' Friendly Model ', blank: '   ' };
+
+    expect(getModelLabel(labels, 'labelled')).toBe('Friendly Model');
+    expect(getModelLabel(labels, 'blank')).toBeUndefined();
+  });
+
+  it('does not read inherited object properties as labels', () => {
+    expect(getModelLabel({ labelled: 'Friendly Model' }, 'constructor')).toBeUndefined();
+  });
+});
 
 const mockEndpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { type: undefined, iconURL: 'openAI_icon.png', order: 0 },
@@ -118,6 +132,14 @@ describe('normalizeModelSpecs', () => {
     const result = normalizeModelSpecs([valid, invalid]);
     expect(result[0]).toBe(valid);
     expect(result[1]).not.toBe(invalid);
+  });
+
+  it('preserves localized label records untouched so client and server sender identity stay aligned', () => {
+    const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
+    const emptyRecord = spec({ name: 'empty-obj', label: {} });
+    const emptyVals = spec({ name: 'empty-vals', label: { en: '' } });
+    const specs = [localized, emptyRecord, emptyVals];
+    expect(normalizeModelSpecs(specs)).toBe(specs);
   });
 });
 

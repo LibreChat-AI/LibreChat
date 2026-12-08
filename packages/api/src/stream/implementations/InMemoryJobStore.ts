@@ -34,6 +34,7 @@ import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import {
   JobStatusTransitionDeadlineError,
   JobPredecessorMismatchError,
+  JobCreationDeadlineError,
   STEER_ENQUEUE_NOT_RUNNING,
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
@@ -321,6 +322,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData> {
     if (typeof userId !== 'string' || userId.length === 0) {
       throw new Error('Generation job requires a non-empty user id');
@@ -341,6 +343,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
       (!Number.isSafeInteger(expectedPredecessorCreatedAt) || expectedPredecessorCreatedAt < 0)
     ) {
       throw new Error('Invalid expected generation predecessor');
+    }
+    if (notAfterMs != null && (!Number.isSafeInteger(notAfterMs) || notAfterMs <= 0)) {
+      throw new TypeError('Invalid generation creation deadline');
     }
     if (rejectActivePredecessor != null && typeof rejectActivePredecessor !== 'boolean') {
       throw new Error('Invalid active generation predecessor policy');
@@ -425,7 +430,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
       if (
         expectedPredecessorCreatedAt == null ||
-        currentCreatedAt === expectedPredecessorCreatedAt
+        (currentCreatedAt ?? 0) === expectedPredecessorCreatedAt
       ) {
         return;
       }
@@ -645,6 +650,10 @@ export class InMemoryJobStore implements IJobStoreV2 {
       throw new Error('Generation idempotency claim was taken over before job creation');
     }
 
+    if (notAfterMs != null && Date.now() >= notAfterMs) {
+      throw new JobCreationDeadlineError();
+    }
+
     if (previousJob != null) {
       this.parkQueuedSteers(streamId, previousJob, now);
     }
@@ -751,6 +760,10 @@ export class InMemoryJobStore implements IJobStoreV2 {
     if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
     if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
     return false;
+  }
+
+  async getGenerationEpoch(streamId: string): Promise<number> {
+    return this.jobs.get(streamId)?.createdAt ?? this.getRetainedGenerationEpoch(streamId) ?? 0;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {
@@ -2581,6 +2594,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       payload: normalizedPayload,
       expiresAt: Date.now() + PARKED_STEERS_TTL_MS,
     });
+  }
+
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    const parked = this.parkedSteers.get(streamId);
+    return parked != null && parked.expiresAt > Date.now() ? parked.payload : undefined;
   }
 
   async claimParkedSteers(

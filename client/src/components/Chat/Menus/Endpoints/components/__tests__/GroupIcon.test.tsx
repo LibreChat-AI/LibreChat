@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
+import { render, screen, fireEvent } from '@testing-library/react';
 import GroupIcon from '../GroupIcon';
 
 describe('GroupIcon', () => {
@@ -45,6 +45,21 @@ describe('GroupIcon', () => {
     expect(screen.getByRole('img', { name: 'OpenRouter' })).toHaveAttribute(
       'src',
       '/assets/openrouter.png',
+    );
+  });
+
+  it('recovers when iconURL changes to a valid image after a prior failure', () => {
+    const { rerender } = render(
+      <GroupIcon iconURL="/assets/broken.png" groupName="Custom Group" />,
+    );
+
+    fireEvent.error(screen.getByRole('img', { name: 'Custom Group' }));
+    expect(screen.getByRole('img', { name: 'Custom' })).toBeInTheDocument();
+
+    rerender(<GroupIcon iconURL="/assets/recovered.png" groupName="Custom Group" />);
+    expect(screen.getByRole('img', { name: 'Custom Group' })).toHaveAttribute(
+      'src',
+      '/assets/recovered.png',
     );
   });
 });

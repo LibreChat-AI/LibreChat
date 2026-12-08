@@ -46,7 +46,7 @@ export function getAppContentParts(): (props: ContentPartsSlotProps) => ReactNod
 /** The host slots a reply's markdown elements fill with app components: the code block that can
  *  run, and the mermaid diagram. */
 export type AppMarkdownSlots = Required<
-  Pick<MessagePartsHost, 'renderCodeBlock' | 'renderMermaid'>
+  Pick<MessagePartsHost, 'renderCodeBlock' | 'renderMermaid' | 'renderFileLink'>
 >;
 
 let appMarkdownSlots: AppMarkdownSlots | null = null;

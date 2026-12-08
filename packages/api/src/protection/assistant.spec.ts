@@ -10,6 +10,7 @@ import {
   GraphEvents,
   Providers,
   createContentAggregator,
+  ProviderTextProtectionError,
   formatAgentMessages,
 } from '@librechat/agents';
 import type { MessageDeltaEvent, RunStep, TPayload } from '@librechat/agents';
@@ -17,11 +18,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   admitAssistantRequest,
+  rejectBatchedAssistantSteer,
   isInteractiveAssistantRequest,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
   createAssistantProtection,
   inspectAssistantHistory,
+  settleAssistantPrefix,
 } from './assistant';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
@@ -226,6 +229,56 @@ it('only marks requests admitted by the authenticated interactive router', () =>
   );
 });
 
+it('refuses steering only for effective batching, using the client queue code', () => {
+  const policy = config.outputProtection.assistantText;
+  const batching = { batchBytes: 128, flushMs: 25 };
+  const profiles = [
+    policy,
+    { ...policy, batching, starterPatterns: undefined },
+    { ...policy, batching, customPatterns: [{ ...policy.customPatterns[0], regex: '^private' }] },
+    { ...policy, batching },
+  ];
+  const next = jest.fn();
+  const json = jest.fn();
+  const response = { status: jest.fn(() => ({ json })) };
+  for (const assistantText of profiles) {
+    const request = {
+      method: 'POST',
+      path: '/chat/steer',
+      config: { config: { outputProtection: { version: 1, assistantText } } },
+    };
+    rejectBatchedAssistantSteer(
+      request as unknown as Parameters<typeof rejectBatchedAssistantSteer>[0],
+      response as unknown as Parameters<typeof rejectBatchedAssistantSteer>[1],
+      next,
+    );
+  }
+  expect(next).toHaveBeenCalledTimes(3);
+  expect(response.status).toHaveBeenCalledTimes(1);
+  expect(response.status).toHaveBeenCalledWith(501);
+  expect(json).toHaveBeenCalledWith({ code: 'STEER_UNSUPPORTED' });
+});
+
+it('settles batched failures while preserving existing finish metadata', () => {
+  const providerTextProtection = createAssistantProtection({
+    ...config.outputProtection.assistantText,
+    batching: { batchBytes: 128, flushMs: 25 },
+  });
+  const run = { Graph: { providerTextProtection } };
+  const error = new ProviderTextProtectionError('blocked');
+  const fields = { finish_reason: 'length' };
+  const notice = '{"type":"assistant_output_blocked"}';
+  expect(settleAssistantPrefix(undefined, error, fields)).toEqual({ fields });
+  expect(settleAssistantPrefix(run, error, fields)).toEqual({ fields, notice });
+  expect(settleAssistantPrefix(run, error)).toEqual({
+    fields: { finish_reason: 'assistant_output_blocked' },
+    notice,
+  });
+  expect(settleAssistantPrefix(run, new Error('provider failed'))).toEqual({
+    fields: { finish_reason: 'assistant_output_failed' },
+  });
+});
+
 it('suppresses auxiliary producers only when protection is required', () => {
   const start = jest.fn(() => 'started');
   expect(allowsAssistantSideEffects({ config })).toBe(false);
@@ -296,6 +349,99 @@ describe('assistant history inspection', () => {
     ).toThrow(expect.objectContaining({ code: 'unsupported' }));
     expect(inspect).not.toHaveBeenCalled();
   });
+});
+
+it('streams an approved prefix, then aborts a blocked batch without committing the reply', async () => {
+  const prefix = 'A safe reply. '.repeat(12);
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const provider = await fixture([prefix, 'private phrase ', 'example'], hold);
+  const manager = jobManager();
+  try {
+    const appConfig: Parameters<typeof createRun>[0]['appConfig'] = {
+      config: {
+        outputProtection: {
+          ...config.outputProtection,
+          assistantText: {
+            ...config.outputProtection.assistantText,
+            batching: { batchBytes: 128, flushMs: 25 },
+          },
+        },
+      },
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png' as const,
+    };
+    const { delta, resume, stream } = await setup(provider.agent, { appConfig }, manager);
+    const result = stream().catch((error: unknown) => error);
+    for (let attempts = 0; delta.mock.calls.length === 0 && attempts < 100; attempts++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(delta.mock.calls.length).toBeGreaterThan(0);
+    release();
+    expect(await result).toMatchObject({ code: 'blocked' });
+    const replay = JSON.stringify(await resume());
+    expect(replay).toContain('A safe reply.');
+    expect(replay).not.toContain('private phrase');
+    expect(provider.outbound).toHaveLength(1);
+  } finally {
+    release();
+    await Promise.all([provider.close(), manager.destroy()]);
+  }
+});
+
+it('reuses approved batched prose on the next provider call', async () => {
+  const text = 'With Paris as your base, you can visit Versailles.';
+  const provider = await fixture(['With Paris ', 'as your base, you can visit Versailles.']);
+  try {
+    const appConfig: Parameters<typeof createRun>[0]['appConfig'] = {
+      config: {
+        outputProtection: {
+          ...config.outputProtection,
+          assistantText: {
+            ...config.outputProtection.assistantText,
+            batching: { batchBytes: 128, flushMs: 25 },
+          },
+        },
+      },
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+    };
+    const first = await setup(provider.agent, { appConfig });
+    await first.stream();
+    expect(JSON.stringify(first.contentParts)).toContain(text);
+    const { messages } = formatAgentMessages([
+      { role: 'user', content: 'Please explain.' },
+      { role: 'assistant', content: first.contentParts as TPayload[number]['content'] },
+      { role: 'user', content: 'Follow up.' },
+    ]);
+    const next = await setup(provider.agent, { appConfig, messages });
+    await next.stream();
+    expect(provider.outbound).toHaveLength(2);
+    expect(provider.outbound[1]).toContain(text);
+  } finally {
+    await provider.close();
+  }
+});
+
+it('falls back to whole-reply inspection for defaults, regex features and mixed rules', () => {
+  const base = {
+    ...config.outputProtection.assistantText,
+    batching: { batchBytes: 128, flushMs: 25 },
+  };
+  expect(createAssistantProtection(base).batching).toMatchObject({ maxMatchChars: marker.length });
+  expect(
+    createAssistantProtection({ ...base, starterPatterns: undefined }).batching,
+  ).toBeUndefined();
+  for (const regex of ['^secret', 'secret[0-9]{2}', 'secret.*end', 'secret\\b', 'secret$']) {
+    expect(
+      createAssistantProtection({
+        ...base,
+        customPatterns: [...base.customPatterns, { id: 'other', label: 'Other', regex }],
+      }).batching,
+    ).toBeUndefined();
+  }
 });
 
 it('withholds a match spanning provider chunks from deltas and run content', async () => {

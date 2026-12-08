@@ -658,6 +658,7 @@ describe('watches', () => {
       type: REVIEW,
       item: { key: ITEM },
       watch: watch.id,
+      subscriptionRevision: subscription.revision,
     });
     expect(envelope.input).toBe(subscription.prompt);
   });

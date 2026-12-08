@@ -143,12 +143,26 @@ export function resolveServedCustomEndpoints(
   return served;
 }
 
+function* selectCustomEndpoint(
+  endpoints: readonly Partial<TEndpoint>[],
+  name: string,
+): Generator<[string, ServedCustomEndpoint]> {
+  for (let index = endpoints.length - 1; index >= 0; index--) {
+    const endpoint = endpoints[index];
+    if (isServedCustomEndpoint(endpoint) && normalizeEndpointName(endpoint.name) === name) {
+      yield [name, endpoint];
+      return;
+    }
+  }
+}
+
 /**
  * Load config endpoints from the cached configuration object
  * @param customEndpointsConfig - The configuration object
  */
 export function loadCustomEndpointsConfig(
   customEndpoints?: TCustomEndpoints,
+  name?: string,
 ): TCustomEndpointsConfig | undefined {
   if (!customEndpoints) {
     return;
@@ -157,9 +171,21 @@ export function loadCustomEndpointsConfig(
   const customEndpointsConfig: TCustomEndpointsConfig = {};
 
   if (Array.isArray(customEndpoints)) {
-    for (const [name, endpoint] of resolveServedCustomEndpoints(customEndpoints)) {
-      const { baseURL, apiKey, iconURL, modelDisplayLabel, customParams, provider, dropParams } =
-        endpoint;
+    const served =
+      name == null
+        ? resolveServedCustomEndpoints(customEndpoints)
+        : selectCustomEndpoint(customEndpoints, name);
+    for (const [name, endpoint] of served) {
+      const {
+        baseURL,
+        apiKey,
+        iconURL,
+        modelDisplayLabel,
+        modelLabels,
+        customParams,
+        provider,
+        dropParams,
+      } = endpoint;
 
       const resolvedApiKey = extractEnvVariable(apiKey);
       const resolvedBaseURL = extractEnvVariable(baseURL);
@@ -182,6 +208,7 @@ export function loadCustomEndpointsConfig(
         userProvideURL,
         customParams: resolvedCustomParams,
         modelDisplayLabel,
+        modelLabels,
         iconURL,
         providerId: resolveEndpointProviderId({
           name,

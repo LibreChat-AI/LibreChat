@@ -7,6 +7,7 @@ import {
   useGetEndpointsQuery,
   useGetAssistantDocsQuery,
 } from '~/data-provider';
+import { PanelTransition } from '~/components/ui';
 import AssistantPanel from './AssistantPanel';
 import { useChatContext } from '~/Providers';
 import ActionsPanel from './ActionsPanel';
@@ -44,38 +45,47 @@ export default function PanelSwitch() {
 
   const version = assistantsConfig?.version ?? defaultAssistantsVersion[conversation.endpoint];
 
-  if (activePanel === Panel.actions || action) {
-    return (
-      <ActionsPanel
-        index={index}
-        action={action}
-        actions={actions}
-        setAction={setAction}
-        activePanel={activePanel}
-        documentsMap={documentsMap}
-        setActivePanel={setActivePanel}
-        assistant_id={currentAssistantId}
-        setCurrentAssistantId={setCurrentAssistantId}
-        endpoint={conversation.endpoint as AssistantsEndpoint}
-        version={version}
-      />
-    );
-  } else if (activePanel === Panel.builder) {
-    return (
-      <AssistantPanel
-        index={index}
-        activePanel={activePanel}
-        action={action}
-        actions={actions}
-        setAction={setAction}
-        documentsMap={documentsMap}
-        setActivePanel={setActivePanel}
-        assistant_id={currentAssistantId}
-        setCurrentAssistantId={setCurrentAssistantId}
-        endpoint={conversation.endpoint as AssistantsEndpoint}
-        assistantsConfig={assistantsConfig}
-        version={version}
-      />
-    );
+  const actionsView = activePanel === Panel.actions || action;
+  if (!actionsView && activePanel !== Panel.builder) {
+    return null;
   }
+
+  return (
+    <PanelTransition
+      id={actionsView ? Panel.actions : Panel.builder}
+      skipInitial
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      {actionsView ? (
+        <ActionsPanel
+          index={index}
+          action={action}
+          actions={actions}
+          setAction={setAction}
+          activePanel={activePanel}
+          documentsMap={documentsMap}
+          setActivePanel={setActivePanel}
+          assistant_id={currentAssistantId}
+          setCurrentAssistantId={setCurrentAssistantId}
+          endpoint={conversation.endpoint as AssistantsEndpoint}
+          version={version}
+        />
+      ) : (
+        <AssistantPanel
+          index={index}
+          activePanel={activePanel}
+          action={action}
+          actions={actions}
+          setAction={setAction}
+          documentsMap={documentsMap}
+          setActivePanel={setActivePanel}
+          assistant_id={currentAssistantId}
+          setCurrentAssistantId={setCurrentAssistantId}
+          endpoint={conversation.endpoint as AssistantsEndpoint}
+          assistantsConfig={assistantsConfig}
+          version={version}
+        />
+      )}
+    </PanelTransition>
+  );
 }

@@ -3,6 +3,7 @@ import type { ConnectionProvider, ConnectionKind } from './connections';
 import type { CodeWorkspaceSelection } from '../code/workspace';
 import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
+import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
@@ -132,8 +133,12 @@ export interface SubscriptionShape {
   actors: SubscriptionActors[];
   bots: boolean;
   window: boolean;
+  /** The server supports gathering across the items in one conversation group. */
+  groupWindow?: boolean;
   /** This server stores workspace choices for new chats started by an automation. */
   codeWorkspaces?: boolean;
+  /** This deployment accepts a project for new automation chats. */
+  projectSelection?: boolean;
   watch: boolean;
   /**
    * Whether a subscription may hold conditions (`when`). Absent from a server that does not
@@ -161,6 +166,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     actors: [...subscriptionActors],
     bots: true,
     window: true,
+    groupWindow: true,
     codeWorkspaces: true,
     watch: true,
     conditions: true,
@@ -250,9 +256,17 @@ export type SubscriptionGroup = z.infer<typeof subscriptionGroupSchema>;
 
 /** How long deliveries about one item are gathered into a single turn. */
 export const subscriptionWindowSchema = z
-  .object({ ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS) })
-  .strict();
+  .object({
+    ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS),
+    scope: z.literal('group').optional(),
+  })
+  .strict()
+  .refine(({ ms, scope }) => scope !== 'group' || ms > 0);
 export type SubscriptionWindow = z.infer<typeof subscriptionWindowSchema>;
+
+export function supportsGroupWindow(by?: SubscriptionGroupBy): boolean {
+  return by === 'single' || by === 'repository';
+}
 
 /**
  * What happens once a run has ended, in order. `reply` posts the run's answer back where the
@@ -281,6 +295,11 @@ export const subscriptionCodeWorkspacesSchema = z.custom<CodeWorkspaceSelection[
     value.length <= MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
 );
 
+const projectId = z
+  .string()
+  .regex(/^[a-f0-9]{24}$/i)
+  .transform((id) => id.toLowerCase());
+
 export const subscriptionCreateSchema = z
   .object({
     connection: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
@@ -307,6 +326,7 @@ export const subscriptionCreateSchema = z
     cap: subscriptionCapSchema.optional(),
     window: subscriptionWindowSchema.optional(),
     codeWorkspaces: subscriptionCodeWorkspacesSchema.optional(),
+    chatProjectId: projectId.optional(),
     enabled: z.boolean().default(true),
     /** Whether the agent may follow a pull request from a conversation under this subscription. */
     watch: z.boolean().default(false),
@@ -333,6 +353,7 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
     codeWorkspaces: subscriptionCodeWorkspacesSchema.nullable().optional(),
+    chatProjectId: projectId.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
     expectedRevision: z.number().int().min(0).optional(),
   })
@@ -380,6 +401,8 @@ export interface Subscription {
   window?: SubscriptionWindow;
   /** The owner’s initial workspace choices; a chat’s existing decision takes precedence. */
   codeWorkspaces?: CodeWorkspaceSelection[];
+  /** Files only the new chats this subscription starts, not its existing chats. */
+  chatProjectId?: string;
   enabled: boolean;
   /** Whether the agent may follow a pull request from a conversation under this subscription. */
   watch: boolean;
@@ -389,8 +412,18 @@ export interface Subscription {
   suspended?: SubscriptionSuspension;
 }
 
+/**
+ * The state of the grant each of the caller's subscriptions holds, by subscription id: what
+ * reading each grant alone would say. A subscription whose grant could not be read is absent.
+ */
+export interface SubscriptionGrantStates {
+  states: Record<string, RunGrantView['state']>;
+}
+
 export interface SubscriptionsResponse {
   subscriptions: Subscription[];
+  /** Whether manual runs are enabled on this deployment. */
+  manualRuns?: boolean;
   /**
    * Whether this deployment can put a subscription's runs on record. While it cannot, no
    * delivery starts a run and none leaves a trace. Absent from a server that does not say.
@@ -500,6 +533,28 @@ export interface EventActivityPage {
 }
 
 /** A sample of one event type, run through a subscription's rules. */
+export interface SubscriptionRunRequest {
+  expectedRevision: number;
+}
+
+export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
+
+export type ManualSubscriptionRun =
+  | {
+      status:
+        | 'pending'
+        | 'unconfirmed'
+        | 'skipped_balance'
+        | 'skipped_cap'
+        | 'skipped_overlap'
+        | 'refused';
+    }
+  | { status: 'admitted'; conversationId: string };
+
+export interface SubscriptionRunQueued {
+  key: string;
+}
+
 export interface SubscriptionTestRequest {
   type: string;
 }
