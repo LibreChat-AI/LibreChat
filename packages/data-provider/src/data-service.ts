@@ -75,6 +75,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
@@ -84,6 +85,7 @@ import {
   responseReviewDecisionReceiptSchema,
   responseCancelReceiptSchema,
 } from './types/responseReview';
+import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema } from './handoff';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
@@ -104,6 +106,21 @@ import * as config from './config';
 import request from './request';
 import * as s from './schemas';
 import * as r from './roles';
+
+export async function proposeHandoff(draft: HandoffDraft): Promise<HandoffProposal> {
+  return handoffProposalSchema.parse(await request.post(endpoints.handoffProposals(), draft));
+}
+
+export async function confirmHandoff(approval: { id: string; input: string }) {
+  // A confirmation may already have copied or started. Never replay the POST.
+  return handoffConfirmationSchema.parse(
+    await request.post(endpoints.handoffConfirmations(), approval, { _retry: true }),
+  );
+}
+
+export async function getHandoffReceipt(id: string, signal?: AbortSignal) {
+  return handoffReceiptSchema.parse(await request.get(endpoints.handoffReceipt(id), { signal }));
+}
 
 export function listAgentChannels(agentId: string): Promise<AgentChannel[]> {
   return request.get(endpoints.agentChannels(agentId));

@@ -227,6 +227,7 @@ export class ApprovalLifecycle {
     expectedActionId: string,
     expectedCreatedAt?: number,
     expectedProviderExecutionId?: string,
+    handoffReceiptId?: string,
   ): Promise<boolean> {
     if (expectedProviderExecutionId != null && this.store.providerGuardedStatusTransitions !== true)
       throw new Error('Provider-guarded approval transitions are unavailable');
@@ -236,6 +237,7 @@ export class ApprovalLifecycle {
       patch: {
         pendingActionId: expectedActionId,
         terminalPersistencePending: false,
+        ...(handoffReceiptId != null && { handoffReceiptId }),
       },
       clear: ['terminalPersistenceStartedAt'],
       expectActionId: pausePersistenceActionId(expectedActionId),

@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const { isDeepStrictEqual } = require('util');
-const { logger } = require('@librechat/data-schemas');
+const mongoose = require('mongoose');
+const { logger, createHandoffStore } = require('@librechat/data-schemas');
 const {
   Constants,
   ResourceType,
@@ -11,6 +12,9 @@ const {
 const {
   checkAccess,
   completedOutcome,
+  createHandoffResumeObserver,
+  handoffResumeFence,
+  createHandoffStoreLoader,
   GenerationJobManager,
   GENERATION_RECOVERY_FAILED_ERROR,
   isPendingActionStale,
@@ -427,6 +431,11 @@ function resolveResumeValue(pendingAction, body) {
   return { status: 400, error: 'Unsupported pending action type' };
 }
 
+const observeHandoffResume = createHandoffResumeObserver(
+  createHandoffStoreLoader(() => createHandoffStore(mongoose.connection.db)),
+  logger,
+);
+
 /**
  * Finalize a resumed turn that ran to completion: persist the (now complete)
  * response message, emit the terminal event over the existing SSE, complete the
@@ -572,12 +581,19 @@ async function finalizeResumedTurn({
   // fence that external write, while this CAS gives exactly one side authority.
   // The durable pending marker keeps status/subscribers on the readiness path
   // until the winner has persisted and published its FINAL.
+  const observeHandoff = observeHandoffResume(
+    req,
+    job,
+    jobData,
+    conversationId,
+    client.options?.agent?.id,
+  );
   const terminalClaim = await GenerationJobManager.claimTerminalJob(
     streamId,
     'complete',
     undefined,
     job.createdAt,
-    { persistencePending: true },
+    handoffResumeFence(observeHandoff, client.providerExecutionId, { persistencePending: true }),
   );
   if (!terminalClaim) {
     logger.warn(
@@ -751,7 +767,8 @@ async function finalizeResumedTurn({
     };
 
     terminalPublicationStarted = true;
-    await GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent);
+    const publication = await GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent);
+    await observeHandoff?.(terminalClaim, savedResponseMessage, publication);
   } catch (error) {
     if (!terminalPublicationStarted) {
       try {

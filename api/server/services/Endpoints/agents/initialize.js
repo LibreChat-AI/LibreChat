@@ -70,6 +70,7 @@ const {
   hasEntityEmbeddings,
   isStableContextEnabled,
   AgentNotFoundError,
+  admitResolvedAgent,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -259,6 +260,7 @@ const initializeClientWithProvider = async ({
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
   isResume,
+  admitAgent,
 }) => {
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
@@ -390,6 +392,7 @@ const initializeClientWithProvider = async ({
       if (!primaryAgent) {
         throw new AgentNotFoundError();
       }
+      await admitResolvedAgent(primaryAgent, admitAgent);
 
       const validationResult = await validateAgentModel({
         req,

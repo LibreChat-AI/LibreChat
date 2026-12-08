@@ -141,6 +141,7 @@ export const BASE_ONLY_CONFIG_SECTIONS = [
   'filters',
   'mcpAppSandbox',
   'outputProtection',
+  'sessionHandoff',
   'turnstile',
 ] as const;
 /** Sections that may be stored in the tenant's base config document but must
@@ -4959,6 +4960,7 @@ export type TStartupConfig = {
   projects?: TChatProjectsConfig;
   modelDescriptions?: Record<string, Record<string, string>>;
   sharedLinksEnabled: boolean;
+  sessionHandoff?: true;
   publicSharedLinksEnabled: boolean;
   /** Whether shared links snapshot conversation files (gates the per-link "share files" checkbox). */
   sharedLinksSnapshotFilesEnabled?: boolean;
@@ -5807,6 +5809,7 @@ export const meiliRetentionSchema = z
   .strict();
 
 export const configSchema = z.object({
+  sessionHandoff: z.boolean().default(false),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),
