@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Spinner, Button, SecretInput, Alert } from '@librechat/client';
 import { useResetPasswordMutation } from 'librechat-data-provider/react-query';
 import { CREDENTIAL_RETIREMENT_INCOMPLETE_CODE } from 'librechat-data-provider';
+import { FieldMessage, Spinner, Button, SecretInput, Alert } from '@librechat/client';
 import type { TResetPassword } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { useLocalize } from '~/hooks';
@@ -75,6 +75,14 @@ function ResetPassword() {
     );
   }
 
+  const confirmErrorMessage = [
+    errors.confirm_password?.message,
+    errors.token?.message,
+    errors.userId?.message,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <form
       className="mt-6"
@@ -113,17 +121,13 @@ function ResetPassword() {
               },
             })}
             aria-invalid={!!errors.password}
+            aria-describedby={errors.password ? 'password-error' : undefined}
             variant="floating"
             placeholder=" "
             label={localize('com_auth_password')}
           />
         </div>
-
-        {errors.password && (
-          <span role="alert" className="text-text-destructive mt-1 text-sm">
-            {errors.password.message}
-          </span>
-        )}
+        <FieldMessage id="password-error" message={errors.password?.message} className="mt-1" />
       </div>
       <div className="mb-2">
         <div className="relative">
@@ -135,26 +139,17 @@ function ResetPassword() {
               validate: (value) => value === password || localize('com_auth_password_not_match'),
             })}
             aria-invalid={!!errors.confirm_password}
+            aria-describedby={confirmErrorMessage ? 'confirm_password-error' : undefined}
             variant="floating"
             placeholder=" "
             label={localize('com_auth_password_confirm')}
           />
         </div>
-        {errors.confirm_password && (
-          <span role="alert" className="text-text-destructive mt-1 text-sm">
-            {errors.confirm_password.message}
-          </span>
-        )}
-        {errors.token && (
-          <span role="alert" className="text-text-destructive mt-1 text-sm">
-            {errors.token.message}
-          </span>
-        )}
-        {errors.userId && (
-          <span role="alert" className="text-text-destructive mt-1 text-sm">
-            {errors.userId.message}
-          </span>
-        )}
+        <FieldMessage
+          id="confirm_password-error"
+          message={confirmErrorMessage || undefined}
+          className="mt-1"
+        />
       </div>
       <div className="mt-6">
         <Button

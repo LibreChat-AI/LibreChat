@@ -1,6 +1,7 @@
 const { logger } = require('@librechat/data-schemas');
 const { EModelEndpoint } = require('librechat-data-provider');
 const {
+  fetchModels,
   mergeHeaders,
   getAnthropicModels,
   getBedrockModels,
@@ -67,7 +68,14 @@ async function loadDefaultModels(req) {
           logger.error('Error fetching Azure OpenAI Assistants API models:', error);
           return [];
         }),
-        Promise.resolve(getGoogleModels()).catch((error) => {
+        getGoogleModels({
+          configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
+          fetch: appConfig?.endpoints?.[EModelEndpoint.google]?.fetch,
+          apiKey: process.env.GOOGLE_KEY,
+          reverseProxyUrl: process.env.GOOGLE_REVERSE_PROXY,
+          envModels: process.env.GOOGLE_MODELS,
+          fetchModels,
+        }).catch((error) => {
           logger.error('Error getting Google models:', error);
           return [];
         }),

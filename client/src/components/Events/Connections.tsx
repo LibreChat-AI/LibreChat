@@ -86,6 +86,7 @@ function offers(data: AdminConnections): Offer[] {
 export default function Connections({
   access,
   webhooks,
+  initialProvider,
   go = (url: string) => window.location.assign(url),
 }: {
   access: EventSetupAccess;
@@ -94,6 +95,8 @@ export default function Connections({
    * by their own form, which opens as that provider's details. Absent, they are not listed here.
    */
   webhooks?: ReactNode;
+  /** Optional provider to open directly when navigating from a provider-specific connect action. */
+  initialProvider?: ConnectionProvider;
   /** Leaves for a provider's page. The same tab is used, so the callback returns to it. */
   go?: (url: string) => void;
 }) {
@@ -105,7 +108,7 @@ export default function Connections({
   const tokens = useEventTokenMutations();
   const [blocked, setBlocked] = useState(false);
   /** The provider whose details are open; none shows the list of providers. */
-  const [open, setOpen] = useState<ConnectionProvider | null>(null);
+  const [open, setOpen] = useState<ConnectionProvider | null>(initialProvider ?? null);
   // Webhook sources are connections too; they are listed and made in their own section.
   const found = (list.data?.connections ?? []).filter((connection) =>
     (providers as readonly string[]).includes(connection.provider),
@@ -218,19 +221,31 @@ export default function Connections({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="h-auto min-h-9 max-w-full text-center whitespace-normal"
                 disabled={!setup.configured || install.isLoading}
                 onClick={() => connect(provider, 'authorize')}
               >
-                {localize('com_ui_events_connect_installed')}
+                <span className="py-1.5">{localize('com_ui_events_connect_installed')}</span>
               </Button>
             )}
             <Button
               type="button"
               size="sm"
+              className="h-auto min-h-9 max-w-full text-center whitespace-normal"
               disabled={!setup.configured || install.isLoading}
+              aria-busy={busy}
+              aria-label={localize(connectLabels[provider])}
               onClick={() => connect(provider, 'url')}
             >
-              {busy ? <Spinner className="size-4" /> : localize(connectLabels[provider])}
+              <span className="inline-grid place-items-center py-1.5">
+                <span
+                  aria-hidden={busy || undefined}
+                  className={cn('col-start-1 row-start-1', busy && 'opacity-0')}
+                >
+                  {localize(connectLabels[provider])}
+                </span>
+                {busy && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
+              </span>
             </Button>
           </>
         }
@@ -250,8 +265,13 @@ export default function Connections({
           <>
             <TokenDialog primary={signIn == null} />
             {signIn != null && (
-              <Button type="button" size="sm" onClick={() => setBlocked(!leave(signIn, go))}>
-                {localize('com_ui_events_way_github_sign_in')}
+              <Button
+                type="button"
+                size="sm"
+                className="h-auto min-h-9 max-w-full text-center whitespace-normal"
+                onClick={() => setBlocked(!leave(signIn, go))}
+              >
+                <span className="py-1.5">{localize('com_ui_events_way_github_sign_in')}</span>
               </Button>
             )}
           </>
@@ -293,7 +313,9 @@ export default function Connections({
     };
   };
   /** The provider whose details show: the one opened, or the only one there is to list. */
-  const shown = open ?? (listed.length === 1 ? listed[0] : null);
+  const shown =
+    (open != null && listed.includes(open) ? open : null) ??
+    (listed.length === 1 ? listed[0] : null);
   const countOf = (provider: ConnectionProvider) =>
     all.filter((connection) => connection.provider === provider).length;
   const usedBy = (provider: ConnectionProvider): number | undefined => {
@@ -428,21 +450,21 @@ function ProviderRow({
     state = localize('com_ui_events_provider_not_connected');
   }
   return (
-    <li className="hover:bg-surface-hover flex items-center gap-3 px-4 py-3 transition-colors motion-reduce:transition-none">
+    <li className="hover:bg-surface-hover flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors motion-reduce:transition-none">
       <button
         type="button"
         data-testid={`event-provider-row-${provider}`}
         onClick={onOpen}
-        className="focus-visible:ring-focus-subtle flex min-w-0 flex-1 items-center gap-3 rounded-lg text-start focus-visible:ring-2 focus-visible:outline-hidden"
+        className="focus-visible:ring-focus-subtle flex min-w-[min(100%,10rem)] flex-1 items-center gap-3 rounded-lg text-start focus-visible:ring-2 focus-visible:outline-hidden"
       >
         <span className="bg-surface-tertiary text-text-primary flex size-9 shrink-0 items-center justify-center rounded-xl">
           <ProviderIcon provider={provider} className="size-4" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-text-primary text-sm font-medium">{title}</span>
+          <span className="text-text-primary text-sm font-medium wrap-anywhere">{title}</span>
           <span className="text-text-secondary flex flex-wrap items-center gap-x-2 text-xs">
             <span className={cn('inline-flex items-center gap-1', missing && 'text-text-warning')}>
-              {missing && <AlertTriangle className="size-3.5" aria-hidden="true" />}
+              {missing && <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />}
               {state}
             </span>
             {usedBy != null && (
@@ -460,13 +482,23 @@ function ProviderRow({
         <Button
           type="button"
           size="sm"
-          className="shrink-0"
+          className="ms-auto h-auto min-h-9 max-w-full text-center whitespace-normal"
           disabled={cta.disabled}
+          aria-busy={cta.busy}
+          aria-label={cta.label}
           onClick={cta.onClick}
         >
-          <ProviderIcon provider={provider} className="size-4" />
-          {cta.busy ? <Spinner className="size-4" /> : cta.label}
-          <ExternalLink className="size-3.5" aria-hidden="true" />
+          <ProviderIcon provider={provider} className="size-4 shrink-0" />
+          <span className="inline-grid place-items-center py-1.5">
+            <span
+              aria-hidden={cta.busy || undefined}
+              className={cn('col-start-1 row-start-1', cta.busy && 'opacity-0')}
+            >
+              {cta.label}
+            </span>
+            {cta.busy && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
+          </span>
+          <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
         </Button>
       )}
     </li>
@@ -488,12 +520,15 @@ function TokenDialog({ primary }: { primary: boolean }) {
         type="button"
         size="sm"
         variant={primary ? 'default' : 'outline'}
+        className="h-auto min-h-9 max-w-full text-center whitespace-normal"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        {localize(
-          primary ? 'com_ui_events_way_github_token' : 'com_ui_events_way_github_token_instead',
-        )}
+        <span className="py-1.5">
+          {localize(
+            primary ? 'com_ui_events_way_github_token' : 'com_ui_events_way_github_token_instead',
+          )}
+        </span>
       </Button>
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={triggerRef}>
         <OGDialogTemplate
@@ -571,57 +606,59 @@ function Row({
   return (
     <li
       data-testid="event-connection"
-      className="group hover:bg-surface-secondary flex items-center gap-2 rounded-lg px-2 py-1.5"
+      className="group hover:bg-surface-secondary flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5"
     >
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-text-primary truncate text-sm font-medium" title={name}>
-          {name}
-        </span>
+      <span className="flex min-w-[min(100%,8rem)] flex-1 flex-col">
+        <span className="text-text-primary text-sm font-medium wrap-anywhere">{name}</span>
         <Owner access={connection.access} />
         {token && <Hooks hooks={connection.hooks} />}
       </span>
-      {connection.provider === 'github' && (
-        <Chip tone="neutral">
-          {localize(token ? 'com_ui_events_kind_github_account' : 'com_ui_events_kind_github_app')}
-        </Chip>
-      )}
-      <Chip tone={active ? 'success' : 'warning'}>
-        {localize(
-          active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
+      <div className="ms-auto flex max-w-full flex-wrap items-center gap-1.5">
+        {connection.provider === 'github' && (
+          <Chip tone="neutral">
+            {localize(
+              token ? 'com_ui_events_kind_github_account' : 'com_ui_events_kind_github_app',
+            )}
+          </Chip>
         )}
-      </Chip>
-      <Share access={connection.access} name={name} canManage={canManage} />
-      {canRemove && (
-        <>
-          <DropdownPopup
-            portal={true}
-            menuId={`event-connection-menu-${connection.id}`}
-            focusLoop={true}
-            className="z-[125]"
-            unmountOnHide={true}
-            isOpen={menuOpen}
-            setIsOpen={setMenuOpen}
-            trigger={
-              <Ariakit.MenuButton
-                aria-label={`${localize('com_ui_events_connection_options')}: ${name}`}
-                className={rowActionClasses({ open: menuOpen })}
-              >
-                <Ellipsis className="size-4" aria-hidden={true} />
-              </Ariakit.MenuButton>
-            }
-            items={items}
-          />
-          <Remove
-            open={removing}
-            id={connection.id}
-            name={name}
-            provider={provider}
-            onOpenChange={setRemoving}
-            onConfirm={() => onRemove(() => setRemoving(false))}
-            triggerRef={removeRef}
-          />
-        </>
-      )}
+        <Chip tone={active ? 'success' : 'warning'}>
+          {localize(
+            active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
+          )}
+        </Chip>
+        <Share access={connection.access} name={name} canManage={canManage} />
+        {canRemove && (
+          <>
+            <DropdownPopup
+              portal={true}
+              menuId={`event-connection-menu-${connection.id}`}
+              focusLoop={true}
+              className="z-[125]"
+              unmountOnHide={true}
+              isOpen={menuOpen}
+              setIsOpen={setMenuOpen}
+              trigger={
+                <Ariakit.MenuButton
+                  aria-label={`${localize('com_ui_events_connection_options')}: ${name}`}
+                  className={rowActionClasses({ open: menuOpen })}
+                >
+                  <Ellipsis className="size-4" aria-hidden={true} />
+                </Ariakit.MenuButton>
+              }
+              items={items}
+            />
+            <Remove
+              open={removing}
+              id={connection.id}
+              name={name}
+              provider={provider}
+              onOpenChange={setRemoving}
+              onConfirm={() => onRemove(() => setRemoving(false))}
+              triggerRef={removeRef}
+            />
+          </>
+        )}
+      </div>
     </li>
   );
 }

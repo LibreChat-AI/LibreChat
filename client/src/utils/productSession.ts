@@ -11,6 +11,8 @@ const recordSchema = z.strictObject({
 
 /** Prefix of the shared session keys. Logout removes them with the other account state. */
 export const PRODUCT_SESSION_KEY_PREFIX = 'lc-product-session:';
+/** Same-tab window event, dispatched just before the auth mutations delete the records. */
+export const PRODUCT_SESSION_END_EVENT = 'librechat:product-session-end';
 /** Reports resolve to one activity interval, so marking activity more often adds only I/O. */
 export const ACTIVITY_THROTTLE_MS = 5000;
 

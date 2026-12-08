@@ -1,6 +1,6 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
-const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
+const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
 const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
   historyOwnership,
@@ -40,6 +40,7 @@ const {
   rejectToolCallPreviewWrites,
   resolveMessagesPageSize,
   awaitPageSize,
+  searchCurrentMessages,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -244,62 +245,12 @@ router.get('/', async (req, res) => {
         messages: await previewToolCalls(messageResult.value.messages),
       };
     } else if (search) {
-      const pageSize = await pageSizeRead;
-      const searchResults = await db.searchMessages(
+      response = await searchCurrentMessages(db, {
+        user,
         search,
-        {
-          filter: `user = "${user}"`,
-          limit: Math.min(pageSize, MEILI_SEARCH_LIMIT),
-        },
-        true,
-      );
-
-      const messages = searchResults.hits || [];
-
-      const result = await db.getConvosQueried(req.user.id, messages, cursor, pageSize);
-
-      const messageIds = [];
-      const cleanedMessages = [];
-      for (let i = 0; i < messages.length; i++) {
-        let message = messages[i];
-        if (result.convoMap[message.conversationId]) {
-          messageIds.push(message.messageId);
-          cleanedMessages.push(message);
-        }
-      }
-
-      const dbMessages = await db.getMessages(
-        {
-          user,
-          messageId: { $in: messageIds },
-        },
-        CLIENT_MESSAGE_SELECT,
-      );
-
-      const dbMessageMap = {};
-      for (const dbMessage of dbMessages) {
-        dbMessageMap[dbMessage.messageId] = dbMessage;
-      }
-
-      const activeMessages = [];
-      for (const message of cleanedMessages) {
-        const convo = result.convoMap[message.conversationId];
-        const dbMessage = dbMessageMap[message.messageId];
-        /** Search may hydrate server-private fields; only a public projection leaves. */
-        const publicHit = stripPrivateMessageFields(message);
-
-        activeMessages.push({
-          ...publicHit,
-          title: convo.title,
-          conversationId: message.conversationId,
-          model: convo.model,
-          isCreatedByUser: dbMessage?.isCreatedByUser,
-          endpoint: dbMessage?.endpoint,
-          iconURL: dbMessage?.iconURL,
-        });
-      }
-
-      response = { messages: activeMessages, nextCursor: null };
+        cursor,
+        limit: await pageSizeRead,
+      });
     } else {
       response = { messages: [], nextCursor: null };
     }

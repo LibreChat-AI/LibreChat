@@ -138,7 +138,6 @@ export default function ShareButton({
               {localize('com_ui_share_link_to_chat')}
             </OGDialogTitle>
             <InfoHoverCard
-              icon="info"
               side={ESide.Bottom}
               text={
                 share?.success === true
@@ -174,7 +173,6 @@ export default function ShareButton({
                     {localize('com_ui_share_files')}
                   </Label>
                   <InfoHoverCard
-                    icon="info"
                     side={ESide.Bottom}
                     text={`${localize('com_ui_share_files_description')}${
                       shareId ? ` ${localize('com_ui_share_files_update_note')}` : ''

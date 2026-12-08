@@ -610,7 +610,7 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
-  version: 1;
+  version: 1 | 2;
   inputs: {
     index: number;
     messageId: string;
@@ -706,7 +706,7 @@ export function createResponsePersistence(
       }
       const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
-        version: 1,
+        version: 2,
         inputs: messages.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {

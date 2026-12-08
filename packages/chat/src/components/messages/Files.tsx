@@ -4,6 +4,7 @@ import type { TFile, TMessage } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 import { hydrateFileDeliveryMetadata, usesImagePreview } from '../../core/files';
 import { renderImage as defaultRenderImage } from '../renderers';
+import { parseImageDimensions } from '../../core/dimensions';
 import FileContainer from '../composer/files/FileContainer';
 import { useMessagePartsHost } from '../../react/host';
 
@@ -48,18 +49,21 @@ const MessageFiles: NamedExoticComponent<{ files?: TMessage['files'] }> = memo(
             onClick={() => setSelectedFile(file)}
           />
         ))}
-        {imageFiles.map((file) => (
-          <Fragment key={file.file_id}>
-            {renderImage({
-              alignRight: true,
-              className: 'border-surface-user-message mt-0 shadow-none',
-              imagePath: file.preview ?? file.filepath ?? '',
-              height: file.height ?? 1920,
-              width: file.width ?? 1080,
-              altText: file.filename ?? localize('com_ui_attached_image'),
-            })}
-          </Fragment>
-        ))}
+        {imageFiles.map((file) => {
+          const dims = parseImageDimensions(file.width, file.height);
+          return (
+            <Fragment key={file.file_id}>
+              {renderImage({
+                alignRight: true,
+                className: 'border-surface-user-message mt-0 shadow-none',
+                imagePath: file.preview ?? file.filepath ?? '',
+                height: dims?.height,
+                width: dims?.width,
+                altText: file.filename ?? localize('com_ui_attached_image'),
+              })}
+            </Fragment>
+          );
+        })}
         {otherFiles.length > 0 &&
           renderFilePreview({
             open: selectedFile !== null,

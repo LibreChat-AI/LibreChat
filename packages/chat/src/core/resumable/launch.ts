@@ -146,6 +146,16 @@ export async function startGeneration(
         return {
           status: 'stream',
           streamId,
+          ...(data != null &&
+            typeof data === 'object' &&
+            'parentMessageId' in data &&
+            typeof data.parentMessageId === 'string' && { parentMessageId: data.parentMessageId }),
+          ...(data != null &&
+            typeof data === 'object' &&
+            'responseMessageId' in data &&
+            typeof data.responseMessageId === 'string' && {
+              responseMessageId: data.responseMessageId,
+            }),
           resumed,
           generationProtocolVersion,
           ...(generationCreatedAt != null && { generationCreatedAt }),

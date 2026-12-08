@@ -121,13 +121,11 @@ test.describe('composer code workspace chips', () => {
     await page.keyboard.press('Enter');
     menu = openMenu(page);
     await expect(menu).toBeVisible();
+    /** The menu is visible before it takes focus; Enter opens it on its first item. */
+    await expect(menu.getByRole('menuitemradio', { name: /^Auto/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     const isolated = menu.getByRole('menuitemradio', { name: /Isolated worktree/ });
-    for (let step = 0; step < 4; step += 1) {
-      await page.keyboard.press('ArrowDown');
-      if ((await isolated.getAttribute('data-active-item')) != null) {
-        break;
-      }
-    }
+    await expect(isolated).toBeFocused();
     await expect(isolated).toHaveAttribute('data-active-item', 'true');
     await page.keyboard.press('Enter');
     await expect(openMenu(page)).toHaveCount(0);

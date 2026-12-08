@@ -100,6 +100,8 @@ export interface StoppedReplyAnnouncement {
    * id type stays behind `saveConvo`, which casts them back. Unwritten rows arrive as null.
    */
   appendMessageIds?: ReadonlyArray<string | { toString(): string } | null | undefined>;
+  /** The prerequisite was persisted separately. Append references without recreating it. */
+  noUpsert?: boolean;
   context: string;
 }
 
@@ -120,10 +122,15 @@ export async function announceStoppedReply(
     reply,
     finalEvent,
     appendMessageIds = [],
+    noUpsert = false,
     context,
   }: StoppedReplyAnnouncement,
 ): Promise<boolean> {
-  if (!isAnnounceableReply({ ...reply, isTemporary: ctx.isTemporary ?? reply.isTemporary })) {
+  const stamp = isAnnounceableReply({
+    ...reply,
+    isTemporary: ctx.isTemporary ?? reply.isTemporary,
+  });
+  if (!stamp && !noUpsert) {
     return false;
   }
   const writtenIds = appendMessageIds.flatMap((id) => (id == null ? [] : [String(id)]));
@@ -137,8 +144,8 @@ export async function announceStoppedReply(
       },
       {
         context,
-        stampReply: true,
-        replyMessageId: reply.messageId as string,
+        ...(stamp && { stampReply: true, replyMessageId: reply.messageId as string }),
+        ...(noUpsert && { noUpsert: true }),
         ...(writtenIds.length > 0 ? { appendMessageIds: writtenIds } : {}),
       },
     );
@@ -157,7 +164,7 @@ export async function announceStoppedReply(
         updatedAt: settled.updatedAt,
       };
     }
-    return true;
+    return !noUpsert || (settled != null && 'conversationId' in settled);
   } catch (error) {
     logger.warn(`[announceStoppedReply] ${context}`, error);
     return false;

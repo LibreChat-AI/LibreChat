@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Folder, Plus, Info } from 'lucide-react';
+import { Folder, Plus } from 'lucide-react';
 import { EModelEndpoint, EToolResources } from 'librechat-data-provider';
 import { Button, DropdownPopup, InfoHoverCard, SharePointIcon } from '@librechat/client';
 import type { ExtendedFile } from '~/common';
@@ -158,9 +158,7 @@ function FileContext({
               </span>
               {/* A sentence or two, so it opens as a card like the other capabilities' info
                   rather than a tooltip, which is for a short name. */}
-              <InfoHoverCard text={localize('com_agents_file_context_description')}>
-                <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-              </InfoHoverCard>
+              <InfoHoverCard text={localize('com_agents_file_context_description')} />
               {fileCount > 0 && (
                 <span className="bg-surface-tertiary text-text-secondary text-3xs inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full px-1.5 font-medium">
                   {fileCount}

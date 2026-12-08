@@ -48,6 +48,13 @@ export interface ToolApprovalPolicyLayers {
    * endpoint into prompts; a hook supplies the decisions.
    */
   ownerApproval?: boolean;
+  /**
+   * Tools that ask before each call whatever the endpoint's mode, such as the Agent
+   * Builder's write tools (`getAgentBuilderApprovalAsks`). They turn the policy on, in
+   * `bypass` mode for every other tool, when the endpoint did not; an endpoint
+   * `enabled: false` stays the emergency override.
+   */
+  asks?: readonly string[];
 }
 
 /**
@@ -64,23 +71,27 @@ export interface ToolApprovalPolicyLayers {
  * an agent-scoped hook supplies its coding decisions. An already-enabled endpoint
  * policy remains the run-wide administrative baseline, including its unmatched-tool
  * mode. An explicit endpoint `enabled: false` remains the administrator emergency
- * override. `agent`/`skills` are accepted but not yet merged.
+ * override. `asks` are added to an enabled policy's `ask` list; otherwise they alone make
+ * a `bypass` policy, so the endpoint's inactive lists and hooks stay off.
+ * `agent`/`skills` are accepted but not yet merged.
  */
 export function resolveToolApprovalPolicy(
   layers: ToolApprovalPolicyLayers,
 ): TToolApprovalPolicy | undefined {
-  if (
+  const policy =
     (layers.attachedCodeEnvironment === true || layers.ownerApproval === true) &&
     layers.endpoint?.enabled !== true &&
     layers.endpoint?.enabled !== false
-  ) {
-    return {
-      ...layers.endpoint,
-      enabled: true,
-      mode: 'bypass',
-    };
+      ? { ...layers.endpoint, enabled: true, mode: 'bypass' as const }
+      : layers.endpoint;
+  const asks = layers.asks ?? [];
+  if (asks.length === 0 || policy?.enabled === false) {
+    return policy;
   }
-  return layers.endpoint;
+  if (isHITLEnabled(policy)) {
+    return { ...policy, ask: [...(policy.ask ?? []), ...asks] };
+  }
+  return { enabled: true, mode: 'bypass', ask: [...asks] };
 }
 
 /**
@@ -869,6 +880,7 @@ const RESUME_REQUEST_CONTROL_KEYS = new Set<string>([
   'generationProtocolVersion',
   'actionId',
   'decisions',
+  'resumeCodeApprovalMode',
   'answer',
   'answers',
   'isTemporary',

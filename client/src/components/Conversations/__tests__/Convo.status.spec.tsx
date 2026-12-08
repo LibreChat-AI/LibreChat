@@ -16,6 +16,7 @@ jest.mock('@librechat/client', () => ({
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
+  TooltipAnchor: ({ render: trigger }: { render?: React.ReactElement }) => trigger ?? null,
 }));
 
 jest.mock('~/hooks', () => ({

@@ -85,7 +85,10 @@ export { default as MentionItem } from './components/composer/MentionItem';
 export { default as MentionPopover } from './components/composer/popover/Mention';
 export { default as PromptsPopover } from './components/composer/popover/Prompts';
 export { default as SkillsPopover } from './components/composer/popover/Skills';
-export { default as ComposerField } from './components/composer/input/Field';
+export {
+  default as ComposerField,
+  ComposerFieldPlaceholder,
+} from './components/composer/input/Field';
 export { default as ComposerActions } from './components/composer/input/Actions';
 export {
   default as ComposerFrame,
@@ -161,6 +164,7 @@ export {
   isDocumentId,
   getHeaderModelName,
   getHeaderHoverLabel,
+  resolveHeaderHoverLabel,
 } from './components/messages/HeaderLabel';
 export { messageFooterClasses, revealOnRowHoverClasses } from './components/messages/styles';
 export { getRunStepDurationLabels, getElapsedDurationLabels } from './components/messages/duration';
@@ -256,6 +260,7 @@ export { default as useDownloadCode } from './components/parts/useDownloadCode';
 export type { CodeBlockProps } from './components/parts/CodeBlock';
 export type { CodeBarProps, RunCodeProps } from './components/parts/CodeBar';
 export { markdownElements, markdownPreviewElements } from './components/markdown/elements';
+export { sandboxUrlTransform } from './components/markdown/url';
 export { default as MarkdownBlocks } from './components/markdown/Blocks';
 export { default as MarkdownLite } from './components/markdown/Lite';
 export { default as MarkdownErrorBoundary } from './components/markdown/Boundary';

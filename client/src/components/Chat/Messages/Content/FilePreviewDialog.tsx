@@ -15,6 +15,7 @@ import {
   getFileExtension,
   getPreviewKind,
   isExtractedTextPreviewLoading,
+  isXmlMime,
   shouldUseExtractedTextPreview,
   shouldUseSharedFileDownload,
 } from '@librechat/chat';
@@ -98,7 +99,7 @@ export function getDisplayType(
     if (fileType.includes('json')) {
       return 'JSON';
     }
-    if (fileType.includes('xml')) {
+    if (isXmlMime(fileType)) {
       return 'XML';
     }
   }

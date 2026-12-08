@@ -14,6 +14,7 @@ import type { WatchRecord } from '~/models/watch';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptions } from './subscription';
+import { waitForPause } from './test-helpers';
 import { createWatches } from './watch';
 
 jest.mock('~/config/winston', () => ({
@@ -91,6 +92,115 @@ beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   Rows = mongoose.models.AgentEventSubscription as Model<SubscriptionRecord>;
   await runAsSystem(async () => Rows.deleteMany({}));
+});
+
+describe('createWithSlot', () => {
+  const admit = (max: number, tenant = TENANT_A, user = owner, store = subscriptions) =>
+    as(tenant, () => store.createWithSlot(user, draft({ enabled: false }), max));
+
+  it('counts legacy and paused subscriptions, refuses at capacity, and reuses freed capacity', async () => {
+    const legacy = await made();
+    expect(await admit(2)).toMatchObject({ user: owner, enabled: false });
+    expect(await admit(2)).toBe('limit');
+    expect(await as(TENANT_A, () => subscriptions.remove(legacy.id, owner))).toBe(true);
+    expect(await admit(2)).toMatchObject({ user: owner });
+    expect(await stored()).toHaveLength(2);
+  });
+
+  it('enforces the exact cap across concurrent writers after the legacy writer drains', async () => {
+    await Rows.createIndexes();
+    const legacy = await made();
+    const replica = createSubscriptions(mongoose);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const collection = Rows.collection;
+    const insert = collection.insertOne.bind(collection);
+    // Pause after admission has picked a slot, but let both inserts reach MongoDB.
+    let collision: unknown;
+    const paused = jest.spyOn(collection, 'insertOne').mockImplementationOnce(async (...args) => {
+      enter();
+      await gate;
+      try {
+        return await insert(...args);
+      } catch (error) {
+        collision = error;
+        throw error;
+      }
+    });
+    const first = admit(2);
+    const drained = Promise.allSettled([first]);
+    try {
+      await waitForPause(entered, first);
+      const winner = await admit(2, TENANT_A, owner, replica);
+      if (winner === 'limit') throw new Error('expected the last slot to be available');
+      release();
+      await expect(first).resolves.toBe('limit');
+      expect(collision).toMatchObject({
+        code: 11000,
+        keyPattern: { user: 1, tenantId: 1, slot: 1 },
+      });
+      const rows = await stored();
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === legacy.id)).not.toHaveProperty('slot');
+      expect(rows.find((row) => row.id === winner.id)).toHaveProperty('slot', 0);
+    } finally {
+      release();
+      await drained;
+      paused.mockRestore();
+    }
+  });
+
+  it('retries a slot conflict without keyPattern, but not an unrelated duplicate', async () => {
+    const duplicate = (index: string) =>
+      Object.assign(new Error(`E11000 duplicate key error index: ${index} dup key`), {
+        code: 11000,
+      });
+    const writes = jest.spyOn(Rows, 'create');
+    writes.mockRejectedValueOnce(duplicate('user_1_tenantId_1_slot_1'));
+    expect(await admit(2)).toMatchObject({ user: owner });
+    const unrelated = duplicate('id_1');
+    writes.mockRejectedValueOnce(unrelated);
+    await expect(admit(2)).rejects.toBe(unrelated);
+  });
+
+  it('counts occupied high slots after a cap reduction without blocking existing writes', async () => {
+    await admit(4);
+    await admit(4);
+    const high = await admit(4);
+    if (high === 'limit') throw new Error('expected a subscription');
+    expect(await admit(2)).toBe('limit');
+    expect(
+      await edit(high.id, { prompt: 'Updated while over capacity', enabled: true }),
+    ).toMatchObject({
+      ok: true,
+      value: { enabled: true, prompt: 'Updated while over capacity' },
+    });
+    const rows = await stored();
+    await as(TENANT_A, () => subscriptions.remove(rows.find((row) => row.slot === 0)!.id, owner));
+    expect(await admit(2)).toBe('limit');
+    expect(await admit(0)).toBe('limit');
+    expect(await edit(high.id, { enabled: false })).toMatchObject({
+      ok: true,
+      value: { enabled: false },
+    });
+  });
+
+  it('isolates both the count and unique slots by tenant and owner', async () => {
+    const results = await Promise.all([admit(1), admit(1, TENANT_B), admit(1, TENANT_A, other)]);
+    expect(results).toEqual([
+      expect.objectContaining({ tenantId: TENANT_A, user: owner }),
+      expect.objectContaining({ tenantId: TENANT_B, user: owner }),
+      expect.objectContaining({ tenantId: TENANT_A, user: other }),
+    ]);
+    expect(await admit(1)).toBe('limit');
+    expect(await stored()).toHaveLength(3);
+  });
 });
 
 describe('create', () => {
@@ -371,7 +481,7 @@ describe('the collection', () => {
 });
 
 describe('indexes', () => {
-  it('are the three the reads rely on', async () => {
+  it('covers the read paths and the atomic slot fence', async () => {
     await Rows.createIndexes();
     const indexes = await Rows.listIndexes();
 
@@ -383,10 +493,14 @@ describe('indexes', () => {
       { key: { id: 1 }, unique: true },
       { key: { connection: 1, enabled: 1, events: 1 }, unique: false },
       { key: { user: 1, agentId: 1 }, unique: false },
+      { key: { user: 1, tenantId: 1, slot: 1 }, unique: true },
     ]);
+    expect(indexes.find(({ name }) => name === 'user_1_tenantId_1_slot_1')).toMatchObject({
+      partialFilterExpression: { slot: { $exists: true } },
+    });
   });
 
-  it('serve routing, an owner’s list and an owner’s list for one agent', async () => {
+  it('serve routing, owner lists and bounded admission reads', async () => {
     await Rows.createIndexes();
     // Enough rows on other connections and owners that a scan is never the cheaper plan.
     await Promise.all(
@@ -402,9 +516,10 @@ describe('indexes', () => {
       await subscriptions.match({ id: 'conn_1', tenantId: TENANT_A }, 'pull_request.review');
       await subscriptions.list(owner);
       await subscriptions.list(owner, 'agent_1');
+      await subscriptions.createWithSlot(owner, draft(), 1);
     });
     // `find` is overloaded, so the spy's argument tuple is typed as its zero-argument form.
-    const [routing, mine, forAgent] = (find.mock.calls as unknown[][]).map(
+    const [routing, mine, forAgent, admission] = (find.mock.calls as unknown[][]).map(
       ([filter]) => filter as FilterQuery<SubscriptionRecord>,
     );
     find.mockRestore();
@@ -412,6 +527,7 @@ describe('indexes', () => {
     expect(await scan(routing)).toBe('connection_1_enabled_1_events_1');
     expect(await scan(mine)).toBe('user_1_agentId_1');
     expect(await scan(forAgent)).toBe('user_1_agentId_1');
+    expect(await scan(admission)).toBe('user_1_agentId_1');
   });
 });
 

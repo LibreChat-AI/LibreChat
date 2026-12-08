@@ -110,12 +110,15 @@ describe('a chat project attach that fails', () => {
     const project = await methods.createChatProject(owner, { name: 'Docs' });
     const id = project._id!.toString();
     const bulkWrite = File.bulkWrite.bind(File);
+    /** Each pass finds the deadline moved to an instant no earlier pass read, so none can settle. */
+    const later = Date.now() + 5 * DAY;
+    let moved = 0;
     jest
       .spyOn(File, 'bulkWrite')
       .mockImplementation(((...args: Parameters<typeof bulkWrite>) =>
         File.updateOne(
           { file_id: file },
-          { $set: { expiredAt: new Date(Date.now() + 5 * DAY + Math.random() * 1000) } },
+          { $set: { expiredAt: new Date(later + ++moved) } },
           { timestamps: false },
         ).then(() => bulkWrite(...args))) as unknown as typeof File.bulkWrite);
 

@@ -1,15 +1,14 @@
 const axios = require('axios');
-const { logger } = require('@librechat/data-schemas');
 const {
   genAzureEndpoint,
   logAxiosError,
   applyAxiosProxyConfig,
   resolveConfigSecret,
   applySSRFSafeAgentIfDirect,
-  pipeSegment,
   abortOnClose,
   pipeToResponse,
   streamSpeech,
+  streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
   getSpeechChunkChars,
@@ -327,7 +326,8 @@ class TTSService {
       const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
       const chunkChars = getSpeechChunkChars(appConfig?.speech?.tts);
       const voice = await this.getVoice(ttsSchema, requestVoice);
-      const nextBudget = createSpeechBudget(appConfig, abortOnClose(res));
+      const signal = abortOnClose(res);
+      const nextBudget = createSpeechBudget(appConfig, signal);
 
       if (text.length < chunkChars) {
         const response = await this.ttsRequest(
@@ -345,42 +345,21 @@ class TTSService {
 
       const textChunks = splitTextIntoChunks(text, chunkChars);
 
-      for (const chunk of textChunks) {
-        try {
-          const response = await this.ttsRequest(
+      await streamSpeechChunks({
+        res,
+        signal,
+        chunks: textChunks,
+        userId: req?.user?.id,
+        prefetchChunks: appConfig?.speech?.tts?.prefetchChunks,
+        synthesize: (chunkText, chunkSignal) =>
+          this.ttsRequest(
             provider,
             ttsSchema,
-            {
-              voice,
-              input: chunk.text,
-              stream: true,
-            },
+            { voice, input: chunkText, stream: true },
             allowedAddresses,
-            nextBudget(),
-          );
-
-          logger.debug(`[textToSpeech] user: ${req?.user?.id} | writing audio stream`);
-          await pipeSegment(response.data, res, { end: chunk.isFinished });
-
-          if (chunk.isFinished) {
-            break;
-          }
-        } catch (innerError) {
-          logAxiosError({
-            message: `[TTS] Error processing manual update for chunk: ${chunk?.text?.substring(0, 50)}...`,
-            error: innerError,
-          });
-          if (!res.headersSent) {
-            return res.status(500).end();
-          }
-          res.destroy();
-          return;
-        }
-      }
-
-      if (!res.headersSent) {
-        res.end();
-      }
+            nextBudget(chunkSignal),
+          ).then((response) => response.data),
+      });
     } catch (error) {
       logAxiosError({ message: '[TTS] Error creating the audio stream:', error });
       if (!res.headersSent) {

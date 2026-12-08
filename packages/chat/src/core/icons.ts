@@ -84,3 +84,33 @@ export function resolveProviderIcon({
 
   return { provider: resolveProviderId(endpoint), imageURL: null };
 }
+
+/**
+ * Resolves the fallback provider mark to draw when a configured image `iconURL` fails to load.
+ * Ignores image URLs and walks the same precedence as {@link resolveProviderIcon}.
+ */
+export function resolveFallbackProvider({
+  endpoint,
+  endpointsConfig,
+  iconURL,
+}: ProviderIconParams): ProviderId | null {
+  const configured = getEndpointField(endpointsConfig, endpoint, 'iconURL');
+  const declared =
+    (iconURL && !isImageURL(iconURL) ? resolveProviderId(iconURL) : null) ??
+    (configured && !isImageURL(configured) ? resolveProviderId(configured) : null);
+  if (declared) {
+    return declared;
+  }
+
+  const served = getEndpointField(endpointsConfig, endpoint, 'providerId');
+  if (served) {
+    return served;
+  }
+
+  const firstClass = endpoint ? endpointToProvider[endpoint as EModelEndpoint] : undefined;
+  if (firstClass) {
+    return firstClass;
+  }
+
+  return resolveProviderId(endpoint);
+}
