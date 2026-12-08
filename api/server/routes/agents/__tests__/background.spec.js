@@ -169,5 +169,6 @@ describe.each([
       .post('/responses/resp_exact/cancel')
       .auth('fixture', { type: 'bearer' })
       .expect(200);
+    expect(mockOrder).not.toContain('agent');
   });
 });
