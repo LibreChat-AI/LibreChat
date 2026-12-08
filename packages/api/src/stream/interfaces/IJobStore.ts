@@ -418,6 +418,8 @@ export interface SerializableJobData {
   agentEventSuspension?: import('~/agents/triggers/types').AgentEventSuspensionProjection;
   /** Exact durable legacy-turn fence carried across a HITL pause/resume. */
   agentEventLegacyTurnToken?: string;
+  /** Server-only marker for observation, never resume/admission authority. */
+  handoffReceiptId?: string;
 
   /**
    * Set when status is `requires_action`. Describes the human review the

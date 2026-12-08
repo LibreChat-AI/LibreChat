@@ -51,6 +51,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -405,6 +406,7 @@ const startServer = async () => {
   });
 
   indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+  indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
   const indexShell = createDeploymentThemeShell(
@@ -571,6 +573,10 @@ const startServer = async () => {
   app.use('/api/agents/chat', rejectChatStartsUntilReady);
   /** Before `/api/agents`, whose `/:id` routes would otherwise read `events` as an agent id. */
   app.use('/api/agents/events', routes.events);
+  app.use(
+    '/api/agents/session-handoff',
+    require('./routes/agents/sessionHandoff')(rejectChatStartsUntilReady),
+  );
   app.use('/api/agents', routes.agents);
   app.use('/api/channels', routes.channels);
   app.use('/api/banner', routes.banner);

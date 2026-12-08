@@ -4,6 +4,16 @@ import type { AppConfig } from '~/types';
 import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('copies the configured logo through', async () => {
+    const logo = { url: '/brand/logo.svg', iconUrl: 'https://cdn.example.com/icon.png' };
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { logo } as TCustomConfig['interface'] },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.logo).toEqual(logo);
+  });
+
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

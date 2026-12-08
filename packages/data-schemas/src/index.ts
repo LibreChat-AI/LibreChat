@@ -346,3 +346,6 @@ export type {
   SessionReaderScope,
   SessionReadStorage,
 } from './methods/sessionReads';
+
+export { createHandoffStore } from './methods/handoff';
+export type { HandoffForkFact, HandoffIntent, HandoffScope, HandoffStore } from './methods/handoff';

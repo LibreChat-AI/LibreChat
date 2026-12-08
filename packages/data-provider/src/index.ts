@@ -58,6 +58,7 @@ export * from './types/graph';
 export * from './types/insights';
 export * from './types/traces';
 export * from './types/transport';
+export * from './handoff';
 export type {
   OutputTextProtectionPolicy,
   OutputProtectionConfig,

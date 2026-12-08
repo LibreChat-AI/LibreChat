@@ -141,6 +141,7 @@ export const BASE_ONLY_CONFIG_SECTIONS = [
   'filters',
   'mcpAppSandbox',
   'outputProtection',
+  'sessionHandoff',
   'turnstile',
 ] as const;
 /** Sections that may be stored in the tenant's base config document but must
@@ -3915,6 +3916,37 @@ const linkUrlSchema = z
   .string()
   .refine(isSafeLinkUrl, { message: 'must be an http(s), mailto: or tel: URL, or a relative URL' });
 
+/**
+ * Whether a configured brand image URL may become an `<img>` or icon `<link>` source: an http(s)
+ * URL or a path relative to the app. Other schemes (`data:`, `javascript:`, `blob:`) and
+ * protocol-relative `//host` URLs are refused, and the scheme is read the way
+ * {@link isSafeLinkUrl} reads it.
+ */
+export function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.length === 0 || /^[/\\]{2}/.test(trimmed)) {
+    return false;
+  }
+  const scheme = URL_SCHEME.exec(trimmed)?.[1];
+  return scheme == null || /^https?$/i.test(scheme.replace(URL_TAB_OR_NEWLINE, ''));
+}
+
+const imageUrlSchema = z
+  .string()
+  .refine(isSafeImageUrl, { message: 'must be an http(s) URL or a path relative to the app' });
+
+/** Where the LibreChat logo shows, and what shows instead. Each field is independent. */
+export const logoSchema = z.object({
+  /** Replaces the logo on sign-in, registration, OAuth and channel-link pages. */
+  url: imageUrlSchema.optional(),
+  /** Shown instead of `url` in dark mode. */
+  darkUrl: imageUrlSchema.optional(),
+  /** Replaces the browser tab and home screen icon. Read once at server start. */
+  iconUrl: imageUrlSchema.optional(),
+});
+
+export type TLogoConfig = z.infer<typeof logoSchema>;
+
 const termsOfServiceSchema = z.object({
   externalUrl: linkUrlSchema.optional(),
   openNewTab: z.boolean().optional(),
@@ -4153,6 +4185,7 @@ export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
+    logo: logoSchema.optional(),
     /** Enforces desktop navigation labels when set. Omit to let users choose in their browser. */
     sidebarLabels: z.boolean().optional(),
     /** Opens navigation sections in the main canvas instead of beside a conversation. */
@@ -4929,6 +4962,7 @@ export type TStartupConfig = {
   projects?: TChatProjectsConfig;
   modelDescriptions?: Record<string, Record<string, string>>;
   sharedLinksEnabled: boolean;
+  sessionHandoff?: true;
   publicSharedLinksEnabled: boolean;
   /** Whether shared links snapshot conversation files (gates the per-link "share files" checkbox). */
   sharedLinksSnapshotFilesEnabled?: boolean;
@@ -5777,6 +5811,7 @@ export const meiliRetentionSchema = z
   .strict();
 
 export const configSchema = z.object({
+  sessionHandoff: z.boolean().default(false),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),
@@ -6766,6 +6801,10 @@ export enum ErrorTypes {
   TOOL_OUTPUT_WITHHELD = 'tool_output_withheld',
   TOOL_OUTPUT_UNSUPPORTED = 'tool_output_unsupported',
   ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
+  /**
+   * Submitted content blocked by a content filter.
+   */
+  CONTENT_FILTER_BLOCK = 'content_filter_block',
   /**
    * No User-provided Key.
    */

@@ -15,6 +15,7 @@ const mockAgentQuery = jest.fn((agentId: string) =>
 );
 jest.mock('~/data-provider', () => ({
   useGetAgentByIdQuery: (agentId: string) => mockAgentQuery(agentId),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 const pending: ChannelLinkView = {
   identity: {

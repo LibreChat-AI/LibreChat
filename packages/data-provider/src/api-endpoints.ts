@@ -22,6 +22,10 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 }
 
 export const apiBaseUrl = () => BASE_URL;
+const handoff = () => `${BASE_URL}/api/agents/session-handoff`;
+export const handoffProposals = () => `${handoff()}/proposals`;
+export const handoffConfirmations = () => `${handoff()}/confirmations`;
+export const handoffReceipt = (id: string) => `${handoff()}/receipts/${encodeURIComponent(id)}`;
 export const responseReview = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/review`;
 export const responseCancel = (responseId: string): string =>

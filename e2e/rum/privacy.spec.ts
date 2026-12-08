@@ -210,6 +210,20 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/agents/session-handoff/proposals',
+          method: 'POST',
+          requestBody: JSON.stringify({ input: secret }),
+          responseBody: JSON.stringify({ id: 'receipt-id', messages: [{ text: secret }] }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/session-handoff/confirmations',
+          method: 'POST',
+          requestBody: JSON.stringify({ id: 'receipt-id', input: secret }),
+          responseBody: JSON.stringify({ copied: secret }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),
