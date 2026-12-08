@@ -11,7 +11,6 @@ import type {
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
-import type { SchedulesService } from './service';
 import type { ServerRequest } from '~/types/http';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
@@ -173,7 +172,7 @@ interface ResumeExecution {
   beginFixed: () => Promise<void> | undefined;
   beginPublic: () => Promise<void> | undefined;
   staleFence: (deps: {
-    finalize: () => ReturnType<SchedulesService['finalizeScheduleResumeClaim']>;
+    finalize: () => Promise<boolean>;
     release: () => Promise<void>;
     beforeStop: () => Promise<void>;
     stop: Stop;
