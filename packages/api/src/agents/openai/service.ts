@@ -716,6 +716,25 @@ export function buildNonStreamingResponse(
   };
 }
 
+export function rejectChatCompletionOutputProtection(
+  res: ServerResponse,
+  config?: AssistantConfig,
+): boolean {
+  if (!requiresAssistantProtection(config)) return false;
+
+  const toolText = config?.config?.outputProtection?.toolText != null;
+  sendErrorResponse(
+    res,
+    400,
+    toolText
+      ? 'Tool output protection is not supported on this endpoint.'
+      : 'Assistant reply protection is not supported on this endpoint.',
+    'invalid_request_error',
+    toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+  );
+  return true;
+}
+
 /**
  * Main handler for OpenAI-compatible chat completions with agents.
  *
@@ -734,19 +753,7 @@ export async function createAgentChatCompletion(
   res: ServerResponse,
   deps: ChatCompletionDependencies,
 ): Promise<void> {
-  if (requiresAssistantProtection(deps.appConfig)) {
-    const toolText = deps.appConfig?.config?.outputProtection?.toolText != null;
-    sendErrorResponse(
-      res,
-      400,
-      toolText
-        ? 'Tool output protection is not supported on this endpoint.'
-        : 'Assistant reply protection is not supported on this endpoint.',
-      'invalid_request_error',
-      toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    );
-    return;
-  }
+  if (rejectChatCompletionOutputProtection(res, deps.appConfig)) return;
 
   // Validate request
   const validation = validateRequest(req.body);

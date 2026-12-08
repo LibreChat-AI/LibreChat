@@ -43,6 +43,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
+  rejectChatCompletionOutputProtection,
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
@@ -1194,6 +1195,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
  * POST /v1/chat/completions
  */
 const OpenAIChatCompletionController = async (req, res) => {
+  if (rejectChatCompletionOutputProtection(res, req.config)) return;
+
   const receivedAt = Date.now();
   const validation = validateRequest(req.body);
   if (isChatCompletionValidationFailure(validation)) {
