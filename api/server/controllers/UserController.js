@@ -26,6 +26,7 @@ const {
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
   finalizeMCPAuthorizationMutation,
+  getMCPAuthEntries,
   clearSessionHintCookie,
   compareSecret,
   sanitizeUserForResponse,
@@ -175,9 +176,9 @@ const updateUserPluginsController = async (req, res) => {
       return res.status(200).send();
     }
 
-    let authEntries = Object.entries(auth);
-
     const isMCPTool = pluginKey.startsWith('mcp_') || pluginKey.includes(Constants.mcp_delimiter);
+    let authEntries =
+      isMCPTool && action === 'install' ? getMCPAuthEntries(auth) : Object.entries(auth);
 
     // Early exit condition:
     // If auth is empty (meaning auth: {} was likely sent for uninstall or install)
@@ -222,16 +223,19 @@ const updateUserPluginsController = async (req, res) => {
 
     if (action === 'install') {
       for (const [field, value] of authEntries) {
-        authService =
-          pluginKey === Tools.web_search && value === ''
-            ? await deleteUserPluginAuth(user.id, field)
-            : await updateUserPluginAuth(
-                user.id,
-                field,
-                pluginKey,
-                value,
-                appConfig?.credentials?.writeFormat,
-              );
+        if (isMCPTool && value === null) {
+          authService = await deleteUserPluginAuth(user.id, field, false, pluginKey);
+        } else if (pluginKey === Tools.web_search && value === '') {
+          authService = await deleteUserPluginAuth(user.id, field);
+        } else {
+          authService = await updateUserPluginAuth(
+            user.id,
+            field,
+            pluginKey,
+            value,
+            appConfig?.credentials?.writeFormat,
+          );
+        }
         if (authService instanceof Error) {
           logger.error('[authService]', authService);
           ({ status, message } = normalizeHttpError(authService));

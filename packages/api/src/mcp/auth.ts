@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { Constants, buildServerNameAliases } from 'librechat-data-provider';
+import type { TUpdateUserPlugins } from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import { getPluginAuthMap } from '~/agents/auth';
@@ -109,4 +110,26 @@ export async function getUserMCPAuthMap({
   }
 
   return allMcpCustomUserVars;
+}
+
+/** One customUserVars change: a string replaces the stored value, `null` clears it. */
+export type MCPAuthEntry = [field: string, value: string | null];
+
+/**
+ * Reduces a customUserVars save to the fields it changes. A non-empty string replaces the stored
+ * value and `null` clears it; an empty or missing value keeps what is stored, so a form that
+ * submits every field cannot erase the ones the user left untouched. The body is untrusted, so
+ * any value other than a string or `null` is dropped too.
+ */
+export function getMCPAuthEntries(auth: TUpdateUserPlugins['auth']): MCPAuthEntry[] {
+  const entries: MCPAuthEntry[] = [];
+  if (auth == null || typeof auth !== 'object' || Array.isArray(auth)) {
+    return entries;
+  }
+  for (const [field, value] of Object.entries(auth)) {
+    if (value === null || (typeof value === 'string' && value !== '')) {
+      entries.push([field, value]);
+    }
+  }
+  return entries;
 }

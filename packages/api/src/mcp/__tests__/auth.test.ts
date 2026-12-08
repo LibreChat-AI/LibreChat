@@ -1,6 +1,6 @@
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
-import { getUserMCPAuthMap, getServerCustomUserVars } from '../auth';
+import { getUserMCPAuthMap, getMCPAuthEntries, getServerCustomUserVars } from '../auth';
 import { getPluginAuthMap } from '~/agents/auth';
 
 jest.mock('~/agents/auth', () => ({
@@ -357,5 +357,34 @@ describe('getServerCustomUserVars', () => {
       getServerCustomUserVars({ 'mcp_my-server': { API_KEY: 'sk-123' } }, 'absent'),
     ).toBeUndefined();
     expect(getServerCustomUserVars(undefined, 'my-server')).toBeUndefined();
+  });
+});
+
+describe('getMCPAuthEntries', () => {
+  it('keeps every value on a first-time set', () => {
+    expect(getMCPAuthEntries({ KEY_A: 'synthetic-a', KEY_B: 'synthetic-b' })).toEqual([
+      ['KEY_A', 'synthetic-a'],
+      ['KEY_B', 'synthetic-b'],
+    ]);
+  });
+
+  it('drops empty fields so a save leaves them unchanged', () => {
+    expect(getMCPAuthEntries({ KEY_A: 'synthetic-a', KEY_B: '', KEY_C: undefined })).toEqual([
+      ['KEY_A', 'synthetic-a'],
+    ]);
+  });
+
+  it('keeps an explicit null as a clear', () => {
+    expect(getMCPAuthEntries({ KEY_A: null, KEY_B: '' })).toEqual([['KEY_A', null]]);
+  });
+
+  it('returns no entries for a missing or malformed body', () => {
+    const malformed = [['KEY_A', 'synthetic-a']] as unknown as Record<string, string>;
+    const nonString = { KEY_A: 42, KEY_B: { nested: true } } as unknown as Record<string, string>;
+
+    expect(getMCPAuthEntries(undefined)).toEqual([]);
+    expect(getMCPAuthEntries(null)).toEqual([]);
+    expect(getMCPAuthEntries(malformed)).toEqual([]);
+    expect(getMCPAuthEntries(nonString)).toEqual([]);
   });
 });
