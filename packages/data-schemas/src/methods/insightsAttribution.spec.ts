@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoServerError } from 'mongodb';
 import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import type { InsightsOptions } from './insights';
 import {
   includeInInsights,
   excludeFromInsights,
@@ -433,11 +434,20 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['']);
   });
 
-  const totals = async () => {
+  const totals = async (range: InsightsOptions = {}) => {
     const insights = createInsightsMethods(mongoose);
-    const { summary } = await insights.getInsights({ agentIds: ['agent-a'], showDetails: false });
+    const { summary } = await insights.getInsights({
+      agentIds: ['agent-a'],
+      showDetails: false,
+      ...range,
+    });
     return { messages: summary.totalMessages, spend: summary.spendUSD };
   };
+  const throughNextHour = (): InsightsOptions => ({
+    range: 'custom',
+    fromTimestamp: new Date(Date.now() - 60 * 60_000).toISOString(),
+    toTimestamp: new Date(Date.now() + 60 * 60_000).toISOString(),
+  });
 
   const exclusions = () => createInsightsExclusionModel(mongoose);
   const report = async () => {
@@ -470,7 +480,7 @@ describe('within a turn', () => {
       });
       if (order === 'before') await expire();
       const late = await mongoose.models.Transaction.collection.findOne({ messageId: 'late' });
-      expect(late?.insightsAgentId).toBe('agent-a');
+      expect(late?.insightsAgentId).toBe(order === 'before' ? '' : 'agent-a');
       expect(await totals()).toEqual({ messages: 0, spend: null });
     },
   );
@@ -805,6 +815,128 @@ describe('within a turn', () => {
     expect(lookups).toBeGreaterThan(2);
     expect(await storedHints('Message')).toEqual(['']);
     expect(await storedHints('Transaction')).toEqual(['']);
+  });
+
+  const beforeReads = (write: () => Promise<void>) => {
+    let landing: Promise<void> | null = null;
+    const spies = (['Conversation', 'Message', 'Transaction'] as const).map((name) => {
+      const model = mongoose.models[name];
+      const aggregate = model.aggregate.bind(model);
+      return jest.spyOn(model, 'aggregate').mockImplementation(((
+        ...args: Parameters<typeof aggregate>
+      ) => {
+        const query = aggregate(...args);
+        if (JSON.stringify(args[0]).includes('{"$group":{"_id":"$conversationId"}}')) return query;
+        const exec = query.exec.bind(query);
+        query.exec = (async () => {
+          await (landing ??= write());
+          return exec();
+        }) as never;
+        return query;
+      }) as never);
+    });
+    return () => spies.forEach((spy) => spy.mockRestore());
+  };
+
+  const charge = { user: userId, conversationId, tokenType: 'prompt', rawAmount: -1 } as const;
+  it.each([
+    ['a reply', () => reply('late')],
+    [
+      'an insert-only save',
+      () =>
+        messages.saveMessage(
+          { userId },
+          { conversationId, messageId: 'late', isCreatedByUser: false },
+          { insertOnly: true },
+        ),
+    ],
+    [
+      'an edit',
+      () =>
+        messages.saveMessage(
+          { userId },
+          { conversationId, messageId: 'late', text: 'Edited', userSubmittedPaths: ['/text'] },
+        ),
+    ],
+    [
+      'an import',
+      () => messages.bulkSaveMessages([{ conversationId, messageId: 'late', user: userId }]),
+    ],
+    ['a charge', () => bill('late')],
+    ['a single charge', () => transactions.createTransaction(charge)],
+    [
+      'a structured charge',
+      () => transactions.createStructuredTransaction({ ...charge, inputTokens: -1 }),
+    ],
+  ])(
+    'clears %s that a running turn saves after another request converted the chat',
+    async (_write, write) => {
+      const { Message, Transaction } = mongoose.models;
+      await runTurn(async () => {
+        await reply('reply');
+        await runTurn(convert);
+        await write();
+      });
+      const counted = { insightsAgentId: { $nin: ['', null] } };
+      expect((await Message.countDocuments()) + (await Transaction.countDocuments())).toBe(2);
+      expect(await Message.countDocuments(counted)).toBe(0);
+      expect(await Transaction.countDocuments(counted)).toBe(0);
+    },
+  );
+
+  it('leaves out what a running turn saves after the report cleared its temporary chat', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+      await runTurn(convert);
+      const restore = beforeReads(async () => {
+        await reply('late');
+        await bill('late');
+      });
+      expect(await totals(throughNextHour())).toEqual({ messages: 0, spend: null });
+      restore();
+    });
+    expect(await storedHints('Message')).toEqual(['']);
+    expect(await storedHints('Transaction')).toEqual(['']);
+  });
+
+  it('reads only the exclusion markers after a save while the chat was never converted', async () => {
+    const reads = jest.spyOn(mongoose.models.Conversation, 'find');
+    const markers = jest.spyOn(exclusions(), 'find');
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(markers).toHaveBeenCalledTimes(2);
+    reads.mockRestore();
+    markers.mockRestore();
+    expect(await storedHints('Message')).toEqual(['agent-a']);
+  });
+
+  it('lists no written feedback of a temporary chat', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await convert();
+    });
+    const restore = beforeReads(async () => {
+      await mongoose.models.Message.collection.insertOne({
+        conversationId,
+        messageId: 'late',
+        user: userId,
+        isCreatedByUser: false,
+        insightsAgentId: 'agent-a',
+        createdAt: new Date(),
+        feedback: { rating: 'thumbsDown', text: 'Saved after the conversion' },
+      });
+    });
+    const { comments } = await createInsightsMethods(mongoose).getInsights({
+      agentIds: ['agent-a'],
+      showDetails: false,
+      ...throughNextHour(),
+    });
+    restore();
+    expect(comments).toEqual([]);
   });
 
   it('keeps counting a saved chat whose conversion was interrupted after its marker', async () => {

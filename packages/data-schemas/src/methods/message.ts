@@ -21,8 +21,12 @@ import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
 import type { FileReferences } from './fileReferences';
+import {
+  insightsIdentityKey,
+  clearTemporaryRecords,
+  lookupInsightsAttributions,
+} from './insightsAttribution';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
-import { lookupInsightsAttributions, insightsIdentityKey } from './insightsAttribution';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
@@ -1307,6 +1311,7 @@ export function createMessageMethods(
         insightsAgentId: hints.get(insightsIdentityKey(attributionIdentity)),
       };
     }
+    const written = [{ ...attributionIdentity, insightsAgentId: options.insightsAgentId }];
     const paths = normalizeUserSubmittedPaths(update.userSubmittedPaths);
     const fields = normalizeUserSubmittedMessageFieldPaths(update.userSubmittedMessageFieldPaths);
     delete update.userSubmittedPaths;
@@ -1350,19 +1355,29 @@ export function createMessageMethods(
         );
         if (fast.value) {
           options.onWrite?.(fast.lastErrorObject?.updatedExisting === false, fast.value._id);
+          await clearTemporaryRecords(mongoose, written, deps.saveSession);
           return fast.value;
         }
       } catch (error) {
         if (deps.saveSession || !isDuplicateKeyError(error)) throw error;
       }
     }
-    return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
-      ...options,
-      session: deps.saveSession,
-      privateMessagePaths: privateMessagePaths(),
-      prepareAppUpdate: (current, sanitized) =>
-        prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
-    });
+    const merged = await findOneAndMergeMessageProvenance(
+      Message,
+      identity,
+      update,
+      paths,
+      fields,
+      {
+        ...options,
+        session: deps.saveSession,
+        privateMessagePaths: privateMessagePaths(),
+        prepareAppUpdate: (current, sanitized) =>
+          prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
+      },
+    );
+    if (merged) await clearTemporaryRecords(mongoose, written, deps.saveSession);
+    return merged;
   }
 
   /** A late writer may have already chosen a parent while the provider was generating. */
@@ -1686,6 +1701,13 @@ export function createMessageMethods(
           },
         );
         if (!existingOrInserted.value) return null;
+        if (existingOrInserted.lastErrorObject?.updatedExisting === false) {
+          await clearTemporaryRecords(
+            mongoose,
+            [{ ...attributionIdentity, insightsAgentId }],
+            deps.saveSession,
+          );
+        }
         if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
           return await reconcileSaved(existingOrInserted.value);
         }
@@ -2033,6 +2055,13 @@ export function createMessageMethods(
           result = failure.result;
           for (const { index } of failure.writeErrors) guarded.push(ordinary[index]);
         }
+        await clearTemporaryRecords(
+          mongoose,
+          attributionIdentities.map((identity) => ({
+            ...identity,
+            insightsAgentId: hints.get(insightsIdentityKey(identity)),
+          })),
+        );
       }
       // Ordinary imports stay batched; exceptional App rows are admitted one at a time.
       for (const op of guarded) {

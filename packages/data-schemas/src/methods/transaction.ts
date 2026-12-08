@@ -13,7 +13,7 @@ import type {
   IBalance,
 } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
-import { withInsightsAttribution } from './insightsAttribution';
+import { clearTemporaryRecords, withInsightsAttribution } from './insightsAttribution';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -697,6 +697,7 @@ export function createTransactionMethods(
     calculateTokenValue(transaction);
 
     await transaction.save();
+    await clearTemporaryRecords(mongoose, [indexedData]);
     if (!balance?.enabled) {
       return;
     }
@@ -740,6 +741,7 @@ export function createTransactionMethods(
     calculateStructuredTokenValue(transaction);
 
     await transaction.save();
+    await clearTemporaryRecords(mongoose, [indexedData]);
 
     if (!balance?.enabled) {
       return;
@@ -862,6 +864,7 @@ export function createTransactionMethods(
         docs.map((doc) => ({ ...doc, tenantId: tenantStorage.getStore()?.tenantId })),
       );
       await Transaction.insertMany(indexedDocs);
+      await clearTemporaryRecords(mongoose, indexedDocs);
     } catch (error) {
       logger.error('[bulkInsertTransactions] Error inserting transaction docs:', error);
       throw error;

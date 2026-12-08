@@ -763,7 +763,23 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             as: 'chats',
           },
         },
-        { $addFields: { insightsLive: { $in: ['$user', '$chats.user'] } } },
+        {
+          $addFields: {
+            insightsLive: {
+              $in: [
+                '$user',
+                {
+                  $map: {
+                    input: {
+                      $filter: { input: '$chats', cond: { $ne: ['$$this.isTemporary', true] } },
+                    },
+                    in: '$$this.user',
+                  },
+                },
+              ],
+            },
+          },
+        },
         { $match: { insightsLive: true } },
         { $limit: options.commentLimit ?? INSIGHTS_COMMENT_LIMIT },
         {

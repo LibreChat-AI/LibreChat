@@ -350,6 +350,40 @@ export async function includeInInsights(
   await Exclusion.deleteOne({ ...exclusionOf(chat), holders: { $lte: 0 } }, { session });
 }
 
+export async function clearTemporaryRecords(
+  mongoose: typeof import('mongoose'),
+  records: readonly (InsightsRecordIdentity & { insightsAgentId?: unknown })[],
+  session?: ClientSession,
+): Promise<void> {
+  const chats = new Map<string, ExcludedChat>();
+  for (const { conversationId, user, tenantId, insightsAgentId } of records) {
+    if (typeof insightsAgentId !== 'string' || insightsAgentId === '') continue;
+    if (!conversationId || user == null) continue;
+    const chat = { conversationId, user: user.toString(), ...(tenantId != null && { tenantId }) };
+    chats.set(insightsIdentityKey(chat), chat);
+  }
+  if (chats.size === 0) return;
+  const fields = { _id: 0, conversationId: 1, user: 1, tenantId: 1 };
+  await runAfterTransaction(session, async () => {
+    try {
+      const marked = await createInsightsExclusionModel(mongoose)
+        .find({ $or: [...chats.values()].map(exclusionOf) }, fields)
+        .lean<ExcludedChat[]>();
+      if (marked.length === 0) return;
+      const temporary = await (mongoose.models.Conversation as Model<IConversation>)
+        .find({ isTemporary: true, $or: marked.map(exclusionOf) }, fields)
+        .lean<ExcludedChat[]>();
+      const { hints } = getTurn();
+      for (const chat of temporary) {
+        hints.set(insightsIdentityKey(chat), '');
+        await storeAttribution(mongoose, chat, '', {});
+      }
+    } catch (error) {
+      logger.error('[clearTemporaryRecords] Failed to clear a temporary chat', error);
+    }
+  });
+}
+
 const exclusionBatchSize = 1000;
 
 export async function clearExcludedRecords(
