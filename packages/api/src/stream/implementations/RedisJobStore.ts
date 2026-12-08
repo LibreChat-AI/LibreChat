@@ -60,6 +60,11 @@ import {
   toWireRunSteps,
 } from '~/stream/interfaces/IJobStore';
 import {
+  PROVIDER_LEASE_CLOCK_LUA,
+  RENEW_PROVIDER_LEASE_LUA,
+  EXPIRED_PAUSED_LEASE_LUA,
+} from '../internal/providerLease';
+import {
   MAX_COALESCED_BYTES,
   MAX_COALESCED_EVENTS,
   resolveCoalesceWindowMs,
@@ -68,7 +73,6 @@ import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
-import { PROVIDER_LEASE_CLOCK_LUA, RENEW_PROVIDER_LEASE_LUA } from '../internal/providerLease';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
@@ -895,8 +899,8 @@ const PROVIDER_BEGIN_LUA =
   'if redis.call("HGET", KEYS[1], "providerExecutionStartedId") == ARGV[2] ' +
   'and (ARGV[4] ~= "" or redis.call("HEXISTS", KEYS[1], "providerLeaseToken") == 1) then return 0 end ' +
   'if ARGV[4] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseToken", ARGV[4], ' +
-  '"providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5])), "providerLeaseGraceMs", ARGV[6]) ' +
-  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs") end ' +
+  '"providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5])), "providerLeaseGraceMs", ARGV[6], "providerLeaseTtlMs", ARGV[5]) ' +
+  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs", "providerLeaseTtlMs") end ' +
   'redis.call("HSET", KEYS[1], "providerDrained", "0", "providerExecutionStartedId", ARGV[2]) ' +
   'if ARGV[3] ~= "" then redis.call("HSET", KEYS[1], "providerExecutionOwnerId", ARGV[3]) ' +
   'else redis.call("HDEL", KEYS[1], "providerExecutionOwnerId") end return 1';
@@ -3015,6 +3019,22 @@ export class RedisJobStore implements IJobStoreV2 {
           lease?.graceMs ?? '',
         ),
       ) === 1
+    );
+  }
+
+  async revokeExpiredPausedLease(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+  ): Promise<boolean> {
+    return (
+      (await this.redis.eval(
+        EXPIRED_PAUSED_LEASE_LUA,
+        1,
+        KEYS.job(streamId),
+        String(createdAt),
+        provider,
+      )) === 1
     );
   }
 
@@ -6301,6 +6321,11 @@ export class RedisJobStore implements IJobStoreV2 {
         data.queuedCompaction === 'claimed' ||
         data.queuedCompaction === 'closed'
           ? data.queuedCompaction
+          : undefined,
+      providerWriteEpoch: data.providerWriteEpoch ? Number(data.providerWriteEpoch) : undefined,
+      providerLeasePolicy:
+        data.providerLeaseTtlMs && data.providerLeaseGraceMs
+          ? { ttlMs: Number(data.providerLeaseTtlMs), graceMs: Number(data.providerLeaseGraceMs) }
           : undefined,
       providerWritesFenced:
         data.providerLeaseToken && data.providerExecutionStartedId === data.providerExecutionId

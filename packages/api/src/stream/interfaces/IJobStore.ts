@@ -298,6 +298,8 @@ export interface SerializableJobData {
    * true before provider startup and after the owner has fully unwound. */
   providerDrained?: boolean;
   providerWritesFenced?: true;
+  providerWriteEpoch?: number;
+  providerLeasePolicy?: Pick<ProviderLease, 'ttlMs' | 'graceMs'>;
   /** Exact segment certified by the host-loss recovery CAS, not by ordinary drain. */
   providerOwnerLossExecutionId?: string;
 
@@ -615,6 +617,7 @@ export type JobMetadataPatch = Partial<
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
     | 'providerDrained'
+    | 'providerWriteEpoch'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
   >
@@ -1093,6 +1096,12 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  revokeExpiredPausedLease?(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+  ): Promise<boolean>;
+
   renewProviderLease?(
     streamId: string,
     createdAt: number,

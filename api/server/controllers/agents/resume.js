@@ -12,6 +12,7 @@ const {
   checkAccess,
   resumedPersistence,
   isResumedUserStop,
+  refreshResumedSignal,
   createHandoffResumeObserver,
   handoffResumeFence,
   createHandoffStoreLoader,
@@ -875,7 +876,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   }
 
   const pendingJob = schedule.getJob();
-  const job = pendingJob && (await pendingJob);
+  let job = pendingJob && (await pendingJob);
   const rejected = schedule.rejectTarget(job);
   if (rejected) return sendGenerationJson(res, 409, rejected, generationProtocolVersion);
   if (!job) {
@@ -1733,6 +1734,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     let pausePersistenceFailed = false;
     let pausePersistenceFailureFinalized = false;
     try {
+      job = await refreshResumedSignal(GenerationJobManager, job);
       const startFixed = execution.beginFixed();
       if (startFixed) await startFixed;
       const fence = execution.staleFence({

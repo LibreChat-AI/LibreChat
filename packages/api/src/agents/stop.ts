@@ -17,6 +17,7 @@ import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
+import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
 import { resolveAbortedTurnPersistence } from './compaction';
@@ -324,7 +325,7 @@ export async function stopGeneration(
                     tenantId: job.tenantId,
                     conversationId: job.conversationId ?? streamId,
                   },
-                  job.createdAt,
+                  job.providerWriteEpoch ?? generationWriteEpoch(job.createdAt),
                 );
               }
               return persistStoppedTurn(pending, {

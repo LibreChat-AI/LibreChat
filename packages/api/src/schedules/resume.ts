@@ -470,16 +470,15 @@ function createResumeExecution(
     },
     beginPublic: (lease, recovery) => {
       if (fixed) return;
-      const start =
-        lease && jobs.beginFencedChatProvider
-          ? jobs.beginFencedChatProvider(
-              streamId,
-              job.createdAt,
-              provider,
-              recovery ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
-              lease,
-            )
-          : jobs.beginProviderExecution(streamId, job.createdAt, provider);
+      const start = jobs.beginFencedChatProvider
+        ? jobs.beginFencedChatProvider(
+            streamId,
+            job.createdAt,
+            provider,
+            recovery ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
+            lease,
+          )
+        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
       return start.then((ok) => {
         if (!ok)
           throw Object.assign(new Error('Generation stopped before provider resume'), {
@@ -657,6 +656,20 @@ export function resumedPersistence(
     read: (operation) => retryRedisFinalization(recovery, operation),
     outcome: (input) => (interrupted ? { status: 'interrupted' } : completedOutcome(input)),
   };
+}
+
+export async function refreshResumedSignal(
+  jobs: Pick<GenerationJobManagerClass, 'getJob'>,
+  job: GenerationJob,
+): Promise<GenerationJob> {
+  if (!isRedisStreamInterrupted(job.abortController.signal)) return job;
+  const current = await jobs.getJob(job.streamId);
+  if (current?.createdAt !== job.createdAt || current.abortController.signal.aborted) {
+    throw Object.assign(new Error('Generation stopped before provider resume'), {
+      code: 'RUN_REPLACED',
+    });
+  }
+  return { ...job, abortController: current.abortController };
 }
 
 export function isResumedUserStop(signal: AbortSignal): boolean {

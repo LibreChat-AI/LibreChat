@@ -12,6 +12,7 @@ if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] or
    redis.call('HGET', KEYS[1], 'providerExecutionId') ~= ARGV[2] or
    redis.call('HGET', KEYS[1], 'providerLeaseToken') ~= ARGV[3] or
    redis.call('HGET', KEYS[1], 'providerDrained') ~= '0' then return 0 end
+if redis.call('HGET', KEYS[1], 'providerLeaseRevoked') == ARGV[2] then return 0 end
 local expires = tonumber(redis.call('HGET', KEYS[1], 'providerLeaseExpiresAt'))
 if not expires or expires <= now then return 0 end
 local next = math.max(expires, now + tonumber(ARGV[4]))
@@ -68,3 +69,23 @@ export function monitorProviderLease({
   arm(startedAt);
   return stop;
 }
+
+/** Reserve space for resumed segments without changing the public generation id. */
+export function generationWriteEpoch(createdAt: number): number {
+  return createdAt * 1024;
+}
+
+export const EXPIRED_PAUSED_LEASE_LUA: string =
+  PROVIDER_LEASE_CLOCK_LUA +
+  `
+if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] or
+   redis.call('HGET', KEYS[1], 'status') ~= 'requires_action' or
+   redis.call('HGET', KEYS[1], 'providerExecutionId') ~= ARGV[2] or
+   redis.call('HGET', KEYS[1], 'providerExecutionStartedId') ~= ARGV[2] or
+   not redis.call('HGET', KEYS[1], 'providerLeaseToken') then return 0 end
+local expires = tonumber(redis.call('HGET', KEYS[1], 'providerLeaseExpiresAt'))
+local grace = tonumber(redis.call('HGET', KEYS[1], 'providerLeaseGraceMs'))
+if not expires or not grace or now < expires + grace then return 0 end
+redis.call('HSET', KEYS[1], 'providerLeaseRevoked', ARGV[2])
+return 1
+`;

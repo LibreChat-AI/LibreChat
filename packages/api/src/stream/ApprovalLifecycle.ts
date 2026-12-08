@@ -20,11 +20,13 @@ import {
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
 } from '~/stream/interfaces/IJobStore';
+import { generationWriteEpoch } from './internal/providerLease';
 
 export interface ApprovalLifecycleCallbacks {
+  revokePausedWrites?: (job: SerializableJobData, epoch: number) => Promise<boolean>;
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
   onPaused?: (streamId: string, createdAt: number) => void;
-  onResumed?: (streamId: string, createdAt: number) => void;
+  onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
   onExpired?: (streamId: string, createdAt: number) => void;
   onPausePersistenceFailed?: (
     streamId: string,
@@ -412,9 +414,6 @@ export class ApprovalLifecycle {
     ) {
       return false;
     }
-    // This generation epoch is reused by resume. Do not let an earlier leased
-    // segment retain Mongo write authority while the resumed segment starts.
-    if (job.providerWritesFenced && job.providerDrained !== true) return false;
     // Do not replace the paused segment until its fixed conversation writers have closed.
     if (
       job.fixedScheduleToken &&
@@ -449,6 +448,29 @@ export class ApprovalLifecycle {
      * into its execution-bound marker (see `steerQuotesExecutionId`). A
      * legacy resumer never reaches this code — its execution rewrite alone
      * invalidates the previous owner's marker. */
+    let epoch: number | undefined;
+    if (job.providerWritesFenced) {
+      if (expectedActionId != null && job.pendingAction.actionId !== expectedActionId) return false;
+      if (
+        !job.providerExecutionId ||
+        !resumePatch?.providerExecutionId ||
+        resumePatch.providerExecutionId === job.providerExecutionId
+      )
+        return false;
+      epoch = (job.providerWriteEpoch ?? generationWriteEpoch(job.createdAt)) + 1;
+      if (!Number.isSafeInteger(epoch) || epoch >= generationWriteEpoch(job.createdAt + 1))
+        return false;
+      if (
+        job.providerDrained !== true &&
+        !(await this.store.revokeExpiredPausedLease?.(
+          streamId,
+          job.createdAt,
+          job.providerExecutionId,
+        ))
+      )
+        return false;
+      if (!(await this.callbacks.revokePausedWrites?.(job, epoch))) return false;
+    }
     const { steerQuotesCapable, ...ownerPatch } = resumePatch ?? {};
     const boundPatch = {
       ...ownerPatch,
@@ -480,15 +502,20 @@ export class ApprovalLifecycle {
       /** Ownership can move across replicas on resume. Owner-specific fields
        *  must change in this SAME CAS: once status is `running`, steering
        *  routes are live and may atomically inspect them. */
-      patch: { lastActiveAt: Date.now(), ...boundPatch },
+      patch: {
+        lastActiveAt: Date.now(),
+        ...boundPatch,
+        ...(epoch != null && { providerWriteEpoch: epoch }),
+      },
       expectActionId: expectedActionId,
       expectCreatedAt: job.createdAt,
-      expectProviderExecutionId: job.fixedScheduleToken
-        ? job.providerExecutionId
-        : expectedProviderExecutionId,
+      expectProviderExecutionId:
+        job.fixedScheduleToken || job.providerWritesFenced
+          ? job.providerExecutionId
+          : expectedProviderExecutionId,
     });
     if (resumed) {
-      this.callbacks.onResumed?.(streamId, job.createdAt);
+      await this.callbacks.onResumed?.(streamId, job.createdAt, epoch != null);
     }
     return resumed;
   }
