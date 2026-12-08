@@ -198,3 +198,91 @@ it('does not guess at the copy outcome when the intent or fact cannot be read', 
     });
     expect(fork).not.toHaveBeenCalled();
   }));
+
+const turn = {
+  agentId: 'agent',
+  conversationId: 'copy',
+  parentMessageId: 'mapped',
+  clientRequestId: 'request',
+  userMessageId: 'user-message',
+  responseMessageId: 'response-message',
+  generationId: 'generation',
+  generationCreatedAt: 100,
+};
+
+it('binds only the copied anchor and settles only from the exact created turn', () =>
+  tenantStorage.run(scope, async () => {
+    const { service, fork } = fixture();
+    const handoff = service();
+    const request = draft();
+    const { id } = await handoff.issue(scope, request);
+    const prepared = await handoff.prepare(scope, id, request.input);
+    if (prepared.status !== 'copied') throw new Error('Expected a copied branch');
+    expect(prepared.fact).toEqual(copied);
+    await expect(
+      prepared.admission.bind(
+        scope,
+        request.input,
+        { ...turn, parentMessageId: 'tip' },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+    const observe = await prepared.admission.bind(
+      scope,
+      request.input,
+      turn,
+      new AbortController().signal,
+    );
+    await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+      admission: { status: 'bound' },
+    });
+    await observe({ ...turn, userMessageId: 'other-message' });
+    await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+      admission: { status: 'bound' },
+    });
+    await observe(turn);
+    await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+      admission: { status: 'settled' },
+    });
+    const replay = await service(stores[1]).prepare(scope, id, request.input);
+    if (replay.status !== 'copied') throw new Error('Expected the existing copy');
+    await expect(
+      replay.admission.bind(scope, request.input, turn, new AbortController().signal),
+    ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+    expect(fork).toHaveBeenCalledTimes(1);
+  }));
+
+it.each(['lost acknowledgment', 'revoked authority', 'abort'] as const)(
+  'never grants or reopens admission after %s at the bind',
+  (failure) =>
+    tenantStorage.run(scope, async () => {
+      const { service, authorize, fork } = fixture();
+      const controller = new AbortController();
+      const handoff = service({
+        ...stores[0],
+        async bind(...args) {
+          const bound = await stores[0].bind(...args);
+          if (failure === 'lost acknowledgment') throw new Error('reply lost');
+          if (failure === 'revoked authority') authorize.mockResolvedValueOnce(false);
+          if (failure === 'abort') controller.abort();
+          return bound;
+        },
+      });
+      const request = draft();
+      const { id } = await handoff.issue(scope, request);
+      const prepared = await handoff.prepare(scope, id, request.input);
+      if (prepared.status !== 'copied') throw new Error('Expected a copied branch');
+      await expect(
+        prepared.admission.bind(scope, request.input, turn, controller.signal),
+      ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+      await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+        admission: { status: 'bound' },
+      });
+      const replay = await service(stores[1]).prepare(scope, id, request.input);
+      if (replay.status !== 'copied') throw new Error('Expected the existing copy');
+      await expect(
+        replay.admission.bind(scope, request.input, turn, new AbortController().signal),
+      ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+      expect(fork).toHaveBeenCalledTimes(1);
+    }),
+);

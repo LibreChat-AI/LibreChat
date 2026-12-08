@@ -259,6 +259,11 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  checkHandoffRequest: (...args) =>
+    jest.requireActual('@librechat/api').checkHandoffRequest(...args),
+  bindHandoffTurn: (...args) => jest.requireActual('@librechat/api').bindHandoffTurn(...args),
+  handoffFailureWriter: (...args) =>
+    jest.requireActual('@librechat/api').handoffFailureWriter(...args),
   assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
   partialAssistantFields: (...args) =>
     jest.requireActual('@librechat/api').partialAssistantFields(...args),
@@ -681,6 +686,109 @@ describe('ResumableAgentController resume metadata', () => {
       expect(options.initialMetadata.isNewConversation).toBe(true);
       expect(options.initialMetadata).not.toHaveProperty('channelExecution');
       expect(options.initialMetadata).not.toHaveProperty('terminalPersistenceOwner');
+    },
+  );
+
+  it.each(['created', 'wrong-leaf', 'stale', 'no-start', 'rejected', 'forged'])(
+    'uses only trusted initialized handoff admission: %s',
+    async (mode) => {
+      mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+      const observe = jest.fn().mockResolvedValue(undefined);
+      const bind = jest.fn(async () => {
+        expect(initializeClient).toHaveBeenCalledTimes(1);
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'started' }));
+        expect(observe).not.toHaveBeenCalled();
+        if (mode === 'rejected') throw new Error('handoff refused');
+        return observe;
+      });
+      const admission = { bind };
+      const sendMessage = jest.fn((_text, options) => {
+        expect(options.parentMessageId).toBe('mapped-anchor');
+        if (mode === 'created' || mode === 'stale' || mode === 'wrong-leaf') {
+          const message = {
+            conversationId: options.conversationId,
+            parentMessageId: options.parentMessageId,
+            messageId: options.preallocatedUserMessageId,
+          };
+          options.beforeTurnStart(
+            message,
+            options.preallocatedResponseMessageId,
+            mode === 'wrong-leaf' ? 'another-branch' : 'mapped-anchor',
+          );
+          mockGenerationJobManager.getJobStore().getJob.mockResolvedValue({
+            createdEventEmitted: true,
+            streamId: 'conversation-123',
+            createdAt: mode === 'stale' ? 1001 : 1000,
+            userId: 'user-123',
+            tenantId: 'tenant-1',
+            conversationId: 'conversation-123',
+            idempotencyClientRequestId: 'handoff-request',
+            userMessage: message,
+            responseMessageId: options.preallocatedResponseMessageId,
+          });
+          options.onStart(message, options.preallocatedResponseMessageId);
+        }
+        return new Promise(() => {});
+      });
+      const initializeClient = jest
+        .fn()
+        .mockResolvedValue({ client: { options: { agent: { id: 'agent_target' } }, sendMessage } });
+      const req = {
+        user: { id: 'user-123', tenantId: 'tenant-1' },
+        resolvedConversation: {
+          conversationId: 'conversation-123',
+          user: 'user-123',
+          tenantId: 'tenant-1',
+        },
+        body: {
+          text: 'Continue this copy.',
+          conversationId: 'conversation-123',
+          parentMessageId: 'mapped-anchor',
+          clientRequestId: 'handoff-request',
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'agent_target' } },
+          handoffAdmission: admission,
+        },
+        config: {},
+      };
+      const res = createResumableResponse();
+      await AgentController(
+        req,
+        res,
+        jest.fn(),
+        initializeClient,
+        null,
+        mode === 'forged' ? undefined : admission,
+      );
+      await nextTick();
+      if (mode === 'forged') {
+        expect(bind).not.toHaveBeenCalled();
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        return;
+      }
+      const turn = {
+        agentId: 'agent_target',
+        conversationId: 'conversation-123',
+        parentMessageId: 'mapped-anchor',
+        clientRequestId: 'handoff-request',
+        userMessageId: expect.any(String),
+        responseMessageId: expect.any(String),
+        generationId: 'conversation-123',
+        generationCreatedAt: 1000,
+      };
+      expect(bind).toHaveBeenCalledWith(
+        { userId: 'user-123', tenantId: 'tenant-1' },
+        req.body.text,
+        turn,
+        expect.any(AbortSignal),
+      );
+      expect(sendMessage).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
+      if (mode === 'created') expect(observe).toHaveBeenCalledWith(turn);
+      else expect(observe).not.toHaveBeenCalled();
+      if (mode === 'wrong-leaf' || mode === 'rejected') {
+        expect(mockGenerationJobManager.emitChunk).not.toHaveBeenCalled();
+        expect(mockSaveMessage).not.toHaveBeenCalled();
+      }
     },
   );
 

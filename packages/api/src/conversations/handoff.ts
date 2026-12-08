@@ -6,13 +6,140 @@ import type {
   HandoffScope,
   HandoffStore,
 } from '@librechat/data-schemas';
+import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { createNativeFork } from './fork';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
+type HandoffTurn = Parameters<HandoffStore['bind']>[3];
 type Fork = ReturnType<typeof createNativeFork>['forkConversationWithAnchor'];
 type Options = Pick<Parameters<Fork>[0], 'filters' | 'legacyPii' | 'interfaceConfig'>;
 type Draft = Omit<HandoffIntent, 'inputDigest'> & { input: string };
-type Result = { status: 'denied' | 'unconfirmed' } | { status: 'copied'; fact: HandoffForkFact };
+type Refused = { status: 'denied' | 'unconfirmed' };
+type Result = Refused | { status: 'copied'; fact: HandoffForkFact };
+type Observe = (turn: HandoffTurn) => Promise<void>;
+
+/** Server-only capability. Never construct it from a chat request body. */
+export interface HandoffAdmission {
+  bind(
+    scope: HandoffScope,
+    input: string,
+    turn: HandoffTurn,
+    signal: AbortSignal,
+  ): Promise<Observe>;
+}
+
+function notAdmitted(): Error {
+  return Object.assign(new Error('Session handoff admission was not confirmed.'), {
+    code: 'HANDOFF_NOT_ADMITTED',
+    status: 409,
+  });
+}
+
+type Shape = {
+  body: {
+    conversationId?: string;
+    clientRequestId?: string;
+    parentMessageId?: string;
+    overrideConvoId?: string;
+    overrideUserMessageId?: string;
+    overrideParentMessageId?: string;
+    responseMessageId?: string;
+    editedContent?: unknown;
+    isRegenerate?: boolean;
+    isContinued?: boolean;
+    compact?: boolean;
+    recoverySteerId?: string;
+    endpointOption?: { endpoint?: string };
+  };
+  _isAgentTrigger?: boolean;
+};
+
+export function checkHandoffRequest(req: Shape, scheduled: boolean): void {
+  const body = req.body;
+  if (
+    scheduled ||
+    req._isAgentTrigger ||
+    body.endpointOption?.endpoint !== 'agents' ||
+    !body.conversationId ||
+    body.conversationId === 'new' ||
+    !body.parentMessageId ||
+    typeof body.clientRequestId !== 'string' ||
+    !body.clientRequestId ||
+    body.clientRequestId.startsWith('steer-recovery:') ||
+    body.overrideConvoId != null ||
+    body.overrideUserMessageId != null ||
+    body.overrideParentMessageId != null ||
+    body.responseMessageId != null ||
+    body.editedContent != null ||
+    body.isRegenerate ||
+    body.isContinued ||
+    body.compact ||
+    body.recoverySteerId != null
+  ) {
+    throw notAdmitted();
+  }
+}
+
+/** A refused handoff must not create synthetic history on the copy. */
+export function handoffFailureWriter<Args extends unknown[], Result>(
+  handoff: HandoffAdmission | undefined,
+  hasStarted: () => boolean,
+  save: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result | void> {
+  if (handoff == null) return save;
+  return async (...args) => {
+    if (hasStarted()) return save(...args);
+  };
+}
+
+type Started = {
+  conversationId?: string | null;
+  parentMessageId?: string | null;
+  messageId: string;
+};
+
+export async function bindHandoffTurn(
+  handoff: HandoffAdmission,
+  scope: HandoffScope,
+  text: string,
+  turn: HandoffTurn,
+  signal: AbortSignal,
+  readJob: () => Promise<SerializableJobData | null | undefined>,
+): Promise<{
+  verify: (message: Started, response: string, historyLeaf: string | undefined) => void;
+  observe: (message: Started, response: string) => Promise<void>;
+}> {
+  const observe = await handoff.bind(scope, text, turn, signal);
+  const matches = (message: Started, response: string) =>
+    message.conversationId === turn.conversationId &&
+    message.parentMessageId === turn.parentMessageId &&
+    message.messageId === turn.userMessageId &&
+    response === turn.responseMessageId;
+  return {
+    verify(message, response, historyLeaf) {
+      if (signal.aborted || historyLeaf !== turn.parentMessageId || !matches(message, response)) {
+        throw notAdmitted();
+      }
+    },
+    async observe(message, response) {
+      if (!matches(message, response)) return;
+      const job = await readJob();
+      if (
+        job?.createdEventEmitted === true &&
+        job.streamId === turn.generationId &&
+        job.createdAt === turn.generationCreatedAt &&
+        job.userId === scope.userId &&
+        job.tenantId === scope.tenantId &&
+        job.conversationId === turn.conversationId &&
+        job.idempotencyClientRequestId === turn.clientRequestId &&
+        job.userMessage != null &&
+        matches(job.userMessage, job.responseMessageId ?? '')
+      ) {
+        await observe(turn);
+      }
+    },
+  };
+}
 
 interface Ports {
   store: HandoffStore;
@@ -26,6 +153,11 @@ interface Handoff {
   /** Issue from an already-authorized server selection. Copy and replay require fresh authority. */
   issue(scope: HandoffScope, draft: Draft): Promise<{ id: string }>;
   copy(scope: HandoffScope, id: string, input: string): Promise<Result>;
+  prepare(
+    scope: HandoffScope,
+    id: string,
+    input: string,
+  ): Promise<Refused | { status: 'copied'; fact: HandoffForkFact; admission: HandoffAdmission }>;
 }
 
 function digest(input: string): string {
@@ -38,7 +170,7 @@ function active(intent: HandoffIntent): boolean {
 
 /** Does not admit, enqueue or start a turn, including on replay. */
 export function createSessionHandoff({ store, authorize, fork, logger }: Ports): Handoff {
-  return {
+  const handoff: Handoff = {
     async issue(scope, draft) {
       const { selection, targetAgent, expiresAt, input } = structuredClone(draft);
       const { conversationId, anchor, lineage } = selection;
@@ -106,5 +238,72 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
         return { status: 'unconfirmed' };
       }
     },
+    async prepare(scope, id, input) {
+      const owner = { ...scope };
+      const result = await handoff.copy(owner, id, input);
+      if (result.status !== 'copied') return result;
+      const {
+        conversationId,
+        anchor: { messageId },
+      } = result.fact;
+      const confirmedDigest = digest(input);
+      return {
+        ...result,
+        admission: {
+          async bind(principal, text, resolved, signal) {
+            const turn = { ...resolved };
+            if (
+              signal.aborted ||
+              principal.userId !== owner.userId ||
+              principal.tenantId !== owner.tenantId ||
+              turn.conversationId !== conversationId ||
+              turn.parentMessageId !== messageId ||
+              typeof text !== 'string' ||
+              digest(text) !== confirmedDigest
+            ) {
+              throw notAdmitted();
+            }
+            try {
+              const entry = await store.read(owner, id);
+              if (entry?.fact?.conversationId === conversationId && entry.admission == null) {
+                const { intent } = entry;
+                const allowed = async () =>
+                  (await authorize(owner, structuredClone(intent))) &&
+                  active(intent) &&
+                  !signal.aborted;
+                if (
+                  intent.targetAgent === turn.agentId &&
+                  (await allowed()) &&
+                  (await store.bind(owner, id, confirmedDigest, turn)) &&
+                  (await allowed())
+                ) {
+                  return async (observed) => {
+                    if (
+                      !(Object.keys(turn) as (keyof HandoffTurn)[]).every(
+                        (key) => turn[key] === observed[key],
+                      )
+                    ) {
+                      return;
+                    }
+                    try {
+                      await store.settle(owner, id, turn);
+                    } catch (error) {
+                      logger.error(
+                        'Session handoff receipt not confirmed',
+                        getSafeErrorMetadata(error),
+                      );
+                    }
+                  };
+                }
+              }
+            } catch (error) {
+              logger.error('Session handoff admission not confirmed', getSafeErrorMetadata(error));
+            }
+            throw notAdmitted();
+          },
+        },
+      };
+    },
   };
+  return handoff;
 }

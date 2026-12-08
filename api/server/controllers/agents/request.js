@@ -19,6 +19,9 @@ const {
   GenerationJobManager,
   getTrustedNewConversationId,
   buildGenerationStartedResponse,
+  checkHandoffRequest,
+  bindHandoffTurn,
+  handoffFailureWriter,
   createConvoPersistenceSignal,
   recoverTurnMessageReference,
   filterPersistableAbortContent,
@@ -805,7 +808,15 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Resumable Agent Controller - Generation runs independently of HTTP connection.
  * Returns streamId immediately, client subscribes separately via SSE.
  */
-const ResumableAgentController = async (req, res, next, initializeClient, generateTitle) => {
+/** @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only. */
+const ResumableAgentController = async (
+  req,
+  res,
+  next,
+  initializeClient,
+  generateTitle,
+  handoff,
+) => {
   applyForcedTemporaryRequest(req);
   const startupTelemetry = getAgentStartupTelemetry(req);
   let generationProtocolVersion = negotiateNewGenerationProtocol(req);
@@ -826,6 +837,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   const submittedParent = parentMessageId;
 
   const isScheduledFire = isScheduleFireRequest(req);
+  if (handoff) checkHandoffRequest(req, isScheduledFire);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
   const scheduledFor = isScheduledFire ? bodyScheduledFor : null;
   const scheduleConfigRevision = isScheduledFire ? bodyScheduleConfigRevision : undefined;
@@ -1634,6 +1646,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   }
 
   let client = null;
+  let userMessage;
   let verifiedInitialAgentId = null;
   let jobCreatedAt;
   let appendEpoch;
@@ -1932,7 +1945,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             initialAgentId: verifiedInitialAgentId,
           },
         }),
-        save: saveErrorTurn,
+        save: handoffFailureWriter(handoff, () => userMessage != null, saveErrorTurn),
         settle: () => disconnectSnapshots.settle(),
       },
     });
@@ -2259,6 +2272,26 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
 
+    const handoffTurn =
+      handoff &&
+      (await bindHandoffTurn(
+        handoff,
+        { userId, tenantId },
+        text,
+        {
+          agentId: verifiedInitialAgentId,
+          conversationId,
+          parentMessageId,
+          clientRequestId,
+          userMessageId: preallocatedUserMessageId,
+          responseMessageId: preallocatedResponseMessageId,
+          generationId: streamId,
+          generationCreatedAt: jobCreatedAt,
+        },
+        job.abortController.signal,
+        () => GenerationJobManager.getJobStore().getJob(streamId),
+      ));
+
     const agentsConfig = req.config?.endpoints?.[EModelEndpoint.agents];
     const eventActorAgents = [
       client?.options?.agent,
@@ -2322,7 +2355,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       GenerationJobManager.setContentParts(streamId, client.contentParts, jobCreatedAt);
     }
 
-    let userMessage;
     let liveResponseMessageId = preallocatedResponseMessageId;
 
     /** What this turn's message writes reported about the conversation row: the
@@ -2496,7 +2528,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             logger.error('[ResumableAgentController] Failed to persist start metadata', err);
           });
 
-          GenerationJobManager.emitChunk(
+          const created = GenerationJobManager.emitChunk(
             streamId,
             {
               created: true,
@@ -2518,6 +2550,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               }),
             },
             { expectedCreatedAt: jobCreatedAt },
+          );
+          (handoffTurn
+            ? created.then(() => handoffTurn.observe(userMsg, respMsgId))
+            : created
           ).catch((err) => {
             logger.error('[ResumableAgentController] Failed to queue created event', err);
           });
@@ -2527,6 +2563,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           user: userId,
           onStart,
           getReqData,
+          beforeTurnStart: handoffTurn?.verify,
           isContinued,
           isRegenerate,
           isCompaction,
@@ -3649,12 +3686,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       const initializationError = initializationFailure
         ? JSON.stringify(initializationFailure)
         : getUserFacingGenerationError(error, req.config, 'Failed to start generation');
-      const persistInitializationError = shouldPersistEventInitializationError(req, {
-        streamStarted,
-        isNewConversation: isNewConvo,
-        failureCode: initializationFailure?.code,
-        hasValidatedDecision: req._codeEnvironmentDecision != null,
-      });
+      const persistInitializationError =
+        !handoff &&
+        shouldPersistEventInitializationError(req, {
+          streamStarted,
+          isNewConversation: isNewConvo,
+          failureCode: initializationFailure?.code,
+          hasValidatedDecision: req._codeEnvironmentDecision != null,
+        });
       const completionPromise = persistInitializationError
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
             beforeErrorPublication: () =>
