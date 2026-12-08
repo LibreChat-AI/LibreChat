@@ -190,7 +190,11 @@ export async function warnOnMissingSearchTokens(connection: Connection): Promise
           return { name, pending: true };
         }
         const filter = buildSearchTokenFilter(fields, PLAN_PROBE_QUERY);
-        /** Planned, never run; async so a synchronous throw rejects inside `Promise.all`. */
+        /**
+         * Planned, never run: one candidate index per `$or` branch leaves no trial to execute.
+         * No `maxTimeMS`, since explain honours it only on the outer command, a form DocumentDB
+         * does not document. Async, so a synchronous throw also lands in the `catch` below.
+         */
         const plan = async () =>
           filter ? collection.find(filter).limit(1).explain('queryPlanner') : null;
         const [unmigrated, explain] = await Promise.all([
@@ -198,7 +202,11 @@ export async function warnOnMissingSearchTokens(connection: Connection): Promise
             projection: { _id: 1 },
             maxTimeMS: STARTUP_PROBE_MAX_TIME_MS,
           }),
-          plan(),
+          /** An engine that cannot explain the filter still gets the token warning above. */
+          plan().catch((error: unknown) => {
+            logger.error(`[SearchTokenMigration] Failed to plan people search on ${name}:`, error);
+            return null;
+          }),
         ]);
         const planner: Document | undefined = explain?.queryPlanner;
         return {
@@ -218,8 +226,13 @@ export async function warnOnMissingSearchTokens(connection: Connection): Promise
     const scanned = checks.flatMap((check) => (check?.scanned ? [check] : []));
     if (scanned.length > 0) {
       const version = scanned.find((check) => check.version != null)?.version;
+      /** The remedy is known only for planner v1; a later planner that still scans gets the plan alone. */
+      const remedy =
+        version == null || version === 1
+          ? ' Amazon DocumentDB query planner v1 uses an index for $regex only with hint(); set the cluster parameter plannerVersion to 2.0.'
+          : '';
       logger.warn(
-        `[SearchTokenMigration] The database plans people search on ${scanned.map((check) => check.name).join(' and ')} as a collection scan although the search token indexes exist${version != null ? ` (query planner version ${version})` : ''}. Amazon DocumentDB query planner v1 uses an index for $regex only with hint(); set the cluster parameter plannerVersion to 2.0.`,
+        `[SearchTokenMigration] The database plans people search on ${scanned.map((check) => check.name).join(' and ')} as a collection scan although the search token indexes exist${version != null ? ` (query planner version ${version})` : ''}.${remedy}`,
       );
     }
   } catch (error) {

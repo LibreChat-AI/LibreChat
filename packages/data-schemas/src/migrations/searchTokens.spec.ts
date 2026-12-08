@@ -277,10 +277,20 @@ describe('warnOnMissingSearchTokens', () => {
     );
   });
 
-  it('names the query planner version Amazon DocumentDB reports with a scanning plan', async () => {
+  /** A server whose collections all have the token indexes, answering the two probes as given. */
+  const server = (probes: { findOne: () => Promise<unknown>; explain: () => Promise<unknown> }) => {
     const indexes = [...USER_SEARCH_TOKEN_FIELDS, ...GROUP_SEARCH_TOKEN_FIELDS]
       .flatMap(searchTokenIndexes)
       .map((key) => ({ key }));
+    const collection = {
+      indexes: async () => indexes,
+      findOne: probes.findOne,
+      find: () => ({ limit: () => ({ explain: probes.explain }) }),
+    };
+    return { db: { collection: () => collection } } as unknown as typeof mongoose.connection;
+  };
+
+  it('names the query planner version Amazon DocumentDB reports with a scanning plan', async () => {
     /** The explain output AWS documents for an unhinted `$regex` on planner v1. */
     const explain = async () => ({
       queryPlanner: {
@@ -289,21 +299,28 @@ describe('warnOnMissingSearchTokens', () => {
         winningPlan: { stage: 'COLLSCAN' },
       },
     });
-    const documentdb = {
-      db: {
-        collection: () => ({
-          indexes: async () => indexes,
-          findOne: async () => null,
-          find: () => ({ limit: () => ({ explain }) }),
-        }),
-      },
-    };
-    await warnOnMissingSearchTokens(documentdb as unknown as typeof mongoose.connection);
+    await warnOnMissingSearchTokens(server({ findOne: async () => null, explain }));
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('users and groups as a collection scan'),
     );
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('(query planner version 1)'));
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('(query planner version 1). Amazon DocumentDB query planner v1'),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('plannerVersion to 2.0'));
+  });
+
+  it('still warns about missing tokens when the server cannot explain the search filter', async () => {
+    const explain = () => Promise.reject(new Error('explain is not supported'));
+    await warnOnMissingSearchTokens(server({ findOne: async () => ({ _id: 1 }), explain }));
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Some users and groups lack search tokens'),
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to plan people search'),
+      expect.any(Error),
+    );
   });
 
   it('stays quiet on a database with no users or groups yet', async () => {
