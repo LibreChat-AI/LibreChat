@@ -1,5 +1,6 @@
 import { apiBaseUrl } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { isSafeRedirect } from '~/utils/redirect';
 
 /** The providers this app has a connect flow for, by the segment of the callback path. */
 export const providers = ['github', 'linear'] as const;
@@ -22,6 +23,7 @@ const RETURN = 'events_connect_return';
 const STATE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const CODE = /^[A-Za-z0-9_.~-]{1,512}$/;
 const INSTALLATION = /^[1-9][0-9]{0,15}$/;
+let staged: Pending | null | undefined;
 
 /**
  * What a provider handed the callback address: an authorization code and the state the install
@@ -91,6 +93,7 @@ function stored(now: number): Pending | undefined {
 }
 
 export function clear(): void {
+  staged = undefined;
   try {
     window.sessionStorage.removeItem(PENDING);
   } catch {
@@ -98,29 +101,40 @@ export function clear(): void {
   }
 }
 
-/**
- * The callback this page load is for. A query is read once, kept in the tab for the trip
- * through sign-in, and taken off the address before anything else can read the address: the
- * login redirect, a copied link, the history entry and telemetry all see the bare path.
- */
-export function take(provider: SetupProvider, now = Date.now()): Pending | undefined {
-  const { search, pathname } = window.location;
-  if (!search) {
-    const saved = stored(now);
-    return saved?.provider === provider ? saved : undefined;
+/** Scrub the provider's address before the browser router snapshots it. */
+export function stage(provider: string | undefined, now = Date.now()): void {
+  const { search, hash, pathname } = window.location;
+  if (!search && !hash) {
+    return;
+  }
+  window.history.replaceState(window.history.state, '', pathname);
+  if (!search || !isProvider(provider)) {
+    return;
   }
   const pending = fromQuery(provider, search, now);
-  window.history.replaceState(window.history.state, '', pathname);
   try {
     if (pending) {
       window.sessionStorage.setItem(PENDING, JSON.stringify(pending));
     } else {
       window.sessionStorage.removeItem(PENDING);
     }
+    staged = undefined;
   } catch {
-    /* The callback still works in this page load; a sign-in on the way would need a new one. */
+    // The callback still works in this page load.
+    staged = pending ?? null;
   }
-  return pending;
+}
+
+/** Read the staged callback, or recover the one saved for the trip through sign-in. */
+export function take(provider: string | undefined, now = Date.now()): Pending | undefined {
+  stage(provider, now);
+  if (!isProvider(provider)) {
+    return undefined;
+  }
+  const saved = staged === undefined ? stored(now) : staged;
+  return saved?.provider === provider && saved.savedAt <= now && now - saved.savedAt < MAX_AGE_MS
+    ? saved
+    : undefined;
 }
 
 /** Where the person was when they left to connect, so the callback can lead back there. */
@@ -136,7 +150,9 @@ export function remember(path: string): void {
 export function returnPath(): string | undefined {
   try {
     const path = window.sessionStorage.getItem(RETURN) ?? '';
-    return /^\/(?!\/)/.test(path) && !path.includes('/events/connect') ? path : undefined;
+    return isSafeRedirect(path) && !path.toLowerCase().includes('/events/connect')
+      ? path
+      : undefined;
   } catch {
     return undefined;
   }

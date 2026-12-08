@@ -213,7 +213,7 @@ test.describe('UI scale layout', () => {
     page,
   }) => {
     const user = getE2EUser();
-    const conversationIds = [randomUUID(), randomUUID(), randomUUID()];
+    const conversationIds = Array.from({ length: 8 }, () => randomUUID());
     const now = Date.now();
     await page.setViewportSize({ width: 1280, height: 720 });
     await clearUserConversations(user.email);
@@ -250,7 +250,7 @@ test.describe('UI scale layout', () => {
       await expect(offscreenRow).toBeVisible();
       await expect(
         offscreenRow,
-        'expanded projects should push the scaled conversation below the viewport',
+        'expanded projects and earlier conversations should push the scaled conversation below the viewport',
       ).not.toBeInViewport();
       firstRow = await conversationRow(page, 'Scaled row 1');
       const scaled = await box(firstRow);

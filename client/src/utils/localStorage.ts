@@ -1,7 +1,7 @@
 import { LocalStorageKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import { PRODUCT_SESSION_END_EVENT, PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
-import { PRODUCT_SESSION_KEY_PREFIX } from './productSession';
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
 
@@ -53,6 +53,8 @@ export function clearLocalStorage(skipFirst?: boolean) {
   /** Ahead of `skipFirst`: that exception exists to preserve the first pane's settings, and a
    * shared browser is no place to make an exception for someone else's writing. */
   clearComposerDraftStorage();
+  /** Lets the tracking provider report the final checkpoint while the records still exist. */
+  window.dispatchEvent(new Event(PRODUCT_SESSION_END_EVENT));
   /** Product sessions that are not shared across tabs live in this tab's `sessionStorage`. */
   Object.keys(sessionStorage).forEach((key) => {
     if (key.startsWith(PRODUCT_SESSION_KEY_PREFIX)) sessionStorage.removeItem(key);

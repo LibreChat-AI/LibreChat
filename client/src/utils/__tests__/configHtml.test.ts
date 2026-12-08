@@ -69,4 +69,19 @@ describe('configHtml', () => {
       ),
     ).toBe('Read A & B Next Last');
   });
+
+  it('returns empty text when the sanitizer cannot parse the HTML', () => {
+    let sanitizeText: ((html?: string | null) => string) | undefined;
+    jest.isolateModules(() => {
+      jest.doMock('dompurify', () => ({
+        __esModule: true,
+        default: () => ({ sanitize: () => null }),
+      }));
+      const actual: typeof import('../configHtml') = jest.requireActual('../configHtml');
+      sanitizeText = actual.createConfigHtmlTextSanitizer();
+    });
+    jest.dontMock('dompurify');
+
+    expect(sanitizeText?.('<p>Text</p>')).toBe('');
+  });
 });

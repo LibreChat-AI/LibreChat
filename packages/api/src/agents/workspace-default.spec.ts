@@ -36,6 +36,21 @@ describe('additional workspace defaults', () => {
     }
   });
 
+  it('removes a promoted workspace from additional defaults while retaining the rest', () => {
+    const request = { code_workspace_id: 'librechat' };
+    expect(
+      reconcileAgentWorkspaceDefault({
+        request,
+        update: request,
+        currentEnvironmentId: 'machine',
+        currentAdditionalWorkspaceIds: ['librechat', 'rag-api'],
+      }),
+    ).toEqual({
+      code_workspace_id: 'librechat',
+      code_additional_workspace_ids: ['rag-api'],
+    });
+  });
+
   it('clears defaults from the old machine when only the default machine is updated', () => {
     expect(
       reconcileAgentWorkspaceDefault({

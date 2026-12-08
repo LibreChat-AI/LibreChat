@@ -120,7 +120,7 @@ describe('attached workspace Bash contract', () => {
       'Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>.',
     );
     expect(laneCwd).toContain(
-      'Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.',
+      'Use create_worktree and remove_worktree when available so siblings can keep running.',
     );
   });
 
@@ -537,6 +537,29 @@ describe('createAttachedWorkspaceBashTool', () => {
     await expect(bash.invoke({ command: 'echo ready', workspace: 'secondary' })).resolves.toContain(
       'ready',
     );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test('refuses arguments outside its schema before running anything', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse({ stdout: 'ready' }));
+    const bash = createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      linkedWorktrees: true,
+      fetchImpl,
+    });
+
+    await expect(bash.invoke({ command: 'git status', worktree: 'fix-auth' })).rejects.toThrow(
+      'bash_tool does not accept the argument "worktree", so nothing was run. Remove it and retry. To target a linked worktree, use a path under workspace/.worktrees/<name>/ for file tools, or cwd for bash_tool.',
+    );
+    await expect(bash.invoke({ command: 'ls', dir: 'src', shell: 'zsh' })).rejects.toThrow(
+      'bash_tool does not accept the arguments "dir", "shell", so nothing was run.',
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(
+      bash.invoke({ command: 'git status', cwd: '.worktrees/fix-auth', intent: 'Check status' }),
+    ).resolves.toContain('ready');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 

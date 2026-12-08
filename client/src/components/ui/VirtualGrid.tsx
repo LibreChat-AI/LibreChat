@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
-import type { Range } from '@tanstack/react-virtual';
+import type { Range, VirtualItem } from '@tanstack/react-virtual';
 import type { ReactElement, ReactNode } from 'react';
 import ListLoading from './ListLoading';
 import { cn } from '~/utils';
@@ -112,6 +112,9 @@ function toRows(nodes: ReactNode[], columns: number): { rows: GridRow[]; count: 
   return { rows, count };
 }
 
+/** What a grid measured of its rows: how tall each one is, for a caller that reopens the list. */
+export type GridMeasurements = VirtualItem[];
+
 export interface VirtualGridProps {
   /** Accessible name of the list. */
   label: string;
@@ -131,6 +134,16 @@ export interface VirtualGridProps {
   disabled?: boolean;
   /** Called when the last rows come into reach and another page can be requested. */
   onLoadMore?: () => void;
+  /** Where the scroll container sits when the grid mounts, for a list reopened where the reader
+   *  left it. Read once: the window starts there, and the virtualizer scrolls the container to
+   *  it as it attaches, where it would otherwise scroll it back to the top. */
+  initialOffset?: number;
+  /** The row sizes an earlier mount reported through `onMeasure`. Rows the reader scrolled past
+   *  are not measured again, so without them an offset lands on the rows `estimateSize` puts
+   *  there and not on the ones the reader saw. Read once. */
+  initialMeasurements?: GridMeasurements;
+  /** Called with the row sizes whenever they change, for the caller to keep. */
+  onMeasure?: (measurements: GridMeasurements) => void;
 }
 
 /**
@@ -153,6 +166,9 @@ export default function VirtualGrid({
   loading = false,
   disabled = false,
   onLoadMore,
+  initialOffset = 0,
+  initialMeasurements,
+  onMeasure,
 }: VirtualGridProps) {
   const columns = useTileColumns(tiles);
   const { rows, count: itemCount } = toRows(Children.toArray(children), columns);
@@ -164,19 +180,35 @@ export default function VirtualGrid({
   const [focusedRow, setFocusedRow] = useState(-1);
   const [draggedRow, setDraggedRow] = useState(-1);
 
+  /** What `scroller` and `scrollMargin` were last set to. `measure` runs after every commit,
+   *  and a state write that changes nothing is not free: while an older update is still
+   *  pending, React cannot bail out of it early and queues another render, whose commit runs
+   *  `measure` again, so a burst of fast scrolling could keep the list committing until React
+   *  gave up with "Maximum update depth exceeded". Writing only a changed value ends that. */
+  const measured = useRef<{ scroller: HTMLElement | null; margin: number }>({
+    scroller: null,
+    margin: 0,
+  });
+
   /** The list's distance from the top of the scrolled content, which headers or filters
    *  above it change. Measured after every render and whenever the container resizes. */
   const measure = useCallback(() => {
     const list = listRef.current;
     const parent = scrollParent(list);
-    setScroller((prev) => (prev === parent ? prev : parent));
+    if (measured.current.scroller !== parent) {
+      measured.current.scroller = parent;
+      setScroller(parent);
+    }
     if (list == null || parent == null) {
       return;
     }
     const margin = Math.round(
       list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop,
     );
-    setScrollMargin((prev) => (prev === margin ? prev : margin));
+    if (measured.current.margin !== margin) {
+      measured.current.margin = margin;
+      setScrollMargin(margin);
+    }
   }, []);
 
   useLayoutEffect(() => {
@@ -192,7 +224,9 @@ export default function VirtualGrid({
   const rangeExtractor = useCallback(
     (range: Range) => {
       const indexes = defaultRangeExtractor(range);
-      const keep = [focusedRow - 1, focusedRow, focusedRow + 1, draggedRow].filter(
+      /* -1 means no row has focus; its "next row" is row 0, which would stay mounted. */
+      const near = focusedRow < 0 ? [] : [focusedRow - 1, focusedRow, focusedRow + 1];
+      const keep = [...near, draggedRow].filter(
         (row) => row >= 0 && row < range.count && !indexes.includes(row),
       );
       return keep.length === 0 ? indexes : [...indexes, ...keep].sort((a, b) => a - b);
@@ -207,10 +241,18 @@ export default function VirtualGrid({
     overscan: OVERSCAN_ROWS,
     scrollMargin,
     rangeExtractor,
+    initialOffset,
+    initialMeasurementsCache: initialMeasurements,
     initialRect: { width: 0, height: INITIAL_HEIGHT },
   });
 
   const virtualRows = virtualizer.getVirtualItems();
+  const sizes = virtualizer.measurementsCache;
+
+  useEffect(() => {
+    onMeasure?.(sizes);
+  }, [sizes, onMeasure]);
+
   const lastRow = virtualRows[virtualRows.length - 1]?.index ?? -1;
   const canLoad = hasMore && !loading && !disabled && onLoadMore != null;
   const reachedEnd = rowCount === 0 || lastRow >= rowCount - 1 - PAGE_AHEAD_ROWS;

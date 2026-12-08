@@ -97,7 +97,7 @@ describe('useFileDeletion', () => {
   const clickDelete = (file_id: string) => {
     act(() => {
       const remove = screen
-        .getByText(`${file_id}.pdf`)
+        .getByRole('button', { name: `${file_id}.pdf` })
         .closest('.shrink-0')
         ?.querySelector<HTMLElement>('[data-remove-file]');
       remove?.click();

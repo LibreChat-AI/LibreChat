@@ -84,13 +84,12 @@ function AuthenticatedLink({
 function Loading() {
   const localize = useLocalize();
   return (
-    <div
-      role="status"
-      className="text-text-secondary flex min-h-screen items-center justify-center gap-2 text-sm"
-    >
-      <Spinner className="size-4" />
-      <span>{localize('com_ui_channel_link_loading')}</span>
-    </div>
+    <main className="bg-surface-primary text-text-secondary flex min-h-screen items-center justify-center px-4 text-sm">
+      <div role="status" className="flex items-center justify-center gap-2">
+        <Spinner className="size-4" />
+        <span>{localize('com_ui_channel_link_loading')}</span>
+      </div>
+    </main>
   );
 }
 
@@ -117,10 +116,12 @@ function OwnedLink({
     [onResult],
   );
   const { config, terms, requiresTerms, termsReady, policyError } = policy;
-  return (
-    <>
-      {policyError && (
-        <div className="mx-auto flex max-w-lg flex-col items-start gap-3 p-6">
+  const awaitingTerms = !policyError && requiresTerms && terms.data?.termsAccepted === false;
+  let content;
+  if (policyError) {
+    content = (
+      <main className="bg-surface-primary text-text-primary flex min-h-screen items-center justify-center px-4 py-8">
+        <div className="flex w-full max-w-lg flex-col items-start gap-3 p-6">
           <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
           <Button
             type="button"
@@ -134,10 +135,14 @@ function OwnedLink({
             {localize('com_ui_retry')}
           </Button>
         </div>
-      )}
-      {!policyError && !termsReady && !(requiresTerms && terms.data?.termsAccepted === false) && (
-        <Loading />
-      )}
+      </main>
+    );
+  } else if (awaitingTerms) {
+    content = <main className="bg-surface-primary min-h-screen" />;
+  } else if (!termsReady) {
+    content = <Loading />;
+  } else {
+    content = (
       <Link
         api={dataService.channelIdentityClient}
         accountLabel={accountLabel}
@@ -148,6 +153,11 @@ function OwnedLink({
         onTicketResult={onTicketResult}
         enabled={termsReady && !policyError}
       />
+    );
+  }
+  return (
+    <>
+      {content}
       <OwnerTermsModal policy={policy} />
     </>
   );

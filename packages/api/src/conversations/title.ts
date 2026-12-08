@@ -37,12 +37,13 @@ export async function publishConversationTitle(
       noUpsert: true,
       preserveUpdatedAt: true,
       appendMessageIds: [],
+      omitMessages: true,
     },
   );
   if (saved != null && 'message' in saved) {
     throw new Error('Conversation title persistence failed');
   }
-  const current = saved ?? (await getConvo(ctx.userId, conversationId));
+  const current = saved ?? (await getConvo(ctx.userId, conversationId, { omitMessages: true }));
   if (current?.title == null) {
     return;
   }

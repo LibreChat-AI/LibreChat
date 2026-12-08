@@ -10,7 +10,7 @@ import { cn } from './utils';
  */
 export const composerSurfaceClasses = (): string =>
   cn(
-    'border border-border-light bg-surface-composer text-text-primary transition-all duration-200',
+    'border border-border-light bg-surface-composer text-text-primary transition-[color,background-color,border-color,box-shadow] duration-theme-normal motion-reduce:transition-none',
   );
 
 /**
@@ -48,7 +48,7 @@ export const composerSubmitClasses = (): string =>
     'flex items-center justify-center',
     'size-theme-control touch:size-theme-control-touch',
     'rounded-theme-composer-action bg-surface-inverted p-theme-compact text-text-inverted',
-    'outline-offset-4 transition-all duration-theme-normal',
+    'outline-offset-4 transition-[color,background-color,border-color,opacity] duration-theme-normal motion-reduce:transition-none',
     'disabled:cursor-not-allowed disabled:text-text-secondary disabled:opacity-10',
     disabledFillClasses,
   );
@@ -65,7 +65,7 @@ export const composerControlClasses = (): string =>
   cn(
     'group relative inline-flex items-center justify-center gap-theme-control-gap',
     'h-theme-control rounded-theme-control-round border border-border-medium',
-    'bg-transparent text-sm font-medium text-text-primary transition-all',
+    'bg-transparent text-sm font-medium text-text-primary transition-[color,background-color,border-color,opacity,box-shadow] duration-theme-fast motion-reduce:transition-none',
     /** No elevation: a row of raised pills inside the composer competes with the
      *  composer itself. The edge stays, because a fill alone against the composer
      *  surface is under 1.2:1 and would leave the control with no visible boundary. */

@@ -25,6 +25,7 @@ import type {
   ScheduleLimits,
   FireResult,
 } from './types';
+import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ServerRequest } from '~/types';
 import {
   isValidCronExpression,
@@ -50,7 +51,7 @@ export interface SchedulesHandlersDeps {
   grant?: (
     identity: ScheduledMCPIdentity,
     choice: ScheduleAuthorization,
-    options: { signal?: AbortSignal; revision?: number },
+    options: GrantOfferOptions & { revision?: number },
   ) => Promise<ScheduledMCPEnrollment>;
   /**
    * The grant an edit carries for a schedule that keeps its agent, from the owner's choice of
@@ -61,7 +62,7 @@ export interface SchedulesHandlersDeps {
     identity: ScheduledMCPIdentity,
     choice: ConfirmRunGrant,
     revision: number,
-    options: { signal?: AbortSignal },
+    options: GrantOfferOptions,
   ) => Promise<{ enrollment: ScheduledMCPEnrollment; basis: ScheduledMCPEnrollment | null }>;
   /** Whether the requesting user owns this chat project. Projects are user-owned,
    *  so existence and authorization are the same question. */
@@ -185,6 +186,7 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     // Omitted unless sent, for the same reason: a create from before the option existed
     // must still match its own row.
     ...(payload.mcpStrict !== undefined && { mcpStrict: payload.mcpStrict }),
+    ...(payload.codeWorkspaces !== undefined && { codeWorkspaces: payload.codeWorkspaces }),
     // Likewise omitted unless sent: what the owner allowed is part of what they asked for.
     ...(payload.authorization !== undefined && { authorization: payload.authorization }),
   });
@@ -272,6 +274,7 @@ export type WireSchedule = Pick<
   | 'timezone'
   | 'target'
   | 'chatProjectId'
+  | 'codeWorkspaces'
   | 'file_ids'
   | 'enabled'
   | 'mcpStrict'
@@ -345,6 +348,7 @@ export function toWireSchedule(
     target: schedule.target,
     chatProjectId: resolveScheduleProjectId(limits ?? {}, schedule.chatProjectId),
     file_ids: schedule.file_ids,
+    ...(schedule.codeWorkspaces !== undefined && { codeWorkspaces: schedule.codeWorkspaces }),
     enabled: schedule.enabled,
     ...(schedule.mcpStrict === true && { mcpStrict: true }),
     disabledReason: schedule.disabledReason,
@@ -666,6 +670,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         ...(limits.projectId != null && { projectId: limits.projectId }),
         // This server fills a prompt's placeholders when it runs, so the dialog may offer them.
         placeholders: true,
+        codeWorkspaces: limits.mcpConsent?.enabled === true,
       },
     });
   }
@@ -792,6 +797,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
      * in the same insert. One created without a choice needs authorization from the start,
      * so none of its tools runs until its owner confirms.
      */
+    if (
+      fields.codeWorkspaces != null &&
+      (limits.mcpConsent?.enabled !== true || authorization == null || deps.grant == null)
+    ) {
+      refuseAuthorization(res, new RunGrantError('consent_invalid'));
+      return;
+    }
     let consent: Pick<ISchedule, 'mcpConsent' | 'mcpConsentRequired'> = {};
     if (limits.mcpConsent?.enabled === true) {
       if (authorization == null || deps.grant == null) {
@@ -808,7 +820,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
                 invocationMode: 'delegated',
               },
               authorization,
-              { signal: mcpSignal },
+              { signal: mcpSignal, codeWorkspaces: fields.codeWorkspaces },
             ),
           };
         } catch (error) {
@@ -1067,6 +1079,29 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (!(await validatePayload(req, res, parsed.data, limits, existing.timezone))) {
       return;
     }
+    // A different agent never silently inherits another agent's saved roots.
+    const agentChanged =
+      editedFields.agent_id != null && editedFields.agent_id !== existing.agent_id;
+    if (
+      agentChanged &&
+      editedFields.codeWorkspaces === undefined &&
+      existing.codeWorkspaces !== undefined
+    )
+      editedFields.codeWorkspaces = null;
+    const workspaces =
+      editedFields.codeWorkspaces === undefined
+        ? existing.codeWorkspaces
+        : editedFields.codeWorkspaces;
+    if (
+      editedFields.codeWorkspaces != null &&
+      (limits.mcpConsent?.enabled !== true ||
+        authorization == null ||
+        deps.grant == null ||
+        deps.renew == null)
+    ) {
+      refuseAuthorization(res, new RunGrantError('consent_invalid'));
+      return;
+    }
     const cadence = parsed.data.cadence ?? existing.cadence;
     const timezone = parsed.data.timezone ?? existing.timezone;
     const enabled = parsed.data.enabled ?? existing.enabled;
@@ -1128,11 +1163,16 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
             identity,
             { ...choice, expectedRevision: expectedRevision ?? null },
             revision,
-            { signal: mcpSignal },
+            { signal: mcpSignal, codeWorkspaces: editedFields.codeWorkspaces },
           );
           regrant = renewed.enrollment;
           basis = renewed.basis;
-        } else regrant = await deps.grant(identity, choice, { signal: mcpSignal, revision });
+        } else
+          regrant = await deps.grant(identity, choice, {
+            signal: mcpSignal,
+            revision,
+            codeWorkspaces: workspaces,
+          });
       } catch (error) {
         if (mcpSignal.aborted) return;
         if (!(error instanceof RunGrantError)) throw error;
@@ -1358,6 +1398,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       res.status(404).json({ error: 'Schedule not found' });
       return;
     }
+    if (!schedule.enabled && schedule.codeWorkspaces != null) {
+      res.status(409).json({ code: 'workspace_enable_required' });
+      return;
+    }
     const limits = await deps.getLimits(requestUser(req));
     if (signal.aborted) return;
     const result = await deps.fireNow(schedule, limits, { signal });
@@ -1367,6 +1411,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       return;
     }
     if (!result.fired) {
+      if (result.skipped === 'workspace_enable_required') {
+        res.status(409).json({ code: result.skipped });
+        return;
+      }
       // A limiter refusal is the caller's own quota, not a conflicting schedule state,
       // so answer 429 rather than burying it in the generic 409.
       const failedMCP = result.mcp?.filter((outcome) => outcome.status !== 'ready') ?? [];

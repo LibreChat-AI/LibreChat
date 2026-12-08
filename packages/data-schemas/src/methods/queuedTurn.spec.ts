@@ -3575,6 +3575,61 @@ describe('queued turn precedence', () => {
   });
 });
 
+describe('turns of a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    spec: 'fast',
+    settings: { model: 'gpt-5', temperature: 0.2, promptPrefix: 'Be terse.' },
+    ephemeralAgent: { web_search: true, mcp: ['docs'] },
+    tools: ['web_search', 'execute_code'],
+  };
+  const reserved = () => ({
+    queuedTurnId: new mongoose.Types.ObjectId().toString(),
+    deliveryKey: `reserved-${counter}`,
+  });
+
+  it('stores the frozen run with the row and returns it on replay and claim', async () => {
+    const input = enqueueInput({
+      agentId: 'ephemeral',
+      ephemeralRun,
+      deliveryReservation: reserved(),
+    });
+    const { turn } = await methods.enqueueAgentQueuedTurn(input);
+    expect(turn.ephemeralRun).toEqual(ephemeralRun);
+
+    /** The snapshot is the server's, not the user's intent: a replay that
+     * derived different settings still finds the same row. */
+    const replay = await methods.enqueueAgentQueuedTurn({
+      ...input,
+      ephemeralRun: { ...ephemeralRun, settings: { model: 'gpt-5-mini' } },
+    });
+    expect(replay).toMatchObject({ replayed: true, turn: { ephemeralRun } });
+
+    const claimed = await methods.claimNextAgentQueuedTurn(claimInput(turn.queuedTurnId));
+    expect(claimed).toMatchObject({ outcome: 'acquired', claim: { ephemeralRun } });
+  });
+
+  it('refuses a run that does not name the tools it equipped', async () => {
+    const { tools: _tools, ...untooled } = ephemeralRun;
+    await expect(
+      methods.enqueueAgentQueuedTurn(
+        enqueueInput({
+          agentId: 'ephemeral',
+          ephemeralRun: untooled as typeof ephemeralRun,
+          deliveryReservation: reserved(),
+        }),
+      ),
+    ).rejects.toThrow('Agent queued turn ephemeral run is invalid');
+  });
+
+  it('refuses a model-only row that no versioned delivery was reserved for', async () => {
+    await expect(
+      methods.enqueueAgentQueuedTurn(enqueueInput({ agentId: 'ephemeral', ephemeralRun })),
+    ).rejects.toThrow('Ephemeral runs require a versioned delivery reservation');
+    await expect(Turn.countDocuments({})).resolves.toBe(0);
+  });
+});
+
 describe('turns promoted from an unapplied steer', () => {
   const scope = () => ({ user, tenantId: 'tenant-1', conversationId: 'conversation-1' });
   const steerSource = { steerId: 'steer-1', clientSteerId: 'local-1', generationCreatedAt: 7_000 };

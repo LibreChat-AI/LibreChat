@@ -1,4 +1,4 @@
-import type { TReasoningOverride } from 'librechat-data-provider';
+import type { TEphemeralAgent, TReasoningOverride } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
@@ -88,6 +88,8 @@ export interface IAgentQueuedTurn {
   scheduledAt?: Date;
   /** The unapplied steer this row was promoted from; absent on ordinary rows. */
   steerSource?: AgentQueuedTurnSteerSource;
+  /** Present only in a model-only chat, which has no saved agent to run. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
   claimId?: string;
   claimBy?: string;
   claimUntil?: Date;
@@ -124,6 +126,24 @@ export interface AgentQueuedTurnSteerSource {
    * Not the row's queue epoch: a promoted row joins the ended run's lineage. */
   generationCreatedAt: number;
   handoffAt?: Date;
+}
+
+/**
+ * What a turn in a model-only chat runs with, frozen when it is queued: the
+ * endpoint, model spec and parsed model settings of the run it was queued
+ * behind, and that run's tool toggles. It is replayed as that request's body,
+ * which the chat route parses and authorizes again.
+ */
+export interface AgentQueuedTurnEphemeralRun {
+  endpoint: string;
+  endpointType?: string;
+  spec?: string;
+  /** The model and its parameters, as the chat route parsed them. */
+  settings: Record<string, unknown>;
+  ephemeralAgent?: TEphemeralAgent;
+  /** The tools the run equipped when it was queued, its spec's defaults
+   * included. Admission holds the turn if the user lost any of them. */
+  tools: string[];
 }
 
 export interface IAgentQueuedTurnDocument extends Omit<IAgentQueuedTurn, '_id'>, Document {}

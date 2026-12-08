@@ -16,16 +16,18 @@ import {
 import type { TPreset } from 'librechat-data-provider';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { useModelReasoning } from '~/hooks/Endpoint/useModelReasoning';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
 import { SaveAsPresetDialog } from '~/components/Endpoints';
 import { useSetIndexOptions, useLocalize } from '~/hooks';
 import { groupParameters, hasControl } from './groups';
 import { componentMapping } from './components';
+import Sections, { Section } from './Sections';
 import { logger, cn } from '~/utils';
-import Sections from './Sections';
 
 export default function Parameters() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { data: startupConfig } = useGetStartupConfig();
   const { conversation, setConversation } = useChatContext();
   const { announcePolite } = useLiveAnnouncer();
@@ -39,6 +41,7 @@ export default function Parameters() {
   const { data: endpointsConfig = {} } = useGetEndpointsQuery();
   const provider = conversation?.endpoint ?? '';
   const model = conversation?.model ?? '';
+  const webSearch = conversation?.web_search;
   const { modelReasoning } = useModelReasoning(endpointsConfig, provider, model);
 
   const bedrockRegions = useMemo(() => {
@@ -50,7 +53,7 @@ export default function Parameters() {
     [conversation?.endpoint, endpointsConfig],
   );
 
-  const { parameters, visibleParameters } = useMemo(() => {
+  const { parameters, overriddenEndpointKey, overriddenParamsMap } = useMemo(() => {
     const customParams = endpointsConfig[provider]?.customParams ?? {};
     const [combinedKey, endpointKey] = getSettingsKeys(endpointType ?? provider, model);
     const overriddenEndpointKey = customParams.defaultParamsEndpoint ?? endpointKey;
@@ -72,15 +75,30 @@ export default function Parameters() {
     const parameters = defaultParams.filter(
       (param) => param != null && !dropParamsSet.has(param.key),
     );
-    const visibleParameters = applyModelAwareDefaults(
+    return { parameters, overriddenEndpointKey, overriddenParamsMap };
+  }, [endpointType, endpointsConfig, model, provider, startupConfig]);
+
+  const routing = endpointsConfig[provider]?.responsesApiRouting;
+  const visibleParameters = useMemo(
+    () =>
+      applyModelAwareDefaults(
+        parameters,
+        overriddenEndpointKey,
+        model,
+        routing,
+        modelReasoning,
+        webSearch,
+      ).map((param) => (overriddenParamsMap[param.key] as SettingDefinition) ?? param),
+    [
       parameters,
       overriddenEndpointKey,
       model,
-      endpointsConfig?.[provider ?? '']?.responsesApiRouting,
+      routing,
       modelReasoning,
-    ).map((param) => (overriddenParamsMap[param.key] as SettingDefinition) ?? param);
-    return { parameters, visibleParameters };
-  }, [endpointType, endpointsConfig, model, modelReasoning, provider, startupConfig]);
+      webSearch,
+      overriddenParamsMap,
+    ],
+  );
 
   useEffect(() => {
     if (!parameters) {
@@ -182,18 +200,46 @@ export default function Parameters() {
     return null;
   }
 
+  /** A page takes the width it is given instead of the sidebar's column. It scrolls on its
+   *  own, because only the sidebar host does that for a panel, and it opts out of the
+   *  workspace's centered column (`data-workspace-wide`) to carry its own gutters. Its sections
+   *  flow into as many columns as the page holds, each one the panel's own layout. */
   return (
-    <div className="h-auto max-w-full px-3 pt-1 pb-3">
-      <Sections sections={sections} setOption={setOption} conversation={conversation} />
+    <div
+      data-workspace-wide={workspace ? '' : undefined}
+      className={
+        workspace
+          ? '@container min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-4 md:px-6'
+          : 'h-auto max-w-full px-3 pt-1 pb-3'
+      }
+    >
+      {workspace ? (
+        <div className="grid items-start gap-x-8 gap-y-4 @[54rem]:grid-cols-2 @[82rem]:grid-cols-3 @[110rem]:grid-cols-4">
+          {sections.map((section) => (
+            <Section
+              key={section.id}
+              section={section}
+              setOption={setOption}
+              conversation={conversation}
+            />
+          ))}
+        </div>
+      ) : (
+        <Sections sections={sections} setOption={setOption} conversation={conversation} />
+      )}
       {/* The two share a row while their labels fit, stack when a translation is too
-          long for the panel, and a label longer than the panel itself wraps. */}
-      <div className="mt-5 flex flex-wrap gap-2">
+          long for the panel, and a label longer than the panel itself wraps. On a page
+          they keep their own width at the end of the row instead of stretching across it. */}
+      <div className={cn('flex flex-wrap gap-2', workspace ? 'mt-6 sm:justify-end' : 'mt-5')}>
         <Button
           variant="outline"
           type="button"
           onClick={resetParameters}
           aria-label={localize('com_ui_reset_var', { 0: localize('com_ui_model_parameters') })}
-          className="flex h-auto min-h-9 flex-auto items-center justify-center whitespace-normal active:scale-[0.98] motion-reduce:transform-none"
+          className={cn(
+            'flex h-auto min-h-9 items-center justify-center whitespace-normal active:scale-[0.98] motion-reduce:transform-none',
+            workspace ? 'flex-auto sm:flex-none' : 'flex-auto',
+          )}
         >
           <RotateCcw
             key={resetCount}
@@ -208,7 +254,10 @@ export default function Parameters() {
         <Button
           variant="default"
           onClick={openDialog}
-          className="flex h-auto min-h-9 flex-auto items-center justify-center font-semibold whitespace-normal"
+          className={cn(
+            'flex h-auto min-h-9 items-center justify-center font-semibold whitespace-normal',
+            workspace ? 'flex-auto sm:flex-none' : 'flex-auto',
+          )}
           type="button"
         >
           {localize('com_endpoint_save_as_preset')}

@@ -658,6 +658,7 @@ describe('RedisJobStore Integration Tests', () => {
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
       true,
     );
+    expect((await route.getJob(id))?.queuedCompaction).toBe('queued');
     await route.updateJob(id, { providerExecutionId: 'old-resume-worker' }, createdAt);
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', 'old-resume-worker')).toBe(
       false,
@@ -671,6 +672,7 @@ describe('RedisJobStore Integration Tests', () => {
       route.updateQueuedCompaction(id, createdAt, 'close', providerExecutionId),
     ]);
     expect(claims.filter(Boolean)).toHaveLength(1);
+    expect((await route.getJob(id))?.queuedCompaction).toBe('claimed');
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
       true,
     );
@@ -2024,6 +2026,31 @@ describe('RedisJobStore Integration Tests', () => {
         ioredisClient.sismember('stream:agent_event_detached:terminal_host_action:v1', member),
       ).resolves.toBe(0);
       await store.destroy();
+    });
+
+    test('terminal retry receipts do not recreate a zero-TTL job', async () => {
+      if (!ioredisClient) return;
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const store = new RedisJobStore(ioredisClient, { completedTtl: 0 });
+      const streamId = `terminal-retry-zero-ttl-${Date.now()}`;
+      try {
+        const job = await store.createJob(streamId, 'user-1', streamId);
+        await expect(
+          store.transitionStatusAndDrainSteers(streamId, {
+            from: 'running',
+            to: 'error',
+            expectCreatedAt: job.createdAt,
+            patch: { completedAt: Date.now() },
+            redisRecovery: { timeoutMs: 1_000 },
+          }),
+        ).resolves.toEqual([]);
+        await expect(ioredisClient.exists(`stream:{${streamId}}:job`)).resolves.toBe(0);
+        await expect(store.createJob(streamId, 'user-1', streamId)).resolves.toMatchObject({
+          status: 'running',
+        });
+      } finally {
+        await store.destroy();
+      }
     });
 
     test('terminal host acknowledgement deletes a zero-TTL job after settlement', async () => {

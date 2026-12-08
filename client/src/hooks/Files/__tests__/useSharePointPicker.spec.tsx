@@ -122,7 +122,11 @@ async function pickerForm(page: Page) {
 }
 
 /** The iframe's side of the picker protocol: the MessagePort it hands over, and what the host sends. */
-function connect(frame: HTMLIFrameElement, channelId: string) {
+function connect(
+  frame: HTMLIFrameElement,
+  channelId: string,
+  origin = new URL(frame.contentDocument!.querySelector('form')!.action).origin,
+) {
   const handlers = new Set<(event: MessageEvent) => void>();
   const sent: Message[] = [];
   const port = {
@@ -139,13 +143,13 @@ function connect(frame: HTMLIFrameElement, channelId: string) {
       Object.assign(new Event('message'), {
         data: { type: 'initialize', channelId },
         source: frame.contentWindow,
+        origin,
         ports: [port],
       }),
     );
   });
-  expect(sent).toContainEqual({ type: 'activate' });
-
   return {
+    sent,
     /** Sends the host `authenticate` and resolves with the host's answer to it. */
     async authenticate(id: string): Promise<Message> {
       handlers.forEach((handler) =>
@@ -177,6 +181,17 @@ describe('useSharePointPicker token', () => {
     const answer = await picker.authenticate('1');
 
     expect(answer.data).toEqual({ result: 'token', token: 'token-3' });
+  });
+
+  it('ignores a port from a frame that navigated away from the configured SharePoint origin', async () => {
+    const page = await loadPage();
+    await open(page);
+    const { frame, channelId } = await pickerForm(page);
+
+    const foreign = connect(frame, channelId, 'https://another.example');
+    expect(foreign.sent).toEqual([]);
+    const trusted = connect(frame, channelId);
+    expect(trusted.sent).toContainEqual({ type: 'activate' });
   });
 
   it('refuses to open on the cached token when the server cannot issue a new one', async () => {

@@ -1,5 +1,4 @@
-import { useRef, useState, useLayoutEffect } from 'react';
-import { motion } from 'framer-motion';
+import { useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { ChevronRight, KeyRound, ShieldCheck, ShieldOff } from 'lucide-react';
 import {
@@ -116,7 +115,7 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
             wrap
             aria-labelledby="auth-method-label"
           />
-          <AnimatedAuthFields type={type} />
+          <AuthFields type={type} />
         </div>
         <div className="flex justify-end">
           <Button variant="default" onClick={handleSave}>
@@ -128,28 +127,7 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
   );
 }
 
-/**
- * Animates the auth fields' height to their measured content height. Animating to
- * a measured pixel value (instead of `height: 'auto'`) is what lets the
- * ApiKey <-> OAuth swap tween between two different heights — `auto` never changes,
- * so it would jump. The content swaps instantly; only the container height eases.
- */
-function AnimatedAuthFields({ type }: { type: AuthTypeEnum }) {
-  const innerRef = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState<number | 'auto'>(type === AuthTypeEnum.None ? 0 : 'auto');
-
-  useLayoutEffect(() => {
-    const el = innerRef.current;
-    if (!el) {
-      return;
-    }
-    const measure = () => setHeight(type === AuthTypeEnum.None ? 0 : el.scrollHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [type]);
-
+function AuthFields({ type }: { type: AuthTypeEnum }) {
   let fields: ReactNode = null;
   if (type === AuthTypeEnum.ServiceHttp) {
     fields = <ApiKey />;
@@ -157,18 +135,11 @@ function AnimatedAuthFields({ type }: { type: AuthTypeEnum }) {
     fields = <OAuth />;
   }
 
-  return (
-    <motion.div
-      initial={false}
-      animate={{ height, opacity: type === AuthTypeEnum.None ? 0 : 1 }}
-      transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-      className="overflow-hidden"
-    >
-      <div ref={innerRef} className="space-y-4 pt-4">
-        {fields}
-      </div>
-    </motion.div>
-  );
+  if (fields == null) {
+    return null;
+  }
+
+  return <div className="space-y-4 pt-4">{fields}</div>;
 }
 
 function Field({

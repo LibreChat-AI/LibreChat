@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import type { CodeWorkspaceSelection } from '../code/workspace';
 import {
   scheduleAuthorizationSchema,
   runGrantFailureReasonSchema,
   scheduleReauthorizationSchema,
 } from './runGrant';
+import { codeWorkspaceDefaultsSchema } from '../code/workspace';
 import { partialWithoutDefaults } from '../zod';
 
 /** Cadences the dialog builds from structured pickers (hour, minute, weekday). */
@@ -97,6 +99,7 @@ export const createSchedulePayloadSchema = z.object({
    * deleted project disables the schedule instead of silently filing runs loose.
    */
   chatProjectId: z.string().trim().min(1).nullable().optional(),
+  codeWorkspaces: codeWorkspaceDefaultsSchema.nullable().optional(),
   enabled: z.boolean().default(true),
   /**
    * Run only while every MCP server the agent uses is ready. Unset, a server that needs
@@ -163,6 +166,7 @@ export type TSchedule = {
   target: ScheduleTarget;
   file_ids?: string[];
   chatProjectId?: string | null;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   enabled: boolean;
   /** Runs only while every MCP server its agent uses is ready. Unset, it runs without one that is not. */
   mcpStrict?: boolean;
@@ -210,6 +214,7 @@ export type TScheduleRun = {
  *  path enforce, so the form can never offer a choice the server would refuse. */
 export type TScheduleLimits = {
   mcpConsent?: boolean;
+  codeWorkspaces?: boolean;
   maxPerUser: number;
   /** Served with the list so the dialog can refuse a cadence the floor would reject
    *  rather than surfacing it as a 400 after submit. */

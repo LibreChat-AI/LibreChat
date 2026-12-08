@@ -298,11 +298,11 @@ describe('Artifacts panel accessibility', () => {
 
     fireEvent.keyDown(separator, { key: 'ArrowDown' });
     expect(separator).toHaveAttribute('aria-valuenow', '80');
-    expect(dialog).toHaveStyle({ height: '80vh' });
+    expect(dialog).toHaveStyle({ height: '80%' });
 
     fireEvent.keyDown(separator, { key: 'Home' });
     expect(separator).toHaveAttribute('aria-valuenow', '10');
-    expect(dialog).toHaveStyle({ height: '10vh' });
+    expect(dialog).toHaveStyle({ height: '10%' });
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
     expect(opener).not.toHaveFocus();
@@ -342,6 +342,245 @@ describe('Artifacts panel accessibility', () => {
     await waitFor(() => expect(opener).toHaveFocus());
 
     opener.remove();
+  });
+
+  describe('mobile sheet gesture and dismissal', () => {
+    const VIEWPORT_HEIGHT = 800;
+    let originalInnerHeight: PropertyDescriptor | undefined;
+    let rafSpy: jest.SpyInstance<number, [FrameRequestCallback]>;
+
+    const renderSheet = (withProbe = false, unmountOnClose = false) => {
+      const Host = () => {
+        const isVisible = useRecoilValue(store.artifactsVisibility);
+        return unmountOnClose && !isVisible ? null : <Artifacts />;
+      };
+      return render(
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.currentArtifactId, 'mermaid-artifact-1');
+            set(store.artifactsVisibility, true);
+          }}
+        >
+          {withProbe && <ArtifactStateProbe />}
+          <Host />
+        </RecoilRoot>,
+      );
+    };
+
+    const dispatchPointer = (
+      target: HTMLElement,
+      type: string,
+      opts: {
+        clientY: number;
+        pointerId?: number;
+        isPrimary?: boolean;
+        pointerType?: string;
+        button?: number;
+        timeStamp?: number;
+      },
+    ) => {
+      const event = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperties(event, {
+        clientY: { value: opts.clientY },
+        pointerId: { value: opts.pointerId ?? 1 },
+        isPrimary: { value: opts.isPrimary ?? true },
+        pointerType: { value: opts.pointerType ?? 'touch' },
+        button: { value: opts.button ?? 0 },
+        timeStamp: { value: opts.timeStamp ?? 100 },
+      });
+      fireEvent(target, event);
+    };
+
+    beforeEach(() => {
+      mockIsMobile = true;
+      mockPrefersReducedMotion = false;
+      originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: VIEWPORT_HEIGHT });
+      rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+      HTMLElement.prototype.setPointerCapture = jest.fn();
+      HTMLElement.prototype.releasePointerCapture = jest.fn();
+      HTMLElement.prototype.hasPointerCapture = jest.fn(() => true);
+    });
+
+    afterEach(() => {
+      rafSpy.mockRestore();
+      jest.useRealTimers();
+      if (originalInnerHeight) {
+        Object.defineProperty(window, 'innerHeight', originalInnerHeight);
+      }
+    });
+
+    it('tracks drag with compositor transform without React height commits until settle', () => {
+      jest.useFakeTimers();
+      renderSheet();
+      act(() => jest.advanceTimersByTime(60));
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+      expect(dialog.className).not.toContain('transition-all');
+      expect(dialog).toHaveAttribute('data-artifact-sheet', '');
+
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, timeStamp: 100 });
+      dispatchPointer(separator, 'pointermove', { clientY: 240, timeStamp: 200 });
+      dispatchPointer(separator, 'pointermove', { clientY: 400, timeStamp: 350 });
+      act(() => jest.advanceTimersByTime(16));
+
+      expect(dialog.style.transform).toBe('translate3d(0, 400px, 0)');
+      expect(separator).toHaveAttribute('aria-valuenow', '90');
+
+      dispatchPointer(separator, 'pointerup', { clientY: 400, timeStamp: 500 });
+      act(() => jest.advanceTimersByTime(400));
+
+      expect(separator).toHaveAttribute('aria-valuenow', '50');
+      expect(dialog).toHaveStyle({ height: '50%' });
+      expect(dialog.style.transform).toBe('');
+      expect(dialog.style.willChange).toBe('');
+    });
+
+    it('dismisses on a fast downward flick and restores focus to the opener', () => {
+      jest.useFakeTimers();
+      const opener = document.createElement('button');
+      document.body.appendChild(opener);
+      opener.focus();
+
+      renderSheet(true, true);
+      act(() => jest.advanceTimersByTime(60));
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, timeStamp: 100 });
+      dispatchPointer(separator, 'pointermove', { clientY: 160, timeStamp: 140 });
+      dispatchPointer(separator, 'pointerup', { clientY: 160, timeStamp: 145 });
+
+      /* Inline translate neutralizes Tailwind translate-y-full during gesture dismissal,
+       * and pressing an arrow key mid-dismissal must not cancel or wedge the close timer. */
+      expect(dialog.style.translate).toBe('none');
+      fireEvent.keyDown(separator, { key: 'ArrowUp' });
+
+      act(() => jest.advanceTimersByTime(300));
+      /* Flush focus-restoration rAF after Artifacts unmounts (Presentation host behavior). */
+      act(() => jest.advanceTimersByTime(16));
+
+      expect(screen.queryByRole('dialog', { name: 'Diagram' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-current-id', '');
+      expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-visible', 'false');
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
+
+    it('restores the starting detent on pointercancel instead of dismissing', () => {
+      jest.useFakeTimers();
+      renderSheet(true);
+      act(() => jest.advanceTimersByTime(60));
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, timeStamp: 100 });
+      dispatchPointer(separator, 'pointermove', { clientY: 700, timeStamp: 200 });
+      dispatchPointer(separator, 'pointercancel', { clientY: 700, timeStamp: 220 });
+      act(() => jest.advanceTimersByTime(400));
+
+      expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-visible', 'true');
+      expect(separator).toHaveAttribute('aria-valuenow', '90');
+      expect(dialog).toHaveStyle({ height: '90%' });
+    });
+
+    it('ignores secondary multi-touch pointers and non-primary mouse buttons', () => {
+      jest.useFakeTimers();
+      renderSheet();
+      act(() => jest.advanceTimersByTime(60));
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, pointerType: 'mouse', button: 2 });
+      dispatchPointer(separator, 'pointermove', { clientY: 400, pointerType: 'mouse', button: 2 });
+      expect(dialog.style.transform).toBe('');
+
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, pointerId: 1, timeStamp: 200 });
+      dispatchPointer(separator, 'pointermove', { clientY: 240, pointerId: 1, timeStamp: 250 });
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, pointerId: 2, isPrimary: false });
+      dispatchPointer(separator, 'pointermove', { clientY: 700, pointerId: 2, isPrimary: false });
+      dispatchPointer(separator, 'pointerup', { clientY: 700, pointerId: 2, isPrimary: false });
+      act(() => jest.advanceTimersByTime(16));
+
+      expect(dialog.style.transform).toBe('translate3d(0, 240px, 0)');
+    });
+
+    it('cancels an in-flight close when re-grabbed and isolates native ancestor touchstart', () => {
+      jest.useFakeTimers();
+      const parentTouchStart = jest.fn();
+      const parentRef = React.createRef<HTMLDivElement>();
+      render(
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.currentArtifactId, 'mermaid-artifact-1');
+            set(store.artifactsVisibility, true);
+          }}
+        >
+          <div ref={parentRef}>
+            <ArtifactStateProbe />
+            <Artifacts />
+          </div>
+        </RecoilRoot>,
+      );
+      act(() => jest.advanceTimersByTime(60));
+      parentRef.current?.addEventListener('touchstart', parentTouchStart);
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+      dialog.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      expect(parentTouchStart).not.toHaveBeenCalled();
+      parentRef.current?.removeEventListener('touchstart', parentTouchStart);
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+      act(() => jest.advanceTimersByTime(100));
+      dispatchPointer(separator, 'pointerdown', { clientY: 400, timeStamp: 200 });
+      dispatchPointer(separator, 'pointermove', { clientY: 120, timeStamp: 300 });
+      dispatchPointer(separator, 'pointerup', { clientY: 120, timeStamp: 420 });
+      act(() => jest.advanceTimersByTime(500));
+
+      expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-visible', 'true');
+      expect(screen.getByRole('dialog', { name: 'Diagram' })).toBeInTheDocument();
+    });
+
+    it('clears drag styles on viewport resize and snaps immediately under reduced motion', () => {
+      jest.useFakeTimers();
+      renderSheet();
+      act(() => jest.advanceTimersByTime(60));
+
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
+      const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
+
+      dispatchPointer(separator, 'pointerdown', { clientY: 80, timeStamp: 100 });
+      dispatchPointer(separator, 'pointermove', { clientY: 320, timeStamp: 200 });
+      act(() => jest.advanceTimersByTime(16));
+      expect(dialog.style.transform).toBe('translate3d(0, 320px, 0)');
+
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(dialog.style.transform).toBe('');
+      expect(dialog).toHaveStyle({ height: '90%' });
+
+      mockPrefersReducedMotion = true;
+      renderSheet();
+      const reducedDialog = screen.getAllByRole('dialog', { name: 'Diagram' })[1];
+      const reducedSep = screen.getAllByRole('separator', {
+        name: 'com_ui_resize_artifact_panel',
+      })[1];
+
+      dispatchPointer(reducedSep, 'pointerdown', { clientY: 80, timeStamp: 100 });
+      dispatchPointer(reducedSep, 'pointermove', { clientY: 400, timeStamp: 250 });
+      dispatchPointer(reducedSep, 'pointerup', { clientY: 400, timeStamp: 400 });
+
+      expect(reducedSep).toHaveAttribute('aria-valuenow', '50');
+      expect(reducedDialog).toHaveStyle({ height: '50%' });
+    });
   });
 
   describe('undocking', () => {

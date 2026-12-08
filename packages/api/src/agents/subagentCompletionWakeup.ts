@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { ConversationMethods, IMessage, MessageMethods } from '@librechat/data-schemas';
 import type {
@@ -12,6 +12,7 @@ import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
+import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
@@ -23,7 +24,7 @@ const WAKEUP_ADMISSION_DELAY_MS = 250;
 const CHILD_READY_WAIT_MS = 35 * 60_000;
 export const SUBAGENT_COMPLETION_SOURCE = 'subagent-completion';
 const EVENT_TYPE = 'subagent.completion';
-const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt';
+const MAX_ORDERING_KEY_CHARS = 256;
 const TASK_SELECT =
   'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
 const ORCHESTRATION_TASK_SELECT =
@@ -48,6 +49,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   >;
 
 interface GenerationState {
+  createdAt?: number;
   status?: unknown;
   metadata?: {
     idempotencyClientRequestId?: unknown;
@@ -87,6 +89,7 @@ export interface SubagentCompletionWakeupResolverDeps {
   getScheduleMCPCompletionState?: ScheduleMCPCompletionLookup;
   methods: WakeupMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  getGenerationEpoch?: (conversationId: string) => Promise<number>;
   now?: () => number;
   /** Longest a waiting delivery re-checks readiness; the backoff default otherwise. */
   getWaitMaxIntervalMs?: () => number | undefined;
@@ -531,41 +534,6 @@ function renderOrchestrationSnapshot(
   return rendered;
 }
 
-/** Selects the newest persisted assistant on the branch below the original
- * parent. Re-resolving for every ordered delivery serializes sibling child
- * completions onto the branch produced by the preceding wakeup. */
-function latestAssistantDescendant(messages: IMessage[], anchorId: string): string | undefined {
-  const byId = new Map(messages.map((message) => [message.messageId, message]));
-  if (!byId.has(anchorId)) {
-    return;
-  }
-  const memo = new Map<string, boolean>([[anchorId, true]]);
-  const reachesAnchor = (message: IMessage, visiting = new Set<string>()): boolean => {
-    const known = memo.get(message.messageId);
-    if (known != null) {
-      return known;
-    }
-    if (visiting.has(message.messageId)) {
-      memo.set(message.messageId, false);
-      return false;
-    }
-    visiting.add(message.messageId);
-    const parent =
-      typeof message.parentMessageId === 'string' ? byId.get(message.parentMessageId) : undefined;
-    const reachable = parent != null && reachesAnchor(parent, visiting);
-    visiting.delete(message.messageId);
-    memo.set(message.messageId, reachable);
-    return reachable;
-  };
-  const descendants = messages
-    .filter((message) => message.isCreatedByUser === false && reachesAnchor(message))
-    .sort((left, right) => {
-      const time = timestamp(left) - timestamp(right);
-      return time === 0 ? left.messageId.localeCompare(right.messageId) : time;
-    });
-  return descendants[descendants.length - 1]?.messageId;
-}
-
 function renderWakeupInput(
   registration: Pick<SubagentTaskWakeupRegistration, 'threadId' | 'subagentType'>,
   resultTaskId: string,
@@ -589,10 +557,13 @@ function renderWakeupInput(
 
 /** Resolves a pre-registered completion delivery immediately before dispatch.
  * The durable result claim elects exactly one consumer (manual poll or this
- * delivery), while the branch lookup chains ordered sibling completions. */
+ * delivery). Sibling completions are delivered as they become ready: the branch
+ * lookup appends each to the newest tip of the parent branch, and the generation
+ * epoch sends a sibling prepared against an older tip back to read it again. */
 export function createSubagentCompletionWakeupResolver({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   now = Date.now,
   getWaitMaxIntervalMs,
   getScheduleMCPCompletionState,
@@ -617,7 +588,9 @@ export function createSubagentCompletionWakeupResolver({
     }
 
     let parentJob: GenerationState | null;
+    let epoch: number | undefined;
     try {
+      epoch = await getGenerationEpoch?.(envelope.target.conversationId);
       parentJob = await getGenerationJob(envelope.target.conversationId);
     } catch (error) {
       throw executionError(
@@ -741,21 +714,26 @@ export function createSubagentCompletionWakeupResolver({
 
     const parentMessages = await methods.getMessages(
       { user: userId, conversationId: envelope.target.conversationId },
-      MESSAGE_SELECT,
+      COMPLETION_MESSAGE_SELECT,
       { sort: { createdAt: 1, _id: 1 } },
     );
 
-    const parentMessageId = latestAssistantDescendant(
-      parentMessages,
-      envelope.target.parentMessageId,
-    );
-    if (parentMessageId == null) {
+    const anchor = envelope.target.parentMessageId;
+    const target = completionParent(parentMessages, anchor);
+    if (target.status === 'missing') {
       throw executionError('The parent conversation branch is no longer available.', {
         code: 'PARENT_NOT_FOUND',
         retryable: false,
         status: 404,
       });
     }
+    if (!ownsParent && target.status === 'unsafe') {
+      return { status: 'settled' };
+    }
+    const parentMessageId = target.status === 'ready' ? target.id : anchor;
+    const expected = epoch ?? parentJob?.createdAt;
+    const predecessor =
+      !ownsParent && expected != null ? { expectedPredecessorCreatedAt: expected } : {};
 
     const payload = envelope.event.payload;
     const scheduleMCPIdentity = await resolveScheduleMCPCompletion(
@@ -811,6 +789,7 @@ export function createSubagentCompletionWakeupResolver({
     return {
       status: 'ready',
       parentMessageId,
+      ...predecessor,
       ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
       ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
       input: renderWakeupInput(registration, resultTaskId, claim.message, orchestrationSnapshot),
@@ -825,6 +804,20 @@ export function createSubagentCompletionWakeupResolver({
       },
     };
   };
+}
+
+/** One lane per child task, so a child that has not settled, or whose wake-up waits
+ * behind a running or approval-paused parent turn, cannot hold back a sibling whose
+ * result is ready. A key past the queue's bound keeps its identity as a digest. */
+export function subagentCompletionLane(parentConversationId: string, taskId: string): string {
+  const key = `${SUBAGENT_COMPLETION_SOURCE}:${parentConversationId}:${taskId}`;
+  if (key.length <= MAX_ORDERING_KEY_CHARS) {
+    return key;
+  }
+  const digest = createHash('sha256')
+    .update(JSON.stringify([parentConversationId, taskId]))
+    .digest('hex');
+  return `${SUBAGENT_COMPLETION_SOURCE}:${digest}`;
 }
 
 /** Pre-registers the idempotent delivery before child provider work starts.
@@ -869,7 +862,7 @@ export function createSubagentCompletionWakeupHandler(
       input: 'A detached subagent task is waiting to complete.',
     });
     await enqueue(envelope, {
-      orderingKey: `subagent-completion:${registration.parentConversationId}`,
+      orderingKey: subagentCompletionLane(registration.parentConversationId, registration.taskId),
       availableAt: new Date(
         Math.max(Date.now(), registration.createdAt) + WAKEUP_ADMISSION_DELAY_MS,
       ),

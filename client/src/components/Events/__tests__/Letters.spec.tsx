@@ -112,7 +112,9 @@ describe('Letters', () => {
     expect(row).toHaveTextContent('RUN_FAILED');
     expect(row).toHaveTextContent('com_ui_events_dead_attempts:4');
     expect(row).toHaveTextContent('agent_1');
-    expect(within(row).getByText(/ago|now|second|minute|hour|day|Nov/i)).toBeInTheDocument();
+    expect(
+      within(row).getByText(/ago|now|second|minute|hour|day|week|month|year|Nov/i),
+    ).toBeInTheDocument();
     expect(row.querySelector('time')).toHaveAttribute('datetime', '2026-11-30T09:00:00.000Z');
     expect(service.getAgentEventDeadLetters).toHaveBeenCalledWith({ limit: 10, offset: 0 });
   });

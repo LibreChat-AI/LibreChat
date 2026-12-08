@@ -243,9 +243,11 @@ export function buildTurn({
       endpoint,
       endpointType,
       overrideConvoId,
+      /** Every endpoint the agents route serves keeps the user message id the
+       *  client anchors its queue on; only Assistants assign their own. */
       overrideUserMessageId:
         overrideUserMessageId ??
-        (endpoint === EModelEndpoint.agents && !regenerateShaped && !isContinued
+        (endpoint != null && !isAssistantsEndpoint(endpoint) && !regenerateShaped && !isContinued
           ? `${intermediateId}${Constants.COMMON_DIVIDER}0`
           : undefined),
     },

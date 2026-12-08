@@ -5,8 +5,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { Pending } from '../pending';
-import { remember, take } from '../pending';
 import Callback from '../Callback';
+import { take } from '../pending';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
@@ -64,13 +64,14 @@ function renderCallback(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
+  const onBound = jest.fn();
   const tree = (
     <QueryClientProvider client={client}>
-      <Callback pending={pending} access={access} go={go} />
+      <Callback pending={pending} access={access} go={go} onBound={onBound} />
     </QueryClientProvider>
   );
   render(strict ? <StrictMode>{tree}</StrictMode> : tree);
-  return { go };
+  return { go, onBound };
 }
 
 beforeEach(() => {
@@ -79,53 +80,50 @@ beforeEach(() => {
 });
 
 describe('Callback', () => {
-  it('posts the callback and says which account is connected, with the way back', async () => {
-    remember('/c/new?agent_id=agent_1');
+  it('posts the callback, clears it, and passes the bound account to the caller', async () => {
     service.bindAgentEventConnection.mockResolvedValue(bound());
-    renderCallback(arrive());
+    const { onBound } = renderCallback(arrive());
 
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_connect_binding');
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(1));
+    expect(onBound).toHaveBeenCalledWith(bound());
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       installation: '4400',
       state: STATE,
       code: 'abc123',
     });
-    expect(screen.getByRole('link', { name: 'com_ui_events_connect_back' })).toHaveAttribute(
-      'href',
-      '/c/new?agent_id=agent_1',
-    );
     // Spent: nothing of it stays in the tab.
     expect(kept()).toBeNull();
   });
 
   it('posts the one-time code once, even when its effect runs twice', async () => {
     service.bindAgentEventConnection.mockResolvedValue(bound());
-    renderCallback(arrive(), MANAGE, jest.fn(), true);
+    const { onBound } = renderCallback(arrive(), MANAGE, jest.fn(), true);
 
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(1));
     expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
   });
 
-  it('does not post again, and still says what happened, when its view mounts a second time', async () => {
+  it('does not post again when its view mounts a second time with the cached result', async () => {
     service.bindAgentEventConnection.mockResolvedValue(bound());
     const pending = arrive();
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
       logger: { log: () => {}, warn: () => {}, error: () => {} },
     });
+    const onBound = jest.fn();
     const tree = (
       <QueryClientProvider client={client}>
-        <Callback pending={pending} access={MANAGE} go={jest.fn()} />
+        <Callback pending={pending} access={MANAGE} go={jest.fn()} onBound={onBound} />
       </QueryClientProvider>
     );
     const first = render(tree);
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(1));
     first.unmount();
 
     render(tree);
 
-    expect(screen.getByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1));
   });
 
@@ -138,7 +136,7 @@ describe('Callback', () => {
     });
     const tree = (
       <QueryClientProvider client={client}>
-        <Callback pending={pending} access={MANAGE} go={jest.fn()} />
+        <Callback pending={pending} access={MANAGE} go={jest.fn()} onBound={jest.fn()} />
       </QueryClientProvider>
     );
     const first = render(tree);
@@ -155,17 +153,6 @@ describe('Callback', () => {
     // Long enough for a refetch on mount to have gone out.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
-  });
-
-  it('says so when the account is connected but held at the provider', async () => {
-    service.bindAgentEventConnection.mockResolvedValue(bound({ status: 'suspended' }));
-    renderCallback(arrive());
-
-    expect(
-      await screen.findByText(
-        'com_ui_events_connect_done_suspended:acme,com_ui_events_provider_github',
-      ),
-    ).toBeInTheDocument();
   });
 
   it.each([
@@ -209,7 +196,7 @@ describe('Callback', () => {
     service.bindAgentEventConnection
       .mockRejectedValueOnce(refused('CONNECTION_GITHUB_UNAVAILABLE', 503))
       .mockResolvedValueOnce(bound());
-    renderCallback(arrive());
+    const { onBound } = renderCallback(arrive());
 
     expect(
       await screen.findByText(
@@ -219,7 +206,7 @@ describe('Callback', () => {
     expect(kept()).not.toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(1));
     expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(2);
     expect(kept()).toBeNull();
   });
@@ -272,7 +259,7 @@ describe('Callback', () => {
 
   it('asks which installation when the provider named none, and posts the one typed', async () => {
     service.bindAgentEventConnection.mockResolvedValue(bound({ installation: '5500' }));
-    renderCallback(arrive(`?code=abc123&state=${STATE}`));
+    const { onBound } = renderCallback(arrive(`?code=abc123&state=${STATE}`));
 
     const field = screen.getByLabelText('com_ui_events_connect_installation');
     const submit = screen.getByRole('button', { name: 'com_ui_events_connect_submit' });
@@ -287,7 +274,7 @@ describe('Callback', () => {
     await userEvent.type(field, '5500');
     await userEvent.click(submit);
 
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    await waitFor(() => expect(onBound).toHaveBeenCalledTimes(1));
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       installation: '5500',
       state: STATE,
@@ -310,11 +297,15 @@ describe('Callback from Linear', () => {
     service.bindAgentEventConnection.mockResolvedValue(
       bound({ provider: 'linear', account: { id: 'ws-1', name: 'Example workspace' } }),
     );
-    renderCallback(fromLinear());
+    const { onBound } = renderCallback(fromLinear());
 
-    expect(
-      await screen.findByText('com_ui_events_connect_done:Example workspace'),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(onBound).toHaveBeenCalledWith(
+        expect.objectContaining({
+          account: { id: 'ws-1', name: 'Example workspace' },
+        }),
+      ),
+    );
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       provider: 'linear',
       state: STATE,

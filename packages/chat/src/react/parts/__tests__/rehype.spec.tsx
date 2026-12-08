@@ -5,7 +5,13 @@ import React from 'react';
 import remarkMath from 'remark-math';
 import ReactMarkdown from 'react-markdown';
 import { render, screen, waitFor } from '@testing-library/react';
-import { needsRehype, toRehypePlugins, useRehypeModules } from '../rehype';
+import {
+  needsHighlight,
+  needsMath,
+  needsRehype,
+  toRehypePlugins,
+  useRehypeModules,
+} from '../rehype';
 
 function Preview({ text, detectsLanguage }: { text: string; detectsLanguage?: boolean }) {
   const modules = useRehypeModules(text, detectsLanguage);
@@ -37,6 +43,13 @@ describe('needsRehype', () => {
   it('skips plain prose, inline code and unlabeled indented code', () => {
     expect(needsRehype('Just a sentence with `inline` code and a list:\n- item')).toBe(false);
     expect(needsRehype('Intro\n\n    indented code')).toBe(false);
+  });
+
+  it('distinguishes math-only and code-only markdown', () => {
+    expect(needsMath('Equation $$E=mc^2$$')).toBe(true);
+    expect(needsHighlight('Equation $$E=mc^2$$')).toBe(false);
+    expect(needsMath('```ts\nconst x = 1;\n```')).toBe(false);
+    expect(needsHighlight('```ts\nconst x = 1;\n```')).toBe(true);
   });
 });
 

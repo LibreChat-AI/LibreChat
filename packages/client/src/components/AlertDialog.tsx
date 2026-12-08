@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
+import { useDialogDepth, useDialogEscape } from './OriginalDialog';
 import { usePortalContainer } from '../Providers/PortalContext';
-import { useDialogDepth } from './OriginalDialog';
 import { cn, disabledFillClasses } from '~/utils';
+import { useExitOnUnmount } from './exit';
 
 const AlertDialog: React.FC<AlertDialogPrimitive.AlertDialogProps> = AlertDialogPrimitive.Root;
 
@@ -11,27 +12,16 @@ const AlertDialogTrigger: React.ForwardRefExoticComponent<
   AlertDialogPrimitive.AlertDialogTriggerProps & React.RefAttributes<HTMLButtonElement>
 > = AlertDialogPrimitive.Trigger;
 
-type AlertPortalProps = AlertDialogPrimitive.AlertDialogPortalProps & { className?: string };
-
-const AlertDialogPortal = ({ className = '', children, container, ...props }: AlertPortalProps) => {
+/**
+ * Renders overlay and content directly into Radix's portal without an intermediate wrapper
+ * so `DialogPortal`'s `Presence` observes each child's exit animation before unmounting.
+ */
+const AlertDialogPortal: React.FC<AlertDialogPrimitive.AlertDialogPortalProps> = ({
+  container,
+  ...props
+}) => {
   const fallback = usePortalContainer();
-  const dialogDepth = useDialogDepth();
-  const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
-
-  return (
-    <AlertDialogPrimitive.Portal
-      className={cn(className)}
-      container={container ?? fallback}
-      {...(props as AlertPortalProps)}
-    >
-      <div
-        className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
-        style={{ zIndex }}
-      >
-        {children}
-      </div>
-    </AlertDialogPrimitive.Portal>
-  );
+  return <AlertDialogPrimitive.Portal container={container ?? fallback} {...props} />;
 };
 AlertDialogPortal.displayName = AlertDialogPrimitive.Portal.displayName;
 
@@ -45,7 +35,7 @@ const AlertDialogOverlay = React.forwardRef<
   return (
     <AlertDialogPrimitive.Overlay
       className={cn(
-        'bg-scrim-alert animate-in fade-in fixed inset-0 z-50 transition-opacity',
+        'bg-scrim-alert motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-50 data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
         className,
       )}
       style={{ ...style, zIndex }}
@@ -62,24 +52,46 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
 > = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className = '', style, ...props }, ref) => {
+>(({ className = '', style, children, onEscapeKeyDown: propsOnEscapeKeyDown, ...props }, ref) => {
   const dialogDepth = useDialogDepth();
   const zIndex = dialogDepth > 0 ? 200 + (dialogDepth - 1) * 60 : 50;
+  const overlayRef = React.useRef<HTMLDivElement | null>(null);
+  /** Uses a hidden `AlertDialogPrimitive.Action` (which is a scoped `DialogPrimitive.Close`
+   *  that does not overwrite Radix's `cancelRef` auto-focus target) so Escape routes cleanly
+   *  for controlled and uncontrolled alert dialogs alike. */
+  const escapeFallbackRef = React.useRef<HTMLButtonElement>(null);
+  const { contentRef, composedRef, handleEscapeKeyDown } = useDialogEscape({
+    ref,
+    onEscapeKeyDown: propsOnEscapeKeyDown,
+    onClose: () => escapeFallbackRef.current?.click(),
+  });
+  useExitOnUnmount(overlayRef, contentRef);
 
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay ref={overlayRef} />
       <AlertDialogPrimitive.Content
-        ref={ref}
+        ref={composedRef}
+        onEscapeKeyDown={handleEscapeKeyDown}
         className={cn(
           /** The dialog surface is otherwise borderless: in high contrast it sits on
-           *  a canvas of its own colour, so it needs a drawn edge. */
-          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 rounded-t-2xl p-6 opacity-100 max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:rounded-lg md:w-full',
+           *  a canvas of its own colour, so it needs a drawn edge. Positioning uses
+           *  standalone `translate` so enter/exit `transform` keyframes compose without
+           *  replacing the mobile bottom-sheet or desktop centered placement. */
+          'bg-surface-dialog high-contrast:border high-contrast:border-solid high-contrast:border-border-medium motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 motion-safe:data-[state=closed]:slide-out-to-bottom-[2%] motion-safe:data-[state=open]:slide-in-from-bottom-[2%] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed bottom-0 left-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] gap-4 rounded-t-2xl p-6 data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:top-[50%] sm:bottom-auto sm:translate-y-[-50%] sm:rounded-lg md:w-full',
           className,
         )}
         style={{ ...style, zIndex }}
         {...props}
-      />
+      >
+        {children}
+        <AlertDialogPrimitive.Action
+          ref={escapeFallbackRef}
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+        />
+      </AlertDialogPrimitive.Content>
     </AlertDialogPortal>
   );
 });
@@ -153,7 +165,7 @@ const AlertDialogAction: React.ForwardRefExoticComponent<
   <AlertDialogPrimitive.Action
     ref={ref}
     className={cn(
-      'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover focus:ring-focus-control inline-flex h-10 items-center justify-center rounded-md px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
+      'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover focus:ring-focus-control inline-flex h-10 items-center justify-center rounded-md px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
       disabledFillClasses,
       className,
     )}
@@ -175,7 +187,7 @@ const AlertDialogCancel: React.ForwardRefExoticComponent<
   <AlertDialogPrimitive.Cancel
     ref={ref}
     className={cn(
-      'border-border-light text-text-primary hover:bg-surface-hover focus:ring-focus-control mt-2 inline-flex h-10 items-center justify-center rounded-md border bg-transparent px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 sm:mt-0',
+      'border-border-light text-text-primary hover:bg-surface-hover focus:ring-focus-control mt-2 inline-flex h-10 items-center justify-center rounded-md border bg-transparent px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none sm:mt-0',
       disabledFillClasses,
       className,
     )}

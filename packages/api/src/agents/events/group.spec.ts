@@ -392,6 +392,34 @@ describe('a subscription that groups its runs into conversations', () => {
     expect(conversationOf(envelopes[2])).not.toBe(conversationOf(envelopes[0]));
   });
 
+  it.each([true, false])(
+    'uses a shared continuation window only when opted in (%s)',
+    async (across) => {
+      const connection = await bind();
+      await subscribe(connection, {
+        group: { by: 'single' },
+        window: { ms: 60_000, ...(across && { scope: 'group' }) },
+      });
+      for (const [number, digest] of [
+        [41, 'a'],
+        [42, 'b'],
+        [43, 'c'],
+      ] as const) {
+        await route()({
+          ...delivery(connection, review(number), digest),
+          window: { defaultMs: 0, maxMs: 60_000 },
+        });
+      }
+      const rows = await mongoose.models.AgentTriggerDelivery.find({}).lean<
+        Array<{ envelope: AgentTriggerEnvelope; batchRootId?: unknown }>
+      >();
+      expect(rows).toHaveLength(3);
+      expect(
+        rows.filter((row) => row.envelope.mode === 'continue' && row.batchRootId == null),
+      ).toHaveLength(across ? 1 : 2);
+    },
+  );
+
   it('puts every event in one conversation when grouped as the whole subscription', async () => {
     const connection = await bind();
     await subscribe(connection, { group: { by: 'single' } });

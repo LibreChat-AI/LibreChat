@@ -458,6 +458,47 @@ describe('Agent Context Utilities', () => {
       expect(agent.additional_instructions).toBe('Context');
     });
 
+    it('should forward agent requestScopedConnections and agentId to formatInstructionsForContext', async () => {
+      const requestScopedConnections = {
+        connections: new Map(),
+        pending: new Map(),
+      };
+      const agent: AgentWithTools = {
+        id: 'agent_root',
+        instructions: 'Base instructions',
+        requestScopedConnections,
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+          } as LCTool,
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
+      await applyContextToAgent({
+        agent,
+        agentId: 'agent_root',
+        sharedRunContext: 'Context',
+        mcpManager: mockMCPManager,
+        logger: mockLogger,
+        user,
+      });
+
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        user,
+        {
+          requestScopedConnections,
+          agentId: 'agent_root',
+        },
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+    });
+
     it('should keep instructions for loaded servers omitted from the request MCP list', async () => {
       const agent: AgentWithTools = {
         id: 'test-agent',

@@ -11,6 +11,7 @@ import {
   scheduleDisabledMCPLabel,
 } from './errors';
 import { useUpdateScheduleMutation, useRunScheduleNowMutation } from '~/data-provider';
+import { useLiveAnnouncer } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
 const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = {
@@ -36,9 +37,11 @@ export default function useScheduleActions(
 ) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
+  const { announcePolite, announceAssertive } = useLiveAnnouncer();
   const lastRunKey = scheduleLastRunKey(schedule);
   const [immediateMCPFailure, setImmediateMCPFailure] =
     useState<ImmediateScheduleMCPFailure | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const outcomes = scheduleMCPCardOutcomes(schedule, immediateMCPFailure);
   const disabledMCPLabel = scheduleDisabledMCPLabel(schedule.disabledReason, outcomes);
   const disabledLabel: TranslationKeys | null =
@@ -47,7 +50,18 @@ export default function useScheduleActions(
       : (disabledMCPLabel ?? DISABLED_REASON_LABELS[schedule.disabledReason]);
 
   const update = useUpdateScheduleMutation({
-    onSuccess: (updated) => onUpdated?.(updated),
+    onSuccess: (updated, variables) => {
+      setToggleError(null);
+      announcePolite({
+        message: localize(
+          variables.payload.enabled === true
+            ? 'com_ui_automations_turned_on'
+            : 'com_ui_automations_turned_off',
+          { 0: updated.name },
+        ),
+      });
+      onUpdated?.(updated);
+    },
     /** Re-enabling re-validates the schedule's EFFECTIVE state, so this switch is a real
      *  place to meet a 400. A generic failure toast would leave the owner flipping a
      *  switch that keeps flipping back; point them at the editor instead. */
@@ -56,12 +70,12 @@ export default function useScheduleActions(
       setImmediateMCPFailure(failures.length > 0 ? { outcomes: failures, lastRunKey } : null);
       const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
       const blockedEnable = status === 400 && variables.payload.enabled === true;
-      showToast({
-        message:
-          scheduleMCPErrorMessage(error, localize) ??
-          localize(blockedEnable ? 'com_ui_schedule_enable_blocked' : 'com_ui_error'),
-        status: 'error',
-      });
+      const message =
+        scheduleMCPErrorMessage(error, localize) ??
+        localize(blockedEnable ? 'com_ui_schedule_enable_blocked' : 'com_ui_error');
+      setToggleError(message);
+      announceAssertive({ message });
+      showToast({ message, status: 'error' });
     },
   });
   const run = useRunScheduleNowMutation();
@@ -69,6 +83,7 @@ export default function useScheduleActions(
   const toggle = useCallback(
     (checked: boolean) => {
       setImmediateMCPFailure(null);
+      setToggleError(null);
       update.mutate({ id: schedule.id, payload: { enabled: checked } });
     },
     [schedule.id, update],
@@ -100,6 +115,8 @@ export default function useScheduleActions(
     disabledLabel,
     toggle,
     toggling: update.isLoading,
+    toggleError,
+    clearToggleError: () => setToggleError(null),
     runNow,
     running: run.isLoading,
   };

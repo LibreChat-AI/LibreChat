@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
 
 /**
- * CI splits the mock suite across forty memory shards with
+ * CI splits the mock suite across thirty-six memory shards with
  * `.github/scripts/playwright-shards.mjs`, planned from the timings each run resolves once
  * for all of its shards, or from `e2e/timings.mock.json` when it has none. These scenarios
  * run the real `plan` and `record` commands, and the workflow's own hand-off steps, over
@@ -17,7 +17,7 @@ import { inOneProject, repoRoot, run } from './lint.helpers';
 
 const SCRIPT = resolve(repoRoot, '.github/scripts/playwright-shards.mjs');
 const TIMINGS = resolve(repoRoot, 'e2e/timings.mock.json');
-const SHARDS = 40;
+const SHARDS = 36;
 
 /** A `playwright test --list --reporter=json` report: tests nested in a describe per file. */
 function listing(files: Record<string, number>) {
@@ -45,7 +45,7 @@ function scratch(): string {
 
 type Plan = { shards: string[][]; estimates: number[] };
 
-/** Every shard's plan, the way the forty CI jobs each compute their own. */
+/** Every shard's plan, the way the thirty-six CI jobs each compute their own. */
 function planAll(
   dir: string,
   options: { files: Record<string, number>; timings: string; reserve?: string; skip?: string },
@@ -147,7 +147,7 @@ test.beforeEach(() => {
   inOneProject();
 });
 
-test('the committed timings plan forty memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
+test('the committed timings plan thirty-six memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
   const dir = scratch();
   try {
     const { files } = JSON.parse(readFileSync(TIMINGS, 'utf8')) as {
@@ -157,10 +157,10 @@ test('the committed timings plan forty memory shards close to an even split @sce
     const { shards, estimates } = planAll(dir, {
       files: suite,
       timings: TIMINGS,
-      reserve: '1:130',
+      reserve: '1:160',
     });
     expectExactCover(shards, Object.keys(files));
-    const total = Object.values(files).reduce((sum, seconds) => sum + seconds, 0) + 130;
+    const total = Object.values(files).reduce((sum, seconds) => sum + seconds, 0) + 160;
     const even = total / SHARDS;
     expect(Math.max(...estimates), `per-shard estimates ${estimates.join(' ')}`).toBeLessThan(
       even * 1.05,
