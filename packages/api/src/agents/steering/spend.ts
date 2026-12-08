@@ -1,9 +1,14 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { initializeModel } from '@librechat/agents';
+import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { ClientOptions } from 'openai';
-import type { createLiveSteerApproval } from './live';
+import type { LiveSteerExecution, createLiveSteerApproval } from './live';
+import { createSteerSpendLedger } from './ledger';
+import { sameExecution } from './live';
 
-const url = 'https://api.openai.com/v1/chat/completions';
+const baseURL = 'https://api.openai.com/v1';
+const url = `${baseURL}/chat/completions`;
 const model = 'gpt-5.4-mini-2026-03-17';
 // Provider caps: developers.openai.com/api/docs/models/gpt-5.4-mini.
 const maxInput = 272_000;
@@ -47,6 +52,28 @@ function deny(code: Code): never {
 }
 
 type Configuration = { fetch: NonNullable<ClientOptions['fetch']>; maxRetries: 0 };
+
+/** Constructs one primary model, not a general-purpose agent graph. */
+export function createSteerModel(
+  apiKey: string,
+  maxTokens: number,
+  configuration: Configuration,
+): ReturnType<typeof initializeModel> {
+  return initializeModel({
+    provider: 'openAI',
+    clientOptions: {
+      apiKey,
+      model,
+      firstPartyEndpoint: true,
+      useResponsesApi: false,
+      streaming: true,
+      maxTokens,
+      maxRetries: 0,
+      modelKwargs: { service_tier: 'default', store: false },
+      configuration: { ...configuration, baseURL, organization: null, project: null },
+    },
+  });
+}
 type Approval = Parameters<typeof createLiveSteerApproval>;
 type Consume = Extract<
   Awaited<ReturnType<typeof createLiveSteerApproval>>,
@@ -55,111 +82,139 @@ type Consume = Extract<
 type Attestation = {
   path: 'primary' | 'tool' | 'subagent' | 'fallback' | 'auxiliary';
   publicGlobalPricing: boolean;
+  noTransportReplay: boolean;
 };
 
-/** Candidate for one dedicated primary call only; not a run-wide guard or a delivery hook. */
-export function createSteerSpendGate(
-  actor: Approval[0],
-  scope: Approval[1],
-  expiresAt: Approval[2],
+type Continuation = { scope: Approval[1]; expiresAt: Approval[2]; consume: Consume };
+
+/** Unwired: the owner must prove exclusive ownership of all model paths and no wire replay. */
+export function createSteerRunSpend(
+  execution: Readonly<LiveSteerExecution>,
+  limits: Parameters<typeof createSteerSpendLedger>[0],
   deps: {
-    /** The dedicated first-party client's fixed credential; no project/org overrides. */
     apiKey: string;
-    /** The owner binds this to the existing one-shot approval and exact execution. */
-    consume: Consume;
-    /** Owner-local, synchronous check on the actual call path and credential's pricing. */
-    attest: (scope: Readonly<Approval[1]>) => Attestation | undefined;
-    /** Atomically reserve the full approved ceiling; there is deliberately no release. */
-    reserve: (microusd: number) => boolean;
-    /** Trusted direct transport: no proxy, redirect, retry interceptor or replay. */
+    /** Verify the actual path, the credential's pricing, and the transport's replay contract. */
+    attest: (execution: Readonly<LiveSteerExecution>) => Attestation | undefined;
     send: (request: Request) => Promise<Response>;
   },
-): Configuration {
-  const owner = Object.freeze({ ...actor });
-  const binding = Object.freeze({ ...scope });
-  const { apiKey, consume, attest, reserve, send } = deps;
-  let used = false;
+): {
+  initial: Configuration;
+  continuation: (approval: Continuation) => Configuration;
+} {
+  const owner = Object.freeze({ ...execution });
+  const actor = Object.freeze({ id: owner.userId, tenantId: owner.tenantId });
+  const { apiKey, attest, send } = deps;
+  if (isEphemeralAgentId(owner.agentId) || owner.provider !== 'openAI' || owner.model !== model) {
+    deny('SPEND_ROUTE');
+  }
+  const ledger = createSteerSpendLedger(limits);
+  let continued = false;
+  const checkRoute = (signal: AbortSignal): void => {
+    const route = attest(owner);
+    if (
+      route?.path !== 'primary' ||
+      route.publicGlobalPricing !== true ||
+      route.noTransportReplay !== true ||
+      signal.aborted
+    ) {
+      deny('SPEND_ROUTE');
+    }
+  };
+  const configuration = (approval?: Continuation): Configuration => {
+    let used = false;
+    return {
+      maxRetries: 0,
+      async fetch(input, init) {
+        if (used) deny('SPEND_USED');
+        used = true;
+        const expired = () =>
+          approval != null &&
+          (!Number.isSafeInteger(approval.expiresAt) || Date.now() >= approval.expiresAt);
+        if (expired()) deny('SPEND_EXPIRED');
+        if (
+          (typeof input !== 'string' && !(input instanceof URL)) ||
+          String(input) !== url ||
+          init?.method !== 'POST'
+        ) {
+          deny('SPEND_ROUTE');
+        }
+        const headers = new Headers(init.headers);
+        if (
+          !apiKey ||
+          headers.get('authorization') !== `Bearer ${apiKey}` ||
+          headers.has('openai-organization') ||
+          headers.has('openai-project') ||
+          headers.get('x-stainless-retry-count') !== '0'
+        ) {
+          deny('SPEND_ROUTE');
+        }
+        if (typeof init.body !== 'string') deny('SPEND_PAYLOAD');
+        let json: unknown;
+        try {
+          json = JSON.parse(init.body);
+        } catch {
+          deny('SPEND_PAYLOAD');
+        }
+        const result = payload.safeParse(json);
+        if (!result.success) deny('SPEND_PAYLOAD');
+        const bound = Math.ceil(
+          (maxInput * inputRate + result.data.max_completion_tokens * outputRate) / 10,
+        );
+        if (approval != null) {
+          const { scope } = approval;
+          const { messages } = result.data;
+          const last = messages[messages.length - 1];
+          if (
+            !sameExecution(owner, scope) ||
+            last?.role !== 'user' ||
+            !last.content ||
+            Buffer.from(last.content, 'utf8').toString('utf8') !== last.content ||
+            createHash('sha256').update(last.content).digest('hex') !== scope.digest
+          ) {
+            deny('SPEND_APPROVAL');
+          }
+          if (!ledger.canReserveContinuation(bound, scope.maxSpendMicrousd)) deny('SPEND_LIMIT');
+        }
+        const bytes = new TextEncoder().encode(JSON.stringify(result.data));
+        // Re-encode only the inspected fields. A stream body is not proof against every retry layer.
+        const options: RequestInit & { duplex: 'half' } = {
+          method: 'POST',
+          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+          duplex: 'half',
+          redirect: 'error',
+          signal: init.signal ? AbortSignal.any([init.signal, owner.signal]) : owner.signal,
+        };
+        const request = new Request(url, options);
+        checkRoute(request.signal);
+        if (approval == null) {
+          if (!ledger.reserveInitial(bound)) deny('SPEND_LIMIT');
+          const response = await send(request);
+          // A successful status is necessary, not evidence of a live continuation boundary.
+          if (response.ok) ledger.confirmInitial();
+          return response;
+        }
+        if (!(await approval.consume(actor, approval.scope)).ok) deny('SPEND_APPROVAL');
+        checkRoute(request.signal);
+        if (expired()) deny('SPEND_EXPIRED');
+        if (!ledger.reserveContinuation(bound, approval.scope.maxSpendMicrousd)) {
+          deny('SPEND_RESERVATION');
+        }
+        return send(request);
+      },
+    };
+  };
   return {
-    maxRetries: 0,
-    async fetch(input, init) {
-      if (used) deny('SPEND_USED');
-      used = true;
-      if (!Number.isSafeInteger(expiresAt) || Date.now() >= expiresAt) {
-        deny('SPEND_EXPIRED');
-      }
-      if (
-        binding.provider !== 'openAI' ||
-        binding.model !== model ||
-        (typeof input !== 'string' && !(input instanceof URL)) ||
-        String(input) !== url ||
-        init?.method !== 'POST'
-      ) {
-        deny('SPEND_ROUTE');
-      }
-      const headers = new Headers(init.headers);
-      if (
-        !apiKey ||
-        headers.get('authorization') !== `Bearer ${apiKey}` ||
-        headers.has('openai-organization') ||
-        headers.has('openai-project') ||
-        headers.get('x-stainless-retry-count') !== '0'
-      ) {
-        deny('SPEND_ROUTE');
-      }
-      if (typeof init.body !== 'string') deny('SPEND_PAYLOAD');
-      let json: unknown;
-      try {
-        json = JSON.parse(init.body);
-      } catch {
-        deny('SPEND_PAYLOAD');
-      }
-      const result = payload.safeParse(json);
-      if (!result.success) deny('SPEND_PAYLOAD');
-      const { messages } = result.data;
-      const last = messages[messages.length - 1];
-      if (
-        last?.role !== 'user' ||
-        !last.content ||
-        Buffer.from(last.content, 'utf8').toString('utf8') !== last.content ||
-        createHash('sha256').update(last.content).digest('hex') !== binding.digest
-      ) {
-        deny('SPEND_APPROVAL');
-      }
-      const bound = Math.ceil(
-        (maxInput * inputRate + result.data.max_completion_tokens * outputRate) / 10,
-      );
-      if (!Number.isSafeInteger(binding.maxSpendMicrousd) || bound > binding.maxSpendMicrousd) {
-        deny('SPEND_LIMIT');
-      }
-      const bytes = new TextEncoder().encode(JSON.stringify(result.data));
-      // Re-encode only the inspected fields. A stream body prevents fetch's 421 replay.
-      const options: RequestInit & { duplex: 'half' } = {
-        method: 'POST',
-        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-        body: new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(bytes);
-            controller.close();
-          },
-        }),
-        duplex: 'half',
-        redirect: 'error',
-        signal: init.signal,
-      };
-      const request = new Request(url, options);
-      if (request.signal.aborted) deny('SPEND_ROUTE');
-      if (!(await consume(owner, binding)).ok) deny('SPEND_APPROVAL');
-      const route = attest(binding);
-      if (
-        route?.path !== 'primary' ||
-        route.publicGlobalPricing !== true ||
-        request.signal.aborted
-      ) {
-        deny('SPEND_ROUTE');
-      }
-      if (Date.now() >= expiresAt) deny('SPEND_EXPIRED');
-      if (!reserve(binding.maxSpendMicrousd)) deny('SPEND_RESERVATION');
-      return send(request);
+    initial: configuration(),
+    continuation(approval) {
+      if (continued) deny('SPEND_USED');
+      continued = true;
+      return configuration({ ...approval, scope: Object.freeze({ ...approval.scope }) });
     },
   };
 }

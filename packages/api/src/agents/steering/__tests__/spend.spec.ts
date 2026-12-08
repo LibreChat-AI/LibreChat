@@ -1,8 +1,8 @@
-import OpenAI from 'openai';
 import { createHash } from 'node:crypto';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+import { createSteerRunSpend, createSteerModel } from '../spend';
 import { createLiveSteerApproval } from '../live';
-import { createSteerSpendGate } from '../spend';
 
 const url = 'https://api.openai.com/v1/chat/completions';
 const agentId = 'agent_saved';
@@ -28,23 +28,34 @@ const body = {
   service_tier: 'default' as const,
 };
 
+const initial = { ...body, messages: [{ role: 'user', content: 'Original turn' }] };
+const initialBound = 408_900;
+
 async function setup({
   bound = scope,
   requested = bound,
-  owner = actor,
   expiresAt = Date.now() + 100_000,
-  path = 'primary',
-  publicGlobalPricing = true,
-  reserve = true,
+  limits = {
+    initialMicrousd: initialBound,
+    runMicrousd: initialBound + requested.maxSpendMicrousd,
+  },
+  start = true,
+  overrides = {},
 }: {
   bound?: typeof scope;
   requested?: typeof scope;
-  owner?: typeof actor;
   expiresAt?: number;
-  path?: 'primary' | 'tool' | 'subagent' | 'fallback' | 'auxiliary';
-  publicGlobalPricing?: boolean;
-  reserve?: boolean;
+  limits?: { initialMicrousd: number; runMicrousd: number };
+  start?: boolean;
+  overrides?: Partial<Pick<typeof scope, 'agentId' | 'provider' | 'model'>>;
 } = {}) {
+  const controller = new AbortController();
+  const execution = {
+    ...scope,
+    userId: actor.id,
+    tenantId: actor.tenantId,
+    signal: controller.signal,
+  };
   const job: SerializableJobData = {
     streamId: scope.conversationId,
     conversationId: scope.conversationId,
@@ -62,71 +73,120 @@ async function setup({
     providerDrained: false,
     providerAbortReady: true,
   };
-  const access = { agentId, tenantId: actor.tenantId, allowed: true };
-  const readAccess = jest.fn(async () => access);
+  const readAccess = jest.fn(async () => ({ agentId, tenantId: actor.tenantId, allowed: true }));
   const approval = await createLiveSteerApproval(actor, bound, expiresAt, {
     store: { getJob: async () => job },
     readAccess,
-    readExecution: () => ({
-      ...bound,
-      userId: actor.id,
-      tenantId: actor.tenantId,
-      signal: new AbortController().signal,
-    }),
+    readExecution: () => execution,
   });
   if (!approval.ok) throw new Error(approval.code);
-  const reservation = jest.fn((_ceiling: number) => reserve);
-  const requests: { url: string; body: unknown; redirect: string }[] = [];
-  const send = jest.fn(async (request: Request) => {
-    expect(reservation).toHaveBeenCalledWith(requested.maxSpendMicrousd);
-    requests.push({ url: request.url, body: await request.json(), redirect: request.redirect });
-    return Response.json({ id: 'recorded' });
-  });
-  const configuration = createSteerSpendGate(owner, requested, expiresAt, {
+  const consume = jest.fn(approval.consume);
+  const route: NonNullable<ReturnType<Parameters<typeof createSteerRunSpend>[2]['attest']>> = {
+    path: 'primary',
+    publicGlobalPricing: true,
+    noTransportReplay: true,
+  };
+  const send = jest.fn(async (_request: Request) => Response.json({ id: 'recorded' }));
+  const run = createSteerRunSpend({ ...execution, ...overrides }, limits, {
     apiKey,
-    consume: approval.consume,
-    attest: () => ({ path, publicGlobalPricing }),
-    reserve: reservation,
+    attest: () => route,
     send,
   });
+  const continuation = { scope: requested, expiresAt, consume };
+  const configuration = run.continuation(continuation);
   const call = (
-    data: object = body,
+    config: typeof configuration,
+    data: object,
     target = url,
-    headers: Record<string, string> = {},
     options: RequestInit = {},
   ) =>
-    configuration.fetch(target, {
+    config.fetch(target, {
       method: 'POST',
       body: JSON.stringify(data),
-      headers: { authorization: `Bearer ${apiKey}`, 'x-stainless-retry-count': '0', ...headers },
+      headers: { authorization: `Bearer ${apiKey}`, 'x-stainless-retry-count': '0' },
       ...options,
     });
-  return { call, configuration, requests, reservation, send, readAccess, job };
+  const startRun = (data: object = initial, target?: string, options?: RequestInit) =>
+    call(run.initial, data, target, options);
+  if (start) await startRun();
+  return {
+    startRun,
+    configuration,
+    run,
+    continuation,
+    send,
+    consume,
+    readAccess,
+    job,
+    route,
+    controller,
+    next: (data: object = body, target?: string, options?: RequestInit) =>
+      call(configuration, data, target, options),
+  };
 }
 
-it('reserves the full approved ceiling before the real SDK sends one sealed request', async () => {
-  const { configuration, requests, reservation, call } = await setup();
-  const client = new OpenAI({
-    ...configuration,
-    baseURL: 'https://api.openai.com/v1',
-    apiKey,
-    organization: null,
-    project: null,
-  });
-  await expect(client.chat.completions.create(body)).resolves.toMatchObject({ id: 'recorded' });
-  await expect(call()).rejects.toMatchObject({ code: 'SPEND_USED' });
-  expect(reservation.mock.calls).toEqual([[410_000]]);
-  expect(requests).toEqual([{ url, body, redirect: 'error' }]);
+it('accounts for initial spend before a separate approval can authorize one continuation', async () => {
+  const { startRun, next, send, consume, run, continuation } = await setup({ start: false });
+  await startRun();
+  expect(consume).not.toHaveBeenCalled();
+  await next();
+  expect(consume).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(consume.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[1]);
+  expect(await send.mock.calls[0][0].json()).toEqual(initial);
+  expect(await send.mock.calls[1][0].json()).toEqual(body);
+  expect(send.mock.calls[1][0].redirect).toBe('error');
+  await expect(startRun()).rejects.toMatchObject({ code: 'SPEND_USED' });
+  await expect(next()).rejects.toMatchObject({ code: 'SPEND_USED' });
+  expect(() => run.continuation(continuation)).toThrow('SPEND_USED');
 });
 
-it('admits at the exact provider bound and rejects one microdollar less', async () => {
+it.each([{ agentId: 'openAI__model' }, { provider: 'azureOpenAI' }, { model: 'gpt-5.4-mini' }])(
+  'rejects an unsupported execution before issuing a model slot: %j',
+  async (overrides) => {
+    await expect(setup({ start: false, overrides })).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
+  },
+);
+
+it('does not spend when the approved ceiling is below the serialized continuation bound', async () => {
   const max = { ...body, max_completion_tokens: 128_000 };
   const at = await setup({ bound: { ...scope, maxSpendMicrousd: 1_560_000 } });
-  await expect(at.call(max)).resolves.toBeInstanceOf(Response);
+  await expect(at.next(max)).resolves.toBeInstanceOf(Response);
   const below = await setup({ bound: { ...scope, maxSpendMicrousd: 1_559_999 } });
-  await expect(below.call(max)).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
-  expect(below.send).not.toHaveBeenCalled();
-  expect(below.reservation).not.toHaveBeenCalled();
+  await expect(below.next(max)).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+  expect(below.consume).not.toHaveBeenCalled();
+  expect(below.send).toHaveBeenCalledTimes(1);
+});
+
+it('rejects one microdollar below the initial bound or remaining approved spend', async () => {
+  const initial = await setup({
+    start: false,
+    limits: { initialMicrousd: initialBound - 1, runMicrousd: 1_000_000 },
+  });
+  await expect(initial.startRun()).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+  expect(initial.send).not.toHaveBeenCalled();
+  const continuation = await setup({
+    limits: {
+      initialMicrousd: initialBound,
+      runMicrousd: initialBound + scope.maxSpendMicrousd - 1,
+    },
+  });
+  await expect(continuation.next()).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+  expect(continuation.consume).not.toHaveBeenCalled();
+  expect(continuation.send).toHaveBeenCalledTimes(1);
+});
+
+it('never borrows the approval to cover an unstarted or ambiguous initial attempt', async () => {
+  const unstarted = await setup({ start: false });
+  await expect(unstarted.next()).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+  expect(unstarted.send).not.toHaveBeenCalled();
+  const failed = await setup({ start: false });
+  failed.send.mockRejectedValueOnce(new Error('ambiguous timeout'));
+  await expect(failed.startRun()).rejects.toThrow('ambiguous timeout');
+  await expect(failed.next()).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
+  await expect(failed.startRun()).rejects.toMatchObject({ code: 'SPEND_USED' });
+  expect(failed.send).toHaveBeenCalledTimes(1);
+  expect(failed.consume).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -144,19 +204,35 @@ it.each([
   { modalities: ['audio'] },
   { messages: [{ role: 'user', content: [{ type: 'text', text }] }] },
   { messages: [...body.messages, { role: 'tool', content: 'tools' }] },
-])('rejects out-of-scope serialized fields: %j', async (patch) => {
-  const { call, reservation, send } = await setup();
-  await expect(call({ ...body, ...patch })).rejects.toMatchObject({ code: 'SPEND_PAYLOAD' });
-  expect(reservation).not.toHaveBeenCalled();
-  expect(send).not.toHaveBeenCalled();
+])('rejects unsupported wire payload on either slot: %j', async (patch) => {
+  const cold = await setup({ start: false });
+  await expect(cold.startRun({ ...initial, ...patch })).rejects.toMatchObject({
+    code: 'SPEND_PAYLOAD',
+  });
+  expect(cold.send).not.toHaveBeenCalled();
+  const warm = await setup();
+  await expect(warm.next({ ...body, ...patch })).rejects.toMatchObject({ code: 'SPEND_PAYLOAD' });
+  expect(warm.consume).not.toHaveBeenCalled();
+  expect(warm.send).toHaveBeenCalledTimes(1);
 });
 
 it.each(['tool', 'subagent', 'fallback', 'auxiliary'] as const)(
-  'rejects the owner-attested %s path even with identical wire bytes',
+  'rejects the %s path even with approved wire bytes',
   async (path) => {
-    const { call, reservation, send } = await setup({ path });
-    await expect(call()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
-    expect(reservation).not.toHaveBeenCalled();
+    const { next, consume, send, route } = await setup();
+    route.path = path;
+    await expect(next()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
+    expect(consume).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(['publicGlobalPricing', 'noTransportReplay'] as const)(
+  'rejects unverified %s',
+  async (key) => {
+    const { startRun, send, route } = await setup({ start: false });
+    route[key] = false;
+    await expect(startRun()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
     expect(send).not.toHaveBeenCalled();
   },
 );
@@ -171,35 +247,44 @@ it.each([
 ] as [string, Record<string, string>][])(
   'rejects route or header mismatch %s %j',
   async (target, headers) => {
-    const { call, reservation, send } = await setup();
-    await expect(call(body, target, headers)).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
-    expect(reservation).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+    const { next, consume, send } = await setup();
+    await expect(
+      next(body, target, {
+        headers: { authorization: `Bearer ${apiKey}`, 'x-stainless-retry-count': '0', ...headers },
+      }),
+    ).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
+    expect(consume).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
   },
 );
 
-it('rejects unverified prices, stale identity, unapproved text, and reservation refusal', async () => {
-  const unpriced = await setup({ publicGlobalPricing: false });
-  await expect(unpriced.call()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
+it('rejects replaced owners, mismatched scope, approval ceiling, and text', async () => {
   const stale = await setup();
   stale.job.providerExecutionOwnerId = 'replacement';
-  await expect(stale.call()).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
-  const mismatch = await setup({ requested: { ...scope, maxSpendMicrousd: 500_000 } });
-  await expect(mismatch.call()).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
+  await expect(stale.next()).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
+  const mismatch = await setup({ requested: { ...scope, conversationId: 'other' } });
+  await expect(mismatch.next()).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
+  const ceiling = await setup({ requested: { ...scope, maxSpendMicrousd: 500_000 } });
+  await expect(ceiling.next()).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
   const changed = await setup();
   await expect(
-    changed.call({ ...body, messages: [{ role: 'user', content: 'other' }] }),
+    changed.next({ ...body, messages: [{ role: 'user', content: 'other' }] }),
   ).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
-  const refused = await setup({ reserve: false });
-  await expect(refused.call()).rejects.toMatchObject({ code: 'SPEND_RESERVATION' });
-  for (const denied of [unpriced, stale, mismatch, changed, refused]) {
-    expect(denied.send).not.toHaveBeenCalled();
-  }
+  for (const denied of [stale, mismatch, ceiling, changed])
+    expect(denied.send).toHaveBeenCalledTimes(1);
 });
 
-it('rechecks expiry after approval starts and blocks concurrent calls without reserving', async () => {
-  const now = jest.spyOn(Date, 'now').mockReturnValue(10);
-  const { call, readAccess, reservation, send } = await setup({ expiresAt: 20 });
+it('rejects malformed Unicode that hashes like a different approved character', async () => {
+  const bound = { ...scope, digest: createHash('sha256').update('\uFFFD').digest('hex') };
+  const { next, consume } = await setup({ bound });
+  await expect(
+    next({ ...body, messages: [{ role: 'user', content: '\uD800' }] }),
+  ).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
+  expect(consume).not.toHaveBeenCalled();
+});
+
+it('blocks concurrent attempts and owner cancellation during approval revalidation', async () => {
+  const { next, readAccess, send, controller } = await setup();
   let release = () => {};
   readAccess.mockImplementationOnce(
     () =>
@@ -207,89 +292,54 @@ it('rechecks expiry after approval starts and blocks concurrent calls without re
         release = () => resolve({ agentId, tenantId: actor.tenantId, allowed: true });
       }),
   );
-  const first = call();
-  await expect(call()).rejects.toMatchObject({ code: 'SPEND_USED' });
-  now.mockReturnValue(20);
+  const pending = next();
+  await expect(next()).rejects.toMatchObject({ code: 'SPEND_USED' });
+  controller.abort();
   release();
-  await expect(first).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
-  expect(reservation).not.toHaveBeenCalled();
-  expect(send).not.toHaveBeenCalled();
-});
-
-it('keeps the reservation on ambiguous transport failure and never retries', async () => {
-  const { call, configuration, send, reservation } = await setup();
-  send.mockRejectedValueOnce(new Error('ambiguous timeout'));
-  const client = new OpenAI({
-    ...configuration,
-    baseURL: 'https://api.openai.com/v1',
-    apiKey,
-    organization: null,
-    project: null,
-  });
-  await expect(client.chat.completions.create(body)).rejects.toBeInstanceOf(
-    OpenAI.APIConnectionError,
-  );
-  await expect(call()).rejects.toMatchObject({ code: 'SPEND_USED' });
+  await expect(pending).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
   expect(send).toHaveBeenCalledTimes(1);
-  expect(reservation.mock.calls).toEqual([[410_000]]);
 });
 
-it('rejects malformed Unicode that would hash like a different approved character', async () => {
-  const bound = { ...scope, digest: createHash('sha256').update('\uFFFD').digest('hex') };
-  const { call, send, reservation } = await setup({ bound });
-  await expect(
-    call({ ...body, messages: [{ role: 'user', content: '\uD800' }] }),
-  ).rejects.toMatchObject({ code: 'SPEND_APPROVAL' });
-  expect(send).not.toHaveBeenCalled();
-  expect(reservation).not.toHaveBeenCalled();
-});
-
-it('rejects an expired or cancelled call before consuming approval', async () => {
+it('checks expiry on the continuation without using the approval on the initial turn', async () => {
   const now = jest.spyOn(Date, 'now').mockReturnValue(10);
-  const expired = await setup({ expiresAt: 20 });
-  const cancelled = await setup({ expiresAt: 30 });
+  const { next, consume, send } = await setup({ expiresAt: 20 });
   now.mockReturnValue(20);
-  await expect(expired.call()).rejects.toMatchObject({ code: 'SPEND_EXPIRED' });
-  await expect(
-    cancelled.call(body, url, {}, { signal: AbortSignal.abort() }),
-  ).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
-  for (const denied of [expired, cancelled]) {
-    expect(denied.readAccess).toHaveBeenCalledTimes(1);
-    expect(denied.reservation).not.toHaveBeenCalled();
-    expect(denied.send).not.toHaveBeenCalled();
-  }
-});
-
-it('does not send or reserve when cancellation wins during approval revalidation', async () => {
-  const { call, readAccess, reservation, send } = await setup();
-  const controller = new AbortController();
-  readAccess.mockImplementationOnce(async () => {
-    controller.abort();
-    return { agentId, tenantId: actor.tenantId, allowed: true };
-  });
-  await expect(call(body, url, {}, { signal: controller.signal })).rejects.toMatchObject({
-    code: 'SPEND_ROUTE',
-  });
-  expect(reservation).not.toHaveBeenCalled();
-  expect(send).not.toHaveBeenCalled();
-});
-
-it('does not repeat a reserved request when the SDK receives a retryable response', async () => {
-  const { configuration, send, reservation } = await setup();
-  const client = new OpenAI({
-    ...configuration,
-    baseURL: 'https://api.openai.com/v1',
-    apiKey,
-    organization: null,
-    project: null,
-  });
-  send.mockResolvedValueOnce(
-    Response.json(
-      { error: { message: 'try again' } },
-      { status: 429, headers: { 'retry-after': '0' } },
-    ),
-  );
-  await expect(client.chat.completions.create(body)).rejects.toBeInstanceOf(OpenAI.RateLimitError);
+  await expect(next()).rejects.toMatchObject({ code: 'SPEND_EXPIRED' });
+  expect(consume).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledTimes(1);
-  expect(reservation.mock.calls).toEqual([[410_000]]);
+});
+
+it('gates the actual agents SDK Chat Completions serializer, including a retryable 429', async () => {
+  const { configuration, run, send } = await setup({ start: false });
+  const chunk = {
+    id: 'recorded',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model,
+    choices: [{ index: 0, delta: { role: 'assistant', content: 'answer' }, finish_reason: 'stop' }],
+  };
+  send.mockResolvedValueOnce(new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`));
+  send.mockResolvedValueOnce(Response.json({ error: { message: 'try again' } }, { status: 429 }));
+  const first = createSteerModel(apiKey, 100, run.initial);
+  for await (const _ of await first.stream([new HumanMessage('Original turn')])) {
+    /* drain */
+  }
+  const second = createSteerModel(apiKey, 100, configuration);
+  await expect(async () => {
+    for await (const _ of await second.stream([
+      new HumanMessage('Original turn'),
+      new AIMessage('answer'),
+      new HumanMessage(text),
+    ])) {
+      /* drain */
+    }
+  }).rejects.toThrow('429');
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(await send.mock.calls[1][0].json()).toMatchObject({
+    ...body,
+    messages: [...initial.messages, { role: 'assistant', content: 'answer' }, ...body.messages],
+    stream: true,
+    stream_options: { include_usage: true },
+    store: false,
+  });
 });

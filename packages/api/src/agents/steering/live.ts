@@ -122,7 +122,7 @@ export type LiveSteerExecution = Execution & {
   signal: AbortSignal;
 };
 
-function sameExecution(candidate: Execution, binding: Execution): boolean {
+export function sameExecution(candidate: Execution, binding: Execution): boolean {
   return (
     candidate.conversationId === binding.conversationId &&
     candidate.createdAt === binding.createdAt &&
