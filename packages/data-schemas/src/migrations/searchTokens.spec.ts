@@ -258,6 +258,54 @@ describe('warnOnMissingSearchTokens', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  it('warns when the server plans people search as a collection scan although the token indexes exist', async () => {
+    await users().insertOne({ name: 'Ana Lima', email: 'ana@x.io' });
+    await backfillSearchTokens(mongoose.connection);
+    /** A hidden index stays listed but the planner ignores it, the way DocumentDB planner v1
+     *  ignores a `$regex` index without `hint()`. */
+    for (const keyPattern of searchTokenIndexes(USER_SEARCH_TOKEN_FIELDS[0])) {
+      await mongoose.connection.db!.command({
+        collMod: 'users',
+        index: { keyPattern, hidden: true },
+      });
+    }
+    jest.clearAllMocks();
+    await warnOnMissingSearchTokens(mongoose.connection);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('people search on users as a collection scan'),
+    );
+  });
+
+  it('names the query planner version Amazon DocumentDB reports with a scanning plan', async () => {
+    const indexes = [...USER_SEARCH_TOKEN_FIELDS, ...GROUP_SEARCH_TOKEN_FIELDS]
+      .flatMap(searchTokenIndexes)
+      .map((key) => ({ key }));
+    /** The explain output AWS documents for an unhinted `$regex` on planner v1. */
+    const explain = async () => ({
+      queryPlanner: {
+        plannerVersion: 1,
+        namespace: 'test.users',
+        winningPlan: { stage: 'COLLSCAN' },
+      },
+    });
+    const documentdb = {
+      db: {
+        collection: () => ({
+          indexes: async () => indexes,
+          findOne: async () => null,
+          find: () => ({ limit: () => ({ explain }) }),
+        }),
+      },
+    };
+    await warnOnMissingSearchTokens(documentdb as unknown as typeof mongoose.connection);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('users and groups as a collection scan'),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('(query planner version 1)'));
+  });
+
   it('stays quiet on a database with no users or groups yet', async () => {
     await warnOnMissingSearchTokens(mongoose.connection);
     expect(logger.warn).not.toHaveBeenCalled();
