@@ -6,6 +6,7 @@ import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
 import SocialLoginRender from './SocialLoginRender';
 import { BlinkAnimation } from './BlinkAnimation';
+import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import LegalConsent from './LegalConsent';
 import { Banner } from '../Banners';
@@ -80,7 +81,10 @@ function AuthLayout({
       return (
         <ErrorMessage className="mt-4">
           {localize('com_auth_error_invalid_reset_token')}{' '}
-          <a className="text-accent-primary font-semibold hover:underline" href="/forgot-password">
+          <a
+            className="text-accent-primary font-semibold hover:underline"
+            href={withBasePath('/forgot-password')}
+          >
             {localize('com_auth_click_here')}
           </a>{' '}
           {localize('com_auth_to_try_again')}
