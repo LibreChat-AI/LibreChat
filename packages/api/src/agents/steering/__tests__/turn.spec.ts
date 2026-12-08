@@ -40,6 +40,7 @@ const host: BoundedSteerHost = {
     getMessages: async () => [],
   },
   publicGlobalPricing: () => false,
+  transport: { noReplay: true, noRedirects: true, send: jest.fn() },
   limits: { initialMicrousd: 1, runMicrousd: 2 },
   decide: async () => undefined,
 };

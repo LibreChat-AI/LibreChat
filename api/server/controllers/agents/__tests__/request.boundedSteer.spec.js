@@ -10,10 +10,6 @@ const BaseClient = require('~/app/clients/BaseClient');
 const controller = require('../request');
 
 const mockWire = jest.fn();
-jest.mock('undici', () => ({
-  ...jest.requireActual('undici'),
-  fetch: (...args) => mockWire(...args),
-}));
 jest.mock('~/models', () => ({
   getMessages: jest.fn(async () => []),
   getConvo: jest.fn(async (user, conversationId) => ({ user, conversationId, tenantId: 'tenant' })),
@@ -117,7 +113,17 @@ afterEach(() => {
 });
 afterAll(async () => jobs.destroy());
 
-it.each(['complete', 'lost-claim', 'rejected-write', 'ambiguous-write', 'over-budget', 'disabled'])(
+const modes = [
+  'complete',
+  'lost-claim',
+  'rejected-write',
+  'ambiguous-write',
+  'over-budget',
+  'unsupported-transport',
+  'disabled',
+];
+
+it.each(modes)(
   'owns bounded completion through canonical controller persistence: %s',
   async (mode) => {
     const conversationId = `bounded-${mode}`;
@@ -151,8 +157,8 @@ it.each(['complete', 'lost-claim', 'rejected-write', 'ambiguous-write', 'over-bu
       return { ...message, _id: message.messageId };
     });
     const calls = [];
-    mockWire.mockImplementation(async (_url, init) => {
-      const body = await new Response(init.body).json();
+    mockWire.mockImplementation(async (request) => {
+      const body = await request.json();
       calls.push(body);
       const chunk = {
         id: 'bounded-loopback',
@@ -251,6 +257,11 @@ it.each(['complete', 'lost-claim', 'rejected-write', 'ambiguous-write', 'over-bu
               limits: { initialMicrousd: 408_900, runMicrousd: 818_900 },
               publicGlobalPricing: (key) => key === 'fixture',
               db: methods,
+              transport: {
+                noReplay: mode !== 'unsupported-transport',
+                noRedirects: true,
+                send: mockWire,
+              },
               decide: decision,
             },
       );
@@ -265,6 +276,12 @@ it.each(['complete', 'lost-claim', 'rejected-write', 'ambiguous-write', 'over-bu
     }
     expect(jobs.readLiveSteerExecution(conversationId)).toBeUndefined();
     expect(client.sendCompletion).not.toHaveBeenCalled();
+    if (mode === 'unsupported-transport') {
+      expect(calls).toHaveLength(0);
+      expect(decision).not.toHaveBeenCalled();
+      expect(publish.mock.calls.some(([, event]) => event?.responseMessage)).toBe(false);
+      return;
+    }
     expect(decision).toHaveBeenCalledTimes(1);
     const first = { role: 'developer', content: agent.instructions };
     expect(calls.map((call) => call.messages)).toEqual([

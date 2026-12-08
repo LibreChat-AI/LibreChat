@@ -11,7 +11,7 @@ type Denied = Failure | { ok: false; code: 'APPROVAL_REQUIRED' | 'DECISION_NOT_O
 const defaultDecisionMs = 30_000;
 
 type Delivery = {
-  /** Resolves only after the transport closes. The next leg starts with fresh text context. */
+  /** Resolves after the initial leg settles. The next leg starts with fresh text context. */
   initial: () => Promise<string>;
   approve: (
     actor: Actor,

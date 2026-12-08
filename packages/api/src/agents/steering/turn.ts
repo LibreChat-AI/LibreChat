@@ -19,6 +19,7 @@ type Completion = {
 
 /** Server-only dependency, never populated from the request or YAML. */
 export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'publicGlobalPricing'> & {
+  transport: NonNullable<Delivery[3]['transport']>;
   limits: NonNullable<Delivery[2]['limits']>;
   decide: (input: {
     context: 'fresh_text';
@@ -107,7 +108,7 @@ export function prepareBoundedSteerTurn(
     unsupported();
   }
   const { id: userId, tenantId } = user;
-  const { limits, decide, db, publicGlobalPricing } = host;
+  const { limits, decide, db, publicGlobalPricing, transport } = host;
   return (proof, jobs) => {
     const { executionId, executionOwnerId } = proof;
     if (!executionId || !executionOwnerId) unsupported();
@@ -127,7 +128,7 @@ export function prepareBoundedSteerTurn(
           req,
           execution,
           { text, limits },
-          { jobs, db, publicGlobalPricing },
+          { jobs, db, publicGlobalPricing, transport },
           async ({ initial, approve, deliver }): Promise<Completion> => {
             const answer = await initial();
             const completion: TMessageContentParts[] = [{ type: ContentTypes.TEXT, text: answer }];

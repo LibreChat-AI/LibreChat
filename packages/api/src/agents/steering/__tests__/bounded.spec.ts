@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Agent as Dispatcher, buildConnector } from 'undici';
 import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
@@ -16,48 +17,18 @@ import type { Agent } from 'librechat-data-provider';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Response } from 'express';
 import type { InitializeAgentDbMethods } from '../../initialize';
+import type { BoundedSteerTransport } from '../transport';
 import { beginPrimaryAgentAccess, createPrimaryAgentAccess } from '../../authorized';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRedisTestClient } from '~/stream/__tests__/helpers/redis';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createChatFinalization } from '~/stream/chatFinalization';
+import { createBoundedSteerTransport } from '../transport';
 import { createOwnedLiveSteerApproval } from '../owner';
 import { withLiveSteerDelivery } from '../delivery';
 import { withBoundedSteer } from '../bounded';
+import * as proxy from '~/utils/proxy';
 import * as spend from '../spend';
-
-// Preserve the production origin, HTTP stack and pool. Only the external socket is replaced.
-let mockPort: number;
-jest.mock('undici', () => {
-  const undici = jest.requireActual<typeof import('undici')>('undici');
-  return {
-    ...undici,
-    Pool: class extends undici.Pool {
-      constructor(
-        origin: string,
-        options: NonNullable<ConstructorParameters<typeof undici.Pool>[1]>,
-      ) {
-        if (origin !== 'https://api.openai.com') throw new Error('Unexpected origin');
-        super(origin, {
-          ...options,
-          connect: (target, callback) => {
-            if (target.hostname !== 'api.openai.com' || target.protocol !== 'https:') {
-              return callback(new Error('Unexpected socket target'), null);
-            }
-            return undici.buildConnector({})(
-              {
-                hostname: '127.0.0.1',
-                protocol: 'http:',
-                port: String(mockPort),
-              },
-              callback,
-            );
-          },
-        });
-      }
-    },
-  };
-});
 
 const models = createModels(mongoose);
 const tenantId = 'tenant';
@@ -94,7 +65,7 @@ const maxSpendMicrousd = 410_000;
 const limits = { initialMicrousd, runMicrousd: initialMicrousd + maxSpendMicrousd };
 const originalEnv = process.env;
 const createSpend = spend.createSteerRunSpend;
-type Reply = 'ok' | 'overflow' | 'redirect' | 'rate' | 'lost' | 'partial' | 'misdirected';
+type Reply = 'ok' | 'overflow' | 'redirect' | 'rate' | 'lost' | 'partial' | 'misdirected' | 'hang';
 const error = (message: string, code?: string) => JSON.stringify({ error: { message, code } });
 
 beforeEach(() => {
@@ -118,11 +89,18 @@ afterEach(() => {
 
 async function fixture(
   replies: Reply[],
-  invoke: (data: Awaited<ReturnType<typeof setup>> & { sockets: Set<Socket> }) => Promise<void>,
+  invoke: (
+    data: Awaited<ReturnType<typeof setup>> & {
+      sockets: Set<Socket>;
+      dispatcher: Dispatcher;
+      received: Promise<Socket>;
+    },
+  ) => Promise<void>,
   options?: { store: RedisJobStore; methods: ReturnType<typeof createMethods> },
 ) {
   const requests: Array<{ method?: string; url?: string; body: unknown }> = [];
   const sockets = new Set<Socket>();
+  const { promise: received, resolve: receive } = Promise.withResolvers<Socket>();
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const part of req) chunks.push(part);
@@ -132,6 +110,10 @@ async function fixture(
       body: JSON.parse(Buffer.concat(chunks).toString()),
     });
     const reply = replies[requests.length - 1];
+    if (reply === 'hang') {
+      receive(req.socket);
+      return;
+    }
     if (reply === 'redirect') return res.writeHead(307, { location: '/forbidden' }).end();
     if (reply === 'lost') return req.socket.destroy();
     if (reply === 'rate') return res.writeHead(429).end(error('retry later'));
@@ -166,15 +148,39 @@ async function fixture(
     socket.once('close', () => sockets.delete(socket));
   });
   const jobs = new GenerationJobManagerClass({ jobStore: options?.store });
+  const connect = buildConnector({});
+  const dispatcher = new Dispatcher({
+    connections: 1,
+    connect(target, callback) {
+      if (target.hostname !== 'api.openai.com' || target.protocol !== 'https:') {
+        return callback(new Error('Unexpected socket target'), null);
+      }
+      return connect(
+        {
+          hostname: '127.0.0.1',
+          protocol: 'http:',
+          port: String((server.address() as AddressInfo).port),
+        },
+        callback,
+      );
+    },
+  });
   try {
     await new Promise<void>((resolve, reject) =>
       server.once('error', reject).listen(0, '127.0.0.1', resolve),
     );
-    mockPort = (server.address() as AddressInfo).port;
+    jest.spyOn(proxy, 'getDirectDispatcher').mockReturnValue(dispatcher);
+    const transport = createBoundedSteerTransport({});
     await tenantStorage.run({ tenantId, userId: actor.id }, async () => {
-      await invoke({ ...(await setup(jobs, requests, options?.methods)), sockets });
+      await invoke({
+        ...(await setup(jobs, requests, transport, options?.methods)),
+        sockets,
+        dispatcher,
+        received,
+      });
     });
   } finally {
+    await dispatcher.destroy();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await jobs.destroy({ settlementBudgetMs: 0 });
@@ -185,6 +191,7 @@ async function fixture(
 async function setup(
   jobs: GenerationJobManagerClass,
   requests: unknown[],
+  transport: BoundedSteerTransport,
   methods?: ReturnType<typeof createMethods>,
 ) {
   const conversationId = new mongoose.Types.ObjectId().toString();
@@ -338,6 +345,7 @@ async function setup(
             },
           },
           jobs,
+          transport,
           publicGlobalPricing: (key) => key === 'loopback-placeholder',
         },
         invoke,
@@ -351,6 +359,7 @@ async function setup(
     options?: {
       saved?: Agent & { tenantId: string; version: number };
       admit?: boolean;
+      transport?: BoundedSteerTransport | null;
       initialMicrousd?: number;
     },
   ) => {
@@ -385,7 +394,13 @@ async function setup(
           text,
           limits: { ...limits, initialMicrousd: options?.initialMicrousd ?? initialMicrousd },
         },
-        { db, jobs, publicGlobalPricing: (key) => key === 'loopback-placeholder' },
+        {
+          db,
+          jobs,
+          transport:
+            options?.transport === undefined ? transport : (options.transport ?? undefined),
+          publicGlobalPricing: (key) => key === 'loopback-placeholder',
+        },
         invoke,
       );
     } finally {
@@ -490,6 +505,7 @@ it.each<Reply>(['overflow', 'redirect', 'rate', 'lost', 'partial', 'misdirected'
 
 it.each([
   { admit: false },
+  { transport: null },
   { saved: { ...agent, text_only: false } },
   { saved: { ...agent, model_parameters: { ...agent.model_parameters, useResponsesApi: true } } },
   { saved: { ...agent, tools: ['file_search'] } },
@@ -501,8 +517,28 @@ it.each([
   });
 });
 
-it('opens a fresh-text owner decision only after the initial connection closes', async () => {
-  await fixture(['ok', 'ok'], async ({ deliver, requests, sockets }) => {
+it('aborts a live request when its host exits without closing the dispatcher', async () => {
+  await fixture(['hang'], async ({ run, requests, dispatcher, received }) => {
+    let initial: Promise<string> | undefined;
+    let disconnected: Promise<void> | undefined;
+    await expect(
+      run(async (legs) => {
+        initial = legs.initial();
+        const socket = await received;
+        disconnected = new Promise((resolve) => socket.once('close', () => resolve()));
+        return 'host exited';
+      }),
+    ).resolves.toBe('host exited');
+    await expect(initial).rejects.toThrow();
+    await disconnected;
+    expect(dispatcher.closed).toBe(false);
+    expect(dispatcher.destroyed).toBe(false);
+    expect(requests).toHaveLength(1);
+  });
+});
+
+it('resets the initial connection without closing the shared dispatcher before the next leg', async () => {
+  await fixture(['ok', 'ok'], async ({ deliver, requests, sockets, dispatcher }) => {
     await deliver(async (owner) => {
       const expires = () => Date.now() + 5_000;
       await expect(owner.approve(actor, steer, maxSpendMicrousd, expires())).resolves.toMatchObject(
@@ -512,7 +548,7 @@ it('opens a fresh-text owner decision only after the initial connection closes',
       );
       expect(requests).toHaveLength(0);
       expect(await owner.initial()).toBe('Answer.');
-      // Let the loopback server observe the peer close, not just client-side pool teardown.
+      // Let the loopback server observe the request connection closing.
       await Promise.all(
         [...sockets].map(
           (socket) =>
@@ -522,6 +558,8 @@ it('opens a fresh-text owner decision only after the initial connection closes',
         ),
       );
       expect(sockets.size).toBe(0);
+      expect(dispatcher.closed).toBe(false);
+      expect(dispatcher.destroyed).toBe(false);
       await expect(owner.deliver(actor, 'missing', steer)).resolves.toMatchObject({
         code: 'APPROVAL_REQUIRED',
       });

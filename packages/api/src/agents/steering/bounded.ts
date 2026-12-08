@@ -1,33 +1,29 @@
-import { Pool, fetch } from 'undici';
 import { HumanMessage } from '@langchain/core/messages';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { GraphEvents, Providers, Run } from '@librechat/agents';
 import type { OpenAIClientOptions, RunConfig, ModelEndData, IState } from '@librechat/agents';
-import type { ReadableStream as NodeStream } from 'node:stream/web';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { SteerContinuation, SteerMessage } from './spend';
 import type { InitializeAgentDbMethods } from '../initialize';
 import type { PrimaryAgentRequest } from '../authorized';
+import type { BoundedSteerTransport } from './transport';
 import type { LiveSteerExecution } from './live';
 import type { ServerRequest } from '~/types';
 import {
   createSteerRunSpend,
-  steerBaseURL,
+  hasSteerProviderOverrides,
   steerClientOptions,
   steerMaxOutput,
   steerModel,
 } from './spend';
 import { invalidLiveSteerTarget, readLiveSteerTarget, sameExecution } from './live';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
-import { resolveModelTransportTimeouts } from '../config';
 import { createAgentExecutionContext } from '../runtime';
 import { takeBoundedPrimaryAgent } from '../authorized';
 import { isOwnedLiveSteerApproval } from './owner';
-import { getProxyEnvConfig } from '~/utils/proxy';
 import { initializeAgent } from '../initialize';
 
 const provider = Providers.OPENAI;
-const origin = new URL(steerBaseURL).origin;
 type Spend = ReturnType<typeof createSteerRunSpend>;
 type Jobs = Pick<
   GenerationJobManagerClass,
@@ -51,6 +47,7 @@ export async function withBoundedSteer<T>(
   deps: {
     db: InitializeAgentDbMethods;
     jobs: Jobs;
+    transport?: BoundedSteerTransport;
     /** Deployment-owned proof for this exact credential. Unknown pricing is ineligible. */
     publicGlobalPricing: (apiKey: string) => boolean;
   },
@@ -62,11 +59,14 @@ export async function withBoundedSteer<T>(
   const owner = Object.freeze({ ...execution });
   const { text } = input;
   const limits = { ...input.limits };
-  const { db, jobs, publicGlobalPricing } = deps;
+  const { db, jobs, publicGlobalPricing, transport } = deps;
   const { user, config } = req;
   const agent = takeBoundedPrimaryAgent(req, owner.agentId);
   if (
     agent == null ||
+    transport?.noReplay !== true ||
+    transport.noRedirects !== true ||
+    typeof transport.send !== 'function' ||
     invalidLiveSteerTarget(owner) ||
     agent.provider !== provider ||
     agent.model !== steerModel ||
@@ -94,10 +94,7 @@ export async function withBoundedSteer<T>(
     config?.config?.outputProtection != null ||
     hasModelBoundContentProtection(config?.filters) ||
     config?.messageFilter?.pii != null ||
-    getProxyEnvConfig() != null ||
-    process.env.OPENAI_REVERSE_PROXY ||
-    process.env.OPENAI_ORGANIZATION ||
-    process.env.OPENAI_PROJECT
+    hasSteerProviderOverrides()
   )
     unsupported();
 
@@ -154,13 +151,9 @@ export async function withBoundedSteer<T>(
   if (instructions) messages.push({ role: 'developer', content: instructions });
   messages.push({ role: 'user', content: text });
 
-  const transport = resolveModelTransportTimeouts(config?.endpoints?.agents);
-  let pool: Pool | undefined;
-  const close = async () => {
-    const current = pool;
-    pool = undefined;
-    await current?.destroy();
-  };
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([owner.signal, lifetime.signal]);
+  const send = transport.send.bind(transport);
   let active = true;
   const spend = createSteerRunSpend(owner, limits, {
     apiKey,
@@ -179,23 +172,8 @@ export async function withBoundedSteer<T>(
         return;
       return { path: 'primary', publicGlobalPricing: true, noTransportReplay: true };
     },
-    // A private HTTP/1 pool, non-idempotent POST, and a non-replayable body.
-    send: (request) => {
-      const headers: Record<string, string> = {};
-      request.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-      // Node and Undici use the same web streams at runtime; their declarations differ.
-      return fetch(request.url, {
-        dispatcher: (pool ??= new Pool(origin, { ...transport, allowH2: false })),
-        method: 'POST',
-        headers,
-        body: request.body as NodeStream<Uint8Array> | null,
-        duplex: 'half',
-        redirect: 'error',
-        signal: request.signal,
-      }) as unknown as Promise<Response>;
-    },
+    signal,
+    send,
   });
 
   const run = async (
@@ -240,16 +218,27 @@ export async function withBoundedSteer<T>(
       tokenCounter: (message) => (typeof message.content === 'string' ? message.content.length : 0),
       langfuse: { enabled: false },
     });
-    await graph.processStream(
-      { messages: input },
-      {
-        configurable: { thread_id: owner.conversationId, user_id: owner.userId },
-        signal: owner.signal,
-        version: 'v2',
-      },
-    );
-    if (owner.signal.aborted || graph.getHaltReason() || graph.getInterrupt() || answer == null) {
-      throw new Error('STEER_LEG_INCOMPLETE');
+    const leg = new AbortController();
+    const requestSignal = AbortSignal.any([signal, leg.signal]);
+    try {
+      await graph.processStream(
+        { messages: input },
+        {
+          configurable: { thread_id: owner.conversationId, user_id: owner.userId },
+          signal: requestSignal,
+          version: 'v2',
+        },
+      );
+      if (
+        requestSignal.aborted ||
+        graph.getHaltReason() ||
+        graph.getInterrupt() ||
+        answer == null
+      ) {
+        throw new Error('STEER_LEG_INCOMPLETE');
+      }
+    } finally {
+      leg.abort();
     }
     return answer;
   };
@@ -267,11 +256,7 @@ export async function withBoundedSteer<T>(
         return (initial = (async () => {
           const target = await readLiveSteerTarget(jobs.getJobStore(), owner);
           if (!target.ok || !active) unsupported();
-          try {
-            return await run(spend.initial, [new HumanMessage(text)]);
-          } finally {
-            await close();
-          }
+          return run(spend.initial, [new HumanMessage(text)]);
         })());
       },
       async continue(steer, approval) {
@@ -295,8 +280,8 @@ export async function withBoundedSteer<T>(
     });
   } finally {
     active = false;
+    lifetime.abort();
     unpublish?.();
-    await close();
     await initial?.catch(() => undefined);
     await pending?.catch(() => undefined);
   }

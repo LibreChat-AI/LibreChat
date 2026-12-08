@@ -5,6 +5,7 @@ import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { OpenAIClientOptions } from '@librechat/agents';
 import type { ClientOptions } from 'openai';
 import type { LiveSteerExecution, createLiveSteerApproval } from './live';
+import { getProxyEnvConfig } from '~/utils/proxy';
 import { createSteerSpendLedger } from './ledger';
 import { sameExecution } from './live';
 
@@ -18,6 +19,15 @@ const maxInput = 272_000;
 // developers.openai.com/api/docs/pricing
 const inputRate = 15;
 const outputRate = 90;
+
+export function hasSteerProviderOverrides(): boolean {
+  return (
+    getProxyEnvConfig() != null ||
+    !!process.env.OPENAI_REVERSE_PROXY ||
+    !!process.env.OPENAI_ORGANIZATION ||
+    !!process.env.OPENAI_PROJECT
+  );
+}
 
 export type SteerMessage = { role: 'system' | 'developer' | 'user' | 'assistant'; content: string };
 const message: z.ZodType<SteerMessage> = z.strictObject({
@@ -100,6 +110,7 @@ export function createSteerRunSpend(
   limits: Parameters<typeof createSteerSpendLedger>[0],
   deps: {
     apiKey: string;
+    signal?: AbortSignal;
     /** Verify the actual path, the credential's pricing, and the transport's replay contract. */
     attest: (execution: Readonly<LiveSteerExecution>) => Attestation | undefined;
     initialMessages?: readonly SteerMessage[];
@@ -112,6 +123,7 @@ export function createSteerRunSpend(
   const owner = Object.freeze({ ...execution });
   const actor = Object.freeze({ id: owner.userId, tenantId: owner.tenantId });
   const { apiKey, attest, send } = deps;
+  const signal = deps.signal ? AbortSignal.any([deps.signal, owner.signal]) : owner.signal;
   if (
     isEphemeralAgentId(owner.agentId) ||
     owner.provider !== 'openAI' ||
@@ -213,7 +225,7 @@ export function createSteerRunSpend(
           }),
           duplex: 'half',
           redirect: 'error',
-          signal: init.signal ? AbortSignal.any([init.signal, owner.signal]) : owner.signal,
+          signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
         };
         const request = new Request(url, options);
         checkRoute(request.signal);
