@@ -515,7 +515,8 @@ export class ApprovalLifecycle {
           : expectedProviderExecutionId,
     });
     if (resumed) {
-      await this.callbacks.onResumed?.(streamId, job.createdAt, epoch != null);
+      const scope: [fenced?: true] = epoch == null ? [] : [true];
+      await this.callbacks.onResumed?.(streamId, job.createdAt, ...scope);
     }
     return resumed;
   }
