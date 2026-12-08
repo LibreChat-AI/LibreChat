@@ -152,8 +152,8 @@ type FixedDecline = FixedDelivery & { creator: string };
 export type ScheduleMethods = {
   /** Only the acknowledged acquiring → admitted transition authorizes a creator. */
   admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
-  /** Only the acknowledged creator may record a definite refusal before job creation. */
-  declineFixedScheduleRun: (ref: FixedDecline, token: string) => Promise<void>;
+  /** Exact creator refusal. An anchor targets only that partial registration. */
+  declineFixedScheduleRun: (ref: FixedDecline, token: string, anchor?: string) => Promise<void>;
   releaseDeclinedScheduleHold: (ref: FixedDelivery) => Promise<void>;
   /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
@@ -522,7 +522,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     );
   }
 
-  async function declineFixedScheduleRun(ref: FixedDecline, token: string): Promise<void> {
+  async function declineFixedScheduleRun(
+    ref: FixedDecline,
+    token: string,
+    anchor?: string,
+  ): Promise<void> {
     const tenant = getTenantId();
     if (
       tenant === SYSTEM_TENANT_ID ||
@@ -539,7 +543,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         fixedScheduleTarget: ref.conversationId,
         fixedScheduleAdmission: 'admitted',
         fixedScheduleCreator: ref.creator,
-        fixedJob: null,
+        ...(anchor == null
+          ? { fixedJob: null }
+          : {
+              'fixedJob.streamId': fixedStream(ref),
+              'fixedJob.anchorMessageId': anchor,
+              'fixedJob.createdAt': null,
+              'fixedJob.checkpointNamespace': null,
+            }),
         jobCreatedAt: null,
       },
       {
@@ -550,7 +561,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           fixedScheduleCancelledTarget: ref.conversationId,
           error: 'The conversation changed before the scheduled run could start',
         },
-        $unset: { capacitySlot: 1, conversationId: 1, fixedScheduleCreator: 1 },
+        $unset: { capacitySlot: 1, conversationId: 1, fixedScheduleCreator: 1, fixedJob: 1 },
       },
       admissionWrite,
     );

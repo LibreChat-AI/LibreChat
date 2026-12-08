@@ -738,6 +738,8 @@ export interface CreateGenerationJobOptions {
   /** Atomically refuse to replace a running/paused predecessor while allowing
    * an absent or terminal predecessor. Used by automatic continuations. */
   rejectActivePredecessor?: boolean;
+  /** Only invoked before the store create has been issued. */
+  onCreateNotAttempted?: () => Promise<void>;
   /** Only invoked at the store CAS boundary on a definite, unapplied refusal. */
   onPredecessorRefused?: () => Promise<void>;
   /** Deadline checked inside the atomic job create, not just before dispatch. */
@@ -1060,7 +1062,7 @@ class GenerationJobManagerClass {
       settle: () => void;
       redisRecovery?: RedisFinalizationRecovery;
       drain?: Promise<boolean>;
-      retryPauseDrain?: () => Promise<boolean>;
+      retryDrain?: () => Promise<boolean>;
     }
   >();
 
@@ -2765,12 +2767,23 @@ class GenerationJobManagerClass {
     }
   }
 
-  async createJob(
+  private async onJobCreationRefused(cleanup?: () => Promise<void>): Promise<void> {
+    if (!cleanup) return;
+    try {
+      await cleanup();
+    } catch (error) {
+      logger.warn(
+        '[GenerationJobManager] Could not confirm generation refusal cleanup',
+        getSafeErrorMetadata(error),
+      );
+    }
+  }
+
+  private async prepareJobCreation(
     streamId: string,
     userId: string,
-    conversationId?: string,
-    options: CreateGenerationJobOptions = {},
-  ): Promise<t.GenerationJob> {
+    options: CreateGenerationJobOptions,
+  ) {
     if (this.shuttingDown) {
       throw new Error(SHUTTING_DOWN_ERROR);
     }
@@ -2837,6 +2850,20 @@ class GenerationJobManagerClass {
     // subscriber attached to that predecessor filters events by generation,
     // so replacement must explicitly close/handoff that old attachment.
     const observedPredecessorJob = await this.jobStore.getJob(streamId);
+    return { safeTenantId, creationAttemptId, initialMetadata, observedPredecessorJob };
+  }
+
+  async createJob(
+    streamId: string,
+    userId: string,
+    conversationId?: string,
+    options: CreateGenerationJobOptions = {},
+  ): Promise<t.GenerationJob> {
+    const { safeTenantId, creationAttemptId, initialMetadata, observedPredecessorJob } =
+      await this.prepareJobCreation(streamId, userId, options).catch(async (error) => {
+        await this.onJobCreationRefused(options.onCreateNotAttempted);
+        throw error;
+      });
     let jobData: CreatedJobData;
     try {
       jobData = await this.jobStore.createJob(
@@ -2859,16 +2886,7 @@ class GenerationJobManagerClass {
       );
     } catch (error) {
       if (error instanceof JobPredecessorMismatchError) {
-        if (error.definiteRefusal && options.onPredecessorRefused) {
-          try {
-            await options.onPredecessorRefused();
-          } catch (declineError) {
-            logger.warn(
-              '[GenerationJobManager] Could not confirm generation refusal cleanup',
-              getSafeErrorMetadata(declineError),
-            );
-          }
-        }
+        if (error.definiteRefusal) await this.onJobCreationRefused(options.onPredecessorRefused);
         throw error;
       }
       if (error instanceof JobCreationDeadlineError) {
@@ -8980,16 +8998,20 @@ class GenerationJobManagerClass {
           terminalPersistencePending,
           outcome,
         );
-        if (owner) owner.retryPauseDrain = undefined;
+        if (owner) owner.retryDrain = undefined;
         return marked;
       } finally {
         if (owner) owner.drain = undefined;
-        if (!owner?.retryPauseDrain && this.openProviderExecutions.get(key) === owner) {
+        if (!owner?.retryDrain && this.openProviderExecutions.get(key) === owner) {
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
         }
       }
     };
-    if (owner && isPrivateScheduleStream(streamId)) return (owner.drain ??= drain());
+    if (owner && isPrivateScheduleStream(streamId)) {
+      // The exact owner reached this call after closing its trailing writes.
+      owner.retryDrain ??= drain;
+      return (owner.drain ??= owner.retryDrain());
+    }
     return drain();
   }
 
@@ -9030,12 +9052,6 @@ class GenerationJobManagerClass {
         owner &&
         terminalPersistencePending !== true
       ) {
-        if (privateStream) {
-          // The owner reached this call only after its trailing writes closed. Keep
-          // that authority on failure, but re-read the epoch, segment and pause before retry.
-          owner.retryPauseDrain ??= () =>
-            this.markProviderExecutionDrained(streamId, expectedCreatedAt, providerExecutionId);
-        }
         const projected = await this.recordFixedDrain?.(job, true);
         if (privateStream && projected !== true) {
           throw new Error('Fixed schedule pause projection was not confirmed');
@@ -9069,10 +9085,12 @@ class GenerationJobManagerClass {
     if (outcome || privateStream) {
       // Do not publish an exact receipt for a failed or superseded drain CAS.
       marked = await retryRedisFinalization(recovery, mark);
-      if (!marked) return false;
+      if (!marked || (privateStream && this.openProviderExecutions.get(key) !== owner))
+        return false;
       recorded = await record();
-      if (!recorded && owner?.retryPauseDrain) {
-        throw new Error('Fixed schedule pause drain receipt was not recorded');
+      if (!recorded && privateStream) {
+        if (owner) throw new Error('Fixed schedule provider drain receipt was not recorded');
+        return false;
       }
     } else {
       [marked, recorded] = await Promise.all([retryRedisFinalization(recovery, mark), record()]);
@@ -10429,14 +10447,14 @@ class GenerationJobManagerClass {
     }
   }
 
-  private async retryFixedPauseDrains(): Promise<void> {
+  private async retryFixedDrains(): Promise<void> {
     for (const owner of this.openProviderExecutions.values()) {
-      if (owner.drain || !owner.retryPauseDrain) continue;
+      if (owner.drain || !owner.retryDrain) continue;
       try {
-        await owner.retryPauseDrain();
+        await (owner.drain = owner.retryDrain());
       } catch (error) {
         logger.warn(
-          '[GenerationJobManager] Fixed pause drain retry failed',
+          '[GenerationJobManager] Fixed provider drain retry failed',
           getSafeErrorMetadata(error),
         );
       }
@@ -10453,7 +10471,7 @@ class GenerationJobManagerClass {
     // client still attached to a paused stream gets a terminal event instead of a
     // connection that hangs open until it gives up.
     await this.expireStaleApprovals();
-    await this.retryFixedPauseDrains();
+    await this.retryFixedDrains();
 
     const count = await this.jobStore.cleanup();
     let runningJobsChanged = false;

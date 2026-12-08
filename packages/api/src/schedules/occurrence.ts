@@ -264,7 +264,10 @@ export async function registerFixedOccurrenceJob(
   anchorMessageId: string,
   registry: Pick<
     ScheduleMethods,
-    'claimFixedScheduleJob' | 'bindFixedScheduleJob' | 'getFixedScheduleJob'
+    | 'claimFixedScheduleJob'
+    | 'bindFixedScheduleJob'
+    | 'getFixedScheduleJob'
+    | 'declineFixedScheduleRun'
   >,
   jobs: Pick<GenerationJobManagerClass, 'createJob' | 'getJobStore'>,
   options?: CreateGenerationJobOptions,
@@ -282,15 +285,19 @@ export async function registerFixedOccurrenceJob(
       checkpointNamespace: job.checkpointNamespace,
     };
   }
+  const token = fixedOccurrenceToken(ref);
+  const decline = () => registry.declineFixedScheduleRun(ref, token, anchorMessageId);
   const job = await jobs.createJob(streamId, ref.userId, ref.conversationId, {
     ...options,
+    onCreateNotAttempted: decline,
+    onPredecessorRefused: decline,
     expectedPredecessorCreatedAt: 0,
     rejectActivePredecessor: true,
     initialMetadata: {
       ...options?.initialMetadata,
       scheduleId: ref.scheduleId,
       scheduledFor: ref.scheduledFor.toISOString(),
-      fixedScheduleToken: fixedOccurrenceToken(ref),
+      fixedScheduleToken: token,
       preserveForScheduleReconcile: true,
     },
   });
@@ -305,7 +312,9 @@ export async function registerFixedOccurrenceJob(
   };
   if (options && !entry.initialProviderExecutionId)
     throw new Error('Fixed schedule provider identity is unavailable');
-  if (!(await registry.bindFixedScheduleJob(ref, entry))) {
+  // Repeat the exact binding if Mongo committed it but lost the acknowledgement.
+  const bind = () => registry.bindFixedScheduleJob(ref, entry);
+  if (!(await bind().catch(bind))) {
     throw new Error('Fixed schedule job could not be bound');
   }
   return options ? { ...entry, job } : entry;

@@ -307,7 +307,7 @@ testRedis(
           peerSubscriber.disconnect();
         }
 
-        await jobs['retryFixedPauseDrains']();
+        await jobs['retryFixedDrains']();
         expect(project).toHaveBeenCalledTimes(2);
         expect(project).toHaveBeenLastCalledWith(
           expect.objectContaining({
@@ -322,11 +322,111 @@ testRedis(
         expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
         expect(await store.getJob(streamId)).toMatchObject({ providerDrained: true });
         expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(true);
-        await jobs['retryFixedPauseDrains']();
+        await jobs['retryFixedDrains']();
         expect(project).toHaveBeenCalledTimes(2);
       });
     } finally {
       await jobs.destroy({ settlementBudgetMs: 0 });
+      redis.disconnect();
+      subscriber.disconnect();
+    }
+  },
+);
+
+testRedis(
+  'retries terminal receipt false and rejection with the exact owner after Redis CAS',
+  async () => {
+    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const subscriber = redis.duplicate();
+    const store = new RedisJobStore(redis);
+    const transport = new RedisEventTransport(redis, subscriber);
+    const jobs = GenerationJobManager;
+    const peer = new GenerationJobManagerClass();
+    const peerRedis = redis.duplicate();
+    const peerSubscriber = redis.duplicate();
+    peer.configure({
+      jobStore: new RedisJobStore(peerRedis),
+      eventTransport: new RedisEventTransport(peerRedis, peerSubscriber),
+      isRedis: true,
+    });
+    const owner = context();
+    jobs.configure({ jobStore: store, eventTransport: transport, isRedis: true });
+    try {
+      await tenantStorage.run(owner, async () => {
+        const f = await registration(owner, 30);
+        const { ref, anchor, token, streamId } = f;
+        const service = lifecycleService();
+        const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs, {});
+        if (!entry?.initialProviderExecutionId) throw new Error('Missing private job');
+        const { createdAt, initialProviderExecutionId: provider } = entry;
+        expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
+        expect(
+          await jobs.completeJob(streamId, undefined, createdAt, {
+            expectedProviderExecutionId: provider,
+          }),
+        ).toBe(true);
+        const receipt = jest
+          .spyOn(transport, 'recordProviderDrain')
+          .mockResolvedValueOnce(false)
+          .mockRejectedValueOnce(new Error('Redis receipt unavailable'));
+        const finish = {
+          scheduleId: ref.scheduleId,
+          scheduledFor: ref.scheduledFor,
+          conversationId: ref.conversationId,
+          streamId,
+          jobCreatedAt: createdAt,
+          providerExecutionId: provider,
+          status: 'interrupted' as const,
+          error: 'Tool call limit reached',
+        };
+        await expect(
+          jobs.markProviderExecutionDrained(streamId, createdAt, provider, undefined, {
+            status: finish.status,
+            error: finish.error,
+          }),
+        ).rejects.toThrow('Fixed schedule provider drain receipt was not recorded');
+        expect(await store.getJob(streamId)).toMatchObject({
+          status: 'complete',
+          providerDrained: true,
+          scheduleOutcome: finish.status,
+          scheduleOutcomeError: finish.error,
+        });
+        await expect(
+          peer.markProviderExecutionDrained(streamId, createdAt, provider),
+        ).resolves.toBe(false);
+        await expect(jobs.markProviderExecutionDrained(streamId, createdAt, 'stale')).resolves.toBe(
+          false,
+        );
+        await expect(
+          jobs.markProviderExecutionDrained(streamId, createdAt - 1, provider),
+        ).resolves.toBe(false);
+        expect(receipt).toHaveBeenCalledTimes(1);
+        await expect(service.recordScheduleOutcome(finish)).resolves.toBe(false);
+        await jobs['retryFixedDrains']();
+        expect(receipt).toHaveBeenCalledTimes(2);
+        expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(false);
+        await expect(runAsSystem(() => service.reconcileRetainedJobs())).resolves.toBeGreaterThan(
+          0,
+        );
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 30 });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: token });
+        await jobs['retryFixedDrains']();
+        expect(receipt).toHaveBeenCalledTimes(3);
+        expect(receipt).toHaveBeenLastCalledWith(streamId, createdAt, provider);
+        expect(await transport.hasProviderDrain(streamId, createdAt, provider)).toBe(true);
+        await jobs['retryFixedDrains']();
+        expect(receipt).toHaveBeenCalledTimes(3);
+        await expect(runAsSystem(() => service.reconcileRetainedJobs())).resolves.toBeGreaterThan(
+          0,
+        );
+        expect(await f.run()).toMatchObject({ status: finish.status, bookkept: true });
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+      });
+    } finally {
+      await jobs.destroy({ settlementBudgetMs: 0 });
+      await peer.destroy({ settlementBudgetMs: 0 });
+      peerRedis.disconnect();
+      peerSubscriber.disconnect();
       redis.disconnect();
       subscriber.disconnect();
     }
@@ -409,6 +509,149 @@ it('replays an acknowledged decline across a lost Mongo reply without looking at
     await runAsSystem(() => methods.releaseDeclinedScheduleHold(f.ref));
     expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
     expect(await f.run()).toHaveProperty('settledAt', expect.any(Date));
+  });
+});
+
+async function registration(owner: ReturnType<typeof context>, slot: number) {
+  const f = await fixture(owner, slot);
+  const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
+  const anchor = randomUUID();
+  const token = fixedOccurrenceToken(ref);
+  const streamId = `fixed-schedule:${token}`;
+  await methods.saveMessage(
+    { userId: owner.userId },
+    { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
+  );
+  expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
+  return { ...f, ref, anchor, token, streamId };
+}
+
+it.each([
+  ['guard', 28],
+  ['shutdown', 31],
+  ['predecessor', 32],
+] as const)(
+  'cleans up only the exact private creator after a definite %s refusal',
+  async (failure, slot) => {
+    const owner = context();
+    await tenantStorage.run(owner, async () => {
+      const f = await registration(owner, slot);
+      const { ref, anchor, token, streamId } = f;
+      const store = new InMemoryJobStore();
+      const jobs = manager(store);
+      const create = jest.spyOn(store, 'createJob');
+      try {
+        if (failure === 'shutdown') jobs.prepareForShutdown();
+        if (failure === 'predecessor') {
+          await store.createJob(streamId, ref.userId, ref.conversationId, tenantId);
+          create.mockClear();
+        }
+        const decline = jest.fn(
+          async (...args: Parameters<typeof methods.declineFixedScheduleRun>) => {
+            await methods.declineFixedScheduleRun({ ...ref, creator: randomUUID() }, token, anchor);
+            await methods.declineFixedScheduleRun(ref, token, randomUUID());
+            await methods.declineFixedScheduleRun(ref, token);
+            expect(await f.hold()).toMatchObject({ fixedScheduleHold: token });
+            expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+            await methods.declineFixedScheduleRun(...args);
+          },
+        );
+        const error = {
+          guard: 'Generation admission could not be verified',
+          shutdown: 'Generation job manager is shutting down',
+          predecessor: 'Generation predecessor changed before creation',
+        }[failure];
+        await expect(
+          registerFixedOccurrenceJob(
+            ref,
+            anchor,
+            { ...methods, declineFixedScheduleRun: decline },
+            jobs,
+            {
+              admissionCheck: async () => {
+                throw new Error('Guard lookup failed');
+              },
+              ...(failure === 'predecessor' && { admissionCheck: async () => true }),
+            },
+          ),
+        ).rejects.toThrow(error);
+        expect(create).toHaveBeenCalledTimes(failure === 'predecessor' ? 1 : 0);
+        expect(decline).toHaveBeenCalledTimes(1);
+        expect(await f.run()).toMatchObject({
+          status: 'interrupted',
+          fixedScheduleAdmission: 'never_started',
+        });
+        expect(await f.run()).not.toHaveProperty('capacitySlot');
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        await expect(registerFixedOccurrenceJob(ref, anchor, methods, jobs)).resolves.toBeNull();
+        const next = {
+          ...ref,
+          scheduledFor: new Date(),
+          deliveryKey: randomUUID(),
+          creator: randomUUID(),
+        };
+        expect(await f.reserve(next.scheduledFor, next.deliveryKey)).not.toHaveProperty('conflict');
+        expect(await methods.admitFixedScheduleRun(next)).toBe(true);
+        await methods.declineFixedScheduleRun(ref, token, anchor);
+        await methods.releaseDeclinedScheduleHold(ref);
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(next) });
+      } finally {
+        await jobs.destroy({ settlementBudgetMs: 0 });
+      }
+    });
+  },
+);
+
+it.each([
+  ['absent', 29],
+  ['unconfirmed', 33],
+  ['confirmed', 34],
+] as const)('handles a %s private create after a lost store reply', async (state, slot) => {
+  const owner = context();
+  await tenantStorage.run(owner, async () => {
+    const f = await registration(owner, slot);
+    const { ref, anchor, token, streamId } = f;
+    const store = new InMemoryJobStore();
+    const jobs = manager(store);
+    const create = store.createJob.bind(store);
+    const timeout = new Error('Lost create reply');
+    const decline = jest.fn(methods.declineFixedScheduleRun);
+    const bind = jest.fn(methods.bindFixedScheduleJob).mockImplementationOnce(async (...args) => {
+      await methods.bindFixedScheduleJob(...args);
+      throw new Error('Lost bind reply');
+    });
+    const registry = { ...methods, declineFixedScheduleRun: decline, bindFixedScheduleJob: bind };
+    const write = jest.spyOn(store, 'createJob').mockImplementationOnce(async (...args) => {
+      if (state !== 'absent') await create(...args);
+      if (state === 'unconfirmed') jest.spyOn(store, 'getJob').mockResolvedValueOnce(null);
+      throw timeout;
+    });
+    try {
+      const result = registerFixedOccurrenceJob(ref, anchor, registry, jobs, {});
+      if (state === 'confirmed') {
+        await expect(result).resolves.toMatchObject({ streamId, createdAt: expect.any(Number) });
+        expect(bind).toHaveBeenCalledTimes(2);
+        expect(bind.mock.calls[0]).toEqual(bind.mock.calls[1]);
+        await expect(
+          registerFixedOccurrenceJob(ref, anchor, registry, jobs),
+        ).resolves.toMatchObject({ streamId });
+      } else {
+        await expect(result).rejects.toBe(timeout);
+        expect(bind).not.toHaveBeenCalled();
+        await expect(registerFixedOccurrenceJob(ref, anchor, registry, jobs)).resolves.toBeNull();
+        await expect(methods.cancelFixedScheduleRun(ref)).resolves.toBe(false);
+        if (state === 'absent') await expect(store.getJob(streamId)).resolves.toBeNull();
+        else
+          await expect(store.getJob(streamId)).resolves.toMatchObject({
+            fixedScheduleToken: token,
+          });
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(decline).not.toHaveBeenCalled();
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: token });
+    } finally {
+      await jobs.destroy({ settlementBudgetMs: 0 });
+    }
   });
 });
 
@@ -1324,6 +1567,31 @@ it.each(['delete', 'quiesce'] as const)(
   },
 );
 
+function lifecycleService() {
+  return createSchedulesService(
+    {
+      methods: {
+        ...methods,
+        getRoleByName: async () => null,
+        getFiles: async () => [],
+        extendFilesTTL: async () => 0,
+      },
+      preflightMCP: async () => [],
+      getAppConfig: async () => undefined,
+      findUserById: async () => null,
+      findBalance: async () => null,
+      upsertBalance: async () => null,
+      initializeNullBalance: async () => null,
+      resolveAgentFireAccess: async () => 'ok',
+      getChatProject: async () => null,
+      isUserDeleting: async () => false,
+      enqueueAgentTrigger: async () => undefined,
+      getTriggerDelivery: async () => null,
+    },
+    { drainTimeoutMs: 10, drainPollMs: 2 },
+  );
+}
+
 async function deletionFixture(owner: ReturnType<typeof context>, slot = 20) {
   const f = await fixture(owner, slot);
   const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
@@ -1352,28 +1620,7 @@ async function deletionFixture(owner: ReturnType<typeof context>, slot = 20) {
     expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
     const foreground = await jobs.createJob(ref.conversationId, ref.userId, ref.conversationId);
     const foregroundJob = { ...(await store.getJob(foreground.streamId)) };
-    const service = createSchedulesService(
-      {
-        methods: {
-          ...methods,
-          getRoleByName: async () => null,
-          getFiles: async () => [],
-          extendFilesTTL: async () => 0,
-        },
-        preflightMCP: async () => [],
-        getAppConfig: async () => undefined,
-        findUserById: async () => null,
-        findBalance: async () => null,
-        upsertBalance: async () => null,
-        initializeNullBalance: async () => null,
-        resolveAgentFireAccess: async () => 'ok',
-        getChatProject: async () => null,
-        isUserDeleting: async () => false,
-        enqueueAgentTrigger: async () => undefined,
-        getTriggerDelivery: async () => null,
-      },
-      { drainTimeoutMs: 10, drainPollMs: 2 },
-    );
+    const service = lifecycleService();
     const signal = entry.job.abortController.signal;
     const aborted = new Promise<void>((resolve) =>
       signal.addEventListener('abort', () => resolve(), { once: true }),
