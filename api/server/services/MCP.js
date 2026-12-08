@@ -25,6 +25,7 @@ const {
   sanitizeGeminiSchema,
   processMCPEnv,
   createAgentMCPTool,
+  createUploadedImageSource,
   reuseMCPAdmission,
   preProcessGraphTokens,
   createMCPReauthenticationPrompt,
@@ -89,6 +90,7 @@ const {
   cacheMCPServerTools,
   invalidateCachedTools,
 } = require('./Config');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getLogStores } = require('~/cache');
 const {
   clearMCPAuthorizationFenceRetry,
@@ -1422,6 +1424,11 @@ function createToolInstance({
           upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
           oboIdentityContext: capturedOboIdentityContext,
           mcpApps: capturedMCPApps,
+          uploadedImages: createUploadedImageSource({
+            getFiles: (query) => db.getFiles(query, {}, {}),
+            getStrategyFunctions,
+            getConfig: () => getAppConfigForUser(effectiveUser?.id, effectiveUser),
+          }),
         }),
       );
     } catch (error) {

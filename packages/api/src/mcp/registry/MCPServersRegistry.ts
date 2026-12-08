@@ -145,6 +145,7 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'chatMenu',
   'toolFilter',
   'omitEmptyOptionalArgs',
+  'forwardUploadedImages',
   'serverInstructions',
   'customUserVars',
   'timeout',

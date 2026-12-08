@@ -276,6 +276,22 @@ export const ToolFilterSchema = z
   })
   .strict();
 
+/**
+ * Forwarding of the current request's uploaded images into a tool's image parameter.
+ * `true` uses the defaults; an object overrides the parameter name and limits.
+ */
+export const ForwardUploadedImagesSchema = z.union([
+  z.boolean(),
+  z
+    .object({
+      argument: z.string().min(1).optional(),
+      maxImages: z.number().int().min(1).max(10).optional(),
+      maxBytes: z.number().int().positive().optional(),
+    })
+    .strict(),
+]);
+
+export type TMCPForwardUploadedImages = z.infer<typeof ForwardUploadedImagesSchema>;
 export type ToolFilterPattern = z.infer<typeof ToolFilterPatternSchema>;
 export type ToolFilter = z.infer<typeof ToolFilterSchema>;
 
@@ -340,6 +356,14 @@ const BaseOptionsSchema = z.object({
    * where `""` is a meaningful optional value.
    */
   omitEmptyOptionalArgs: z.boolean().optional(),
+  /**
+   * When enabled, the images attached to the current request are sent as data URIs in the
+   * tool's image parameter (`images` by default) when the model leaves it empty. Only tools
+   * that declare that parameter are affected. Defaults to off: image bytes leave LibreChat only
+   * for servers the operator opts in. Base64 grows an image by a third, so size `maxBytes`
+   * (default 5 MiB per image) against the server's and any proxy's request body limit.
+   */
+  forwardUploadedImages: ForwardUploadedImagesSchema.optional(),
   /**
    * Controls server instruction behavior:
    * - undefined/not set: No instructions included (default)
@@ -649,6 +673,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauth_headers: true,
     toolFilter: true,
     omitEmptyOptionalArgs: true,
+    forwardUploadedImages: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
