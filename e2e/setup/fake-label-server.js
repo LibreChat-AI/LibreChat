@@ -112,7 +112,7 @@ function completionPayload(model, label) {
  * SSE form of the same completion. The label call inherits the endpoint's
  * client options, which may leave streaming on, so both shapes are served.
  */
-function sendStream(res, model, label) {
+function startStream(res, model) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -124,17 +124,37 @@ function sendStream(res, model, label) {
     created: 0,
     model,
   };
-  const parts = Array.isArray(label) ? label : [label];
-  for (const [index, content] of parts.entries()) {
+  let first = true;
+  const write = (content) => {
     res.write(
-      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { ...(index === 0 && { role: 'assistant' }), content }, finish_reason: null }] })}\n\n`,
+      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { ...(first && { role: 'assistant' }), content }, finish_reason: null }] })}\n\n`,
     );
-  }
+    first = false;
+  };
+  return { base, write };
+}
+
+function sendStream(res, model, label) {
+  const { base, write } = startStream(res, model);
+  for (const content of Array.isArray(label) ? label : [label]) write(content);
   res.write(
     `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 42, completion_tokens: 7, total_tokens: 49 } })}\n\n`,
   );
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+/** Hold the last character of the synthetic match until the browser has resumed. */
+function sendProtectedReplay(res, model, recorded) {
+  const { write } = startStream(res, model);
+  const release = () => write('e.');
+  heldResponses.add(release);
+  res.once('close', () => {
+    heldResponses.delete(release);
+    recorded.cancelled = !res.writableEnded;
+  });
+  write(`${'Approved replay prefix. '.repeat(6)}private phrase exampl`);
+  // Deliberately never send stop or [DONE]: the app must cancel this connection.
 }
 
 /** Script the model, not the saved Agent's calculator or output inspector. */
@@ -254,7 +274,9 @@ const server = http.createServer(async (req, res) => {
 
     recorded.completed = true;
     if (body.stream === true) {
-      if (!sendCalculatorTurn(res, body, lastUser)) {
+      if (/^E2E_ASSISTANT_OUTPUT: redis replay:[a-f0-9-]+$/.test(lastUser)) {
+        sendProtectedReplay(res, body.model, recorded);
+      } else if (!sendCalculatorTurn(res, body, lastUser)) {
         sendStream(res, body.model, assistantFixture ?? label);
       }
       return;
