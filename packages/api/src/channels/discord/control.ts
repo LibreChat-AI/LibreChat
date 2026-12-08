@@ -31,7 +31,7 @@ const interaction = signed.extend({
   token: z.string().min(1).max(2048),
   member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
   data: z.object({
-    id: channelSnowflakeSchema.optional(),
+    id: z.union([channelSnowflakeSchema, z.number().int().nonnegative()]).optional(),
     type: z.number().optional(),
     name: z.enum(['link', 'status']).optional(),
     component_type: z.number().optional(),
@@ -161,7 +161,9 @@ export function createDiscordControl(deps: {
         }
         const value = event.data;
         let command: DiscordInteraction['command'] | undefined;
-        if (value.type === 2 && value.data.type === 1 && value.data.id) command = value.data.name;
+        const commandId =
+          value.type === 2 && typeof value.data.id === 'string' ? value.data.id : undefined;
+        if (value.data.type === 1 && commandId) command = value.data.name;
         if (
           value.type === 3 &&
           value.data.component_type === 2 &&
@@ -181,7 +183,7 @@ export function createDiscordControl(deps: {
             actorId: value.member.user.id,
             token: value.token,
             command,
-            ...(value.type === 2 ? { commandId: value.data.id } : {}),
+            ...(commandId ? { commandId } : {}),
             ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
           },
           security,

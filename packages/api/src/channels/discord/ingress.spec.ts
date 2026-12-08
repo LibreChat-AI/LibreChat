@@ -200,4 +200,17 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       applicationRevision: revision,
     });
   });
+
+  it('admits a Confirm button click whose data.id is the integer component id Discord sends', async () => {
+    const click = {
+      ...event(3, Date.now() + 2000),
+      data: { component_type: 2, id: 2, custom_id: 'c'.repeat(43) },
+    };
+    await submit(envelope(click)).expect(200, { type: 5, data: { flags: 64 } });
+    const row = await db.models.DiscordInbox.collection.findOne({ eventId: click.id });
+    expect(JSON.parse(decryptV3(row?.encryptedPayload))).toMatchObject({
+      command: 'confirm',
+      reference: click.data.custom_id,
+    });
+  });
 });
