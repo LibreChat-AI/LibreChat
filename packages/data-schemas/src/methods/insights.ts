@@ -390,7 +390,7 @@ function scopedTransactions(
 
 const tokenCount = { $ifNull: ['$tokenCount', 0] };
 /** A saved message joins its conversation's `messages` ids, so a conversation without any is
- *  one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
+ *  usually one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
 const withMessages = { 'messages.0': { $exists: true } };
 const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
 
@@ -474,6 +474,30 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     User: mongoose.models.User as Model<IUser>,
   });
 
+  /**
+   * Narrows `match` to conversations someone wrote in. Most carry their message ids; imports,
+   * forks and duplicates save their messages without them, so the few conversations with no ids
+   * are checked against the messages themselves, and only the real placeholders drop out.
+   */
+  async function written(match: Record<string, unknown>, tenantId?: string) {
+    const { Conversation, Message } = models();
+    const bare = await Conversation.distinct('conversationId', {
+      ...match,
+      'messages.0': { $exists: false },
+    });
+    const recovered =
+      bare.length > 0
+        ? await Message.distinct('conversationId', {
+            ...tenantMatch(tenantId),
+            conversationId: { $in: bare },
+          })
+        : [];
+    return recovered.length > 0
+      ? /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
+        { ...match, $and: [{ $or: [withMessages, { conversationId: { $in: recovered } }] }] }
+      : { ...match, ...withMessages };
+  }
+
   async function getInsights(options: InsightsOptions = {}): Promise<TInsightsResponse> {
     const { Conversation, Message, Transaction, User } = models();
     const { scope, agentIds } = resolveScope(options);
@@ -491,13 +515,16 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const churnedCutoff = new Date(to.getTime() - churnedUserWindowDays * dayMs);
     const churnedActivityFrom = new Date(from.getTime() - churnedUserWindowDays * dayMs);
 
-    const conversationMatch = {
-      ...tenant,
-      isTemporary: { $ne: true },
-      subagentThread: { $exists: false },
-      user: { $nin: [null, ''] },
-      ...withMessages,
-    };
+    const conversationMatch = await written(
+      {
+        ...tenant,
+        isTemporary: { $ne: true },
+        subagentThread: { $exists: false },
+        user: { $nin: [null, ''] },
+        createdAt: both,
+      },
+      options.tenantId,
+    );
     /** The agents scope drops subagent threads through its conversation join; the whole
      *  deployment reads messages directly, so it tells threads apart by their reserved ids.
      *  Their spend still counts: that work was paid for. */
@@ -852,14 +879,16 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const { from, to } = resolveRange(options);
     const tenant = tenantMatch(options.tenantId);
     const conversationPipeline = scopedConversations(
-      {
-        ...tenant,
-        isTemporary: { $ne: true },
-        subagentThread: { $exists: false },
-        user: { $nin: [null, ''] },
-        ...withMessages,
-        createdAt: { $gte: from, $lte: to },
-      },
+      await written(
+        {
+          ...tenant,
+          isTemporary: { $ne: true },
+          subagentThread: { $exists: false },
+          user: { $nin: [null, ''] },
+          createdAt: { $gte: from, $lte: to },
+        },
+        options.tenantId,
+      ),
       scope,
       agentIds,
     );

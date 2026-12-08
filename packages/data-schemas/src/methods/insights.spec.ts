@@ -1172,10 +1172,12 @@ describe('Insights methods', () => {
           createdAt: at('2026-02-10T09:30:00Z'),
         },
         {
+          /** Imported, so its messages were saved without the conversation's message ids. */
           conversationId: 'before',
           user: veteran.toString(),
           endpoint: 'openAI',
           createdAt: at('2026-02-04T09:00:00Z'),
+          imported: true,
         },
         {
           conversationId: 'scratch',
@@ -1192,7 +1194,10 @@ describe('Insights methods', () => {
           subagentThread: { parentConversationId: 'direct' },
           createdAt: at('2025-10-30T09:20:00Z'),
         },
-      ].map((conversation) => ({ ...conversation, ...written() })),
+      ].map(({ imported, ...conversation }) => ({
+        ...conversation,
+        ...(imported ? {} : written()),
+      })),
     );
     /** Nobody wrote in this one, so it is no conversation at all. */
     await mongoose.models.Conversation.collection.insertOne({
