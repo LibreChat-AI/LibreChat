@@ -88,7 +88,7 @@ beforeAll(async () => {
     strictConfigMiddleware,
     buildEndpointOption,
   } = require('~/server/middleware');
-  const { forkConversationWithAnchor } = require('~/server/utils/import/fork');
+  const { forkConversationWithAnchor, readForkTranscript } = require('~/server/utils/import/fork');
   const { initializeClient } = require('~/server/services/Endpoints/agents');
   const controller = require('~/server/controllers/agents/request');
   store = await createHandoffStore(mongoose.connection.db);
@@ -149,9 +149,17 @@ beforeAll(async () => {
   app.use(express.json(), passport.initialize(), requireJwtAuth, strictConfigMiddleware);
   app.post(`${path}/seed`, async (req, res) => {
     const { conversationId, anchor, root } = req.body;
+    const transcript = await readForkTranscript({
+      requestUserId: req.user.id,
+      originalConvoId: conversationId,
+      targetMessageId: anchor,
+      expectedLineage: [root, anchor],
+      sourceTenantId: req.user.tenantId,
+    });
+    if (transcript == null) return res.sendStatus(403);
     res.json(
       await handoff.issue(scope(req), {
-        selection: { conversationId, anchor, lineage: [root, anchor] },
+        selection: { conversationId, anchor, lineage: [root, anchor], transcript },
         targetAgent: agentId,
         input: text,
         expiresAt: new Date(Date.now() + 60_000),
@@ -203,7 +211,7 @@ function post(url, body, user = owner) {
     .send(body);
 }
 
-async function seed() {
+async function seedSource(answer = 'Source answer') {
   const conversationId = randomUUID();
   const root = randomUUID();
   const anchor = randomUUID();
@@ -228,7 +236,7 @@ async function seed() {
         messageId: anchor,
         parentMessageId: root,
         sender: 'Target',
-        text: 'Source answer',
+        text: answer,
         isCreatedByUser: false,
       },
       {
@@ -241,6 +249,11 @@ async function seed() {
       },
     ]);
   });
+  return { conversationId, root, anchor };
+}
+
+async function seed() {
+  const { conversationId, root, anchor } = await seedSource();
   const { body } = await post(`${path}/seed`, { conversationId, root, anchor }).expect(200);
   return { id: body.id, conversationId, anchor };
 }
@@ -350,5 +363,29 @@ it('refuses the same owner when the selected source lineage changes after approv
   await post(path, { id, input: text }).expect(403);
   expect(await read(id)).not.toHaveProperty('fact');
   expect(await copies(conversationId)).toBe(0);
+  expect(providerRoutes).toHaveLength(0);
+});
+
+it.each([
+  { text: 'Edited source answer' },
+  { content: [{ type: 'text', text: { value: 'Edited rich source answer' } }] },
+])('refuses an edited anchor with unchanged message and parent IDs (%j)', async (edit) => {
+  const { id, conversationId, anchor } = await seed();
+  await runAsSystem(() =>
+    mongoose.models.Message.collection.updateOne(
+      { conversationId, messageId: anchor },
+      { $set: edit },
+    ),
+  );
+  await post(path, { id, input: text }).expect(403);
+  expect(await read(id)).not.toHaveProperty('fact');
+  expect(await copies(conversationId)).toBe(0);
+  expect(providerRoutes).toHaveLength(0);
+});
+
+it('refuses to issue an approval for a partial or oversized snapshot', async () => {
+  const source = await seedSource('x'.repeat(512 * 1024));
+  await post(`${path}/seed`, source).expect(403);
+  expect(await copies(source.conversationId)).toBe(0);
   expect(providerRoutes).toHaveLength(0);
 });

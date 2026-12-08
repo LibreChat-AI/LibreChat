@@ -12,7 +12,12 @@ const copied: NativeForkAnchorResult = {
   anchor: { sourceMessageId: 'tip', messageId: 'mapped' },
 };
 const draft = () => ({
-  selection: { conversationId: 'source', anchor: 'tip', lineage: ['root', 'tip'] },
+  selection: {
+    conversationId: 'source',
+    anchor: 'tip',
+    lineage: ['root', 'tip'],
+    transcript: 'a'.repeat(64),
+  },
   targetAgent: 'agent',
   input: 'continue from here',
   expiresAt: new Date(Date.now() + 60_000),

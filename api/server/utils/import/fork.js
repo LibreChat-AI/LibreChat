@@ -18,6 +18,7 @@ const {
   getConvo,
   getAgents,
   getMessages,
+  getMessagesByCursor,
   getRoleByName,
   getUserPrincipals,
   getSharedForkSnapshot,
@@ -74,9 +75,10 @@ function cloneMessagesWithTimestamps(
   return idMapping;
 }
 
-const { forkConversation, forkConversationWithAnchor } = createNativeFork({
+const { forkConversation, forkConversationWithAnchor, readForkTranscript } = createNativeFork({
   getConvo,
   getMessages,
+  getMessagesByCursor,
   builderFactory: createImportBatchBuilder,
   directPath: BaseClient.getMessagesForConversation,
   targetLevel: getMessagesUpToTargetLevel,
@@ -498,6 +500,7 @@ async function duplicateConversation({
 }
 
 module.exports = {
+  readForkTranscript,
   forkConversation,
   forkConversationWithAnchor,
   splitAtTargetLevel,

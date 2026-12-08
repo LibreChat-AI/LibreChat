@@ -20,7 +20,7 @@ jest.mock('~/server/controllers/ModelController', () => ({
 }));
 
 createModels(mongoose);
-const { forkConversation, forkConversationWithAnchor } = require('./fork');
+const { forkConversation, forkConversationWithAnchor, readForkTranscript } = require('./fork');
 
 const owner = 'fork-owner';
 const tenantId = 'fork-tenant';
@@ -190,11 +190,19 @@ describe('forkConversation with excludeFiles (database)', () => {
     });
     await tenantStorage.run(scope, async () => {
       const input = 'Continue from this answer';
+      const transcript = await readForkTranscript({
+        requestUserId: owner,
+        originalConvoId: conversationId,
+        targetMessageId: 'assistant-1',
+        expectedLineage: ['user-1', 'assistant-1'],
+        sourceTenantId: tenantId,
+      });
       const { id } = await handoff.issue(scope, {
         selection: {
           conversationId,
           anchor: 'assistant-1',
           lineage: ['user-1', 'assistant-1'],
+          transcript,
         },
         input,
         targetAgent: 'target-agent',
@@ -288,8 +296,20 @@ describe('forkConversation with excludeFiles (database)', () => {
     });
     const result = await tenantStorage.run(scope, async () => {
       const input = 'Continue from this answer';
+      const transcript = await readForkTranscript({
+        requestUserId: owner,
+        originalConvoId: conversationId,
+        targetMessageId: 'assistant-1',
+        expectedLineage: ['user-1', 'assistant-1'],
+        sourceTenantId: tenantId,
+      });
       const { id } = await handoff.issue(scope, {
-        selection: { conversationId, anchor: 'assistant-1', lineage: ['user-1', 'assistant-1'] },
+        selection: {
+          conversationId,
+          anchor: 'assistant-1',
+          lineage: ['user-1', 'assistant-1'],
+          transcript,
+        },
         targetAgent: 'target-agent',
         input,
         expiresAt: new Date(Date.now() + 60_000),

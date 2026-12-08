@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Constants, ContentTypes, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
 import type {
   MessageFilterPiiConfig,
@@ -17,6 +18,7 @@ import { forkFileScope } from './files';
 type Conversation = TConversation & {
   expiredAt?: Date | string | null;
   files?: string[] | null;
+  tenantId?: string;
 };
 
 type Builder = {
@@ -54,11 +56,16 @@ type Options = {
 };
 
 type AnchorOptions = Omit<Options, 'records'> & {
+  expectedTranscript?: string;
+  sourceTenantId?: string;
   expectedLineage?: readonly string[];
   transcriptOnly?: boolean;
 };
 
-type SourceMessage = TMessage & { privateTextTokens?: readonly string[] };
+type SourceMessage = TMessage & {
+  privateTextTokens?: readonly string[];
+  tenantId?: string;
+};
 
 type Select = (messages: SourceMessage[], target: string) => SourceMessage[];
 
@@ -73,6 +80,10 @@ type Deps = {
     projection: string,
     options?: { sort: false },
   ) => Promise<SourceMessage[]>;
+  getMessagesByCursor: (
+    scope: { user: string; conversationId: string; messageId: { $in: readonly string[] } },
+    options: { select: string; limit: number; maxBytes: number },
+  ) => Promise<{ messages: SourceMessage[]; nextCursor: string | null }>;
   builderFactory: BuilderFactory;
   directPath: (scope: { messages: SourceMessage[]; parentMessageId: string }) => SourceMessage[];
   targetLevel: Select;
@@ -96,6 +107,12 @@ export type NativeForkAnchorResult =
   | { status: 'unconfirmed' };
 
 type NativeFork = {
+  readForkTranscript: (
+    input: Pick<Options, 'originalConvoId' | 'targetMessageId' | 'requestUserId'> & {
+      expectedLineage: readonly string[];
+      sourceTenantId?: string;
+    },
+  ) => Promise<string | null>;
   forkConversation: (options: Options) => Promise<TForkConvoResponse>;
   /** One copy attempt. `unconfirmed` is terminal for the caller, not a signal to fork again. */
   forkConversationWithAnchor: (options: AnchorOptions) => Promise<NativeForkAnchorResult>;
@@ -153,7 +170,56 @@ function transcript(message: SourceMessage): SourceMessage {
   };
 }
 
+// Protocol ceilings: reject oversize snapshots rather than approving a truncated transcript.
+const MAX_TRANSCRIPT_ROWS = 64;
+const MAX_TRANSCRIPT_BYTES = 512 * 1024;
+const TRANSCRIPT_FIELDS =
+  'messageId parentMessageId createdAt isCreatedByUser sender text content privacyRevision privateTextTokens tenantId expiredAt';
+
+function fingerprint(rows: readonly SourceMessage[]): string | null {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for (const row of rows) {
+    const value = JSON.stringify(row);
+    bytes += value.length * 2;
+    if (bytes > MAX_TRANSCRIPT_BYTES) return null;
+    hash.update(value, 'utf16le').update('\n', 'utf16le');
+  }
+  return hash.digest('hex');
+}
+
 export function createNativeFork(deps: Deps): NativeFork {
+  async function loadTranscript(
+    user: string,
+    conversationId: string,
+    anchor: string,
+    lineage: readonly string[],
+    tenantId?: string,
+  ): Promise<SourceMessage[] | null> {
+    if (lineage.length === 0 || lineage.length > MAX_TRANSCRIPT_ROWS) return null;
+    const { messages: rows, nextCursor } = await deps.getMessagesByCursor(
+      { user, conversationId, messageId: { $in: lineage } },
+      { select: TRANSCRIPT_FIELDS, limit: lineage.length, maxBytes: MAX_TRANSCRIPT_BYTES },
+    );
+    if (nextCursor != null || rows.length !== lineage.length) return null;
+    const byId = new Map(rows.map((row) => [row.messageId, row]));
+    const ordered: SourceMessage[] = [];
+    const now = Date.now();
+    for (const id of lineage) {
+      const row = byId.get(id);
+      if (
+        row == null ||
+        (row.tenantId ?? undefined) !== tenantId ||
+        (row.expiredAt != null && !(new Date(row.expiredAt).getTime() > now)) ||
+        !byId.delete(id)
+      )
+        return null;
+      ordered.push(row);
+    }
+    if (!matchesSelection(ordered, lineage, anchor)) return null;
+    return ordered.map(transcript);
+  }
+
   function fork(options: Options, withAnchor: false): Promise<TForkConvoResponse>;
   function fork(options: AnchorOptions, withAnchor: true): Promise<NativeForkAnchorResult>;
   async function fork(
@@ -172,6 +238,8 @@ export function createNativeFork(deps: Deps): NativeFork {
       builderFactory = deps.builderFactory,
       interfaceConfig,
       expectedLineage,
+      expectedTranscript,
+      sourceTenantId,
       transcriptOnly = false,
     }: Options & AnchorOptions,
     withAnchor: boolean,
@@ -180,35 +248,57 @@ export function createNativeFork(deps: Deps): NativeFork {
     try {
       const source = await deps.getConvo(user, originalConvoId);
       if (withAnchor && source == null) return { status: 'anchor_not_selected' };
-      let messages = await deps.getMessages(
-        { user, conversationId: originalConvoId },
-        '+privateTextTokens',
-      );
-      if (splitAtTarget) {
-        if (!latestMessageId) {
-          throw new Error('Latest `messageId` is required for forking from target message.');
+      let selected: SourceMessage[];
+      if (transcriptOnly) {
+        if (
+          expectedLineage == null ||
+          expectedTranscript == null ||
+          (source?.tenantId ?? undefined) !== sourceTenantId ||
+          (source?.expiredAt != null && !(new Date(source.expiredAt).getTime() > Date.now()))
+        ) {
+          return { status: 'anchor_not_selected' };
         }
-        messages = deps.splitAtLevel(messages, target);
-        target = latestMessageId;
+        const rows = await loadTranscript(
+          user,
+          originalConvoId,
+          target,
+          expectedLineage,
+          sourceTenantId,
+        );
+        if (rows == null || fingerprint(rows) !== expectedTranscript) {
+          return { status: 'anchor_not_selected' };
+        }
+        // Clone the very rows that passed the proof, never a second source read.
+        selected = rows;
+      } else {
+        let messages = await deps.getMessages(
+          { user, conversationId: originalConvoId },
+          '+privateTextTokens',
+        );
+        if (splitAtTarget) {
+          if (!latestMessageId) {
+            throw new Error('Latest `messageId` is required for forking from target message.');
+          }
+          messages = deps.splitAtLevel(messages, target);
+          target = latestMessageId;
+        }
+        selected = [];
+        if (option === ForkOptions.DIRECT_PATH) {
+          selected = deps.directPath({ messages, parentMessageId: target });
+        } else if (option === ForkOptions.INCLUDE_BRANCHES) {
+          selected = getAllMessagesUpToParent(messages, target);
+        } else if (option === ForkOptions.TARGET_LEVEL || !option) {
+          selected = deps.targetLevel(messages, target);
+        }
+        if (
+          withAnchor &&
+          expectedLineage != null &&
+          !matchesSelection(selected, expectedLineage, target)
+        ) {
+          return { status: 'anchor_not_selected' };
+        }
       }
       if (source == null) throw new Error('Source conversation not found.');
-
-      let selected: SourceMessage[] = [];
-      if (option === ForkOptions.DIRECT_PATH) {
-        selected = deps.directPath({ messages, parentMessageId: target });
-      } else if (option === ForkOptions.INCLUDE_BRANCHES) {
-        selected = getAllMessagesUpToParent(messages, target);
-      } else if (option === ForkOptions.TARGET_LEVEL || !option) {
-        selected = deps.targetLevel(messages, target);
-      }
-
-      if (
-        withAnchor &&
-        expectedLineage != null &&
-        !matchesSelection(selected, expectedLineage, target)
-      ) {
-        return { status: 'anchor_not_selected' };
-      }
 
       const builder =
         legacyPii == null
@@ -219,7 +309,7 @@ export function createNativeFork(deps: Deps): NativeFork {
         transcriptOnly ? EModelEndpoint.agents : (source.endpoint ?? EModelEndpoint.openAI),
       );
       const messageId = deps
-        .clone(transcriptOnly ? selected.map(transcript) : selected, builder, {
+        .clone(selected, builder, {
           // Child execution state must not accompany its visible transcript.
           detachSubagentRuntime: source.subagentThread != null,
           nativeCopy: true,
@@ -288,6 +378,22 @@ export function createNativeFork(deps: Deps): NativeFork {
   }
 
   return {
+    async readForkTranscript({
+      requestUserId,
+      originalConvoId,
+      targetMessageId,
+      expectedLineage,
+      sourceTenantId,
+    }) {
+      const rows = await loadTranscript(
+        requestUserId,
+        originalConvoId,
+        targetMessageId,
+        expectedLineage,
+        sourceTenantId,
+      );
+      return rows == null ? null : fingerprint(rows);
+    },
     forkConversation: (options) => fork(options, false),
     forkConversationWithAnchor: (options) => fork(options, true),
   };

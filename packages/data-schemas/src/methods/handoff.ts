@@ -18,6 +18,7 @@ export interface HandoffSelection {
   anchor: string;
   /** Ordered source IDs, root through anchor inclusive. */
   lineage: readonly string[];
+  transcript: string;
 }
 
 export interface HandoffIntent {

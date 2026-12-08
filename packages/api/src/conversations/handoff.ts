@@ -223,7 +223,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
       if (claim == null) return { status: 'unconfirmed' };
       const options = await authorize(scope, structuredClone(intent));
       if (!options || !active(intent)) return { status: 'denied' };
-      const { conversationId, anchor, lineage } = intent.selection;
+      const { conversationId, anchor, lineage, transcript } = intent.selection;
       const result = await fork({
         filters: options.filters,
         legacyPii: options.legacyPii,
@@ -233,6 +233,8 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
         requestUserId: scope.userId,
         option: ForkOptions.DIRECT_PATH,
         expectedLineage: lineage,
+        expectedTranscript: transcript,
+        sourceTenantId: scope.tenantId,
         transcriptOnly: true,
       });
       if (result.status === 'anchor_not_selected') return { status: 'denied' };
@@ -256,9 +258,9 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
   const handoff: Handoff = {
     async issue(scope, draft) {
       const { selection, targetAgent, expiresAt, input } = structuredClone(draft);
-      const { conversationId, anchor, lineage } = selection;
+      const { conversationId, anchor, lineage, transcript } = selection;
       const intent = {
-        selection: { conversationId, anchor, lineage },
+        selection: { conversationId, anchor, lineage, transcript },
         targetAgent,
         expiresAt,
         inputDigest: digest(input),
@@ -268,6 +270,8 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
         !targetAgent ||
         !conversationId ||
         !anchor ||
+        typeof transcript !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(transcript) ||
         lineage[lineage.length - 1] !== anchor ||
         new Set(lineage).size !== lineage.length
       ) {

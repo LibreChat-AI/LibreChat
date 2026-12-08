@@ -6,7 +6,12 @@ import { createHandoffStore } from './handoff';
 
 const scope = { userId: 'owner', tenantId: 'tenant' };
 const intent = () => ({
-  selection: { conversationId: 'source', anchor: 'tip', lineage: ['root', 'tip'] },
+  selection: {
+    conversationId: 'source',
+    anchor: 'tip',
+    lineage: ['root', 'tip'],
+    transcript: 'a'.repeat(64),
+  },
   targetAgent: 'target',
   inputDigest: 'digest',
   expiresAt: new Date(Date.now() + 60_000),
