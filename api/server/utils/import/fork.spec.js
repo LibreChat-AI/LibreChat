@@ -182,6 +182,40 @@ describe('forkConversation', () => {
     );
   });
 
+  test('copies only the frozen direct lineage for a handoff', async () => {
+    readBack();
+    const options = {
+      ...input,
+      splitAtTarget: false,
+      targetMessageId: '5',
+      option: ForkOptions.DIRECT_PATH,
+    };
+    await expect(
+      forkConversationWithAnchor({ ...options, expectedLineage: ['1', '2', '5'] }),
+    ).resolves.toMatchObject({ status: 'copied', anchor: { sourceMessageId: '5' } });
+    expect(bulkSaveMessages.mock.calls[0][0]).toHaveLength(3);
+  });
+
+  test.each([
+    ['1', '3', '5'],
+    ['2', '5'],
+  ])(
+    'rejects a changed or incomplete frozen lineage before writing',
+    async (...expectedLineage) => {
+      await expect(
+        forkConversationWithAnchor({
+          originalConvoId: 'abc123',
+          targetMessageId: '5',
+          requestUserId: 'user1',
+          option: ForkOptions.DIRECT_PATH,
+          expectedLineage,
+        }),
+      ).resolves.toEqual({ status: 'anchor_not_selected' });
+      expect(bulkSaveConvos).not.toHaveBeenCalled();
+      expect(bulkSaveMessages).not.toHaveBeenCalled();
+    },
+  );
+
   test('leaves the existing fork response shape unchanged', async () => {
     readBack();
     const result = await forkConversation({ ...input, records: true });

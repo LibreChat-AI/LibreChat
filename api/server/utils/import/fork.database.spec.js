@@ -1,7 +1,13 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Constants, EModelEndpoint, ForkOptions } = require('librechat-data-provider');
-const { createModels, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const { createSessionHandoff } = require('@librechat/api');
+const {
+  createModels,
+  createHandoffStore,
+  runAsSystem,
+  tenantStorage,
+} = require('@librechat/data-schemas');
 
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({ interfaceConfig: {} }),
@@ -137,7 +143,7 @@ describe('forkConversation with excludeFiles (database)', () => {
   let mongoServer;
 
   beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
+    mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongoServer.getUri());
   });
 
@@ -170,6 +176,45 @@ describe('forkConversation with excludeFiles (database)', () => {
     expect(answer.parentMessageId).toBe(question.messageId);
     expect(answer.attachments ?? []).toEqual([]);
     expect(result.anchor).toEqual({ sourceMessageId: 'assistant-1', messageId: answer.messageId });
+  });
+
+  it('records one exact native fork across concurrent handoff copies and replay', async () => {
+    const scope = { tenantId, userId: owner };
+    const store = await createHandoffStore(mongoose.connection.db);
+    const handoff = createSessionHandoff({
+      store,
+      authorize: async () => ({}),
+      fork: forkConversationWithAnchor,
+      logger: { error: jest.fn() },
+    });
+    await tenantStorage.run(scope, async () => {
+      const input = 'Continue from this answer';
+      const { id } = await handoff.issue(scope, {
+        selection: {
+          conversationId,
+          anchor: 'assistant-1',
+          lineage: ['user-1', 'assistant-1'],
+        },
+        input,
+        targetAgent: 'target-agent',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      const results = await Promise.all([
+        handoff.copy(scope, id, input),
+        handoff.copy(scope, id, input),
+      ]);
+      const result = await handoff.copy(scope, id, input);
+      expect(result.status).toBe('copied');
+      expect(results).toContainEqual(result);
+      const { fact } = result;
+      const persisted = await readPersisted(fact.conversationId);
+      expect(persisted.messages).toHaveLength(2);
+      expect(fact.anchor).toEqual({
+        sourceMessageId: 'assistant-1',
+        messageId: persisted.messages[1].messageId,
+      });
+      expect(await mongoose.models.Conversation.countDocuments({ user: owner })).toBe(2);
+    });
   });
 
   it('copies the visible branch with no uploads, code outputs or conversation file list', async () => {

@@ -1,4 +1,4 @@
-import { EModelEndpoint, ForkOptions } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
 import type {
   MessageFilterPiiConfig,
   TForkConvoResponse,
@@ -53,6 +53,8 @@ type Options = {
   interfaceConfig?: TInterfaceConfig;
 };
 
+type AnchorOptions = Omit<Options, 'records'> & { expectedLineage?: readonly string[] };
+
 type Select = (messages: TMessage[], target: string) => TMessage[];
 
 type Deps = {
@@ -91,9 +93,7 @@ export type NativeForkAnchorResult =
 type NativeFork = {
   forkConversation: (options: Options) => Promise<TForkConvoResponse>;
   /** One copy attempt. `unconfirmed` is terminal for the caller, not a signal to fork again. */
-  forkConversationWithAnchor: (
-    options: Omit<Options, 'records'>,
-  ) => Promise<NativeForkAnchorResult>;
+  forkConversationWithAnchor: (options: AnchorOptions) => Promise<NativeForkAnchorResult>;
 };
 
 /** Compare the whole expected lineage, independent of readback order. */
@@ -109,9 +109,22 @@ function hasCopiedLineage(expected: TMessage[], stored: TMessage[], anchor: stri
   return true;
 }
 
+function matchesSelection(rows: TMessage[], lineage: readonly string[], tip: string): boolean {
+  return (
+    rows.length === lineage.length &&
+    lineage[lineage.length - 1] === tip &&
+    rows.every(
+      (row, index) =>
+        row.messageId === lineage[index] &&
+        (row.parentMessageId ?? Constants.NO_PARENT) ===
+          (index === 0 ? Constants.NO_PARENT : lineage[index - 1]),
+    )
+  );
+}
+
 export function createNativeFork(deps: Deps): NativeFork {
   function fork(options: Options, withAnchor: false): Promise<TForkConvoResponse>;
-  function fork(options: Options, withAnchor: true): Promise<NativeForkAnchorResult>;
+  function fork(options: AnchorOptions, withAnchor: true): Promise<NativeForkAnchorResult>;
   async function fork(
     {
       originalConvoId,
@@ -127,7 +140,8 @@ export function createNativeFork(deps: Deps): NativeFork {
       legacyPii,
       builderFactory = deps.builderFactory,
       interfaceConfig,
-    }: Options,
+      expectedLineage,
+    }: Options & AnchorOptions,
     withAnchor: boolean,
   ): Promise<TForkConvoResponse | NativeForkAnchorResult> {
     const diagnostic = `Error forking conversation from original ID ${originalConvoId}`;
@@ -154,6 +168,14 @@ export function createNativeFork(deps: Deps): NativeFork {
         selected = getAllMessagesUpToParent(messages, target);
       } else if (option === ForkOptions.TARGET_LEVEL || !option) {
         selected = deps.targetLevel(messages, target);
+      }
+
+      if (
+        withAnchor &&
+        expectedLineage != null &&
+        !matchesSelection(selected, expectedLineage, target)
+      ) {
+        return { status: 'anchor_not_selected' };
       }
 
       const builder =
