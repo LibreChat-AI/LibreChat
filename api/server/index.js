@@ -50,6 +50,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectBrandIcon,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -400,6 +401,7 @@ const startServer = async () => {
   });
 
   indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+  indexHTML = injectBrandIcon(indexHTML, appConfig?.interfaceConfig?.logo?.iconUrl);
 
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
   const indexShell = createDeploymentThemeShell(

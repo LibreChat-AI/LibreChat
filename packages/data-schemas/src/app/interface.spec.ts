@@ -3,6 +3,41 @@ import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig } from '~/types';
 import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
+describe('loadDefaultInterface logo', () => {
+  const load = (config: Partial<TCustomConfig>, env: NodeJS.ProcessEnv) =>
+    loadDefaultInterface({ config, configDefaults: getConfigDefaults(), env });
+
+  it('reads the logo from the environment when the yaml sets none', async () => {
+    const loaded = await load(
+      {},
+      { APP_LOGO_URL: ' https://cdn.example.com/logo.svg ', APP_ICON_URL: '/brand/icon.png' },
+    );
+
+    expect(loaded?.logo).toEqual({
+      url: 'https://cdn.example.com/logo.svg',
+      iconUrl: '/brand/icon.png',
+    });
+  });
+
+  it('lets the yaml win per field over the environment', async () => {
+    const loaded = await load(
+      { interface: { logo: { url: '/yaml.svg' } } as TCustomConfig['interface'] },
+      { APP_LOGO_URL: '/env.svg', APP_LOGO_DARK_URL: '/env-dark.svg' },
+    );
+
+    expect(loaded?.logo).toEqual({ url: '/yaml.svg', darkUrl: '/env-dark.svg' });
+  });
+
+  it('ignores an environment value that is not an http(s) URL or a relative path', async () => {
+    const loaded = await load(
+      {},
+      { APP_LOGO_URL: 'javascript:alert(1)', APP_LOGO_DARK_URL: '//evil.example/logo.svg' },
+    );
+
+    expect(loaded?.logo).toBeUndefined();
+  });
+});
+
 describe('loadDefaultInterface', () => {
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({

@@ -1,7 +1,8 @@
-import { getConfigDefaults, removeNullishValues } from 'librechat-data-provider';
-import type { TCustomConfig, TConfigDefaults } from 'librechat-data-provider';
+import { getConfigDefaults, isSafeImageUrl, removeNullishValues } from 'librechat-data-provider';
+import type { TCustomConfig, TConfigDefaults, TLogoConfig } from 'librechat-data-provider';
 import type { AppConfig } from '~/types/app';
 import { isMemoryEnabled } from './memory';
+import logger from '~/config/winston';
 
 /** The interface controls model specs turn off unless librechat.yaml or an override sets them. */
 export const SPEC_INTERFACE_FIELDS = ['modelSelect', 'parameters', 'presets'] as const;
@@ -53,19 +54,53 @@ export function deriveSpecInterface(
   return next;
 }
 
+const LOGO_ENV = {
+  url: 'APP_LOGO_URL',
+  darkUrl: 'APP_LOGO_DARK_URL',
+  iconUrl: 'APP_ICON_URL',
+} as const satisfies Record<keyof TLogoConfig, string>;
+
+/**
+ * The logo settings: `interface.logo` from librechat.yaml, with each field falling back to its
+ * environment variable (`APP_LOGO_URL`, `APP_LOGO_DARK_URL`, `APP_ICON_URL`). An environment
+ * value that is not an http(s) URL or an app-relative path is ignored with a warning, so a typo
+ * leaves the default logo in place instead of an image the browser cannot load.
+ */
+export function resolveLogoConfig(
+  logo: TLogoConfig | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): TLogoConfig | undefined {
+  const resolved: TLogoConfig = { ...logo };
+  for (const [field, name] of Object.entries(LOGO_ENV) as [keyof TLogoConfig, string][]) {
+    const value = env[name]?.trim();
+    if (resolved[field] != null || !value) {
+      continue;
+    }
+    if (!isSafeImageUrl(value)) {
+      logger.warn(`[interface] Ignoring ${name}: expected an http(s) URL or a relative path`);
+      continue;
+    }
+    resolved[field] = value;
+  }
+  return Object.keys(removeNullishValues(resolved)).length > 0 ? resolved : undefined;
+}
+
 /**
  * Loads the default interface object.
  * @param params - The loaded custom configuration.
  * @param params.config - The loaded custom configuration.
  * @param params.configDefaults - The custom configuration default values.
+ * @param params.env - The environment the logo variables are read from.
  * @returns default interface object.
  */
 export async function loadDefaultInterface({
   config,
   configDefaults,
+  env = process.env,
 }: {
   config?: Partial<TCustomConfig>;
   configDefaults: TConfigDefaults;
+  env?: NodeJS.ProcessEnv;
 }): Promise<AppConfig['interfaceConfig']> {
   const { interface: interfaceConfig } = config ?? {};
   const { interface: defaults } = configDefaults;
@@ -113,6 +148,7 @@ export async function loadDefaultInterface({
     feedback: interfaceConfig?.feedback ?? defaults.feedback,
     currency: interfaceConfig?.currency ?? defaults.currency,
     theme: interfaceConfig?.theme,
+    logo: resolveLogoConfig(interfaceConfig?.logo, env),
     steerArmConfirmationTimeoutMs:
       interfaceConfig?.steerArmConfirmationTimeoutMs ?? defaults.steerArmConfirmationTimeoutMs,
     queuedTurnReconciliationTimeoutMs:
