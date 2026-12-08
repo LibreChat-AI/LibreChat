@@ -175,7 +175,7 @@ interface ResumeExecution {
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
   beginPublic: (
-    lease?: { ttlMs: number; graceMs: number },
+    lease?: false | { ttlMs: number; graceMs: number },
     recovery?: number,
   ) => Promise<void> | undefined;
   staleFence: (deps: {

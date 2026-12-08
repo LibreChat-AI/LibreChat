@@ -49,6 +49,7 @@ export function createChatFinalization<T>({
   createdAt,
   provider,
   signal,
+  legacyHandoff,
   failure,
 }: {
   jobs: Jobs;
@@ -59,6 +60,7 @@ export function createChatFinalization<T>({
   createdAt: number;
   provider?: string;
   signal: AbortSignal;
+  legacyHandoff?: boolean;
   failure: Failure<T>;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
@@ -86,14 +88,8 @@ export function createChatFinalization<T>({
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
       const lease = redis ? config?.redisGenerationLease : undefined;
       let started: boolean | undefined;
-      if (lease) {
-        started = await jobs.beginFencedChatProvider?.(
-          streamId,
-          createdAt,
-          provider,
-          timeout,
-          lease,
-        );
+      if (redis && !legacyHandoff && jobs.beginFencedChatProvider && lease !== false) {
+        started = await jobs.beginFencedChatProvider(streamId, createdAt, provider, timeout, lease);
       } else if (redis) {
         started = await jobs.beginProviderExecution(
           streamId,

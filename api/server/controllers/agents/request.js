@@ -2008,6 +2008,7 @@ async function continueRequest({
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
+      legacyHandoff: handoff != null,
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,

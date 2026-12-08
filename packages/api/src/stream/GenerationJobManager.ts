@@ -6,6 +6,7 @@ import {
   bindGenerationWrites,
 } from '@librechat/data-schemas';
 import {
+  DEFAULT_REDIS_GENERATION_LEASE,
   Constants,
   ContentTypes,
   StepTypes,
@@ -9317,7 +9318,7 @@ class GenerationJobManagerClass {
     createdAt: number,
     provider: string,
     recovery: number | undefined,
-    policy: { ttlMs: number; graceMs: number } | undefined,
+    policy: false | { ttlMs: number; graceMs: number } | undefined,
   ): Promise<boolean> {
     if (!this._isRedis) {
       return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
@@ -9330,12 +9331,14 @@ class GenerationJobManagerClass {
       job.status !== 'running'
     )
       return false;
-    const lease = policy ?? job.providerLeasePolicy;
+    // An in-flight approval keeps its lease contract across config reloads.
+    const lease = job.providerLeasePolicy ?? policy ?? DEFAULT_REDIS_GENERATION_LEASE;
     if (!lease && job.providerWriteEpoch != null) return false;
     if (
       !lease ||
       job.preserveForScheduleReconcile ||
       job.agentEventDeliveryKey ||
+      job.handoffReceiptId ||
       job.compact ||
       (job.mcpRequestBody?.conversationId != null &&
         job.mcpRequestBody.conversationId !== job.conversationId)

@@ -68,7 +68,7 @@ async function replica(url = redis.url) {
   replicas.push({ manager, client, subscriber });
   await waitUntil(() => client.status === 'ready' && subscriber.status === 'ready');
   manager.initialize();
-  return { manager, client, store };
+  return { manager, client, store, subscriber };
 }
 
 const owner = 'test-user';
@@ -285,6 +285,49 @@ test('a live owner renews through an original lease window and cannot be replace
       providerDrained: false,
     });
   });
+});
+
+test('default-on provider starts write a lease, while an explicit opt-out does not', async () => {
+  const { manager } = await replica();
+  await withGenerationWrites(async () => {
+    for (const setting of [undefined, false] as const) {
+      const stream = randomUUID();
+      const job = await manager.createJob(stream, owner, stream, options);
+      expect(
+        await manager.beginFencedChatProvider(
+          stream,
+          job.createdAt,
+          job.metadata.providerExecutionId!,
+          undefined,
+          setting,
+        ),
+      ).toBe(true);
+      const key = `stream:{${stream}}:job`;
+      expect(await redis.admin.hget(key, 'providerLeaseTtlMs')).toBe(
+        setting === false ? null : '10000',
+      );
+    }
+  });
+});
+
+test('a newer replica cannot take over an undrained legacy owner without a lease', async () => {
+  const stream = randomUUID();
+  const legacy = await replica();
+  const newer = await replica(directUrl());
+  const job = await legacy.manager.createJob(stream, owner, stream, options);
+  const provider = job.metadata.providerExecutionId!;
+  expect(await legacy.manager.beginProviderExecution(stream, job.createdAt, provider)).toBe(true);
+  const key = `stream:{${stream}}:job`;
+  expect(await redis.admin.hget(key, 'providerLeaseToken')).toBeNull();
+  // Lose its abort channel but keep the legacy provider running. Redis's
+  // legacy abort timeout is not proof of termination or lease expiration.
+  legacy.subscriber.disconnect();
+  const revoke = jest.spyOn(fence, 'advance');
+  await expect(newer.manager.createJob(stream, owner, stream, options)).rejects.toThrow(
+    'predecessor handoff could not be confirmed',
+  );
+  expect(job.abortController.signal.aborted).toBe(false);
+  expect(revoke).not.toHaveBeenCalled();
 });
 
 test.each(['same', 'other'] as const)(

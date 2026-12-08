@@ -1975,6 +1975,10 @@ export const DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS = 300_000;
  * stream that is silent while a tool runs is not closed underneath the client. */
 export const DEFAULT_STREAM_KEEPALIVE_INTERVAL_MS = 25_000;
 export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
+export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{ ttlMs: number; graceMs: number }> = {
+  ttlMs: 10_000,
+  graceMs: 2_000,
+};
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
 /** Deployment tuning cannot remove the parser's deadline or process admission ceiling. */
@@ -2293,13 +2297,26 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(300_000)
         .default(DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS),
-      /** Enable only once all Redis stream replicas support generation write fencing. */
+      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. Set false to opt out of new leases. */
       redisGenerationLease: z
-        .object({
-          ttlMs: z.number().int().min(1_000).max(120_000).default(10_000),
-          graceMs: z.number().int().min(0).max(30_000).default(2_000),
-        })
-        .optional(),
+        .union([
+          z.literal(false),
+          z.object({
+            ttlMs: z
+              .number()
+              .int()
+              .min(1_000)
+              .max(120_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.ttlMs),
+            graceMs: z
+              .number()
+              .int()
+              .min(0)
+              .max(30_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.graceMs),
+          }),
+        ])
+        .default(DEFAULT_REDIS_GENERATION_LEASE),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),

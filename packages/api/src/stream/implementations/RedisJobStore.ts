@@ -509,6 +509,7 @@ const JOB_CREATE_LUA =
   'if redis.call("HGET", KEYS[1], "preserveForScheduleReconcile") == "1" or (observedActive and (replacedTerminalHostActionPending == "1" or replacedDetachedTerminalHostActionPending == "1")) then ' +
   'return { previousUserId or "", previousTenantId or "", "0", "predecessor_mismatch", ' +
   'observedCreatedAt, observedStatus or "", observedConversationId or "", "1", "1" } end ' +
+  // A missing lease is legacy, never evidence that an execution expired.
   'local providerLeaseExpires = tonumber(redis.call("HGET", KEYS[1], "providerLeaseExpiresAt")) ' +
   'local providerLeaseGrace = tonumber(redis.call("HGET", KEYS[1], "providerLeaseGraceMs")) ' +
   'local hasLease = replacedProviderDrained == "0" and providerLeaseExpires and providerLeaseGrace ' +
