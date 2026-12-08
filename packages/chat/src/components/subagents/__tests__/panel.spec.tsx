@@ -4931,6 +4931,7 @@ describe('SubagentThreadPanel', () => {
       isLoading: false,
       isFollowing: false,
       isSettling: false,
+      isRunning: false,
       isUnattached: false,
       isLoadError: false,
       retry: jest.fn(),

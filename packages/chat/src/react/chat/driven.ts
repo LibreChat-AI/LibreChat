@@ -45,7 +45,8 @@ const pickTailPlace = (tail: TMessage | null): Pick<TMessage, 'depth' | 'parentM
  */
 export function useDrivenContract({ id, followed, index }: DrivenContractOptions): ChatContract {
   const host = useChatHost();
-  const { chat, status, isLoading, isFollowing, isSettling, canSend, send, stop } = followed;
+  const { chat, status, isLoading, isFollowing, isSettling, isRunning, canSend, send, stop } =
+    followed;
   const [files, setFiles] = useAtom(filesFamily(index));
   /**
    * The pane's staged files are the conversation's that staged them. The pane outlives the
@@ -80,12 +81,15 @@ export function useDrivenContract({ id, followed, index }: DrivenContractOptions
   const setShowStopButton = useSetAtom(showStopButtonByIndex(index));
   /**
    * The pane's own flags, which `ask` raises and the composer reads, follow the chat: nothing
-   * else lowers them here, where no stream session runs.
+   * else lowers them here, where no stream session runs. Stop is offered only while there is a
+   * run to end, not while one that is over is still settling.
    */
   useEffect(() => {
     setIsSubmitting(isSubmitting);
-    setShowStopButton(isSubmitting);
-  }, [isSubmitting, setIsSubmitting, setShowStopButton]);
+  }, [isSubmitting, setIsSubmitting]);
+  useEffect(() => {
+    setShowStopButton(isRunning);
+  }, [isRunning, setShowStopButton]);
 
   const tailPlace = useBranchTailSelect(id, id, pickTailPlace);
   const getLatestMessage = useBranchTailGetter(id, id);
