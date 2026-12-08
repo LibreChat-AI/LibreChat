@@ -36,43 +36,36 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
   const [baseId, base] = light.showImage
     ? (['light', light] as const)
     : (['bundled', bundled] as const);
-  /* The id is the key: a failed configured image hands over to the bundled one as a new element,
-     so an error on it is reported even when both name the same source. */
-  const images: { id: string; image: AuthImageState; mode?: string }[] = [];
-  if (base.showImage) {
-    images.push({ id: baseId, image: base, mode: dark.showImage ? 'dark:hidden' : undefined });
-  }
-  if (dark.showImage) {
-    images.push({
-      id: 'dark',
-      image: dark,
-      mode: base.showImage ? 'hidden dark:block' : undefined,
-    });
-  }
+  const showDark = dark.showImage;
+  const image = (id: string, state: AuthImageState, mode?: string) => (
+    <img
+      key={id}
+      src={state.src ?? undefined}
+      alt={label}
+      className={cn('object-contain', mode, className)}
+      onError={state.onError}
+    />
+  );
 
-  if (images.length === 0) {
-    return titleFallback ? (
-      <span
-        role="img"
-        aria-label={label}
-        className="text-text-primary max-w-full truncate text-lg font-semibold tracking-tight select-none"
-      >
-        {title}
-      </span>
-    ) : null;
-  }
-
+  /* Each attempt's id is its key: a failed configured image hands over to the bundled one as a
+     new element, so an error on it is reported even when both name the same source. The dark
+     image stays in dark mode whatever happens to the light one. */
   return (
     <>
-      {images.map(({ id, image, mode }) => (
-        <img
-          key={id}
-          src={image.src ?? undefined}
-          alt={label}
-          className={cn('object-contain', mode, className)}
-          onError={image.onError}
-        />
-      ))}
+      {base.showImage && image(baseId, base, showDark ? 'dark:hidden' : undefined)}
+      {!base.showImage && titleFallback && (
+        <span
+          role="img"
+          aria-label={label}
+          className={cn(
+            'text-text-primary max-w-full truncate text-lg font-semibold tracking-tight select-none',
+            showDark && 'dark:hidden',
+          )}
+        >
+          {title}
+        </span>
+      )}
+      {showDark && image('dark', dark, 'hidden dark:block')}
     </>
   );
 }
