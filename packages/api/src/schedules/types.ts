@@ -354,6 +354,7 @@ export interface FireResult {
     | 'project_deleted'
     | 'project_required'
     | 'rate_limited'
+    | 'workspace_enable_required'
     | 'disabled';
   error?: string;
 }

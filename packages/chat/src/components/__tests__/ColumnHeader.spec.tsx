@@ -3,7 +3,7 @@
  */
 import { EModelEndpoint } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { Agent } from 'librechat-data-provider';
+import type { Agent, TEndpointsConfig } from 'librechat-data-provider';
 import type { ColumnBranchOutcome, UseColumnBranch } from '../ColumnHeader';
 import type { MessagePartsToast } from '../../react/host';
 import { createMessagePartsHost } from '../../__fixtures__/partsHost';
@@ -41,12 +41,18 @@ type Props = Parameters<typeof ColumnHeader>[0];
 
 const renderHeader = (
   props: Partial<Props> = {},
-  { toast = jest.fn() }: { toast?: MessagePartsToast } = {},
+  {
+    toast = jest.fn(),
+    endpointsConfig,
+  }: { toast?: MessagePartsToast; endpointsConfig?: TEndpointsConfig } = {},
 ) =>
   render(
     <MessagePartsHostProvider host={createMessagePartsHost({ useToast: () => toast })}>
       <MessagesHostProvider
-        host={createMessagesHost({ useAgentsMap: () => ({ agent_research: researcher }) })}
+        host={createMessagesHost({
+          useAgentsMap: () => ({ agent_research: researcher }),
+          useEndpointsConfig: () => endpointsConfig,
+        })}
       >
         <ColumnHeader
           agentId="agent_research"
@@ -98,6 +104,33 @@ describe('ColumnHeader', () => {
 
     expect(screen.getByText('claude-fable-5-2')).toBeInTheDocument();
     expect(screen.getByTestId('column-icon')).toHaveAttribute('data-endpoint', 'anthropic');
+  });
+
+  it('uses a configured custom endpoint model label when no sender is set', () => {
+    renderHeader(
+      { agentId: 'Gateway__claude-opus-4-8' },
+      {
+        endpointsConfig: {
+          Gateway: { order: 0, modelLabels: { 'claude-opus-4-8': 'Opus 4.8' } },
+        },
+      },
+    );
+
+    expect(screen.getByText('Opus 4.8')).toBeInTheDocument();
+    expect(screen.getByTestId('column-icon')).toHaveAttribute('data-model', 'claude-opus-4-8');
+  });
+
+  it('prefers an explicit sender over a model label', () => {
+    renderHeader(
+      { agentId: 'Gateway__claude-opus-4-8___MyGateway' },
+      {
+        endpointsConfig: {
+          Gateway: { order: 0, modelLabels: { 'claude-opus-4-8': 'Opus 4.8' } },
+        },
+      },
+    );
+
+    expect(screen.getByText('MyGateway')).toBeInTheDocument();
   });
 
   it('shows an id it cannot place as it is, without its suffix', () => {

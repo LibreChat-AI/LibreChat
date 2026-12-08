@@ -307,4 +307,37 @@ describe('memory partitions', () => {
     expect(deleted).toBe(2);
     expect(await MemoryEntry.countDocuments({ userId: otherUserId })).toBe(1);
   });
+
+  it('validates keys with digits and rejects malformed keys on schema validation', async () => {
+    await methods.setMemory({
+      userId,
+      key: 'pull_request_feature_final_status_v2',
+      value: 'initial status',
+      tokenCount: 2,
+    });
+    const [stored] = await methods.getUserMemories({ userId });
+    expect(stored.key).toBe('pull_request_feature_final_status_v2');
+
+    const updated = await methods.setMemoryById({
+      userId,
+      id: stored._id.toString(),
+      key: 'pull_request_feature_final_status_v3',
+      value: 'updated status',
+      tokenCount: 2,
+    });
+    expect(updated).toMatchObject({
+      ok: true,
+      memory: { key: 'pull_request_feature_final_status_v3', value: 'updated status' },
+    });
+
+    await expect(
+      methods.setMemoryById({
+        userId,
+        id: stored._id.toString(),
+        key: 'Invalid-Key',
+        value: 'bad rename',
+        tokenCount: 2,
+      }),
+    ).rejects.toThrow('Key must only contain lowercase letters, numbers, and underscores.');
+  });
 });

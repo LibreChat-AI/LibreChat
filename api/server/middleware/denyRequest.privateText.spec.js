@@ -1,5 +1,6 @@
 const { v4: uuidv4 } = require('uuid');
 const mockSaveMessage = jest.fn();
+const mockSearchConversation = jest.fn();
 const mockSendEvent = jest.fn();
 const mockSendError = jest.fn().mockResolvedValue(undefined);
 
@@ -9,6 +10,7 @@ jest.mock('@librechat/api', () => ({
 }));
 jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
+  searchConversation: (...args) => mockSearchConversation(...args),
 }));
 jest.mock('~/server/middleware/error', () => ({
   sendError: (...args) => mockSendError(...args),
@@ -20,6 +22,10 @@ const original = 'alice@example.com';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSearchConversation.mockImplementation(async (conversationId) => ({
+    conversationId,
+    user: 'owner',
+  }));
   mockSaveMessage.mockImplementation(async (_ctx, message, metadata) => ({
     ...message,
     ...(metadata?.privateText && { privacyRevision: metadata.privateText.revision }),
@@ -236,5 +242,78 @@ it('retains the existing denial behavior when no PII transformer ran', async () 
     expect.objectContaining({ userId: 'owner' }),
     expect.objectContaining({ text: 'ordinary message' }),
     expect.not.objectContaining({ privateText: expect.anything() }),
+  );
+});
+
+it.each([null, 'another-user'])(
+  'does not persist an early denial when ownership cannot be verified (%s)',
+  async (owner) => {
+    const conversationId = uuidv4();
+    mockSearchConversation.mockResolvedValueOnce(owner ? { conversationId, user: owner } : null);
+    const req = {
+      user: { id: 'owner' },
+      body: { text: 'ordinary message', conversationId, parentMessageId: uuidv4() },
+    };
+
+    await denyRequest(req, {}, { type: 'message_limit' });
+
+    expect(mockSearchConversation).toHaveBeenCalledTimes(1);
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+    expect(mockSendError).toHaveBeenCalledWith(
+      req,
+      {},
+      expect.objectContaining({ shouldSaveMessage: false }),
+    );
+  },
+);
+
+it('reuses the verified retention data for both rows of an early owned denial', async () => {
+  const conversationId = uuidv4();
+  const stored = {
+    conversationId,
+    user: 'owner',
+    isTemporary: true,
+    expiredAt: new Date('2030-01-01T00:00:00Z'),
+  };
+  mockSearchConversation.mockResolvedValueOnce(stored);
+  const req = {
+    user: { id: 'owner' },
+    body: {
+      text: 'ordinary message',
+      conversationId,
+      parentMessageId: uuidv4(),
+      isTemporary: false,
+    },
+  };
+
+  await denyRequest(req, {}, { type: 'message_limit' });
+
+  expect(req.resolvedConversation).toBe(stored);
+  expect(mockSaveMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ isTemporary: true, expiredAt: stored.expiredAt }),
+    expect.anything(),
+    expect.anything(),
+  );
+  expect(mockSendError).toHaveBeenCalledWith(
+    req,
+    {},
+    expect.objectContaining({ shouldSaveMessage: true }),
+  );
+});
+
+it('does not re-read or persist an explicit access denial', async () => {
+  const req = {
+    user: { id: 'owner' },
+    body: { text: 'ordinary message', conversationId: uuidv4(), parentMessageId: uuidv4() },
+  };
+
+  await denyRequest(req, {}, { type: 'convo_access' }, false);
+
+  expect(mockSearchConversation).not.toHaveBeenCalled();
+  expect(mockSaveMessage).not.toHaveBeenCalled();
+  expect(mockSendError).toHaveBeenCalledWith(
+    req,
+    {},
+    expect.objectContaining({ shouldSaveMessage: false }),
   );
 });

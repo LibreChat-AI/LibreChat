@@ -69,6 +69,29 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeRestoreGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
+    codeRunGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
+    codeRestoreCommit: { type: String, select: false },
+    codeRestoredLane: {
+      type: new Schema(
+        {
+          environmentId: String,
+          controlPlane: String,
+          worker: String,
+          pairing: String,
+          checkout: String,
+          incarnation: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     /** Exact tool names the owner chose to auto-approve for this conversation.
      *  Server-written only, through `addConvoToolApprovalAllows`. */
     toolApprovalAllows: { type: [String], default: undefined },
@@ -504,6 +527,13 @@ convoSchema.index(
   { partialFilterExpression: { 'playgroundPublication.published': true } },
 );
 
+/** The bookmark filter pages one tag by `updatedAt`. Partial on rows that carry a tag, so the
+ *  untagged majority never writes to it; the list query names the same `tags.0` predicate. */
+convoSchema.index(
+  { user: 1, tags: 1, updatedAt: -1, _id: -1 },
+  { partialFilterExpression: { 'tags.0': { $exists: true } } },
+);
+
 /** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 
@@ -530,5 +560,8 @@ convoSchema.index(
 );
 // index for MeiliSearch sync operations
 convoSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+// Bounded candidate pages for owner-scoped session inspection.
+convoSchema.index({ user: 1, tenantId: 1, endpoint: 1, _id: -1 });
 
 export default convoSchema;

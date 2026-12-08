@@ -1,9 +1,16 @@
 import { Constants } from 'librechat-data-provider';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Agent, TEphemeralAgent } from 'librechat-data-provider';
 import type { LCTool } from '@librechat/agents';
 import type { Logger } from 'winston';
-import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type {
+  MCPInstructionsOptions,
+  MCPLookupUser,
+  ParsedServerConfig,
+  RequestScopedMCPConnectionStore,
+} from '~/mcp/types';
+import type { MCPClientCapabilityProfile } from '~/mcp/capabilities';
 import type { MCPManager } from '~/mcp/MCPManager';
 import { ContextPartKeys, contributeContext } from './systemParts';
 
@@ -16,6 +23,7 @@ export type AgentWithTools = Pick<Agent, 'id'> &
     tools?: Array<DynamicStructuredTool | string>;
     /** Serializable tool definitions for event-driven mode */
     toolDefinitions?: LCTool[];
+    requestScopedConnections?: RequestScopedMCPConnectionStore;
   };
 
 /**
@@ -69,16 +77,15 @@ export async function getMCPInstructionsForServers(
   logger?: Logger,
   configServers?: Record<string, ParsedServerConfig>,
   user?: MCPLookupUser,
+  options?: MCPInstructionsOptions,
 ): Promise<string> {
   if (!mcpServers.length) {
     return '';
   }
   try {
-    const mcpInstructions = await mcpManager.formatInstructionsForContext(
-      mcpServers,
-      configServers,
-      user,
-    );
+    const mcpInstructions = options
+      ? await mcpManager.formatInstructionsForContext(mcpServers, configServers, user, options)
+      : await mcpManager.formatInstructionsForContext(mcpServers, configServers, user);
     if (mcpInstructions && logger) {
       logger.debug('[AgentContext] Fetched MCP instructions', {
         serverCount: mcpServers.length,
@@ -90,6 +97,27 @@ export async function getMCPInstructionsForServers(
       logger.error('[AgentContext] Failed to get MCP instructions');
     }
     return '';
+  }
+}
+
+type ResolveMCPConfig = () => Promise<Record<string, ParsedServerConfig>>;
+
+/** Keep the originating request's async context even if a lazy agent is prepared later. */
+export function createMCPConfigResolver(resolve: ResolveMCPConfig): ResolveMCPConfig {
+  const load = AsyncLocalStorage.bind(resolve);
+  let pending: ReturnType<ResolveMCPConfig> | undefined;
+  return () => (pending ??= load());
+}
+
+/** Overlap config resolution with independent work when a loaded agent already needs it. */
+export function prefetchMCPConfig(
+  agents: Iterable<AgentWithTools | undefined>,
+  resolve: ResolveMCPConfig,
+): ReturnType<ResolveMCPConfig> | undefined {
+  for (const agent of agents) {
+    if (agent?.id && extractMCPServers(agent).length > 0) {
+      return resolve();
+    }
   }
 }
 
@@ -145,7 +173,10 @@ export async function applyContextToAgent({
   agentId,
   logger,
   configServers,
+  resolveMCPConfig,
   user,
+  requestScopedConnections,
+  capabilityProfile,
 }: {
   agent: AgentWithTools;
   runContext?: AgentRunContext;
@@ -154,7 +185,10 @@ export async function applyContextToAgent({
   agentId?: string;
   logger?: Logger;
   configServers?: Record<string, ParsedServerConfig>;
+  resolveMCPConfig?: ResolveMCPConfig;
   user?: MCPLookupUser;
+  requestScopedConnections?: RequestScopedMCPConnectionStore;
+  capabilityProfile?: MCPClientCapabilityProfile;
 }): Promise<void> {
   const baseInstructions = agent.instructions || '';
   contributeContext(agent, ContextPartKeys.rag, runContext.rag);
@@ -163,12 +197,25 @@ export async function applyContextToAgent({
 
   try {
     const mcpServers = extractMCPServers(agent);
+    const resolvedRequestConnections = requestScopedConnections ?? agent.requestScopedConnections;
+    const instructionOptions: MCPInstructionsOptions | undefined =
+      resolvedRequestConnections != null || capabilityProfile != null
+        ? {
+            ...(resolvedRequestConnections != null && {
+              requestScopedConnections: resolvedRequestConnections,
+            }),
+            agentId: agentId ?? agent.id,
+            ...(capabilityProfile != null && { capabilityProfile }),
+          }
+        : undefined;
     const mcpInstructions = await getMCPInstructionsForServers(
       mcpServers,
       mcpManager,
       logger,
-      configServers,
+      configServers ??
+        (mcpServers.length && resolveMCPConfig ? await resolveMCPConfig() : undefined),
       user,
+      instructionOptions,
     );
 
     agent.instructions = buildAgentInstructions({

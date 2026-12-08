@@ -1,5 +1,5 @@
 import { GraphNodeKeys } from '@librechat/agents';
-import { tokenValues } from '@librechat/data-schemas';
+import { tokenValues, getEndpointTokenConfigEntry } from '@librechat/data-schemas';
 import type { TTokenUsageEvent } from 'librechat-data-provider';
 import type {
   AccountingBasis,
@@ -378,7 +378,7 @@ export function createApplicationBillingQuote(options: {
       return undefined;
     }
     const endpointTokenConfig = options.resolveEndpointTokenConfig?.(usage);
-    const configured = endpointTokenConfig?.[usage.model];
+    const configured = getEndpointTokenConfigEntry(endpointTokenConfig, usage.model);
     const valueKey = options.getValueKey(usage.model);
     const rates = configured ?? (valueKey ? tokenValues[valueKey] : undefined);
     if (

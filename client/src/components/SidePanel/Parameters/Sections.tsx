@@ -51,6 +51,59 @@ export function SectionHeading({
   );
 }
 
+/** One section: its heading and its parameters, two to a row. A surface wide enough to
+ *  seat several sections side by side lays them out itself and takes them from here. */
+export function Section({
+  section,
+  setOption,
+  conversation,
+  className,
+}: {
+  section: ParameterSection;
+  setOption: TSetOption;
+  conversation: Partial<TConversation> | Partial<TPreset> | null;
+  className?: string;
+}) {
+  const headingId = useId();
+  const changed = countModified(section.settings, conversation);
+
+  return (
+    <section aria-labelledby={headingId} className={className}>
+      <SectionHeading id={headingId} label={section.label} changed={changed} className="mb-2" />
+      <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
+        {section.settings.map((setting) => {
+          const Component = componentMapping[setting.component];
+          if (!Component) {
+            return null;
+          }
+          const { key, default: defaultValue, ...rest } = setting;
+
+          /** The cell owns the span, not the control. The definitions carry a
+           *  columnSpan written for the four-column preset dialog, which says
+           *  nothing about a panel this narrow. */
+          /** The cell stretches its control to the row, so a pair whose labels
+           *  wrap differently still lines their inputs up. Applied here rather
+           *  than in the shared controls, which the preset editors reuse. */
+          return (
+            <div
+              key={key}
+              className={cn('*:h-full', isWideParameter(setting) ? 'col-span-2' : 'col-span-1')}
+            >
+              <Component
+                settingKey={key}
+                defaultValue={defaultValue}
+                {...rest}
+                setOption={setOption}
+                conversation={conversation}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 /**
  * The grouped parameter grid shared by the chat panel and the agent builder, so a
  * parameter takes the same space and sits under the same heading in both.
@@ -64,62 +117,21 @@ export default function Sections({
   setOption: TSetOption;
   conversation: Partial<TConversation> | Partial<TPreset> | null;
 }) {
-  const panelId = useId();
-
   return (
     <>
       {/* Every parameter this model can act on is on screen. A disclosure would
           trade the one thing a settings panel is for, seeing the current state at a
           glance, for vertical space that pairing and quieter headings give back
           anyway. */}
-      {sections.map((section) => {
-        const changed = countModified(section.settings, conversation);
-        const headingId = `${panelId}-${section.id}`;
-
-        return (
-          <section key={section.id} aria-labelledby={headingId} className="pt-4 first:pt-0">
-            <SectionHeading
-              id={headingId}
-              label={section.label}
-              changed={changed}
-              className="mb-2"
-            />
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
-              {section.settings.map((setting) => {
-                const Component = componentMapping[setting.component];
-                if (!Component) {
-                  return null;
-                }
-                const { key, default: defaultValue, ...rest } = setting;
-
-                /** The cell owns the span, not the control. The definitions carry a
-                 *  columnSpan written for the four-column preset dialog, which says
-                 *  nothing about a panel this narrow. */
-                /** The cell stretches its control to the row, so a pair whose labels
-                 *  wrap differently still lines their inputs up. Applied here rather
-                 *  than in the shared controls, which the preset editors reuse. */
-                return (
-                  <div
-                    key={key}
-                    className={cn(
-                      '*:h-full',
-                      isWideParameter(setting) ? 'col-span-2' : 'col-span-1',
-                    )}
-                  >
-                    <Component
-                      settingKey={key}
-                      defaultValue={defaultValue}
-                      {...rest}
-                      setOption={setOption}
-                      conversation={conversation}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+      {sections.map((section) => (
+        <Section
+          key={section.id}
+          section={section}
+          setOption={setOption}
+          conversation={conversation}
+          className="pt-4 first:pt-0"
+        />
+      ))}
     </>
   );
 }

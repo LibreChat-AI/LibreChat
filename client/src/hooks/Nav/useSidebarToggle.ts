@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useMemo } from 'react';
+import { atom, useSetAtom } from 'jotai';
 import { useRecoilCallback, useSetRecoilState } from 'recoil';
 import type { DrawerKickMode } from './useDrawerSwipe';
 import { getPendingDrawerFlip, kickDrawerAnimation } from './useDrawerSwipe';
@@ -31,16 +32,26 @@ export type SidebarToggle = {
  * buttons. On desktop the flip applies immediately and the width transition
  * animates as before.
  */
+/** Feature-owned Jotai state marking whether the latest desktop sidebar toggle
+ *  came from a keyboard shortcut so desktop panel fade stays instant without
+ *  affecting pointer clicks or mobile slides. */
+export const desktopToggleInstantAtom = atom(false);
+
 export default function useSidebarToggle(): SidebarToggle {
   const setSidebarExpanded = useSetRecoilState(store.sidebarExpanded);
+  const setDesktopToggleInstant = useSetAtom(desktopToggleInstantAtom);
 
-  const setSidebarOpen = useCallback(
-    (next: boolean, afterSlide?: () => void) => {
+  const applySidebarOpen = useCallback(
+    (next: boolean, afterSlide?: () => void, instantDesktop = false) => {
+      setDesktopToggleInstant(instantDesktop);
       const mode = kickDrawerAnimation(next, () => {
         startTransition(() => {
           setSidebarExpanded(next);
         });
       });
+      if (mode !== 'none') {
+        setDesktopToggleInstant(false);
+      }
       if (afterSlide != null) {
         if (mode === 'slide') {
           /** Same cadence as the deferred flip, but deliberately NOT gated
@@ -58,7 +69,12 @@ export default function useSidebarToggle(): SidebarToggle {
       }
       return mode;
     },
-    [setSidebarExpanded],
+    [setDesktopToggleInstant, setSidebarExpanded],
+  );
+
+  const setSidebarOpen = useCallback(
+    (next: boolean, afterSlide?: () => void) => applySidebarOpen(next, afterSlide, false),
+    [applySidebarOpen],
   );
 
   const toggleSidebar = useRecoilCallback(
@@ -67,9 +83,9 @@ export default function useSidebarToggle(): SidebarToggle {
         const committed = snapshot.getLoadable(store.sidebarExpanded).valueMaybe() as
           | boolean
           | undefined;
-        setSidebarOpen(!(getPendingDrawerFlip() ?? committed ?? false));
+        applySidebarOpen(!(getPendingDrawerFlip() ?? committed ?? false), undefined, true);
       },
-    [setSidebarOpen],
+    [applySidebarOpen],
   );
 
   return useMemo(() => ({ setSidebarOpen, toggleSidebar }), [setSidebarOpen, toggleSidebar]);

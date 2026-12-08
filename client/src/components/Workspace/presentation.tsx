@@ -23,8 +23,14 @@ export function WorkspaceSearch({ children }: { children: ReactNode }) {
   return slot ? createPortal(children, slot) : <>{children}</>;
 }
 
+const WORKSPACE_ROUTE_PATTERN = /^\/workspace\/([^/]+)\/?$/;
+
+export function isWorkspaceRoute(pathname: string): boolean {
+  return WORKSPACE_ROUTE_PATTERN.test(pathname);
+}
+
 export function workspacePanel(pathname: string): string | undefined {
-  const match = /^\/workspace\/([^/]+)\/?$/.exec(pathname);
+  const match = WORKSPACE_ROUTE_PATTERN.exec(pathname);
   if (match) {
     return match[1];
   }
@@ -33,6 +39,9 @@ export function workspacePanel(pathname: string): string | undefined {
   }
   if (/^\/prompts(?:\/|$)/.test(pathname)) {
     return 'prompts';
+  }
+  if (/^\/automations(?:\/|$)/.test(pathname)) {
+    return 'automations';
   }
   return undefined;
 }

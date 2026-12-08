@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
+import { ErrorTypes } from 'librechat-data-provider';
 import type { AppConfig, UserRecord } from '@librechat/data-schemas';
 import type {
   GetAppConfig,
@@ -10,6 +10,7 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
 /** Finds the account an LDAP login continues as; one owned by another provider fails the login. */
@@ -47,7 +48,8 @@ export async function provisionLdapUser({
   getAppConfig,
   getBalanceConfig,
   findUser,
-  countUsers,
+  countUsersForBootstrap,
+  withUserBootstrapLock,
   createUserIfAbsent,
   findBalanceByUser,
 }: {
@@ -60,24 +62,36 @@ export async function provisionLdapUser({
   getAppConfig: GetAppConfig;
   getBalanceConfig: GetBalanceConfig;
   findUser: FindUserByFields;
-  countUsers: () => Promise<number>;
+  countUsersForBootstrap: () => Promise<number>;
+  withUserBootstrapLock: Parameters<typeof withBootstrapRole>[0]['lock'];
   createUserIfAbsent: CreateUserIfAbsent;
   findBalanceByUser: FindBalanceByUser;
 }): Promise<ProvisionedUser> {
   let account = user;
   let accountConfig = appConfig;
   if (!account) {
-    const role = (await countUsers()) === 0 ? SystemRoles.ADMIN : SystemRoles.USER;
-    const result = await createUserOnce({
-      newUser: { provider: 'ldap', ldapId, username, email, emailVerified: true, name, role },
-      email,
-      getAppConfig,
-      getBalanceConfig,
-      strategyName: 'ldapStrategy',
-      lookup: () => findLdapUser({ findUser, ldapId }),
-      createUserIfAbsent,
-      findBalanceByUser,
-    });
+    const result = await withBootstrapRole(
+      {
+        empty: (await countUsersForBootstrap()) === 0,
+        count: countUsersForBootstrap,
+        lock: withUserBootstrapLock,
+        limits: appConfig.registration?.bootstrap,
+      },
+      (role, fence) =>
+        createUserOnce({
+          newUser: { provider: 'ldap', ldapId, username, email, emailVerified: true, name, role },
+          email,
+          getAppConfig,
+          getBalanceConfig,
+          strategyName: 'ldapStrategy',
+          lookup: () => findLdapUser({ findUser, ldapId }),
+          createUserIfAbsent: async (...args) => {
+            await fence?.();
+            return createUserIfAbsent(...args);
+          },
+          findBalanceByUser,
+        }),
+    );
     if (result.error !== null) return { user: null, error: result.error };
     account = result.user;
     accountConfig = result.appConfig;

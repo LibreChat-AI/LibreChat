@@ -9,7 +9,7 @@ export default function ExpandingToggle({
   label,
   pressed,
   onPressedChange,
-  disabled,
+  disabled = false,
 }: {
   label: string;
   pressed: boolean;
@@ -21,10 +21,15 @@ export default function ExpandingToggle({
       type="button"
       variant="ghost"
       size="bare"
-      onClick={() => onPressedChange(!pressed)}
+      onClick={() => {
+        if (disabled) {
+          return;
+        }
+        onPressedChange(!pressed);
+      }}
       aria-label={label}
       aria-pressed={pressed}
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
       className="group h-8 shrink-0"
     >
       {/* One child, so the check and the name sit flush without the Button's own gap. */}
@@ -36,10 +41,10 @@ export default function ExpandingToggle({
         </span>
         <span
           aria-hidden="true"
-          className="grid grid-cols-[0fr] transition-all duration-(--resize-dur) ease-(--resize-ease) group-hover:grid-cols-[1fr] group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none"
+          className="duration-theme-normal transition-grid-cols grid grid-cols-[0fr] ease-(--resize-ease) group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none pointer-fine:group-hover:grid-cols-[1fr]"
         >
           <span className="min-w-0 overflow-hidden">
-            <span className="block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+            <span className="duration-theme-normal block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity ease-out group-focus-visible:opacity-100 motion-reduce:transition-none pointer-fine:group-hover:opacity-100">
               {label}
             </span>
           </span>

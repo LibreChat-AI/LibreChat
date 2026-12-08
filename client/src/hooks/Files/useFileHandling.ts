@@ -8,11 +8,13 @@ import {
   megabyte,
   QueryKeys,
   Constants,
-  EToolResources,
   FileSources,
+  inferMimeType,
+  isSvgMimeType,
+  EToolResources,
   mergeFileConfig,
-  isAssistantsEndpoint,
   isEphemeralAgentId,
+  isAssistantsEndpoint,
   getEndpointFileConfig,
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
@@ -317,9 +319,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
     const duplicates: string[] = [];
     const oversized: string[] = [];
+    const unsupported: string[] = [];
     for (const { file, reason } of skipped) {
       if (reason === 'duplicate') {
         duplicates.push(file.name);
+        continue;
+      }
+      if (reason === 'unsupportedType') {
+        unsupported.push(file.name);
         continue;
       }
       oversized.push(file.name);
@@ -334,6 +341,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           1: oversized.join(', '),
         }),
       );
+    }
+    if (unsupported.length > 0) {
+      setError(localize('com_error_files_skipped_type', { 0: unsupported.join(', ') }));
     }
   };
   const { addFile, replaceFile, updateFileById, deleteFileById } = useUpdateFiles(fileSetter);
@@ -769,14 +779,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return withoutSource;
     })();
 
-    /** Drop duplicates one by one rather than rejecting everything picked alongside them, and hand
-     * the survivors to `validateFiles`. Sizes wait for the partition below, once processing has
-     * settled each file's final bytes, which is also where the file count is finally applied: a
-     * file still headed for the discard pile must not spend a `fileLimit` slot. */
+    /** Drop duplicates and unsupported types one by one rather than rejecting everything picked
+     * alongside them, and hand the survivors to `validateFiles`. Sizes wait for the partition
+     * below, once processing has settled each file's final bytes, which is also where the file
+     * count is finally applied: a file still headed for the discard pile must not spend a
+     * `fileLimit` slot. */
     const selection = partitionUploads({
       files: filesForValidation,
       fileList,
       endpointFileConfig,
+      fileConfig: currentFileConfig,
+      toolResource: _toolResource,
       skipSizeValidation: true,
     });
     /** Nothing survived, so the whole selection is rejected and the untouched list reports it
@@ -1018,6 +1031,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         files: filesForValidation,
         fileList: processedFileList,
         endpointFileConfig,
+        fileConfig: currentFileConfig,
+        toolResource: _toolResource,
       });
       acceptedUploads = batch.keptIndices.map((index) => eligibleUploads[index]);
       const acceptedFiles = acceptedUploads.map(({ extendedFile }) => extendedFile.file as File);
@@ -1040,19 +1055,30 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       if (!batchIsValid) {
         /** Nothing is left to upload, so this is the pre-existing all-or-nothing rejection and it
          * keeps reporting itself that way instead of as per-file skip notices. */
-        if (acceptedUploads.length === 0) {
+        if (acceptedUploads.length === 0 && processedFileList.length > 0) {
           const noDuplicates = validateFileDuplicates({
             files: filesForValidation,
             fileList: processedFileList,
             setError,
           });
           if (noDuplicates) {
-            validateFileSizes({
+            const sizesValid = validateFileSizes({
               files: filesForValidation,
               fileList: processedFileList,
               setError,
               endpointFileConfig,
             });
+            if (sizesValid) {
+              const unsupported = batch.skipped.find(({ reason }) => reason === 'unsupportedType');
+              if (unsupported) {
+                const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
+                setError(
+                  fileType
+                    ? localize('com_error_files_unsupported_type', { 0: fileType })
+                    : localize('com_error_files_type_unknown', { 0: unsupported.file.name }),
+                );
+              }
+            }
           }
         }
         discardProcessedUploads();
@@ -1097,7 +1123,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         });
       }
 
-      if (extendedFile.file?.type.startsWith('image/') === true) {
+      const targetToolResource =
+        extendedFile.tool_resource ?? params?.additionalMetadata?.tool_resource;
+      if (
+        extendedFile.file?.type.startsWith('image/') === true &&
+        !(
+          targetToolResource === EToolResources.execute_code &&
+          isSvgMimeType(extendedFile.file.type)
+        )
+      ) {
         loadImage(extendedFile, preview, recovery);
         continue;
       }

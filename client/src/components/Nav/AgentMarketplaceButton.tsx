@@ -93,6 +93,11 @@ export default function AgentMarketplaceButton({
   }
 
   return (
-    <TooltipAnchor side={side} description={localize('com_agents_marketplace')} render={button} />
+    <TooltipAnchor
+      side={side}
+      description={localize('com_agents_marketplace')}
+      enabled={layout !== 'labels'}
+      render={button}
+    />
   );
 }

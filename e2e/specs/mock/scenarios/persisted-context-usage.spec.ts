@@ -168,7 +168,9 @@ test.describe('persisted context usage', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('message-turn-usage')).toBeHidden();
       await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
-      await page.getByTestId('conversation-info-menu-item').click();
+      const infoItem = page.getByTestId('conversation-info-menu-item');
+      await expect(infoItem).toBeVisible();
+      await infoItem.press('Enter');
       const info = page.getByRole('dialog', { name: 'Conversation info' });
       await expect(info.getByText(conversationId, { exact: true })).toBeVisible();
       await expect(

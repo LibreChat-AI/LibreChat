@@ -86,11 +86,14 @@ export function useEventHandlers({
     [isAddedRequest, reconcileFailedCode],
   );
 
+  const recoverApproval = services.drafts.recoverApproval;
   const recoverConversation = useCallback(
     (conversationId: string, submission: EventSubmission) => {
       if (!newConversation) {
         return;
       }
+      const mode = recoverApproval?.(submission, conversationId);
+      if (mode === false) return;
       const cachedConvo = queryClient.getQueryData<TConversation>([
         QueryKeys.conversation,
         conversationId,
@@ -101,18 +104,20 @@ export function useEventHandlers({
         conversationId,
         submission,
       );
+      if (mode != null) preset.codeApprovalMode = mode;
       newConversation({
         // Endpoint preset parsing omits code decisions. Carry them on the conversation template
         // too, so rebuilding after a first-turn stream failure cannot discard the implicit pick.
         template: {
           conversationId,
+          ...(mode != null && { codeApprovalMode: mode }),
           codeEnvironmentMode: preset.codeEnvironmentMode,
           codeWorkspaces: preset.codeWorkspaces,
         },
         preset,
       });
     },
-    [newConversation, queryClient],
+    [newConversation, queryClient, recoverApproval],
   );
 
   /** Re-stage request context when an early abort restores the draft, so a

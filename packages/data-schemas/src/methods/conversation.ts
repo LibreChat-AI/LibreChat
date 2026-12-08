@@ -13,6 +13,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type { ClientSession } from 'mongoose';
 import type {
@@ -101,7 +102,15 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 }
 
 /** Written only by the lane methods, so no save, unset or import may reach them. */
-const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
+const LANE_PRIVATE_FIELDS = [
+  'laneGit',
+  'laneGitSeq',
+  'codeAttachmentEpoch',
+  'codeRestoreGrant',
+  'codeRunGrant',
+  'codeRestoreCommit',
+  'codeRestoredLane',
+] as const;
 
 /** Written only by `setConvoContextAnchor`; may hold memory text. */
 const CONTEXT_PRIVATE_FIELDS = ['contextAnchor'] as const;
@@ -377,6 +386,27 @@ export type ConversationTitleState = Pick<
   'title' | 'titleSetByUser' | 'titleRevision'
 >;
 
+type SaveConversationContext = {
+  userId: string;
+  isTemporary?: boolean;
+  expiredAt?: Date;
+  interfaceConfig?: AppConfig['interfaceConfig'];
+  /** A subscription fire must still be current at the first write, with this destination. */
+  initialProject?: {
+    id: string | null;
+    conversationId: string;
+    tenantId: string | null;
+    verify: () => Promise<boolean>;
+  };
+};
+
+type ConversationProjection = {
+  /** Omit message references from the MongoDB result, not from the stored conversation. */
+  omitMessages?: boolean;
+  /** Also read the turn context anchor (`select: false`). */
+  contextAnchor?: boolean;
+};
+
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
   searchConversation(
@@ -384,14 +414,9 @@ export interface ConversationMethods {
     fieldsToSelect?: string | null,
   ): Promise<IConversation | null>;
   saveConvo(
-    ctx: {
-      userId: string;
-      isTemporary?: boolean;
-      expiredAt?: Date;
-      interfaceConfig?: AppConfig['interfaceConfig'];
-    },
+    ctx: SaveConversationContext,
     data: { conversationId: string; newConversationId?: string; [key: string]: unknown },
-    metadata?: {
+    metadata?: ConversationProjection & {
       context?: string;
       unsetFields?: Record<string, number>;
       noUpsert?: boolean;
@@ -421,6 +446,11 @@ export interface ConversationMethods {
     ctx: { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] },
     target: { conversationId: string; messageIds?: string[] },
   ): Promise<Date | undefined>;
+  setConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<void>;
   setConvoPinned(
     user: string,
     conversationId: string,
@@ -491,6 +521,14 @@ export interface ConversationMethods {
     toolNames: string[];
     max: number;
   }): Promise<boolean>;
+  readScheduleRetryCodeEnvironmentDecision(scope: {
+    user: string;
+    tenantId: string | null;
+    conversationId: string;
+  }): Promise<Pick<
+    IConversation,
+    'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
+  > | null>;
   readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
@@ -547,7 +585,7 @@ export interface ConversationMethods {
   getConvo(
     user: string,
     conversationId: string,
-    fieldsToSelect?: string,
+    options?: ConversationProjection,
   ): Promise<IConversation | null>;
   getConvoForDisplay(
     user: string,
@@ -904,11 +942,19 @@ export function createConversationMethods(
   /**
    * Retrieves a single conversation for a given user and conversation ID.
    */
-  async function getConvo(user: string, conversationId: string, fieldsToSelect?: string) {
+  async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const query = Conversation.findOne({ user, conversationId });
-      return await (fieldsToSelect ? query.select(fieldsToSelect) : query).lean<IConversation>();
+      const projection = [
+        options?.omitMessages ? '-messages' : '',
+        options?.contextAnchor ? '+contextAnchor' : '',
+      ]
+        .join(' ')
+        .trim();
+      return await Conversation.findOne(
+        { user, conversationId },
+        projection || undefined,
+      ).lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2509,17 +2555,7 @@ export function createConversationMethods(
    * Saves a conversation to the database.
    */
   async function saveConvo(
-    {
-      userId,
-      isTemporary,
-      expiredAt,
-      interfaceConfig,
-    }: {
-      userId: string;
-      isTemporary?: boolean;
-      expiredAt?: Date;
-      interfaceConfig?: AppConfig['interfaceConfig'];
-    },
+    { userId, isTemporary, expiredAt, interfaceConfig, initialProject }: SaveConversationContext,
     {
       conversationId,
       newConversationId,
@@ -2529,22 +2565,13 @@ export function createConversationMethods(
       newConversationId?: string;
       [key: string]: unknown;
     },
-    metadata?: {
-      context?: string;
-      unsetFields?: Record<string, number>;
-      noUpsert?: boolean;
-      createdAtOnInsert?: Date;
-      preserveUpdatedAt?: boolean;
-      titleSource?: 'manual' | 'generated';
-      initialAgentId?: string | null;
-      /** Casts plain string ids, so callers outside this package need not name the id type. */
-      appendMessageIds?: Array<Types.ObjectId | string>;
-      /** Stamp `lastResponseAt` at write time: this save carries a persisted assistant reply. */
-      stampReply?: boolean;
-      /** Durable messageId paired atomically with a reply stamp. */
-      replyMessageId?: string;
-    },
+    metadata?: Parameters<ConversationMethods['saveConvo']>[2],
   ) {
+    const strictProject =
+      initialProject?.conversationId === (newConversationId ?? conversationId) &&
+      metadata?.noUpsert !== true
+        ? initialProject
+        : undefined;
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const { getMessages } = getMessageMethods();
@@ -2612,10 +2639,10 @@ export function createConversationMethods(
       stripFields(unsetFields, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
       let chatProjectIdOnInsert: string | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
-      const candidate = update.chatProjectId;
+      const candidate = strictProject?.id ?? update.chatProjectId;
       delete update.chatProjectId;
       delete unsetFields.chatProjectId;
-      if (metadata?.noUpsert !== true && typeof candidate === 'string') {
+      if (strictProject == null && metadata?.noUpsert !== true && typeof candidate === 'string') {
         if (isValidObjectIdString(candidate)) {
           const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
           const project = await ChatProject.exists({
@@ -2834,6 +2861,7 @@ export function createConversationMethods(
           title: { $in: [null, '', 'New Chat'] },
         }),
       };
+      const projection = metadata?.omitMessages ? { messages: 0 as const } : undefined;
       const runUpdate = (
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
@@ -2843,9 +2871,31 @@ export function createConversationMethods(
           new: true,
           upsert,
           includeResultMetadata: true,
+          projection,
           session: deps?.saveSession,
           ...timestampOptions,
         }) as unknown as Promise<ConversationUpdateResult>;
+
+      // Keep the verification next to the upsert, after other awaited write preparation.
+      if (strictProject != null) {
+        const id = strictProject.id;
+        if (id == null) {
+          if (!(await strictProject.verify())) throw new Error('Event automation changed');
+        } else {
+          if (!isValidObjectIdString(id)) throw new Error('Project context unavailable');
+          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+          const [project, verified] = await Promise.all([
+            ChatProject.exists({
+              _id: new mongoose.Types.ObjectId(id),
+              user: userId,
+              tenantId: strictProject.tenantId,
+            }).session(deps?.saveSession ?? null),
+            strictProject.verify(),
+          ]);
+          if (project == null || !verified) throw new Error('Project context unavailable');
+          chatProjectIdOnInsert = id;
+        }
+      }
 
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
@@ -2893,7 +2943,9 @@ export function createConversationMethods(
           /** Alternating archive and unarchive requests can split every attempt, so
            * exhausting the retries still proves nothing about whether the chat exists.
            * Answer with its actual current state rather than reporting it missing. */
-          const current = await Conversation.findOne(baseFilter).session(deps?.saveSession ?? null);
+          const current = await Conversation.findOne(baseFilter, projection).session(
+            deps?.saveSession ?? null,
+          );
           if (current) {
             conversationResult = {
               value: current as unknown as ConversationUpdateResult['value'],
@@ -3097,13 +3149,26 @@ export function createConversationMethods(
 
       return conversation.toObject();
     } catch (error) {
-      if (deps?.saveSession) throw error;
+      if (deps?.saveSession || strictProject != null) throw error;
       logger.error('[saveConvo] Error saving conversation', error);
       if (metadata?.context) {
         logger.info(`[saveConvo] ${metadata.context}`);
       }
       return { message: 'Error saving conversation' };
     }
+  }
+
+  async function setConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<void> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    await Conversation.updateOne(
+      { conversationId, user },
+      { $set: { codeApprovalMode: mode } },
+      { timestamps: false },
+    );
   }
 
   /**
@@ -3614,6 +3679,18 @@ export function createConversationMethods(
     });
   }
 
+  async function readScheduleRetryCodeEnvironmentDecision({
+    user,
+    tenantId,
+    conversationId,
+  }: Parameters<ConversationMethods['readScheduleRetryCodeEnvironmentDecision']>[0]) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    // The tenant middleware also applies its own predicate; neither scope can replace the other.
+    return Conversation.findOne({ user, conversationId, $and: [{ tenantId }] })
+      .select('conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch')
+      .lean<IConversation>();
+  }
+
   /**
    * The decision a run is admitted on, with the attachment epoch of that same document. The epoch
    * is `0` for a conversation never moved, so a lane report can be fenced by exactly the snapshot
@@ -3682,17 +3759,27 @@ export function createConversationMethods(
           codeEnvironmentMode: expected.codeEnvironmentMode ?? { $in: [null] },
           codeWorkspaces: expected.codeWorkspaces ?? { $in: [null] },
           codeEnvironmentRevision: expected.codeEnvironmentRevision ?? { $in: [null] },
+          codeRestoreGrant: { $exists: false },
+          codeRunGrant: { $exists: false },
         },
         /** The reported lane belongs to the workspace being replaced, so it goes with it. */
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
+              $unset: {
+                codeRestoreCommit: 1,
+                ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {
               $set: { codeEnvironmentMode },
-              $unset: { codeWorkspaces: 1, laneGit: 1 },
+              $unset: {
+                codeWorkspaces: 1,
+                laneGit: 1,
+                codeRestoreCommit: 1,
+                codeRestoredLane: 1,
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             },
         { new: true, timestamps: false },
@@ -3936,8 +4023,13 @@ export function createConversationMethods(
     if (isArchived) {
       filters.push({ isArchived: true } as FilterQuery<IConversation>);
     } else {
+      /* `false` or missing, as two index points: a sorted list then merges two index-only
+         scans. An `$exists: false` branch had to fetch its rows, and the merge ordered a
+         fetched row with no title ahead of every other untitled row, so title-sorted pages
+         repeated or skipped legacy chats. `$not: { $type: 'null' }` keeps an explicit null
+         out, as before, and is checked after the merge. */
       filters.push({
-        $or: [{ isArchived: false }, { isArchived: { $exists: false } }],
+        isArchived: { $in: [false, null], $not: { $type: 'null' } },
       } as FilterQuery<IConversation>);
     }
 
@@ -3946,13 +4038,17 @@ export function createConversationMethods(
     }
 
     if (Array.isArray(tags) && tags.length > 0) {
-      filters.push({ tags: { $in: tags } } as FilterQuery<IConversation>);
+      /* Any tag match implies a first tag; naming it makes the partial tag index eligible. */
+      filters.push({
+        tags: { $in: tags },
+        'tags.0': { $exists: true },
+      } as FilterQuery<IConversation>);
     }
 
     if (projectId === 'unassigned') {
-      filters.push({
-        $or: [{ chatProjectId: null }, { chatProjectId: { $exists: false } }],
-      } as FilterQuery<IConversation>);
+      /* `null` already matches a missing field; the `$exists` branch only made the planner
+         fetch every row twice. */
+      filters.push({ chatProjectId: null } as FilterQuery<IConversation>);
     } else if (projectId) {
       filters.push({ chatProjectId: projectId } as FilterQuery<IConversation>);
     }
@@ -4114,6 +4210,24 @@ export function createConversationMethods(
         }
 
         cursorFilter = { $or: clauses } as FilterQuery<IConversation>;
+        /* A disjunction yields no index bounds, so without this every later page rescanned
+           the list from its top and discarded the rows already shown. Each clause above lies
+           on one side of the boundary's sort value; stating that side as a plain range lets
+           the scan start at the boundary. The descending missing-value group stays reachable. */
+        const inclusive = descending ? '$lte' : '$gte';
+        let range: FilterQuery<IConversation> | null = null;
+        if (primary != null && (!descending || !sortFieldIsNullable)) {
+          range = { [finalSortBy]: { [inclusive]: primaryValue } };
+        } else if (primary != null) {
+          /* `$lte` stops at its own type and an `$or` with the missing group gives no bounds;
+             `$not: { $gt }` keeps both in one range that ends at the boundary. */
+          range = { [finalSortBy]: { $not: { $gt: primaryValue } } };
+        } else if (descending) {
+          range = { [finalSortBy]: null, [secondaryField]: { [inclusive]: secondaryValue } };
+        }
+        if (range) {
+          cursorFilter = { $and: [cursorFilter, range] } as FilterQuery<IConversation>;
+        }
       } catch {
         logger.warn('[getConvosByCursor] Invalid cursor format, starting from beginning');
       }
@@ -5020,6 +5134,7 @@ export function createConversationMethods(
     stampForcedRetention,
     saveConvo,
     setConvoPinned,
+    setConvoCodeApprovalMode,
     getConvoExcludedFiles,
     setConvoFileExclusion,
     appendConvoMessageReference,
@@ -5032,6 +5147,7 @@ export function createConversationMethods(
     setConvoContextAnchor,
     getConvosLaneGit,
     getConvoLaneContext,
+    readScheduleRetryCodeEnvironmentDecision,
     readAdmittedConvoCodeEnvironmentDecision,
     replaceConvoCodeEnvironmentDecision,
     bulkSaveConvos,

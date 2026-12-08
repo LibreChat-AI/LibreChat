@@ -97,6 +97,16 @@ export function withContextAnchorSelect(
   return isStableContextEnabled(config) ? `${select ?? ''} +contextAnchor`.trim() : select;
 }
 
+/** `getConvo` options for a conversation read that also feeds the turn context. */
+export function withContextAnchorRead<T extends { omitMessages?: boolean }>(
+  config: PromptCacheConfig | null | undefined,
+  options?: T,
+): (T & { contextAnchor?: boolean }) | undefined {
+  return isStableContextEnabled(config)
+    ? ({ ...options, contextAnchor: true } as T & { contextAnchor: boolean })
+    : options;
+}
+
 /**
  * The anchor of the conversation's first context segment; null when none is stored or
  * `promptCache.stableContext` is off. Uses the conversation the ingress already read.

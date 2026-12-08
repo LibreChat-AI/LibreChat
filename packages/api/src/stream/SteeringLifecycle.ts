@@ -329,6 +329,18 @@ export class SteeringLifecycle {
     }
   }
 
+  /** The parked leftovers as stored, read without claiming them; `[]` when
+   * none survive or the payload is not this owner's. */
+  async readParked(streamId: string, owner: SteerOwner): Promise<TPendingSteer[]> {
+    const raw = await this.store.readParkedSteers?.(streamId);
+    if (!raw) return [];
+    const parked = JSON.parse(raw) as Partial<ParkedSteers>;
+    const ownerMatch =
+      parked.userId === owner.userId &&
+      (parked.tenantId == null || parked.tenantId === owner.tenantId);
+    return ownerMatch && Array.isArray(parked.steers) ? parked.steers : [];
+  }
+
   /**
    * Owner-gated read of parked leftovers. The store keeps the payload until
    * a recovered item starts its deterministic next generation, so losing this

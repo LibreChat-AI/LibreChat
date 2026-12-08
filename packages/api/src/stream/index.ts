@@ -6,6 +6,8 @@ export {
   type TerminalJobClaim,
   type GenerationSettledEvent,
   type GenerationSettledListener,
+  type InterruptedGeneration,
+  type InterruptedGenerationHandler,
   GENERATION_RECOVERY_FAILED_ERROR,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
 } from './GenerationJobManager';
@@ -110,6 +112,6 @@ export type { GenerationSettledSource, GenerationSettledWaitOptions } from './se
 
 export type { GenerationSettlementState } from './interfaces/IJobStore';
 
-export { buildGenerationStartedResponse } from './metadata';
+export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';

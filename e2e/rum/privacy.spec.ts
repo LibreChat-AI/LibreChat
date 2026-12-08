@@ -112,6 +112,18 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/auth/graph-token',
+          method: 'GET',
+          responseBody: JSON.stringify({ access_token: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/auth/sharepoint-download',
+          method: 'GET',
+          responseBody: JSON.stringify({ fileContents: secret }),
+          credential: true,
+        },
+        {
           path: '/api/auth/refresh',
           method: 'POST',
           requestBody: JSON.stringify({ refreshToken: secret }),

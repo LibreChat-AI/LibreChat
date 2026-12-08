@@ -213,6 +213,10 @@ export type ScheduleMethods = {
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ) => Promise<ScheduleMCPOutcome[]>;
+  getScheduleConversationOrigin: (
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ) => Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null>;
   reserveStartedRun: (data: Partial<IScheduleRun>) => Promise<TriggerRunReservation>;
   getCapacityOccupancy: () => Promise<{ takenSlots: number[]; unslotted: number }>;
   requestRunAbort: (
@@ -444,7 +448,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       user: userId,
       deleting: { $ne: true },
       ...(preserveConsent && {
-        'mcpConsent.version': 1,
+        'mcpConsent.version': { $in: [1, 2] },
         'mcpConsent.revision': options!.preserveMCPConsentRevision,
         'mcpConsent.scheduleRevision': options!.expectedConfigRevision,
       }),
@@ -903,6 +907,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ): Promise<ScheduleMCPOutcome[]> {
+    return (await getScheduleConversationOrigin(scope, conversationId))?.mcp ?? [];
+  }
+
+  async function getScheduleConversationOrigin(
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ): Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null> {
     const run = await runs.byConversation(
       {
         subject: { kind: 'schedule', id: scope.scheduleId },
@@ -910,9 +921,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         tenantId: scope.tenantId,
       },
       conversationId,
-      ['mcp'],
+      ['mcp', 'revision'],
     );
-    return run?.mcp ?? [];
+    return run ? { mcp: run.mcp ?? [], revision: run.revision } : null;
   }
 
   async function persistResolvedProject(
@@ -2082,6 +2093,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     getScheduleRunProject,
     getScheduleRunMCP,
     getScheduleConversationMCP,
+    getScheduleConversationOrigin,
     getScheduleRunAbortState,
     getScheduleMCPCompletionState,
     recordMCPToolAuthFailure,

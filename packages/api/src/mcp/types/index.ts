@@ -99,6 +99,7 @@ export type MCPToolCallResponse =
 
 export type Provider =
   | 'google'
+  | 'vertexai'
   | 'anthropic'
   | 'openai'
   | 'azureopenai'
@@ -333,6 +334,12 @@ export interface RequestScopedMCPConnectionStore {
   cleanupStarted?: boolean;
   /** Completion cutoff: no new occurrence dispatch or connection may begin. */
   quiesceStarted?: boolean;
+}
+
+export interface MCPInstructionsOptions {
+  requestScopedConnections?: RequestScopedMCPConnectionStore;
+  agentId?: string;
+  capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
 }
 
 export interface OAuthStartOptions {

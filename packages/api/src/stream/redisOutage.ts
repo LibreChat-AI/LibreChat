@@ -7,7 +7,7 @@ export function isRedisOutage(error: unknown): boolean {
   return (
     error instanceof Error &&
     (error.name === 'MaxRetriesPerRequestError' ||
-      /^(?:Reached the max retries per request limit|Connection is closed|Stream isn't writeable|None of startup nodes is available|Failed to refresh slots cache|(?:READONLY|CLUSTERDOWN|MASTERDOWN|LOADING|TRYAGAIN)\b)/.test(
+      /^(?:Reached the max retries per request limit|Connection is closed|Stream isn't writeable|Cluster isn't ready|None of startup nodes is available|Failed to refresh slots cache|(?:READONLY|CLUSTERDOWN|MASTERDOWN|LOADING|TRYAGAIN)\b)/.test(
         error.message,
       ) ||
       ('code' in error &&

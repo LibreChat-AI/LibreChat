@@ -2,6 +2,7 @@ const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback, formatAgentMessages } = require('@librechat/agents');
 const {
+  CacheKeys,
   hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
@@ -9,9 +10,11 @@ const {
   hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
+const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
@@ -35,6 +38,7 @@ const {
   validateRequest,
   initializeAgent,
   assertAgentModelAllowed,
+  prepareOpenAIRunPrompt,
   getBalanceConfig,
   injectSkillPrimes,
   extractManualSkills,
@@ -42,7 +46,7 @@ const {
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
-  resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
   resolveRecursionLimit,
   inspectContent,
   extractMessageContent,
@@ -143,17 +147,20 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
     provider,
     tool_options,
     tool_resources,
+    repositoryInstructions,
+    prefetchRepositoryInstructions,
     requestBody,
     codeExecutionContext,
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options };
+    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
     try {
       return await loadAgentTools({
         req,
         res,
         agent,
+        prefetchRepositoryInstructions,
         signal,
         requestBody,
         tool_resources,
@@ -506,7 +513,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         getUserKey: db.getUserKey,
         getMessages: db.getMessages,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getUserCodeFiles: db.getUserCodeFiles,
         getDeferredProvisionFiles: db.getDeferredProvisionFiles,
@@ -746,16 +753,15 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       primaryConfig.edges = discoveredEdges;
       const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
-      const endpointTokenConfigByAgentId = new Map();
-      for (const [agentId, context] of agentToolContexts) {
-        endpointTokenConfigByAgentId.set(agentId, context.endpointTokenConfig);
-      }
-      const resolveEndpointTokenConfig = (usage) =>
-        resolveAgentTokenConfig({
-          agentId: usage?.agentId,
-          byAgentId: endpointTokenConfigByAgentId,
-          fallback: primaryConfig.endpointTokenConfig,
-        });
+      const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+        agentToolContexts,
+        fallback: primaryConfig.endpointTokenConfig,
+        appConfig,
+        primaryEndpoint: primaryConfig.endpoint,
+        userId: req.user?.id,
+        tenantId: req.user?.tenantId,
+        tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
+      });
       const modelBoundAgentsById = new Map();
       const pendingModelBoundAgents = [...runAgents];
       for (let index = 0; index < pendingModelBoundAgents.length; index++) {
@@ -885,48 +891,22 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const summarizationConfig = appConfig?.summarization;
 
-      const openaiMessages = convertMessages(request.messages);
-
-      const toolSet = buildRunToolSet(
-        primaryConfig,
-        handoffAgentConfigs.values(),
-        undefined,
-        openaiMessages,
-      );
-      const formatted = formatAgentMessages(stripActivityLabelParts(openaiMessages), {}, toolSet);
-      const formattedMessages = formatted.messages;
-      const initialSummary = formatted.summary;
-      let indexTokenCountMap = formatted.indexTokenCountMap;
-
-      /**
-       * Inject manual + always-apply skill primes so the model sees SKILL.md
-       * bodies for this turn — parity with AgentClient's chat path. OpenAI-
-       * compatible streaming uses its own tracker/aggregator shape, so the
-       * LibreChat-style card SSE events don't apply here; only the
-       * message-context part carries over.
-       */
-      if (
-        (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-        (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-      ) {
-        const primeResult = injectSkillPrimes({
-          initialMessages: formattedMessages,
-          indexTokenCountMap,
-          manualSkillPrimes,
-          alwaysApplySkillPrimes,
-        });
-        indexTokenCountMap = primeResult.indexTokenCountMap;
-        /* Surface the cap-driven always-apply truncation at the controller
-         layer too — `injectSkillPrimes` already logs internally, but the
-         controller-level warn includes endpoint context so operators can
-         tell at a glance which path hit the cap. Mirrors AgentClient's
-         warn in `client.js`. */
-        if (primeResult.alwaysApplyDropped > 0) {
-          logger.warn(
-            `[OpenAI API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-          );
-        }
-      }
+      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
+        prepareOpenAIRunPrompt(
+          {
+            messages: request.messages,
+            primaryConfig,
+            handoffAgents: handoffAgentConfigs.values(),
+            logger,
+          },
+          {
+            convertMessages,
+            buildRunToolSet,
+            formatAgentMessages,
+            stripActivityLabelParts,
+            injectSkillPrimes,
+          },
+        );
 
       /**
        * Create a simple handler that processes data
@@ -1038,45 +1018,26 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       // the primary and any discovered handoff sub-agents)
       const userMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
 
-      const contextAgentsById = new Map(runAgents.map((runAgent) => [runAgent.id, runAgent]));
-      for (const runAgent of runAgents) {
-        for (const graph of runAgent.subagentGraphConfigs ?? []) {
-          for (const memberConfig of graph.memberConfigs) {
-            contextAgentsById.set(memberConfig.id, memberConfig);
-          }
-        }
-      }
-      const contextAgents = [...contextAgentsById.values()];
-      const agentScopedContext = await buildAgentScopedContext({
-        agentIds: contextAgents.map(({ id }) => id),
-        attachmentsByAgentId: buildAgentContextAttachmentsByAgentId(contextAgents),
-        req,
-        endpoint: primaryConfig.endpoint,
-        endpointsByAgentId: new Map(
-          contextAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint }]),
-        ),
-      });
       const mcpManager = getMCPManager();
       const configServers = await resolveConfigServers(req);
-      await Promise.all(
-        contextAgents.map(async (runAgent) => {
-          const memoryContext = await buildInlineMemoryContext({
-            agent: runAgent,
-            req,
-            userId,
-            memoryAvailable,
-            getFormattedMemories: db.getFormattedMemories,
-          });
-          return applyContextToAgent({
-            agent: runAgent,
-            agentId: runAgent.id,
-            logger,
-            mcpManager,
-            configServers,
-            user: req.user,
-            runContext: { memory: memoryContext, agentFiles: agentScopedContext.get(runAgent.id) },
-          });
-        }),
+      await applyContext(
+        {
+          runAgents,
+          req,
+          userId,
+          memoryAvailable,
+          getFormattedMemories: db.getFormattedMemories,
+          mcpManager,
+          configServers,
+          user: req.user,
+          logger,
+        },
+        {
+          buildAgentContextAttachmentsByAgentId,
+          buildAgentScopedContext,
+          buildInlineMemoryContext,
+          applyContextToAgent,
+        },
       );
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
 
@@ -1103,6 +1064,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
         tenantId: principal.tenantId,
+        granted: isGranted(req),
         isTemporary: isTemporaryTurn(req),
         /** Bills subagent child-run model calls (reported outside the
          *  streamEvents loop) into the same collectedUsage array. */

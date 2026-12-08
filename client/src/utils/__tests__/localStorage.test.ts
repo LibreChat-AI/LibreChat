@@ -1,5 +1,6 @@
 import { LocalStorageKeys } from 'librechat-data-provider';
 import { clearAllConversationStorage, clearLocalStorage } from '../localStorage';
+import { PRODUCT_SESSION_END_EVENT } from '../productSession';
 
 describe('clearAllConversationStorage', () => {
   beforeEach(() => {
@@ -67,6 +68,25 @@ describe('clearLocalStorage', () => {
     clearLocalStorage();
 
     expect(localStorage.getItem('lc-product-session:["user-1","tenant-1"]')).toBeNull();
+  });
+
+  it('announces the session end while the product session records still exist', () => {
+    const key = 'lc-product-session:["user-1","tenant-1"]';
+    localStorage.setItem(key, '{}');
+    sessionStorage.setItem(`${key}:tab-1`, '{}');
+    const seen: Array<string | null> = [];
+    const listener = () => {
+      seen.push(localStorage.getItem(key), sessionStorage.getItem(`${key}:tab-1`));
+    };
+    window.addEventListener(PRODUCT_SESSION_END_EVENT, listener);
+    try {
+      clearLocalStorage();
+    } finally {
+      window.removeEventListener(PRODUCT_SESSION_END_EVENT, listener);
+    }
+
+    expect(seen).toEqual(['{}', '{}']);
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it('drops the tab-scoped product session record', () => {

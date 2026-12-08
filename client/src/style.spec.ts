@@ -143,3 +143,46 @@ describe('select arrow', () => {
     expect(forced).not.toBeNull();
   });
 });
+
+describe('reduced-motion and utility keyframe hygiene', () => {
+  const styleCss = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const mobileCss = fs.readFileSync(path.join(__dirname, 'mobile.css'), 'utf8');
+  /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+  const tailwindConfig = require(path.join(__dirname, '../tailwind.config.cjs'));
+
+  it('removes dead badge/icon keyframes and the global p > small fadein delay from style.css', () => {
+    expect(styleCss).not.toMatch(/p\s*>\s*small/);
+    expect(styleCss).not.toContain('@keyframes fadein');
+    expect(styleCss).not.toContain('.rotate-adjust-and-back');
+    expect(styleCss).not.toContain('@keyframes rotateAdjustAndBack');
+    expect(styleCss).not.toContain('.ios-wiggle');
+    expect(styleCss).not.toContain('.ghost-badge');
+    expect(styleCss).not.toContain('.badge-icon');
+  });
+
+  it('keeps style.css utility animations crisp and disables them under reduced motion', () => {
+    expect(styleCss).toContain(
+      '.animate-fadeIn {\n  animation: fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;\n}',
+    );
+    expect(styleCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.animate-gradient-x,\s*\.animate-fadeIn \{\s*animation: none;\s*\}\s*\}/,
+    );
+  });
+
+  it('narrows mobile.css .nav transitions and disables mobile keyframes under reduced motion', () => {
+    expect(mobileCss).not.toMatch(/transition:\s*all\b/);
+    expect(mobileCss).toContain('transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);');
+    expect(mobileCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*\.nav \{\s*transition: none;\s*\}[\s\S]*\.rotate,\s*\.slow-pulse,\s*\.shake \{\s*animation: none;\s*\}/,
+    );
+  });
+
+  it('keeps tailwind utility animation durations within 300ms with ease-out curves', () => {
+    const animations = tailwindConfig.theme.extend.animation as Record<string, string>;
+    expect(animations['fade-in']).toBe('fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards');
+    expect(animations['refresh-link-spin']).toBe(
+      'refresh-link-spin 300ms cubic-bezier(0.23, 1, 0.32, 1)',
+    );
+    expect(animations['reset-spin']).toBe('reset-spin 300ms cubic-bezier(0.23, 1, 0.32, 1)');
+  });
+});

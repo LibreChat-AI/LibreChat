@@ -7,9 +7,10 @@ describe('getClientLimits', () => {
   });
 
   it('publishes configured values', () => {
-    expect(getClientLimits({ refreshMs: 90000, ttsMs: 120000 })).toEqual({
+    expect(getClientLimits({ refreshMs: 90000, ttsMs: 120000, logoutRetryMs: 5000 })).toEqual({
       refreshMs: 90000,
       ttsMs: 120000,
+      logoutRetryMs: 5000,
     });
   });
 

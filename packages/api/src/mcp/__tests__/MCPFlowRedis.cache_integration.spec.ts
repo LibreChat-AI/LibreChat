@@ -64,6 +64,52 @@ describe('MCP OAuth flow state across Redis-backed instances', () => {
     );
   });
 
+  it('claims a callback once across replicas and preserves the attempt deadline', async () => {
+    const flowId = createFlowId();
+    const state = 'fixture-state';
+    await podA.initFlow(flowId, FLOW_TYPE, { state, allowedDomains: [] });
+    const observed = (await podA.getFlowState(flowId, FLOW_TYPE))!;
+    const results = await Promise.all([
+      podA.claimCallback(flowId, observed),
+      podB.claimCallback(flowId, observed),
+    ]);
+    expect(results.sort()).toEqual(['claimed', 'unavailable']);
+    expect(await podB.getFlowState(flowId, FLOW_TYPE)).toMatchObject({
+      callbackClaimed: true,
+      metadata: { allowedDomains: [] },
+      createdAt: observed.createdAt,
+    });
+    await expect(
+      podA.initFlowIfCurrent(flowId, FLOW_TYPE, { state: 'next' }, observed),
+    ).resolves.toBe(false);
+    await expect(
+      podA.completeFlowIfCurrent(flowId, FLOW_TYPE, observed.createdAt, state, 'authorized'),
+    ).resolves.toBe('updated');
+    await expect(podB.claimCallback(flowId, observed)).resolves.toBe('completed');
+  });
+
+  it('converts a pending locator once and leaves only a replay receipt across replicas', async () => {
+    const state = randomUUID();
+    const type = 'mcp_oauth_state';
+    const flowId = createFlowId();
+    await podA.initFlow(state, type, { flowId });
+    try {
+      expect(
+        await Promise.all([
+          podA.retireCallbackLocator(state, type, flowId),
+          podB.retireCallbackLocator(state, type, flowId),
+        ]),
+      ).toEqual(expect.arrayContaining([true, false]));
+      expect(await podB.getFlowState(state, type)).toMatchObject({
+        status: 'COMPLETED',
+        metadata: { replayFlowId: flowId },
+      });
+      expect((await podA.getFlowState(state, type))?.metadata.flowId).toBeUndefined();
+    } finally {
+      await podA.deleteFlow(state, type);
+    }
+  });
+
   it('preserves a retryable handler failure across Redis pods', async () => {
     const flowId = createFlowId();
     await podA.initFlow(flowId, FLOW_TYPE);

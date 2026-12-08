@@ -111,6 +111,7 @@ const useSpeechToTextBrowser = (
     lastTranscript.current = finalTranscript;
     if (autoSendText > -1 && finalTranscript.length > 0) {
       timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
         onTranscriptionComplete(finalTranscript, takeId);
         resetTranscript();
       }, autoSendText * 1000);
@@ -119,6 +120,7 @@ const useSpeechToTextBrowser = (
     return () => {
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
     };
   }, [setText, onTranscriptionComplete, resetTranscript, finalTranscript, autoSendText]);
@@ -194,6 +196,16 @@ const useSpeechToTextBrowser = (
         showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
         return;
       }
+
+      /* The library clears its transcript on start only when not continuous, so
+         with Auto-transcribe on every take would open with the previous one. */
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      lastTranscript.current = null;
+      lastInterim.current = null;
+      resetTranscript();
       setOwns(true);
       SpeechRecognition.startListening({
         language: languageSTT,
@@ -208,6 +220,7 @@ const useSpeechToTextBrowser = (
       isMicrophoneAvailable,
       languageSTT,
       localize,
+      resetTranscript,
       showToast,
       sttExternal,
     ],

@@ -205,6 +205,6 @@ describe('the subagent card under the app hosts', () => {
       />,
     );
 
-    expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'notes.txt' })).toHaveTextContent('notes.txt');
   });
 });

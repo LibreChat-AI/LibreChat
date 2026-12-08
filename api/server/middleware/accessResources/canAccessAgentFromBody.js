@@ -1,34 +1,17 @@
 const { logger } = require('@librechat/data-schemas');
 const {
-  Constants,
   Permissions,
   ResourceType,
   SystemRoles,
   PermissionTypes,
-  isAgentsEndpoint,
   isEphemeralAgentId,
 } = require('librechat-data-provider');
-const { notFound, accessDenied, resolveModelSpecForEndpoint } = require('@librechat/api');
+const { notFound, accessDenied, createPrimaryAgentAccess } = require('@librechat/api');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { canAccessResource } = require('./canAccessResource');
 const db = require('~/models');
 
 const { getRoleByName, getAgentWithVersionCount } = db;
-
-const resolveEnforcedAgentId = (req, endpoint) => {
-  const modelSpecs = req.config?.modelSpecs;
-  const spec = req.body?.spec;
-  if (!modelSpecs?.enforce || typeof spec !== 'string') {
-    return undefined;
-  }
-
-  const resolution = resolveModelSpecForEndpoint({ modelSpecs, spec, endpoint });
-  if (!('modelSpec' in resolution)) {
-    return undefined;
-  }
-
-  return resolution.modelSpec.preset.agent_id;
-};
 
 /**
  * Resolves custom agent ID (e.g., "agent_abc123") to a MongoDB document.
@@ -40,33 +23,6 @@ const resolveAgentIdFromBody = async (agentCustomId) => {
     return null;
   }
   return getAgentWithVersionCount({ id: agentCustomId });
-};
-
-/**
- * Creates a `canAccessResource` middleware for the given agent ID
- * and chains to the provided continuation on success.
- *
- * @param {string} agentId - The agent's custom string ID (e.g., "agent_abc123")
- * @param {number} requiredPermission - Permission bit(s) required
- * @param {import('express').Request} req
- * @param {import('express').Response} res - Written on deny; continuation called on allow
- * @param {Function} continuation - Called when the permission check passes
- * @returns {Promise<void>}
- */
-const checkAgentResourceAccess = (agentId, requiredPermission, req, res, continuation) => {
-  const middleware = canAccessResource({
-    resourceType: ResourceType.AGENT,
-    requiredPermission,
-    resourceIdParam: 'agent_id',
-    idResolver: () => resolveAgentIdFromBody(agentId),
-  });
-
-  const tempReq = {
-    ...req,
-    params: { ...req.params, agent_id: agentId },
-  };
-
-  return middleware(tempReq, res, continuation);
 };
 
 /**
@@ -163,39 +119,17 @@ const canAccessAgentFromBody = (options) => {
     throw new Error('canAccessAgentFromBody: requiredPermission is required and must be a number');
   }
 
-  const addedConvoMiddleware = checkAddedConvoAccess(requiredPermission);
-
-  return async (req, res, next) => {
-    try {
-      const { endpoint, agent_id } = req.body;
-      let agentId = resolveEnforcedAgentId(req, endpoint) ?? agent_id;
-
-      if (!isAgentsEndpoint(endpoint)) {
-        agentId = Constants.EPHEMERAL_AGENT_ID;
-      }
-
-      if (!agentId) {
-        return res.status(400).json({
-          error: 'Bad Request',
-          message: 'agent_id is required in request body',
-        });
-      }
-
-      const afterPrimaryCheck = () => addedConvoMiddleware(req, res, next);
-
-      if (isEphemeralAgentId(agentId)) {
-        return afterPrimaryCheck();
-      }
-
-      return checkAgentResourceAccess(agentId, requiredPermission, req, res, afterPrimaryCheck);
-    } catch (error) {
-      logger.error('Failed to validate agent access permissions', error);
-      return res.status(500).json({
-        error: 'Internal Server Error',
-        message: 'Failed to validate agent access permissions',
-      });
-    }
-  };
+  return createPrimaryAgentAccess({
+    checkAdded: checkAddedConvoAccess(requiredPermission),
+    resourceMiddleware: (id) =>
+      canAccessResource({
+        resourceType: ResourceType.AGENT,
+        requiredPermission,
+        resourceIdParam: 'agent_id',
+        idResolver: () => resolveAgentIdFromBody(id),
+      }),
+    logError: (error) => logger.error('Failed to validate agent access permissions', error),
+  });
 };
 
 module.exports = {

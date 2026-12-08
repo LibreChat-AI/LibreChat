@@ -87,6 +87,40 @@ async function fixture(
   });
 }
 
+it.each([1, 2] as const)('recovers a v%s turn receipt with role-only input', async (version) => {
+  const record = await fixture('owner', [
+    { role: 'user', content: 'Role only' },
+    { type: 'message', role: 'user', content: 'Typed' },
+  ]);
+  const layouts =
+    version === 1
+      ? [{ index: 0, messageId: 'typed', parentMessageId: 'root' }]
+      : [
+          { index: 0, messageId: 'role-only', parentMessageId: 'root' },
+          { index: 1, messageId: 'typed', parentMessageId: 'role-only' },
+        ];
+  const projected = projectCanonicalResponseTurn(record, {
+    generationCreatedAt: 1,
+    providerExecutionId: 'provider',
+    status: 'completed',
+    responseJSON: JSON.stringify({
+      ...buildPendingBackgroundResponse(record),
+      status: 'completed',
+    }),
+    turnJSON: JSON.stringify({
+      version,
+      context: { userId },
+      conversation: { conversationId: record.conversationId, agent_id: record.agentId },
+      inputs: layouts,
+      parentMessageId: 'typed',
+      trace: {},
+    }),
+  });
+  expect(projected?.messages.slice(0, -1).map(({ text }) => text)).toEqual(
+    version === 1 ? ['Typed'] : ['Role only', 'Typed'],
+  );
+});
+
 it('uses the stored admitted continuation without rereading the original parent', async () => {
   const input = [
     { type: 'function_call', call_id: 'call_lookup', name: 'lookup', arguments: '{}' },

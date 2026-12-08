@@ -20,6 +20,7 @@ import { AssistantsMapContext, useAssistantsMapContext } from '~/Providers/Assis
 import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { ComposerPreferencesContext } from '~/Providers/ComposerPreferencesContext';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
+import { ConversationFilesProvider } from '~/Providers/MediaContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import { preloadMessages, renderMessages } from './Messages/load';
@@ -130,7 +131,7 @@ function ChatViewScreen({
               greeting and the composer together and goes with them on the first message. It
               paints nothing unless the theme asks and the build registers one. */}
           {isLanding && <WelcomeBackdrop />}
-          {column}
+          <ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>
         </OwnerTextProvider>
       )}
       starters={<ConversationStarters />}

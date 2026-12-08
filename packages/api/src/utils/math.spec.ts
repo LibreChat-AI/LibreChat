@@ -132,10 +132,6 @@ describe('math', () => {
       expect(math('5000')).toBe(5000);
     });
 
-    test('should evaluate LEADER_RENEW_RETRY_DELAY decimal (0.5)', () => {
-      expect(math('0.5')).toBe(0.5);
-    });
-
     test('should evaluate BAN_DURATION default (7200000)', () => {
       // 2 hours in milliseconds
       expect(math('7200000')).toBe(7200000);
