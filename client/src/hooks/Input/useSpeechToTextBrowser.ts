@@ -3,7 +3,7 @@ import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
-import useBrowserSTTBlock, { noteSpeechError } from './useBrowserSTTBlock';
+import useBrowserSTTBlock, { noteSpeechError, noteSpeechHeard } from './useBrowserSTTBlock';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -35,7 +35,7 @@ const SpeechRecognition = hasSpeechRecognitionController(speechRecognitionModule
  */
 let holder: object | null = null;
 
-/** The same function every time, so adding it on each start registers it once. */
+/** The same functions every time, so adding them on each start registers them once. */
 const onRecognitionError = (event: Event) =>
   noteSpeechError((event as Event & { error?: string }).error);
 
@@ -220,7 +220,9 @@ const useSpeechToTextBrowser = (
       lastInterim.current = null;
       resetTranscript();
       setOwns(true);
-      SpeechRecognition.getRecognition?.()?.addEventListener('error', onRecognitionError);
+      const recognition = SpeechRecognition.getRecognition?.();
+      recognition?.addEventListener('error', onRecognitionError);
+      recognition?.addEventListener('result', noteSpeechHeard);
       SpeechRecognition.startListening({
         language: languageSTT,
         continuous: autoTranscribeAudio,

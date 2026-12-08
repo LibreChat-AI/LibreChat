@@ -120,7 +120,15 @@ function RoundButton({
     return (
       <TooltipAnchor
         description={unavailable}
-        render={<span role="group" tabIndex={0} aria-label={unavailable} className="inline-flex" />}
+        className="cursor-default"
+        render={
+          <span
+            role="group"
+            tabIndex={0}
+            aria-label={`${label}: ${unavailable}`}
+            className="inline-flex"
+          />
+        }
       >
         {button}
       </TooltipAnchor>
