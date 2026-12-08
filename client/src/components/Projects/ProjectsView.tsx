@@ -147,9 +147,9 @@ const ProjectTile = memo(function ProjectTile({
       to={projectPath(project._id)}
       meta={
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 tabular-nums">
-          <span className="whitespace-nowrap">{count}</span>
+          <span>{count}</span>
           {activity ? (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap">
+            <span className="inline-flex items-center gap-2">
               <span aria-hidden="true">·</span>
               <time dateTime={activity.raw}>{activity.label}</time>
             </span>
@@ -438,7 +438,7 @@ export default function ProjectsView() {
           ) : undefined
         }
         search={
-          <div role="search" className="flex items-center gap-2">
+          <div role="search" className="flex min-w-0 items-center gap-2">
             <Dropdown
               value={sortBy}
               onChange={(value) => setSortBy(value as ProjectSort)}
@@ -454,7 +454,7 @@ export default function ProjectsView() {
               label={localize('com_ui_search_projects')}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              containerClassName="flex-1"
+              containerClassName="min-w-0 flex-1"
             />
           </div>
         }
