@@ -4504,12 +4504,14 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  // This scenario exercises the native provider boundary; its endpoint runs locally.
-  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
+  // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
   if (
-    graph.toolResultProtection &&
-    /^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(text)
+    text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
+    (graph.providerTextProtection || /^E2E_ASSISTANT_OUTPUT: withhold [a-f0-9-]+$/.test(text))
   ) {
+    return;
+  }
+  if (/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(text)) {
     observeCalculator(text);
     return;
   }
