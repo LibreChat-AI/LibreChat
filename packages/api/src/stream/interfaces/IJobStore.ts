@@ -296,6 +296,8 @@ export interface SerializableJobData {
   /** False while the identified provider segment can still mutate user data;
    * true before provider startup and after the owner has fully unwound. */
   providerDrained?: boolean;
+  /** Exact segment certified by the host-loss recovery CAS, not by ordinary drain. */
+  providerOwnerLossExecutionId?: string;
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;

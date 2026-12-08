@@ -1,4 +1,4 @@
-/* eslint jest/expect-expect: ["error", { "assertFunctionNames": ["expect", "expectRefusal", "expectPrivateSettlement"] }] */
+/* eslint jest/expect-expect: ["error", { "assertFunctionNames": ["expect", "expectRefusal", "expectPrivateSettlement", "expectPrivateOwnerLoss"] }] */
 /* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import Redis from 'ioredis';
 import mongoose from 'mongoose';
@@ -15,7 +15,7 @@ import {
 } from '@librechat/data-schemas';
 import type { FixedScheduleResume } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
+import type { IJobStoreV2, ScheduleProviderOwner } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
   createFixedDrainRecorder,
@@ -1941,7 +1941,93 @@ it.each(['delete', 'quiesce'] as const)(
   },
 );
 
-function lifecycleService() {
+it('settles private owner loss in memory only after exact host proof', async () => {
+  await expectPrivateOwnerLoss();
+});
+
+testRedis('retains exact private owner-loss proof in Redis across settlement retries', async () => {
+  const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+  try {
+    await expectPrivateOwnerLoss(redis);
+  } finally {
+    redis.disconnect();
+  }
+});
+
+async function expectPrivateOwnerLoss(redis?: Redis) {
+  const owner = context();
+  await tenantStorage.run(owner, async () => {
+    const f = await deletionFixture(owner, 21, redis);
+    const { store, jobs, ref } = f;
+    const { streamId, createdAt, initialProviderExecutionId: provider } = f.entry;
+    try {
+      const error = 'Scheduled generation owner became unavailable';
+      expect(
+        await store.transitionStatus(streamId, {
+          from: 'running',
+          to: 'error',
+          expectCreatedAt: createdAt,
+          expectProviderExecutionId: provider,
+          patch: { error, preserveForScheduleReconcile: true },
+        }),
+      ).toBe(true);
+      const confirm = jest.fn<Promise<ScheduleProviderOwner | null>, [ScheduleProviderOwner]>();
+      const reconcile = () => runAsSystem(() => lifecycleService(confirm).reconcileRetainedJobs());
+      const held = async () => {
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 21 });
+      };
+      await runAsSystem(() => f.service.reconcileRetainedJobs());
+      await held();
+      confirm
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(new Error('Proof unavailable'))
+        .mockImplementationOnce(async (owner) => ({ ...owner, createdAt: createdAt + 1 }))
+        .mockImplementationOnce(async (owner) => ({ ...owner, providerExecutionId: randomUUID() }));
+      for (let i = 0; i < 4; i++) {
+        await reconcile();
+        await held();
+        expect(await store.getJob(streamId)).toMatchObject({ providerDrained: false, error });
+      }
+      // An ordinary drained bit, without either receipt, must never release private history.
+      await store.updateJob(streamId, { providerDrained: true }, createdAt);
+      await reconcile();
+      await held();
+      await store.updateJob(streamId, { providerDrained: false }, createdAt);
+
+      confirm.mockImplementationOnce(async (owner) => owner);
+      const record = jest.spyOn(methods, 'recordPrivateFixedOutcome').mockResolvedValue(false);
+      try {
+        await reconcile();
+        await held();
+      } finally {
+        record.mockRestore();
+      }
+      expect(await store.getJob(streamId)).toMatchObject({
+        createdAt,
+        providerDrained: true,
+        providerOwnerLossExecutionId: provider,
+      });
+      expect(await jobs.hasProviderDrainReceipt(streamId, createdAt, provider)).toBe(false);
+      // A later reconciler has no host hook and no transport receipt.
+      await runAsSystem(() => f.service.reconcileRetainedJobs());
+      expect(await f.run()).toMatchObject({ status: 'error', bookkept: true });
+      expect(await f.run()).not.toHaveProperty('capacitySlot');
+      expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+      expect(await store.getJob(streamId)).toBeNull();
+      await expect(f.drain('delete')).resolves.toBe('deleted');
+      expect(await store.getJob(f.foreground.streamId)).toEqual(f.foregroundJob);
+    } finally {
+      await jobs.destroy({ settlementBudgetMs: 0 });
+    }
+  });
+}
+
+function lifecycleService(
+  confirmScheduleProviderOwnerLoss?: (
+    owner: ScheduleProviderOwner,
+  ) => Promise<ScheduleProviderOwner | null>,
+) {
   return createSchedulesService(
     {
       methods: {
@@ -1961,12 +2047,13 @@ function lifecycleService() {
       isUserDeleting: async () => false,
       enqueueAgentTrigger: async () => undefined,
       getTriggerDelivery: async () => null,
+      confirmScheduleProviderOwnerLoss,
     },
     { drainTimeoutMs: 10, drainPollMs: 2 },
   );
 }
 
-async function deletionFixture(owner: ReturnType<typeof context>, slot = 20) {
+async function deletionFixture(owner: ReturnType<typeof context>, slot = 20, redis?: Redis) {
   const f = await fixture(owner, slot);
   const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
   const anchor = randomUUID();
@@ -1974,11 +2061,13 @@ async function deletionFixture(owner: ReturnType<typeof context>, slot = 20) {
     { userId: owner.userId },
     { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
   );
-  const store = new InMemoryJobStore();
+  const store = redis ? new RedisJobStore(redis) : new InMemoryJobStore();
   const jobs = GenerationJobManager;
   jobs.configure({
     jobStore: store,
-    eventTransport: new InMemoryEventTransport(),
+    eventTransport: redis
+      ? new RedisEventTransport(redis, redis.duplicate())
+      : new InMemoryEventTransport(),
     recordFixedDrain: createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
       getJob: (id) => store.getJob(id),
       recordPause: methods.recordFixedSchedulePause,

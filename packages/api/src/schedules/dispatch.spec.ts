@@ -11,7 +11,7 @@ const owner = {
 };
 const scheduledFor = new Date('2026-12-01T00:00:00Z');
 
-function setup() {
+function setup(signed = true) {
   const body = {
     fixedDispatchVersion: 1,
     endpoint: 'agents',
@@ -41,13 +41,15 @@ function setup() {
     body,
   } as unknown as Request;
   try {
-    tenantStorage.run(scope, () => authenticateFixedDispatch(req, {} as Response, jest.fn()));
+    if (signed)
+      tenantStorage.run(scope, () => authenticateFixedDispatch(req, {} as Response, jest.fn()));
   } finally {
     if (secret == null) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = secret;
   }
   const record = jest.fn(async () => true);
   const mark = jest.fn(async () => true);
+  const getFixedScheduleJob = jest.fn();
   const dispatch = createScheduleDispatch(
     req,
     {
@@ -55,7 +57,7 @@ function setup() {
       declineFixedScheduleRun: jest.fn(),
       claimFixedScheduleJob: jest.fn(),
       bindFixedScheduleJob: jest.fn(),
-      getFixedScheduleJob: jest.fn(),
+      getFixedScheduleJob,
     },
     {
       createJob: jest.fn(),
@@ -67,7 +69,7 @@ function setup() {
     jest.fn(),
     record,
   );
-  return { dispatch, mark, record };
+  return { dispatch, getFixedScheduleJob, mark, record, body };
 }
 
 it.each(['background', 'initialization'] as const)(
@@ -121,3 +123,44 @@ it.each(['background', 'initialization'] as const)(
     ]);
   },
 );
+
+it('short-circuits replay and only continues a signed dispatch without a bound job', async () => {
+  const { dispatch, getFixedScheduleJob, body } = setup();
+  const status = jest.fn();
+  const json = jest.fn();
+  const res = { status, json } as unknown as Response;
+  const next = jest.fn(async () => 'continued');
+  getFixedScheduleJob.mockResolvedValueOnce({
+    anchorMessageId: body.parentMessageId,
+    createdAt: owner.jobCreatedAt,
+    initialProviderExecutionId: owner.providerExecutionId,
+  });
+  await dispatch.proceed(true, false, res, next);
+  expect(json).toHaveBeenCalledWith({
+    fixedDispatchVersion: 1,
+    status: 'resumed',
+    conversationId: body.conversationId,
+    deliveryKey: body.clientRequestId,
+    generationCreatedAt: owner.jobCreatedAt,
+  });
+  expect(next).not.toHaveBeenCalled();
+  expect(status).not.toHaveBeenCalled();
+  await expect(dispatch.proceed(true, false, res, next)).resolves.toBe('continued');
+  expect(next).toHaveBeenCalledTimes(1);
+});
+
+it('rejects an unsigned fixed schedule fire but keeps ordinary and new-chat paths', async () => {
+  const { dispatch, getFixedScheduleJob } = setup(false);
+  const json = jest.fn();
+  const status = jest.fn(() => ({ json }));
+  const res = { status } as unknown as Response;
+  const next = jest.fn(async () => 'continued');
+  await dispatch.proceed(true, false, res, next);
+  expect(status).toHaveBeenCalledWith(409);
+  expect(json).toHaveBeenCalledWith({ code: 'FIXED_DISPATCH_UNAVAILABLE' });
+  expect(next).not.toHaveBeenCalled();
+  await expect(dispatch.proceed(false, false, res, next)).resolves.toBe('continued');
+  await expect(dispatch.proceed(true, true, res, next)).resolves.toBe('continued');
+  expect(next).toHaveBeenCalledTimes(2);
+  expect(getFixedScheduleJob).not.toHaveBeenCalled();
+});

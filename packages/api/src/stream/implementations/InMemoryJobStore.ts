@@ -855,6 +855,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       return false;
     job.providerDrained = true;
     job.error = 'Scheduled provider owner termination confirmed';
+    job.providerOwnerLossExecutionId = owner.providerExecutionId;
     return true;
   }
 

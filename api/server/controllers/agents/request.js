@@ -813,10 +813,10 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Resumable Agent Controller - Generation runs independently of HTTP connection.
  * Returns streamId immediately, client subscribes separately via SSE.
  */
-const ResumableAgentController = async (req, res, next, initializeClient, generateTitle) => {
+const ResumableAgentController = async (req, res, _next, initializeClient, generateTitle) => {
   applyForcedTemporaryRequest(req);
   const startupTelemetry = getAgentStartupTelemetry(req);
-  let generationProtocolVersion = negotiateNewGenerationProtocol(req);
+  const generationProtocolVersion = negotiateNewGenerationProtocol(req);
   const {
     text,
     isRegenerate,
@@ -830,8 +830,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     scheduledFor: bodyScheduledFor = null,
     scheduleConfigRevision: bodyScheduleConfigRevision = null,
   } = req.body;
-  let { parentMessageId = null } = req.body;
-  const submittedParent = parentMessageId;
+  const { parentMessageId = null } = req.body;
 
   const isScheduledFire = isScheduleFireRequest(req);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
@@ -990,8 +989,77 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     isScheduleLive,
     recordScheduleOutcome,
   );
-  const dispatchPreflight = dispatch.preflight(isScheduledFire, isNewConvo, res);
-  if (dispatchPreflight && (await dispatchPreflight)) return;
+  return dispatch.proceed(isScheduledFire, isNewConvo, res, () =>
+    continueRequest({
+      req,
+      res,
+      initializeClient,
+      generateTitle,
+      dispatch,
+      isScheduledFire,
+      isNewConvo,
+      generationProtocolVersion,
+      startupTelemetry,
+      text,
+      isRegenerate,
+      endpointOption,
+      reqConversationId,
+      isContinued,
+      editedContent,
+      overrideParentMessageId,
+      editedResponseMessageId,
+      parentMessageId,
+      scheduleId,
+      scheduledFor,
+      scheduleConfigRevision,
+      userId,
+      tenantId,
+      isCompaction,
+      clientRequestId,
+      rawOverrideUserMessageId,
+      rawOverrideConversationId,
+      expectedPredecessorCreatedAt,
+      recoveredSteerId,
+      isRecoveredSteerRequest,
+      recoveredSteerPayload,
+    }),
+  );
+};
+
+async function continueRequest({
+  req,
+  res,
+  initializeClient,
+  generateTitle,
+  dispatch,
+  isScheduledFire,
+  isNewConvo,
+  generationProtocolVersion,
+  startupTelemetry,
+  text,
+  isRegenerate,
+  endpointOption,
+  reqConversationId,
+  isContinued,
+  editedContent,
+  overrideParentMessageId,
+  editedResponseMessageId,
+  parentMessageId,
+  scheduleId,
+  scheduledFor,
+  scheduleConfigRevision,
+  userId,
+  tenantId,
+  isCompaction,
+  clientRequestId,
+  rawOverrideUserMessageId,
+  rawOverrideConversationId,
+  expectedPredecessorCreatedAt,
+  recoveredSteerId,
+  isRecoveredSteerRequest,
+  recoveredSteerPayload,
+}) {
+  const submittedParent = parentMessageId;
   const scheduledNewConversationId = getTrustedNewConversationId({
     isScheduledFire,
     isAgentTrigger: req._isAgentTrigger === true,
@@ -3750,6 +3818,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
   }
-};
+}
 
 module.exports = ResumableAgentController;

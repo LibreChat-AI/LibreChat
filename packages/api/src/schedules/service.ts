@@ -1532,11 +1532,12 @@ export function createSchedulesService(
         const proof = privateTerminalExecution(job, expiry != null);
         if (
           !proof ||
-          !(await GenerationJobManager.hasProviderDrainReceipt(
-            streamId,
-            jobCreatedAt,
-            providerExecutionId,
-          ))
+          (!(job.status === 'error' && job.providerOwnerLossExecutionId === providerExecutionId) &&
+            !(await GenerationJobManager.hasProviderDrainReceipt(
+              streamId,
+              jobCreatedAt,
+              providerExecutionId,
+            )))
         )
           return false;
         return await tenantStorage.run(

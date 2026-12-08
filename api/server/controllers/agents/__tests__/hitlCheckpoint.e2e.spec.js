@@ -200,7 +200,7 @@ const ResumeAgentController = require('~/server/controllers/agents/resume');
 const agentsRouter = require('~/server/routes/agents');
 const schedulesRouter = require('~/server/routes/schedules');
 const canAccess = require('~/server/services/Schedules/pause');
-const { saveMessage } = require('~/models');
+const { getConvo, saveMessage } = require('~/models');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const chatRouter = require('~/server/routes/agents/chat');
 
@@ -1623,7 +1623,9 @@ test('signed fixed fire admits and replays one private controller job without to
     });
     expect(entry.streamId).toMatch(/^fixed-schedule:/);
     expect((await initialized.promise).req._resumableStreamId).toBe(entry.streamId);
+    const readsBeforeReplay = getConvo.mock.calls.length;
     expect(await dispatch()).toEqual({ ...receipt, status: 'resumed' });
+    expect(getConvo).toHaveBeenCalledTimes(readsBeforeReplay);
     expect(
       (await send({ ...posted.payload, parentMessageId: randomUUID() }, posted.headers)).status,
     ).toBe(404);

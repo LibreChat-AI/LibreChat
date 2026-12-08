@@ -313,7 +313,12 @@ interface ScheduleDispatch {
     snapshots: Snapshots,
     logger: Log,
   ) => Promise<void>;
-  preflight: (scheduled: boolean, isNew: boolean, res: Response) => Promise<boolean> | boolean;
+  proceed: <T>(
+    scheduled: boolean,
+    isNew: boolean,
+    res: Response,
+    next: () => Promise<T>,
+  ) => Promise<T | void>;
   usePublicClaim: (id?: string) => boolean;
   usePublicPredecessor: (error: { code?: string } | null) => boolean;
   useLegacySchedule: (id: string | null) => boolean;
@@ -374,22 +379,22 @@ export function createScheduleDispatch(
       await drainInitialization(owner, writer, snapshots, logger, 'error');
       await settle(owner);
     },
-    preflight(isScheduledFire, isNewConvo, res) {
+    async proceed(isScheduledFire, isNewConvo, res, next) {
       if (ref) {
-        return replayFixedDispatch(ref, registry).then((replay) => {
-          if (!replay) return false;
+        const replay = await replayFixedDispatch(ref, registry);
+        if (replay) {
           res.json(replay);
-          return true;
-        });
+          return;
+        }
+        return next();
       }
       const rejection = rejectLegacyFixedDispatch({
         fixedDispatch: ref,
         isScheduledFire,
         isNewConvo,
       });
-      if (!rejection) return false;
+      if (!rejection) return next();
       res.status(409).json(rejection);
-      return true;
     },
     usePublicClaim: (id?: string): boolean => Boolean(id && !ref),
     usePublicPredecessor: (error: { code?: string } | null): boolean =>
