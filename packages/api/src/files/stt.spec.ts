@@ -199,5 +199,79 @@ describe('STT OpenAI request preparation', () => {
       expect(data.language).toBeUndefined();
       expect(data.vad_filter).toBe(true);
     });
+
+    it('sends gpt-transcribe its hints and the client language as languages, never language', () => {
+      const [, data] = prepareOpenAISTTRequest(
+        {
+          ...baseSchema,
+          model: 'gpt-transcribe',
+          prompt: 'Retail and software terms.',
+          keywords: ['LibreChat'],
+          languages: ['de', 'en'],
+        },
+        Buffer.from('audio'),
+        'de-DE',
+      );
+
+      expect(data.prompt).toBe('Retail and software terms.');
+      expect(data.keywords).toEqual(['LibreChat']);
+      expect(data.languages).toEqual(['de']);
+      expect(data.language).toBeUndefined();
+    });
+
+    it('sends gpt-transcribe the schema language as the user choice it stands in for', () => {
+      for (const clientLanguage of ['', '   ', undefined]) {
+        const [, data] = prepareOpenAISTTRequest(
+          { ...baseSchema, model: 'gpt-transcribe', language: 'pl-PL', languages: ['de', 'en'] },
+          Buffer.from('audio'),
+          clientLanguage,
+        );
+        expect(data.languages).toEqual(['pl']);
+        expect(data.language).toBeUndefined();
+      }
+    });
+
+    it('sends gpt-transcribe the admin languages when neither side names a language', () => {
+      const [, data] = prepareOpenAISTTRequest(
+        { ...baseSchema, model: 'gpt-transcribe', languages: ['de', 'en'] },
+        Buffer.from('audio'),
+      );
+      expect(data.languages).toEqual(['de', 'en']);
+      expect(data.language).toBeUndefined();
+    });
+
+    it('sends older models the configured prompt with the singular language', () => {
+      const audio = Buffer.from('audio');
+      const [, data] = prepareOpenAISTTRequest(
+        { ...baseSchema, prompt: 'Retail terms.', keywords: ['LibreChat'], languages: ['de'] },
+        audio,
+        'en-US',
+      );
+      expect(data).toEqual({
+        file: audio,
+        model: 'whisper-1',
+        prompt: 'Retail terms.',
+        language: 'en',
+      });
+    });
+
+    it('lets the configured hints win over the same keys in extraParams', () => {
+      const [, data] = prepareOpenAISTTRequest(
+        {
+          ...baseSchema,
+          model: 'gpt-transcribe',
+          prompt: 'Configured prompt.',
+          keywords: ['LibreChat'],
+          languages: ['de'],
+          extraParams: { prompt: 'bag prompt', keywords: 'bag', languages: 'fr', vad_filter: true },
+        },
+        Buffer.from('audio'),
+      );
+
+      expect(data.prompt).toBe('Configured prompt.');
+      expect(data.keywords).toEqual(['LibreChat']);
+      expect(data.languages).toEqual(['de']);
+      expect(data.vad_filter).toBe(true);
+    });
   });
 });
