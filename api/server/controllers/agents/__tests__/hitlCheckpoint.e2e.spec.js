@@ -506,10 +506,14 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(job).toBeDefined();
   });
 
-  test.each(['complete', 'recover-step-limit', 'race-step-limit', 'stop-paused', 'stop-running'])(
-    'only the owner can follow or stop the private checkpoint through HTTP: %s',
-    fixedLifecycle,
-  );
+  test.each([
+    'complete',
+    'lost-approval-reply',
+    'recover-step-limit',
+    'race-step-limit',
+    'stop-paused',
+    'stop-running',
+  ])('only the owner can follow or stop the private checkpoint through HTTP: %s', fixedLifecycle);
 
   async function fixedLifecycle(mode) {
     const conversationId = randomUUID();
@@ -1163,7 +1167,20 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
           }),
         ).rejects.toMatchObject({ response: { status: 404 } });
         expect(requests).not.toHaveBeenCalled();
-        await follow(reloaded.body, (text) => output.push(text), terminal);
+        const resolve = jobs.approvals.resolve.bind(jobs.approvals);
+        const lostReply =
+          mode === 'lost-approval-reply'
+            ? jest.spyOn(jobs.approvals, 'resolve').mockImplementationOnce(async (...args) => {
+                expect(await resolve(...args)).toBe(true);
+                throw new Error('Approval committed but the store reply was lost');
+              })
+            : undefined;
+        try {
+          await follow(reloaded.body, (text) => output.push(text), terminal);
+          if (lostReply) expect(lostReply).toHaveBeenCalledTimes(1);
+        } finally {
+          lostReply?.mockRestore();
+        }
       } finally {
         finishAttach();
         spy.mockRestore();

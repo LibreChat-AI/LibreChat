@@ -5,14 +5,12 @@ const {
   Constants,
   ResourceType,
   EModelEndpoint,
-  ViolationTypes,
   PermissionBits,
 } = require('librechat-data-provider');
 const {
   checkAccess,
   completedOutcome,
   GenerationJobManager,
-  GENERATION_RECOVERY_FAILED_ERROR,
   isPendingActionStale,
   resolveToolApprovalResume,
   recordToolApprovalAllows,
@@ -814,7 +812,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     conversationId,
     GenerationJobManager,
     recordScheduleOutcome,
-    (error) => logger.warn('[ResumeAgentController] Failed to record provider drain', error),
+    logger,
   );
   const { streamId } = schedule;
 
@@ -1216,40 +1214,18 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       '[ResumeAgentController] Resume content preflight failed',
       getSafeErrorMetadata(err),
     );
-    if (schedule.publicSchedule(scheduleId)) {
-      const terminalJob = await GenerationJobManager.getJob(streamId).catch(() => null);
-      if (
-        terminalJob?.createdAt === job.createdAt &&
-        terminalJob.status === 'error' &&
-        terminalJob.error === GENERATION_RECOVERY_FAILED_ERROR
-      ) {
-        try {
-          await recordScheduleOutcome({
-            scheduleId,
-            scheduledFor,
-            streamId,
-            jobCreatedAt: job.createdAt,
-            status: 'error',
-            conversationId,
-            error: GENERATION_RECOVERY_FAILED_ERROR,
-          });
-        } catch (scheduleError) {
-          logger.error(
-            '[ResumeAgentController] Failed to settle scheduled recovery failure',
-            getSafeErrorMetadata(scheduleError),
-          );
-        }
-        await deleteFailedResumeCheckpoint(
-          {
-            conversationId,
-            checkpointerCfg,
-            job,
-            checkpointGeneration: await checkpointGenerationPromise,
-          },
-          'scheduled recovery validation failure',
-        );
-      }
-    }
+    const recovery = schedule.recoverPreflight(job, async () =>
+      deleteFailedResumeCheckpoint(
+        {
+          conversationId,
+          checkpointerCfg,
+          job,
+          checkpointGeneration: await checkpointGenerationPromise,
+        },
+        'scheduled recovery validation failure',
+      ),
+    );
+    if (recovery) await recovery;
     if (isContentFilterError(err)) {
       return sendGenerationJson(res, err.statusCode, err.body, generationProtocolVersion);
     }
@@ -1357,34 +1333,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     }
   };
 
-  /** Release only when the exact generation demonstrably remains paused. If the
-   * approval CAS reply is ambiguous and the job cannot be read, retaining the slot
-   * until reconciliation is the safe direction: releasing it could exceed the cap
-   * while a committed continuation is already running. */
-  const rollbackUnconsumedScheduleClaim = async (currentJob) => {
-    if (
-      scheduleId == null ||
-      scheduleCapacitySlot == null ||
-      currentJob?.createdAt !== job.createdAt ||
-      currentJob?.status !== 'requires_action' ||
-      !execution.canRollback(currentJob)
-    ) {
-      return;
-    }
-    try {
-      await releaseScheduleResumeClaim(
-        scheduleId,
-        scheduledFor,
-        scheduleCapacitySlot,
-        ...execution.releaseArgs,
-      );
-    } catch (rollbackError) {
-      logger.warn(
-        '[ResumeAgentController] Failed to release unconsumed scheduled resume capacity',
-        rollbackError,
-      );
-    }
-  };
+  const rollbackUnconsumedScheduleClaim = (currentJob) =>
+    execution.rollback(currentJob, scheduleCapacitySlot, releaseScheduleResumeClaim);
 
   let releaseEventChildLease;
   let eventLeaseTransferredToRun = false;
@@ -1772,11 +1722,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ]);
       }
     } catch (err) {
-      const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
-      if (execution.ownsClaim(currentJob)) {
-        claimed = true;
-      } else {
-        await rollbackUnconsumedScheduleClaim(currentJob);
+      const recovery = await execution.recoverClaim();
+      if (!recovery.owned) {
+        await rollbackUnconsumedScheduleClaim(recovery.current);
         await releaseScheduleFence();
         await decrementPendingRequest(userId);
         logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(err));
@@ -1787,6 +1735,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           generationProtocolVersion,
         );
       }
+      claimed = recovery.owned;
     }
     if (!claimed) {
       await decrementPendingRequest(userId);
@@ -1898,13 +1847,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
           projectsConfig: req.config?.projects,
           logger,
-          finalizeJob: async (reason) =>
-            (await GenerationJobManager.completeJob(
-              streamId,
-              reason,
-              job.createdAt,
-              ...execution.completeOptions,
-            )) === true,
+          finalizeJob: execution.complete,
           deleteCheckpoint: () =>
             deleteResumedGenerationCheckpoint({
               conversationId,
@@ -1920,25 +1863,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         resumeSlotReleased = true;
         await decrementPendingRequest(userId);
         await releaseScheduleFence();
-        const settlement = execution.settle(
-          { status: 'interrupted', error: PROJECT_CONTEXT_CHANGED_REASON },
-          scheduleId &&
-            (() =>
-              recordScheduleOutcome({
-                scheduleId,
-                scheduledFor,
-                streamId,
-                jobCreatedAt: job.createdAt,
-                status: 'interrupted',
-                conversationId,
-                error: PROJECT_CONTEXT_CHANGED_REASON,
-              }).catch((error) => {
-                logger.warn(
-                  '[ResumeAgentController] Failed to record stale project-context schedule outcome',
-                  getSafeErrorMetadata(error),
-                );
-              })),
-        );
+        const settlement = execution.settleProjectChange();
         if (settlement) await settlement;
         return;
       }
@@ -2222,17 +2147,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
               `[ResumeAgentController] Re-pause persistence barrier changed before release: ${streamId}`,
             );
           }
-          if (schedule.publicSchedule(scheduleId)) {
-            await recordScheduleOutcome({
-              scheduleId,
-              scheduledFor,
-              streamId,
-              jobCreatedAt: job.createdAt,
-              status: 'requires_action',
-              conversationId,
-              checkpointNamespace: client.checkpointNamespace,
-            });
-          }
+          const settlement = execution.settlePaused(client.checkpointNamespace);
+          if (settlement) await settlement;
         } else {
           logger.debug(
             `[ResumeAgentController] Skipping stale re-pause persistence: ${streamId} no longer owns its barrier`,
@@ -2250,20 +2166,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         logger.debug(
           `[ResumeAgentController] Aborted during resume; abort route finalizes: ${streamId}`,
         );
-        const settlement = execution.settle(
-          completedOutcome({ stopped: true }),
-          scheduleId &&
-            (() =>
-              recordScheduleOutcome({
-                scheduleId,
-                scheduledFor,
-                streamId,
-                jobCreatedAt: job.createdAt,
-                status: 'interrupted',
-                conversationId,
-                error: 'Scheduled run was stopped',
-              })),
-        );
+        const settlement = execution.settleStopped();
         if (settlement) await settlement;
         return;
       }
@@ -2302,90 +2205,23 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             },
             're-pause persistence failure',
           );
-          const settlement = execution.settle(
-            { status: 'error', error: GENERIC_RESUME_ERROR },
-            scheduleId &&
-              (() =>
-                recordScheduleOutcome({
-                  scheduleId,
-                  scheduledFor,
-                  streamId,
-                  jobCreatedAt: job.createdAt,
-                  status: 'error',
-                  conversationId,
-                  error: err?.message ?? 'Re-pause persistence failed',
-                })),
-          );
+          const settlement = execution.settlePauseFailure(err);
           if (settlement) await settlement;
         }
         return;
       }
-      const errorMessage = getUserFacingResumeError(err, req.config);
-      // Job-replacement guard (mirrors finalizeResumedTurn's success-path guard): if a
-      // newer request reused this conversationId while the resume was failing, do NOT emit
-      // the error to / complete / prune the NEWER turn's job. The finally still releases
-      // the slot + disposes. Proceed with finalization if the replacement check itself fails.
-      let stillLive = execution.canFinalizeAfterReadFailure;
-      try {
-        const liveJob = await GenerationJobManager.getJobStore().getJob(streamId);
-        stillLive = execution.canFinalize(liveJob);
-      } catch (readErr) {
-        logger.warn(
-          '[ResumeAgentController] Replacement check failed; finalizing anyway',
-          getSafeErrorMetadata(readErr),
+      if (await execution.finalizeFailure(getUserFacingResumeError(err, req.config))) {
+        await deleteFailedResumeCheckpoint(
+          {
+            conversationId,
+            checkpointerCfg,
+            job,
+            checkpointGeneration,
+          },
+          'failed resume finalization',
         );
-      }
-      if (!stillLive) {
-        logger.warn(
-          `[ResumeAgentController] Skipping failed-resume finalization: job ${streamId} was replaced`,
-        );
-      } else {
-        // completeJob atomically claims running -> error and parks steers before
-        // publishing. If abort or a re-pause won, it returns false; only the
-        // terminal-CAS winner may delete this generation's checkpoint scope.
-        let errorFinalized = false;
-        try {
-          errorFinalized =
-            (await GenerationJobManager.completeJob(
-              streamId,
-              execution.errorMessage(errorMessage),
-              job.createdAt,
-              ...execution.completeOptions,
-            )) === true;
-        } catch (completeErr) {
-          logger.error(
-            '[ResumeAgentController] Failed to finalize failed resume',
-            getSafeErrorMetadata(completeErr),
-          );
-        }
-        if (errorFinalized) {
-          await deleteFailedResumeCheckpoint(
-            {
-              conversationId,
-              checkpointerCfg,
-              job,
-              checkpointGeneration,
-            },
-            'failed resume finalization',
-          );
-          const settlement = execution.settle(
-            { status: 'error', error: GENERIC_RESUME_ERROR },
-            scheduleId &&
-              (() => {
-                const balanceRefusal = err?.message?.includes(ViolationTypes.TOKEN_BALANCE);
-                return recordScheduleOutcome({
-                  scheduleId,
-                  scheduledFor,
-                  streamId,
-                  jobCreatedAt: job.createdAt,
-                  status: balanceRefusal ? 'skipped_balance' : 'error',
-                  conversationId,
-                  ...(!balanceRefusal && { error: err?.message ?? 'Resume failed' }),
-                });
-              }),
-          );
-          if (settlement) await settlement;
-        }
+        const settlement = execution.settleFailure(err);
+        if (settlement) await settlement;
       }
       if (!resumeAcknowledged && !res.headersSent) {
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);

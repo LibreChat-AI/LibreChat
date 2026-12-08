@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
+import { ViolationTypes } from 'librechat-data-provider';
 import { fixedOccurrenceToken } from '@librechat/data-schemas';
-import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { logger, ScheduleMethods } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   RecordScheduleOutcomeInput,
   ScheduleExecutionMethods,
   ScheduleResumeOptions,
 } from './contracts';
-import type { FixedResumeOutcome, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
+import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
+import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
 import { createFixedPauseReferences } from './reference';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { persistFixedOccurrence } from './occurrence';
 import { isPrivateScheduleStream } from './private';
+import { completedOutcome } from './outcome';
 
 export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const;
 
@@ -129,7 +134,7 @@ interface ResumeAdmission {
   inactive: { code: 'SCHEDULE_NO_LONGER_ACTIVE' } | undefined;
   readOptions: NonNullable<Parameters<GenerationJobManagerClass['getResumeState']>[2]>;
   rejectMissingState: (state: unknown) => typeof targetChanged | undefined;
-  publicSchedule: (scheduleId?: string) => boolean;
+  recoverPreflight: (job: GenerationJob, prune: Prune) => Promise<void> | undefined;
   acknowledgement: { streamId?: string; conversationId: string; status: 'resuming' };
   start: (job: GenerationJob, provider: string, userId: string) => ResumeExecution;
 }
@@ -142,35 +147,52 @@ type CompleteArgs = [
 ];
 interface ResumeExecution {
   claimOptions: (options: ClaimOptions) => ClaimOptions;
-  releaseArgs: ReleaseArgs;
-  canRollback: (job: GenerationJob | null | undefined) => boolean;
+  rollback: (
+    current: GenerationJob | null | undefined,
+    slot: number | undefined,
+    release: Release,
+  ) => Promise<void>;
+  recoverClaim: () => Promise<{ owned: boolean; current: GenerationJob | null | undefined }>;
   previousProvider: ProviderArgs;
   provider: ProviderArgs;
-  completeOptions: CompleteArgs;
-  errorMessage: (message: string) => string;
-  ownsClaim: (job: GenerationJob | null | undefined) => boolean;
+  complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
   beginPublic: () => Promise<void> | undefined;
   assertPublicStaleFence: () => void;
   fixedProvider: string | undefined;
-  canFinalizeAfterReadFailure: boolean;
-  canFinalize: (job: SerializableJobData | null) => boolean;
+  finalizeFailure: (message: string) => Promise<boolean>;
   stage: (outcome: ResumeOutcome | undefined) => void;
-  settle: (outcome: ResumeOutcome, legacy?: () => Promise<unknown>) => Promise<unknown> | undefined;
+  settleProjectChange: () => Promise<boolean | void> | undefined;
+  settleStopped: () => Promise<boolean> | undefined;
+  settlePaused: (namespace?: string) => Promise<boolean> | undefined;
+  settlePauseFailure: (error: Error | null | undefined) => Promise<boolean> | undefined;
+  settleFailure: (error: Error | null | undefined) => Promise<boolean> | undefined;
   drain: () => Promise<void>;
   save: <T>(save: () => Promise<T>) => Promise<T>;
 }
 
-type Jobs = Pick<GenerationJobManagerClass, 'getJob' | 'beginProviderExecution'> &
+type Jobs = Pick<
+  GenerationJobManagerClass,
+  'getJob' | 'getJobStore' | 'beginProviderExecution' | 'completeJob'
+> &
   Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained'>>;
 
-/** Owns only the private approval policy; the controller still sequences the shared resume. */
+type Log = Pick<typeof logger, 'warn' | 'error'>;
+type Prune = () => Promise<void>;
+type Release = (
+  id: string,
+  scheduledFor: string | undefined,
+  slot: number,
+  ...args: ReleaseArgs
+) => Promise<unknown>;
+
+/** Owns schedule admission and settlement policy; the controller sequences the shared resume. */
 export function createScheduleResume(
   req: Request,
   conversationId: string,
   jobs: Jobs,
   record: ScheduleExecutionMethods['recordScheduleOutcome'],
-  onDrainError: (error: unknown) => void,
+  logger: Log,
 ): ResumeAdmission {
   const fixed = readFixedApproval(req);
   const streamId = fixed?.pause.streamId ?? conversationId;
@@ -193,7 +215,38 @@ export function createScheduleResume(
       }),
     },
     rejectMissingState: (state) => (fixed && !state ? targetChanged : undefined),
-    publicSchedule: (id) => Boolean(id && !fixed),
+    recoverPreflight: (job, prune) => {
+      const { scheduleId, scheduledFor } = job.metadata;
+      if (fixed || !scheduleId) return;
+      return jobs
+        .getJob(streamId)
+        .catch(() => null)
+        .then(async (current) => {
+          if (
+            current?.createdAt !== job.createdAt ||
+            current.status !== 'error' ||
+            current.error !== GENERATION_RECOVERY_FAILED_ERROR
+          )
+            return;
+          try {
+            await record({
+              scheduleId,
+              scheduledFor,
+              streamId,
+              jobCreatedAt: job.createdAt,
+              status: 'error',
+              conversationId,
+              error: GENERATION_RECOVERY_FAILED_ERROR,
+            });
+          } catch (error) {
+            logger.error(
+              '[ResumeAgentController] Failed to settle scheduled recovery failure',
+              getSafeErrorMetadata(error),
+            );
+          }
+          await prune();
+        });
+    },
     acknowledgement: { ...(!fixed && { streamId }), conversationId, status: 'resuming' },
     start: (job, provider, userId) =>
       createResumeExecution(
@@ -205,7 +258,7 @@ export function createScheduleResume(
         userId,
         jobs,
         record,
-        onDrainError,
+        logger,
       ),
   };
 }
@@ -219,24 +272,63 @@ function createResumeExecution(
   userId: string,
   jobs: Jobs,
   record: ScheduleExecutionMethods['recordScheduleOutcome'],
-  onDrainError: (error: unknown) => void,
+  logger: Log,
 ): ResumeExecution {
   const attempt = fixed && { ...fixed.pause, attempt: provider };
+  const releaseArgs: ReleaseArgs = attempt ? [attempt] : [];
+  const completeArgs: CompleteArgs = fixed ? [{ expectedProviderExecutionId: provider }] : [];
+  const identity = {
+    scheduleId: job.metadata.scheduleId,
+    scheduledFor: job.metadata.scheduledFor,
+    streamId,
+    jobCreatedAt: job.createdAt,
+    conversationId,
+  };
+  const recordPublic = (
+    outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error' | 'checkpointNamespace'>,
+  ) =>
+    recordPublicScheduleResumeOutcome(record, fixed ? provider : undefined, {
+      ...identity,
+      ...outcome,
+    });
+  const complete = async (reason: string) =>
+    (await jobs.completeJob(streamId, reason, job.createdAt, ...completeArgs)) === true;
   let started = false;
   let terminal: ResumeOutcome | undefined;
   return {
     claimOptions: (options) => ({ ...options, ...(attempt && { fixed: attempt }) }),
-    releaseArgs: attempt ? [attempt] : [],
-    canRollback: (current) => !fixed || matchesFixedApproval(current, fixed),
+    async rollback(current, slot, release) {
+      const { scheduleId, scheduledFor } = identity;
+      // An unknown CAS result must retain the slot unless the exact pause still owns it.
+      if (
+        scheduleId == null ||
+        slot == null ||
+        current?.createdAt !== job.createdAt ||
+        current.status !== 'requires_action' ||
+        (fixed && !matchesFixedApproval(current, fixed))
+      )
+        return;
+      try {
+        await release(scheduleId, scheduledFor, slot, ...releaseArgs);
+      } catch (error) {
+        logger.warn(
+          '[ResumeAgentController] Failed to release unconsumed scheduled resume capacity',
+          error,
+        );
+      }
+    },
+    async recoverClaim() {
+      const current = await jobs.getJob(streamId).catch(() => null);
+      const owned =
+        !!fixed &&
+        current?.createdAt === job.createdAt &&
+        current.status === 'running' &&
+        current.metadata?.providerExecutionId === provider;
+      return { owned, current };
+    },
     previousProvider: fixed ? [fixed.pause.providerExecutionId] : [],
     provider: fixed ? [provider] : [],
-    completeOptions: fixed ? [{ expectedProviderExecutionId: provider }] : [],
-    errorMessage: (message) => (fixed ? GENERIC_RESUME_ERROR : message),
-    ownsClaim: (current) =>
-      !!fixed &&
-      current?.createdAt === job.createdAt &&
-      current.status === 'running' &&
-      current.metadata?.providerExecutionId === provider,
+    complete,
     beginFixed: () => {
       if (!fixed) return;
       return jobs
@@ -259,16 +351,73 @@ function createResumeExecution(
       if (fixed) throw new Error('Fixed schedule resume fence changed');
     },
     fixedProvider: fixed ? provider : undefined,
-    canFinalizeAfterReadFailure: !fixed,
-    canFinalize: (current) =>
-      current?.createdAt === job.createdAt &&
-      (!fixed || (started && current.providerExecutionId === provider)),
+    async finalizeFailure(message) {
+      let live = !fixed;
+      try {
+        const current = await jobs.getJobStore().getJob(streamId);
+        live =
+          current?.createdAt === job.createdAt &&
+          (!fixed || (started && current.providerExecutionId === provider));
+      } catch (error) {
+        logger.warn(
+          '[ResumeAgentController] Replacement check failed; finalizing anyway',
+          getSafeErrorMetadata(error),
+        );
+      }
+      if (!live) {
+        logger.warn(
+          `[ResumeAgentController] Skipping failed-resume finalization: job ${streamId} was replaced`,
+        );
+        return false;
+      }
+      try {
+        return await complete(fixed ? GENERIC_RESUME_ERROR : message);
+      } catch (error) {
+        logger.error(
+          '[ResumeAgentController] Failed to finalize failed resume',
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      }
+    },
     stage: (outcome) => {
       terminal = outcome;
     },
-    settle: (outcome, legacy) => {
+    settleProjectChange() {
+      const outcome = { status: 'interrupted', error: PROJECT_CONTEXT_CHANGED_REASON } as const;
       if (fixed) terminal = outcome;
-      else if (legacy) return legacy();
+      else
+        return recordPublic(outcome)?.catch((error) => {
+          logger.warn(
+            '[ResumeAgentController] Failed to record stale project-context schedule outcome',
+            getSafeErrorMetadata(error),
+          );
+        });
+    },
+    settleStopped() {
+      if (fixed) terminal = completedOutcome({ stopped: true });
+      else return recordPublic({ status: 'interrupted', error: 'Scheduled run was stopped' });
+    },
+    settlePaused: (checkpointNamespace) =>
+      recordPublic({ status: 'requires_action', checkpointNamespace }),
+    settlePauseFailure(error) {
+      if (fixed) terminal = { status: 'error', error: GENERIC_RESUME_ERROR };
+      else if (identity.scheduleId)
+        return recordPublic({
+          status: 'error',
+          error: error?.message ?? 'Re-pause persistence failed',
+        });
+    },
+    settleFailure(error) {
+      if (fixed) terminal = { status: 'error', error: GENERIC_RESUME_ERROR };
+      else if (identity.scheduleId) {
+        const balanceRefusal = error?.message?.includes(ViolationTypes.TOKEN_BALANCE);
+        return recordPublic(
+          balanceRefusal
+            ? { status: 'skipped_balance' }
+            : { status: 'error', error: error?.message ?? GENERIC_RESUME_ERROR },
+        );
+      }
     },
     async drain() {
       const drained = await (
@@ -281,15 +430,13 @@ function createResumeExecution(
               terminal,
             )
           : jobs.markProviderExecutionDrained?.(streamId, job.createdAt, provider)
-      )?.catch(onDrainError);
+      )?.catch((error) =>
+        logger.warn('[ResumeAgentController] Failed to record provider drain', error),
+      );
       if (!fixed || !started || !drained || !terminal) return;
       await record({
-        scheduleId: job.metadata.scheduleId,
-        scheduledFor: job.metadata.scheduledFor,
-        streamId,
-        jobCreatedAt: job.createdAt,
+        ...identity,
         providerExecutionId: provider,
-        conversationId,
         ...terminal,
       });
     },

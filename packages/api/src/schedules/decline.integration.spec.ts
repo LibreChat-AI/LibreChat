@@ -711,13 +711,10 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         jobs,
       })(resumeReq, { status: reject } as unknown as Response);
       if (!approved) throw new Error('Missing resolved generation');
-      const schedule = createScheduleResume(
-        resumeReq,
-        ref.conversationId,
-        jobs,
-        async () => true,
-        reject,
-      );
+      const schedule = createScheduleResume(resumeReq, ref.conversationId, jobs, async () => true, {
+        warn: reject,
+        error: reject,
+      });
       expect(await schedule.getJob()).toMatchObject({ streamId, createdAt });
       expect(schedule.rejectTarget(approved)).toBeUndefined();
       expect(schedule.acknowledgement).toEqual({
@@ -850,7 +847,7 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       const next = loser.attempt;
       const execution = schedule.start(approved, next, ref.userId);
       expect(execution.claimOptions({ automatic: true }).fixed).toEqual(loser);
-      expect(execution.canFinalize(await store.getJob(streamId))).toBe(false);
+      await expect(execution.finalizeFailure('private upstream detail')).resolves.toBe(false);
       expect(
         await jobs.approvals.resolve(
           streamId,
@@ -861,7 +858,15 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         ),
       ).toBe(true);
       await execution.beginFixed();
-      expect(execution.canFinalize(await store.getJob(streamId))).toBe(true);
+      const completion = jest.spyOn(jobs, 'completeJob').mockResolvedValueOnce(false);
+      try {
+        await expect(execution.finalizeFailure('private upstream detail')).resolves.toBe(false);
+        expect(completion).toHaveBeenCalledWith(streamId, 'Resume failed', createdAt, {
+          expectedProviderExecutionId: next,
+        });
+      } finally {
+        completion.mockRestore();
+      }
       expect(await store.getJob(streamId)).toMatchObject({
         status: 'running',
         conversationId: ref.conversationId,
