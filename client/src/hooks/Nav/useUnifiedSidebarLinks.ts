@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { BarChart3, Folder, MessagesSquare } from 'lucide-react';
+import { BarChart3, FolderKanban, MessagesSquare } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
 import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
@@ -109,7 +109,7 @@ export default function useUnifiedSidebarLinks() {
     const projectsLink: NavLink = {
       title: 'com_ui_projects',
       label: '',
-      icon: Folder,
+      icon: FolderKanban,
       id: 'projects',
       navigates: true,
       onClick: () => {
