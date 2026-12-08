@@ -47,6 +47,7 @@ function buildResiliencePayload(): TInsightsResponse {
       newUsers: null,
     },
     previous: quiet,
+    previousTimeline: [],
     models: [],
     endpoints: [],
     topAgents: [],

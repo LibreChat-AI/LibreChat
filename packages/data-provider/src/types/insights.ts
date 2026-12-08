@@ -25,6 +25,8 @@ export type TInsightsConversationsParams = TInsightsParams & {
 export type TInsightsAgent = {
   id: string;
   name: string;
+  /** The agent's avatar URL, when it has one. */
+  avatar?: string;
 };
 
 /** One bucket of the timeline: a day, or an hour for the 24 hour range. */
@@ -109,6 +111,8 @@ export type TInsightsResponse = {
   summary: TInsightsSummary;
   previous: TInsightsSummary;
   timeline: TInsightsPoint[];
+  /** The comparison window's buckets, oldest first, so bucket i pairs with `timeline[i]`. */
+  previousTimeline: TInsightsPoint[];
   models: TInsightsModel[];
   endpoints: TInsightsEndpoint[];
   topAgents: TInsightsAgentStats[];

@@ -671,40 +671,41 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     /** Buckets before the window's first key belong to the comparison window. */
     const firstKey = bucket === 'hour' ? hourKey(from, timeZone) : dateKey(from, timeZone);
     const timeline = emptyTimeline(from, to, bucket, timeZone);
-    const point = (date: string) => {
-      const existing = timeline.get(date);
+    const previousLine = emptyTimeline(
+      previousFrom,
+      new Date(from.getTime() - 1),
+      bucket,
+      timeZone,
+    );
+    /** A bucket key belongs to the window it sorts into; a key the empty line lacks (a DST
+     *  hour) is still counted in its window's totals. */
+    const into = (key: string) => {
+      const line = key < firstKey ? previousLine : timeline;
+      const existing = line.get(key);
       if (existing) {
         return existing;
       }
-      const created = { date, conversations: 0, users: 0, messages: 0, totalTokens: 0 };
-      timeline.set(date, created);
+      const created = { date: key, conversations: 0, users: 0, messages: 0, totalTokens: 0 };
+      line.set(key, created);
       return created;
     };
-    let previousConversations = 0;
-    let previousMessages = 0;
-    let previousTokens = 0;
     for (const row of conversationBuckets) {
-      if (row._id < firstKey) {
-        previousConversations += row.conversations;
-      } else {
-        point(row._id).conversations = row.conversations;
-      }
+      into(row._id).conversations = row.conversations;
     }
     for (const row of messageBuckets) {
-      if (row._id < firstKey) {
-        previousMessages += row.messages;
-        previousTokens += row.totalTokens;
-      } else {
-        Object.assign(point(row._id), {
-          users: row.users,
-          messages: row.messages,
-          totalTokens: row.totalTokens,
-        });
-      }
+      Object.assign(into(row._id), {
+        users: row.users,
+        messages: row.messages,
+        totalTokens: row.totalTokens,
+      });
     }
-    const points = [...timeline.values()].sort((a, b) => a.date.localeCompare(b.date));
-    const sum = (key: 'conversations' | 'messages' | 'totalTokens') =>
-      points.reduce((total, row) => total + row[key], 0);
+    const ordered = (line: Map<string, TInsightsPoint>) =>
+      [...line.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const points = ordered(timeline);
+    const previousPoints = ordered(previousLine);
+    const total = (line: TInsightsPoint[], key: 'conversations' | 'messages' | 'totalTokens') =>
+      line.reduce((sum, row) => sum + row[key], 0);
+    const sum = (key: 'conversations' | 'messages' | 'totalTokens') => total(points, key);
 
     const spend = (wanted: boolean) => {
       const rows = spendRows.filter(({ _id }) => _id.current === wanted);
@@ -722,9 +723,9 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     };
     const previous: TInsightsSummary = {
       totalUsers: people.reduce((total, row) => total + row.previous, 0),
-      totalConversations: previousConversations,
-      totalMessages: previousMessages,
-      totalTokens: previousTokens,
+      totalConversations: total(previousPoints, 'conversations'),
+      totalMessages: total(previousPoints, 'messages'),
+      totalTokens: total(previousPoints, 'totalTokens'),
       totalCost: spend(false),
       newUsers: newUsers?.[1] ?? null,
     };
@@ -789,6 +790,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       summary,
       previous,
       timeline: points,
+      previousTimeline: previousPoints,
       models: modelRows,
       endpoints: endpointRows.map((row) => ({
         endpoint: row._id ?? '',

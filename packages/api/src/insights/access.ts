@@ -4,7 +4,13 @@ import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 
 type Principal = { principalType: PrincipalType; principalId?: string | Types.ObjectId };
-type AgentRecord = { _id: Types.ObjectId; id: string; name?: string; tenantId?: string };
+type AgentRecord = {
+  _id: Types.ObjectId;
+  id: string;
+  name?: string;
+  tenantId?: string;
+  avatar?: string | { filepath?: string } | null;
+};
 
 export type InsightsAccessUser = {
   id: string;
@@ -47,9 +53,15 @@ export type InsightsAgentAccessDeps = {
   ) => Promise<Types.ObjectId[]>;
 };
 
+const avatarUrl = ({ avatar }: AgentRecord): string | undefined => {
+  const url = typeof avatar === 'string' ? avatar : avatar?.filepath;
+  return url ? url : undefined;
+};
+
 const toChoice = (agent: AgentRecord): TInsightsAgent => ({
   id: agent.id,
   name: agent.name?.trim() || agent.id,
+  avatar: avatarUrl(agent),
 });
 
 const sortChoices = (agents: AgentRecord[]): TInsightsAgent[] =>
@@ -74,14 +86,14 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
     const enabled = deps.isInsightsEnabled();
 
     if (user.role === SystemRoles.ADMIN && (adminDefault || enabled)) {
-      const agents = await deps.getAgents(tenantFilter, '_id id name tenantId');
+      const agents = await deps.getAgents(tenantFilter, '_id id name tenantId avatar');
       return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
     }
     if (!enabled) {
       return disabled;
     }
 
-    const agentsPromise = deps.getAgents(tenantFilter, '_id id name tenantId');
+    const agentsPromise = deps.getAgents(tenantFilter, '_id id name tenantId avatar');
     const principals = await deps.getUserPrincipals({
       userId: user.id,
       role: user.role,

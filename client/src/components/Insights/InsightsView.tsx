@@ -23,19 +23,19 @@ import type {
   TInsightsUser,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
-import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
 import {
   useGetStartupConfig,
   useInsightsQuery,
   useInsightsConversationsQuery,
 } from '~/data-provider';
-import { insightsAvailable } from './available';
+import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
+import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { LocalizedDateRangePicker } from '~/components/ui';
 import { getRollingDateRange } from './dateRange';
+import { insightsAvailable } from './available';
 import { cn } from '~/utils';
 
 type ShortcutRange = Exclude<InsightsRange, 'custom'>;
@@ -784,8 +784,10 @@ export default function InsightsView() {
     [urlSearchParams],
   );
   const insightsParams = useMemo<TInsightsParams>(() => {
+    /** Picked agents narrow to them; otherwise the server's default scope applies, which is
+     *  the whole deployment for an administrator. */
     const params: TInsightsParams = {
-      scope: 'agents',
+      scope: selectedAgentIds.length > 0 ? 'agents' : undefined,
       timeZone,
       ...(selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
     };

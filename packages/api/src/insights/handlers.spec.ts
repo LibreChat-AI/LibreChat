@@ -1,7 +1,7 @@
 import type { TInsightsAgent, TInsightsResponse } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
 import type { InsightsAccess } from './access';
+import type { ServerRequest } from '~/types';
 import {
   createInsightsHandler,
   createInsightsAccessHandler,

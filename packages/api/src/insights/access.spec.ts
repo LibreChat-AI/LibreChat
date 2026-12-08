@@ -30,7 +30,10 @@ describe('createInsightsAccessResolver', () => {
       tenantId: 'tenant-a',
     });
 
-    expect(deps.getAgents).toHaveBeenCalledWith({ tenantId: 'tenant-a' }, '_id id name tenantId');
+    expect(deps.getAgents).toHaveBeenCalledWith(
+      { tenantId: 'tenant-a' },
+      '_id id name tenantId avatar',
+    );
     expect(deps.getUserPrincipals).not.toHaveBeenCalled();
     expect(result).toEqual({
       enabled: true,

@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createTransactionModel } from '../models/transaction';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
 import { createInsightsMethods } from './insights';
-import { createTransactionModel } from '../models/transaction';
 import { createUserModel } from '../models/user';
 
 let mongoServer: MongoMemoryServer;
@@ -1234,6 +1234,11 @@ describe('Insights methods', () => {
     expect(result.heatmap.flat().reduce((sum, value) => sum + value, 0)).toBe(2);
     expect(result.quality).toEqual({ responses: 2, errors: 1, positive: 1, negative: 1 });
     expect(result.timeline).toHaveLength(7);
+    /** The comparison window pairs day for day: 2026-02-04 is its fourth day. */
+    expect(result.previousTimeline).toHaveLength(7);
+    expect(result.previousTimeline[3]).toEqual(
+      expect.objectContaining({ date: '2026-02-04', conversations: 1, messages: 2, users: 1 }),
+    );
   });
 
   it('builds the overview without stages DocumentDB lacks, in either scope', async () => {

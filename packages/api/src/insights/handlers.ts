@@ -8,8 +8,8 @@ import {
 } from 'librechat-data-provider';
 import type { InsightsMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
 import type { InsightsAccess, InsightsAccessOptions } from './access';
+import type { ServerRequest } from '~/types';
 
 type InsightsHandlerDeps = {
   resolveAccess: (
