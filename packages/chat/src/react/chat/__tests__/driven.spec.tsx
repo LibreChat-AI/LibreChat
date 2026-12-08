@@ -1593,6 +1593,50 @@ describe('useDrivenContract', () => {
     ]);
   });
 
+  it('reads as busy until a stopped turn’s stop is answered, not only until its stream ends', async () => {
+    const { result, abort, streams, store, ready } = setup();
+    await ready();
+    let answerStop: () => void = () => undefined;
+    abort.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerStop = () => resolve({ success: true });
+        }),
+    );
+    act(() => {
+      result.current.contract.ask({ text: 'Next question' });
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const sent = (result.current.contract.getMessages() ?? [])[2];
+    act(() => streams[0].push(created(sent, 'response-2')));
+    await settle();
+
+    await act(async () => {
+      void result.current.contract.stopGenerating();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(abort).toHaveBeenCalledTimes(1));
+
+    /** The server ends the stream on the stop before its answer to the stop arrives. */
+    act(() => {
+      streams[0].push(
+        final(sent, { ...reply('response-2', 'Part of an', sent.messageId), unfinished: true }),
+      );
+    });
+    await waitFor(() => expect(result.current.followed.status).toBe('ready'));
+    await settle();
+    expect(result.current.followed.canSend()).toBe(false);
+    expect(result.current.followed.isSettling).toBe(true);
+    expect(result.current.contract.isSubmitting).toBe(true);
+    expect(store.get(isSubmittingFamily(SIDE_PANE))).toBe(true);
+
+    await act(async () => answerStop());
+    await waitFor(() => expect(result.current.contract.isSubmitting).toBe(false));
+    expect(result.current.followed.isSettling).toBe(false);
+    expect(result.current.followed.canSend()).toBe(true);
+    expect(store.get(isSubmittingFamily(SIDE_PANE))).toBe(false);
+  });
+
   it('attaches again to a turn whose stream dropped, then takes the stored result', async () => {
     const { result, streams, reconnectToStream, setStatus, loadMessages, ready } = setup();
     await ready();
@@ -1729,6 +1773,8 @@ describe('useDrivenContract', () => {
     /** The turn is over and nothing streams, but the list is about to be replaced. */
     expect(result.current.followed.status).toBe('ready');
     expect(result.current.followed.canSend()).toBe(false);
+    /** And the pane says so, rather than offering a send the chat would refuse. */
+    expect(result.current.contract.isSubmitting).toBe(true);
     let asked: unknown;
     act(() => {
       asked = result.current.contract.ask({ text: 'Too soon' });
@@ -1738,6 +1784,7 @@ describe('useDrivenContract', () => {
 
     await act(async () => land(stored));
     await waitFor(() => expect(result.current.followed.canSend()).toBe(true));
+    expect(result.current.contract.isSubmitting).toBe(false);
     expect(ids(result.current.contract.getMessages())).toEqual(ids(stored));
   });
 

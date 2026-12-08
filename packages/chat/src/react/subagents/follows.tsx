@@ -120,6 +120,7 @@ const opening: FollowedChat = {
   error: undefined,
   isLoading: true,
   isFollowing: false,
+  isSettling: false,
   isUnattached: false,
   isLoadError: false,
   retry: () => undefined,

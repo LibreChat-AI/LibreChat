@@ -45,7 +45,7 @@ const pickTailPlace = (tail: TMessage | null): Pick<TMessage, 'depth' | 'parentM
  */
 export function useDrivenContract({ id, followed, index }: DrivenContractOptions): ChatContract {
   const host = useChatHost();
-  const { chat, status, isLoading, isFollowing, canSend, send, stop } = followed;
+  const { chat, status, isLoading, isFollowing, isSettling, canSend, send, stop } = followed;
   const [files, setFiles] = useAtom(filesFamily(index));
   /**
    * The pane's staged files are the conversation's that staged them. The pane outlives the
@@ -69,8 +69,13 @@ export function useDrivenContract({ id, followed, index }: DrivenContractOptions
   const newConversation = host.useNewConversation(index);
   const { conversation, setConversation } = host.usePaneConversation(index);
 
-  /** A generation started here or anywhere else occupies the conversation alike. */
-  const isSubmitting = status === 'submitted' || status === 'streaming' || isFollowing;
+  /**
+   * A generation started here or anywhere else occupies the conversation alike, and so does the
+   * end of one: its stream can close before its stop is answered or its rows are read back, and
+   * a pane that read as free meanwhile would offer a send the chat still refuses.
+   */
+  const isSubmitting =
+    status === 'submitted' || status === 'streaming' || isFollowing || isSettling;
   const setIsSubmitting = useSetAtom(isSubmittingFamily(index));
   const setShowStopButton = useSetAtom(showStopButtonByIndex(index));
   /**
