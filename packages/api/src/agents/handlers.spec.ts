@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Constants } from '@librechat/agents';
+import { WORKSPACE_QUARANTINED_NOTICE } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
@@ -33,6 +34,7 @@ import { ContentFilterError } from '../middleware/contentFilter';
 import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
+import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 
 function createMockTool(
   name: string,
@@ -2185,12 +2187,14 @@ describe('createToolExecuteHandler', () => {
     function createPrimingSkillHandler(
       skillName: string,
       batchUploadCodeEnvFiles: NonNullable<ToolExecuteOptions['batchUploadCodeEnvFiles']>,
+      codeExecutionContext?: Record<string, unknown>,
     ) {
       const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
         loadedTools: [],
         configurable: {
           accessibleSkillIds: skillsInScope(),
           codeEnvAvailable: true,
+          ...(codeExecutionContext ? { codeExecutionContext } : {}),
           req: {
             user: { id: 'user-1', tenantId: 'tenant-1' },
             app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
@@ -2580,6 +2584,38 @@ describe('createToolExecuteHandler', () => {
       expect(result.content).toContain('/mnt/data/skills/note-fail-skill/');
       expect(result.content).toContain('read_file');
       expect(result.artifact).toBeUndefined();
+    });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for injected skill instructions and unavailability notes on attached workspaces', async () => {
+      const batchUploadCodeEnvFiles = jest.fn(async () => {
+        throw new Error('Request failed with status code 429');
+      });
+      const handler = createPrimingSkillHandler('attached-skill', batchUploadCodeEnvFiles, {
+        baseUrl: 'https://attached.example.com/v1',
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_attached_prime_fail',
+          name: Constants.SKILL_TOOL,
+          args: { skillName: 'attached-skill' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/attached-skill',
+      );
+      expect(result.content).toContain('$LIBRECHAT_CODE_DATA_DIR/skills/attached-skill/');
     });
 
     it('omits the unavailability note when file priming succeeds', async () => {
@@ -7201,35 +7237,42 @@ describe('createToolExecuteHandler', () => {
       });
     });
 
-    it('surfaces an attached create-only conflict without retrying as an overwrite', async () => {
-      const writeWorkspaceFile = jest.fn(async () => {
-        throw new WorkspaceToolHttpError('rejected', 409);
-      });
-      const handler = makeSandboxAuthoringHandler(
-        { writeWorkspaceFile },
-        {
-          codeExecutionContext: {
-            baseUrl: 'https://code.example.com',
-            codeSessionKey: 'attached-session',
-            executionProfile: 'stateful',
-            statefulSessions: true,
-            environmentType: 'attached',
+    it.each([undefined, 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
+      'does not retry an attached create conflict as an overwrite (%s)',
+      async (code) => {
+        const writeWorkspaceFile = jest.fn(async () => {
+          throw new WorkspaceToolHttpError('rejected', 409, JSON.stringify({ code }));
+        });
+        const handler = makeSandboxAuthoringHandler(
+          { writeWorkspaceFile },
+          {
+            codeExecutionContext: {
+              baseUrl: 'https://code.example.com',
+              codeSessionKey: 'attached-session',
+              executionProfile: 'stateful',
+              statefulSessions: true,
+              environmentType: 'attached',
+            },
           },
-        },
-      );
+        );
 
-      const [result] = await invokeHandler(handler, [
-        {
-          id: 'call_create_workspace_conflict',
-          name: 'create_file',
-          args: { path: 'workspace/existing.txt', content: 'replacement' },
-        },
-      ]);
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_create_workspace_conflict',
+            name: 'create_file',
+            args: { path: 'workspace/existing.txt', content: 'replacement' },
+          },
+        ]);
 
-      expect(result.status).toBe('error');
-      expect(result.errorMessage).toContain('overwrite: true');
-      expect(writeWorkspaceFile).toHaveBeenCalledTimes(1);
-    });
+        expect(result.status).toBe('error');
+        if (code === 'WORKSPACE_QUARANTINED') {
+          expect(result.errorMessage).toBe(WORKSPACE_QUARANTINED_NOTICE);
+        } else {
+          expect(result.errorMessage).toContain('overwrite: true');
+        }
+        expect(writeWorkspaceFile).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('rejects attached workspace writes above the worker protocol limit', async () => {
       const writeWorkspaceFile = jest.fn();
@@ -7320,6 +7363,102 @@ describe('createToolExecuteHandler', () => {
         executionProfile: 'stateful',
         bridgeWorkerId: 'user-worker',
         req,
+      });
+    });
+
+    describe('arguments outside the file tool schemas', () => {
+      const attachedContext = {
+        codeExecutionContext: {
+          baseUrl: 'https://code.example.com',
+          codeSessionKey: 'attached-session',
+          executionProfile: 'stateful',
+          statefulSessions: true,
+          environmentType: 'attached',
+        },
+      };
+
+      it('refuses an edit that names a worktree instead of editing the checkout', async () => {
+        const editWorkspaceFile = jest.fn();
+        const handler = makeSandboxAuthoringHandler({ editWorkspaceFile }, attachedContext);
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_edit_worktree_argument',
+            name: 'edit_file',
+            args: {
+              path: 'workspace/client/src/utils/configHtml.ts',
+              workspace: 'project-a',
+              worktree: 'deps-dompurify-mongoose',
+              old_text: 'draft',
+              new_text: 'ready',
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toBe(
+          'edit_file does not accept the argument "worktree", so nothing was run. Remove it and retry. To target a linked worktree, use a path under workspace/.worktrees/<name>/ for file tools, or cwd for bash_tool.',
+        );
+        expect(editWorkspaceFile).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['create_file', { path: 'workspace/a.txt', content: 'x', mode: '0644' }, ['mode']],
+        ['read_file', { path: 'workspace/a.txt', offset: 3, limit: 9 }, ['offset', 'limit']],
+        ['search_workspace', { query: 'todo', glob: '*.ts' }, ['glob']],
+        ['list_workspace_files', { path: 'src', recursive: true }, ['recursive']],
+      ])('refuses unknown %s arguments by name', async (name, args, keys) => {
+        const workspace = {
+          writeWorkspaceFile: jest.fn(),
+          readWorkspaceFile: jest.fn(),
+          searchWorkspace: jest.fn(),
+          listWorkspaceFiles: jest.fn(),
+        };
+        const handler = makeSandboxAuthoringHandler(workspace, attachedContext);
+
+        const [result] = await invokeHandler(handler, [{ id: `call_${name}`, name, args }]);
+
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toBe(
+          `${name} does not accept ${keys.length === 1 ? 'the argument' : 'the arguments'} ${keys
+            .map((key) => `"${key}"`)
+            .join(
+              ', ',
+            )}, so nothing was run. Remove ${keys.length === 1 ? 'it' : 'them'} and retry.`,
+        );
+        Object.values(workspace).forEach((call) => expect(call).not.toHaveBeenCalled());
+      });
+
+      it('keeps accepting the workspace selector and the intent label', async () => {
+        const editWorkspaceFile = jest.fn(async () => ({
+          protocolVersion: 1 as const,
+          operation: 'edit_file' as const,
+          workspaceId: 'project-a',
+          path: '.worktrees/lane/src/app.ts',
+          replacements: 1,
+          bytesWritten: 10,
+        }));
+        const handler = makeSandboxAuthoringHandler({ editWorkspaceFile }, attachedContext);
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_edit_known_arguments',
+            name: 'edit_file',
+            args: {
+              path: 'workspace/.worktrees/lane/src/app.ts',
+              workspace: 'project-a',
+              intent: 'Mark the lane ready',
+              old_text: 'draft',
+              new_text: 'ready',
+              replace_all: false,
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('success');
+        expect(editWorkspaceFile).toHaveBeenCalledWith(
+          expect.objectContaining({ file_path: '.worktrees/lane/src/app.ts' }),
+        );
       });
     });
 
@@ -7679,7 +7818,7 @@ describe('createToolExecuteHandler', () => {
       );
     });
 
-    it('names other 409 rejections by code instead of calling them a text mismatch', async () => {
+    it('describes a quarantined edit without suggesting a reset or exposing upstream text', async () => {
       const errorSpy = jest.spyOn(logger, 'error').mockReturnValue(logger);
       const handler = conflictingEditHandler(
         JSON.stringify({
@@ -7691,9 +7830,7 @@ describe('createToolExecuteHandler', () => {
       const [result] = await invokeHandler(handler, [conflictCall]);
 
       expect(result.status).toBe('error');
-      expect(result.errorMessage).toBe(
-        'The edit to "workspace/src/app.ts" was rejected by the code environment (WORKSPACE_QUARANTINED), so nothing was written. The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.',
-      );
+      expect(result.errorMessage).toBe(WORKSPACE_QUARANTINED_NOTICE);
       expect(errorSpy).toHaveBeenCalledWith(
         '[ON_TOOL_EXECUTE] Tool edit_file error',
         expect.objectContaining({ upstreamBody: '{"code":"WORKSPACE_QUARANTINED"}' }),
@@ -8924,6 +9061,59 @@ describe('createToolExecuteHandler', () => {
         expect(results[1].content).toEqual(results[0].content);
         expect(results[1].artifact).toEqual(results[0].artifact);
       }
+    });
+
+    it('returns a skill image to the model without attaching it to the chat', async () => {
+      const image = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({
+          loadedTools: [],
+          configurable: {
+            req: { user: { id: 'user-1' }, config: {} },
+            accessibleSkillIds: skillsInScope(),
+          },
+        }),
+        getSkillByName: async () => ({
+          _id: '507f1f77bcf86cd799439011' as unknown as never,
+          name: 'image-skill',
+          body: '# Image',
+          fileCount: 1,
+          version: 1,
+        }),
+        getSkillFileByPath: async (_id, relativePath) => ({
+          mimeType: 'image/png',
+          bytes: image.length,
+          isBinary: true,
+          filepath: `/storage/${relativePath}`,
+          source: 'local',
+          relativePath,
+        }),
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => Readable.from(image),
+        }),
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'skill-image',
+          name: Constants.READ_FILE,
+          args: { path: 'skills/image-skill/chart.png' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(result.artifact).toMatchObject({
+        [MODEL_ONLY_ARTIFACT_KEY]: true,
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: `data:image/png;base64,${image.toString('base64')}` },
+          },
+        ],
+      });
     });
 
     it('refuses incomplete or oversized sandbox text instead of reporting a false EOF', async () => {
@@ -10810,8 +11000,9 @@ describe('createToolExecuteHandler', () => {
       /**
        * `read_file` on a sandbox image returns the bytes as an `image_url`
        * artifact the model can see. The SDK folds `artifact.content` into
-       * the model-visible message and the host tool-end callback saves the
-       * same data URL as a viewable attachment. `readSandboxFile` (the text
+       * the model-visible message; the model-only marker keeps the host
+       * tool-end callback from re-attaching the read to the chat on every
+       * call. `readSandboxFile` (the text
        * `cat` path) must NOT be used — its JSON transport corrupts image
        * bytes, which was the matplotlib-shape mojibake regression.
        */
@@ -10855,6 +11046,7 @@ describe('createToolExecuteHandler', () => {
         expect(result.content).toContain('Image:');
         expect(result.content).toContain('image/png');
         expect(result.artifact).toMatchObject({
+          [MODEL_ONLY_ARTIFACT_KEY]: true,
           content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${PNG_B64}` } }],
         });
       });

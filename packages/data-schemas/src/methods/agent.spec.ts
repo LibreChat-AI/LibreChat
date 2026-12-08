@@ -32,6 +32,7 @@ import {
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   EDGE_CLEANUP_BATCH,
   EDGE_CLEANUP_MAX_SWEEPS,
+  AgentRevisionConflictError,
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
@@ -1107,13 +1108,80 @@ describe('Agent Methods', () => {
               { tools: [...tools, 'lookup_action_api---example---com'] },
               { preserveMCPAccess: true },
             ),
-          ).rejects.toThrow('Agent changed during Action update');
+          ).rejects.toThrow('Agent changed during update; reload and try again');
         } finally {
           read.mockRestore();
         }
         expect((await getAgent({ id: agentId }))!.mcpServerNames).toEqual([]);
       },
     );
+
+    describe('with expectedTools', () => {
+      async function createToolAgent(tools: string[]) {
+        const { agentId, authorId } = createTestIds();
+        await createAgent({
+          id: agentId,
+          name: 'Tool Agent',
+          provider: 'test',
+          model: 'test-model',
+          author: authorId,
+          tools,
+        });
+        return agentId;
+      }
+
+      test('saves while the stored tool list equals the one read', async () => {
+        const agentId = await createToolAgent(['web_search']);
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['web_search', 'calculator'] },
+          { expectedTools: ['web_search'] },
+        );
+
+        expect(updated!.tools).toEqual(['web_search', 'calculator']);
+      });
+
+      test('refuses the write and saves nothing after the stored tool list changed', async () => {
+        const agentId = await createToolAgent(['web_search', 'file_search']);
+
+        await expect(
+          updateAgent(
+            { id: agentId },
+            { tools: ['web_search', 'calculator'], description: 'Changed' },
+            { expectedTools: ['web_search'] },
+          ),
+        ).rejects.toThrow(AgentRevisionConflictError);
+
+        expect(await getAgent({ id: agentId })).toMatchObject({
+          tools: ['web_search', 'file_search'],
+        });
+        expect((await getAgent({ id: agentId }))!.description).toBeUndefined();
+      });
+
+      test.each([
+        ['an empty', { $set: { tools: [] } }],
+        ['a null', { $set: { tools: null } }],
+        ['a missing', { $unset: { tools: 1 } }],
+      ])('matches an empty read against %s stored list', async (_label, storedTools) => {
+        const agentId = await createToolAgent([]);
+        await Agent.updateOne({ id: agentId }, storedTools, { timestamps: false });
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['calculator'] },
+          { expectedTools: [] },
+        );
+
+        expect(updated!.tools).toEqual(['calculator']);
+      });
+
+      test('throws for an agent that no longer exists', async () => {
+        await expect(
+          updateAgent({ id: 'agent_missing' }, { tools: ['calculator'] }, { expectedTools: [] }),
+        ).rejects.toThrow(AgentRevisionConflictError);
+      });
+    });
 
     test('should prune nonexistent skill ids from the allowlist on create', async () => {
       const { agentId, authorId } = createTestIds();
@@ -2903,6 +2971,27 @@ describe('Agent Methods', () => {
       expect(agent!.versions).toBeUndefined();
     });
 
+    test('getAgentWithVersionCount omits the favorite counters', async () => {
+      const agentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: agentId,
+        name: 'Favorite',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await mongoose.models.Agent.updateOne(
+        { id: agentId },
+        { $set: { favoriteCount: 3, favoriteRaisedAt: new Date() } },
+      );
+
+      const agent = await getAgentWithVersionCount({ id: agentId });
+
+      expect(agent).not.toBeNull();
+      expect(agent).not.toHaveProperty('favoriteCount');
+      expect(agent).not.toHaveProperty('favoriteRaisedAt');
+    });
+
     test('getAgentWithVersionCount returns null for a non-existent agent', async () => {
       const agent = await getAgentWithVersionCount({ id: `agent_${uuidv4()}` });
       expect(agent).toBeNull();
@@ -3080,6 +3169,24 @@ describe('Agent Methods', () => {
       expect((await getAgent({ id: agentId }))?.code_workspace_id).toBe('');
       expect((await revertAgentVersion({ id: agentId }, 1))?.code_workspace_id).toBe('project-a');
       expect((await revertAgentVersion({ id: agentId }, 0))?.code_workspace_id).toBeUndefined();
+    });
+
+    test('version restore removes additional workspace defaults absent from the saved version', async () => {
+      const id = `agent_${uuidv4()}`;
+      await createAgent({
+        id,
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id }, { code_additional_workspace_ids: ['librechat'] });
+      await updateAgent({ id }, { code_additional_workspace_ids: [] });
+
+      await revertAgentVersion({ id }, 1);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toEqual(['librechat']);
+
+      await revertAgentVersion({ id }, 0);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toBeUndefined();
     });
 
     test('restores machine selection opt-in and clears it when restoring an older version', async () => {

@@ -561,6 +561,28 @@ type CacheType = 'write' | 'read' | 'write1h' | 'write12h';
 /** Anthropic bills 1-hour cache writes at 2x the input rate on every model and tier */
 export const ONE_HOUR_CACHE_WRITE_FACTOR = 2;
 
+/**
+ * Resolves a model's override entry from `endpointTokenConfig`, falling back
+ * to the wildcard (`'*'`) entry when the model is not explicitly listed.
+ */
+export function getEndpointTokenConfigEntry<T extends Record<string, number>>(
+  endpointTokenConfig?: Record<string, T>,
+  model?: string,
+): T | undefined {
+  if (!endpointTokenConfig || !model) {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(endpointTokenConfig, model)) {
+    const exact = endpointTokenConfig[model];
+    if (exact != null) {
+      return exact;
+    }
+  }
+  return Object.prototype.hasOwnProperty.call(endpointTokenConfig, '*')
+    ? endpointTokenConfig['*']
+    : undefined;
+}
+
 export function createTxMethods(
   _mongoose: typeof import('mongoose'),
   txDeps: TxDeps,
@@ -702,14 +724,13 @@ export function createTxMethods(
     inputTokenCount?: number;
     endpointTokenConfig?: Record<string, Record<string, number>>;
   }): number {
-    if (endpointTokenConfig && model) {
-      const modelConfig = endpointTokenConfig[model];
-      /** A partial override only prices the models it lists; others fall
-       *  through to the standard tables so billing matches the advertised
-       *  token config instead of charging defaultRate */
-      if (modelConfig) {
-        return modelConfig[tokenType as string] ?? defaultRate;
-      }
+    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+    /** A partial override only prices the models it lists; a wildcard (`*`)
+     *  supplies fallback rates for unlisted models. Otherwise fall through
+     *  to the standard tables so billing matches the advertised token config
+     *  instead of charging defaultRate. */
+    if (modelConfig) {
+      return modelConfig[tokenType as string] ?? defaultRate;
     }
 
     if (valueKey && tokenType) {
@@ -778,7 +799,7 @@ export function createTxMethods(
     inputTokenCount?: number | null;
   }): number | null {
     if (cacheType === 'write12h') {
-      const override = model ? endpointTokenConfig?.[model] : undefined;
+      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
       if (override != null) return override.write12h ?? null;
       const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
       if (
@@ -791,9 +812,9 @@ export function createTxMethods(
     }
 
     if (cacheType === 'write1h') {
-      const override = model ? endpointTokenConfig?.[model]?.write1h : undefined;
-      if (override != null) {
-        return override;
+      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+      if (override?.write1h != null) {
+        return override.write1h;
       }
       if ((valueKey ?? (model ? getValueKey(model, endpoint) : undefined)) === 'gpt-6-cyber') {
         return null;
@@ -809,13 +830,11 @@ export function createTxMethods(
       return promptRate * ONE_HOUR_CACHE_WRITE_FACTOR;
     }
 
-    if (endpointTokenConfig && model) {
-      const modelConfig = endpointTokenConfig[model];
-      /** Models absent from a partial override fall through to standard
-       *  cache rates rather than reporting no cache pricing */
-      if (modelConfig) {
-        return modelConfig[cacheType as string] ?? null;
-      }
+    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+    /** Models absent from a partial override fall through to standard cache
+     *  rates unless a wildcard (`*`) supplies fallback rates. */
+    if (modelConfig) {
+      return modelConfig[cacheType as string] ?? null;
     }
 
     if (valueKey && cacheType) {

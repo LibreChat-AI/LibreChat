@@ -3,16 +3,17 @@ import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, dataService, isAssistantsEndpoint } from 'librechat-data-provider';
+import { QueryKeys, isAssistantsEndpoint } from 'librechat-data-provider';
 import { sideChatAtom, sideChatBesideAtom, sideChatRequestAtom } from '@librechat/chat/react';
+import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MouseEvent, MutableRefObject } from 'react';
-import type { TMessage } from 'librechat-data-provider';
 import {
   useDeleteConversationMutation,
   useArchiveConvoMutation,
   usePinConversationMutation,
   useMarkConversationUnreadMutation,
 } from '~/data-provider';
+import { applyDraftApproval, fetchConversationRecord } from '~/utils/draftApproval';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
@@ -260,8 +261,9 @@ function ConvoMenuController({
         store.set(sideChatRequestAtom, null);
       }
     };
+    const key = [QueryKeys.conversation, convoId];
     queryClient
-      .fetchQuery([QueryKeys.conversation, convoId], () => dataService.getConversationById(convoId))
+      .fetchQuery(key, (request) => fetchConversationRecord(queryClient, convoId, request))
       .then(
         (conversation) => {
           if (!wanted()) {
@@ -277,8 +279,11 @@ function ConvoMenuController({
           const open = () => {
             const stillWanted = wanted();
             settle();
-            if (stillWanted) {
-              setSideChat({ conversation });
+            if (!stillWanted) return;
+            // A newer detail may have landed while the drawer was closing.
+            const record = queryClient.getQueryData<TConversation | null>(key);
+            if (record?.conversationId === convoId && !isAssistantsEndpoint(record.endpoint)) {
+              setSideChat({ conversation: applyDraftApproval(queryClient, record) });
             }
           };
           /**

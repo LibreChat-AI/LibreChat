@@ -288,9 +288,22 @@ describe('normalize', () => {
       expect(read('github.issues.opened', body)).toEqual(ignored('item'));
     });
 
-    it('reads a pull request closed without merging', () => {
+    it('uses the close timestamp for a pull request closed without merging', () => {
       const body = set(pullRequestClosed(), 'pull_request.merged', false);
-      expect(only('github.pull_request.closed', body).state).toBe('closed');
+      expect(only('github.pull_request.closed', body)).toMatchObject({
+        state: 'closed',
+        occurredAt: Date.UTC(2026, 10, 20, 12, 0, 0),
+      });
+    });
+
+    it.each([
+      [null, 'not a date', 'pull_request.updated_at'],
+      ['not a date', '2026-11-20T12:00:03Z', 'pull_request.closed_at'],
+    ])('rejects an invalid close timestamp (%p, %p)', (closedAt, updatedAt, field) => {
+      const body = set(pullRequestClosed(), 'pull_request.merged', false);
+      set(body, 'pull_request.closed_at', closedAt);
+      set(body, 'pull_request.updated_at', updatedAt);
+      expect(read('github.pull_request.closed', body)).toEqual(malformed(field));
     });
 
     it.each(TYPES)('returns plain JSON for %s', (type) => {

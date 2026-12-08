@@ -2,7 +2,12 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import {
+  FileSources,
+  Permissions,
+  PermissionTypes,
+  SUBSCRIPTION_SHAPES,
+} from 'librechat-data-provider';
 import {
   tenantStorage,
   createConnections,
@@ -17,9 +22,10 @@ import type {
 } from 'librechat-data-provider';
 import type { RunGrantStorage, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { SubscriptionHandlersDeps, TokenUpkeep } from './handlers';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
-import type { TokenUpkeep } from './handlers';
+import type { SubscriptionHost } from './subject';
 import { createSubscriptionHandlers } from './handlers';
 import { ACTOR_RULES } from './controls';
 
@@ -40,21 +46,28 @@ let connections: Connections;
 let storage: RunGrantStorage<SubscriptionIdentity>;
 let access: jest.Mock<Promise<AgentAccess>, [string, IUser]>;
 let view: jest.Mock<Promise<RunGrantView>, [SubscriptionIdentity]>;
+let grantStates: jest.MockedFunction<SubscriptionHost['grantStates']>;
 /** Which connections are shared with whom; every one with everyone unless a test says. */
 let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
-function build(rules?: number, tokens?: TokenUpkeep): express.Express {
+function build(
+  rules?: number,
+  tokens?: TokenUpkeep,
+  projects?: Pick<SubscriptionHandlersDeps, 'projects' | 'getAppConfig'>,
+): express.Express {
   const handlers = createSubscriptionHandlers({
     subscriptions,
     connections,
     access,
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
+    grantStates,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
     usable,
     visible: async (ids) => new Set(ids),
     ...(tokens && { tokens }),
+    ...projects,
   });
   const server = express();
   server.use(express.json());
@@ -73,6 +86,7 @@ function build(rules?: number, tokens?: TokenUpkeep): express.Express {
   const as = (handler: unknown) => handler as express.RequestHandler;
   server.get('/connections', as(handlers.connections));
   server.get('/subscriptions', as(handlers.list));
+  server.get('/subscriptions/grants', as(handlers.grants));
   server.post('/subscriptions', as(handlers.create));
   server.patch('/subscriptions/:id', as(handlers.update));
   server.delete('/subscriptions/:id', as(handlers.remove));
@@ -141,7 +155,99 @@ beforeEach(async () => {
   view = jest.fn<Promise<RunGrantView>, [SubscriptionIdentity]>(
     async () => ({ state: 'missing' }) as RunGrantView,
   );
+  grantStates = jest.fn<
+    ReturnType<SubscriptionHost['grantStates']>,
+    Parameters<SubscriptionHost['grantStates']>
+  >(async () => ({}));
   app = build();
+});
+
+describe('choosing a chat project', () => {
+  const project = new mongoose.Types.ObjectId().toString();
+  const tenantId = new mongoose.Types.ObjectId().toString();
+  const getChatProject = jest.fn(async (owner: string, id: string) =>
+    owner === OWNER && id === project ? { tenantId: null as string | null } : null,
+  );
+  const getRoleByName = jest.fn(async () => ({
+    permissions: { [PermissionTypes.PROJECTS]: { [Permissions.USE]: true } },
+  }));
+
+  beforeEach(() => {
+    getChatProject.mockClear();
+    getRoleByName.mockClear();
+    app = build(undefined, undefined, {
+      projects: { getChatProject, getRoleByName },
+      getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, projectSelection: true } } },
+      }),
+    });
+  });
+
+  it('advertises only opt-in support and older clients can create an unscoped subscription', async () => {
+    const connection = await bind();
+    expect(
+      (await request(app).get('/connections')).body.connections[0].shape.projectSelection,
+    ).toBe(true);
+    app = build(undefined, undefined, { projects: { getChatProject, getRoleByName } });
+    expect((await request(app).get('/connections')).body.connections[0].shape).not.toHaveProperty(
+      'projectSelection',
+    );
+    expect((await create(connection, { chatProjectId: project })).body).toEqual({
+      code: 'project_selection_unavailable',
+    });
+    expect((await create(connection)).status).toBe(201);
+    expect(getChatProject).not.toHaveBeenCalled();
+  });
+
+  it('rejects foreign, missing, cross-tenant and revoked destinations without writing', async () => {
+    const connection = await bind();
+    const wrongTenant = await bind(tenantId, '4243');
+    expect((await create(connection, { chatProjectId: project }, OTHER)).status).toBe(404);
+    expect(
+      (await create(connection, { chatProjectId: new mongoose.Types.ObjectId().toString() }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await request(app)
+          .post('/subscriptions')
+          .set('x-tenant', tenantId)
+          .send(body(wrongTenant, { chatProjectId: project }))
+      ).status,
+    ).toBe(404);
+    getRoleByName.mockResolvedValueOnce({
+      permissions: { [PermissionTypes.PROJECTS]: { [Permissions.USE]: false } },
+    });
+    expect((await create(connection, { chatProjectId: project })).body).toEqual({
+      code: 'project_unavailable',
+    });
+    expect(await stored()).toBe(0);
+  });
+
+  it('round-trips the project, preserves omission, and fences both a replacement and a clear', async () => {
+    const connection = await bind();
+    const created = await create(connection, { chatProjectId: project });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ chatProjectId: project, revision: 0 });
+    const path = `/subscriptions/${created.body.id}`;
+    const edited = await request(app).patch(path).send({ prompt: 'Updated.', expectedRevision: 0 });
+    expect(edited.body).toMatchObject({ chatProjectId: project, revision: 1 });
+    const stale = await request(app).patch(path).send({ chatProjectId: null, expectedRevision: 0 });
+    expect(stale.status).toBe(409);
+    getChatProject.mockResolvedValueOnce(null);
+    const unavailable = await request(app).patch(path).send({ enabled: true, expectedRevision: 1 });
+    expect(unavailable.body).toEqual({ code: 'project_unavailable' });
+    const cleared = await request(app)
+      .patch(path)
+      .send({ chatProjectId: null, expectedRevision: 1 });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('chatProjectId');
+    expect(await subscriptions.get(created.body.id, OWNER)).toMatchObject({ revision: 2 });
+    expect(await subscriptions.get(created.body.id, OWNER)).not.toHaveProperty('chatProjectId');
+  });
 });
 
 describe('creating a subscription', () => {
@@ -201,6 +307,28 @@ describe('creating a subscription', () => {
       actors: 'any',
     });
     expect(linear.body.group).toEqual({ by: 'item' });
+  });
+
+  it('accepts opt-in group windows only with a broader grouping and no reply', async () => {
+    const connection = await bind();
+    const window = { ms: 5000, scope: 'group' };
+    expect((await create(connection, { window })).status).toBe(400);
+    expect(
+      (await create(connection, { window, group: { by: 'single' }, after: [{ kind: 'reply' }] }))
+        .status,
+    ).toBe(400);
+    const codeWorkspaces = [{ environmentId: 'byom', workspaceId: 'librechat' }];
+    const made = await create(connection, { window, group: { by: 'repository' }, codeWorkspaces });
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({ window, codeWorkspaces, revision: 0 });
+    const patch = (edit: object) => request(app).patch(`/subscriptions/${made.body.id}`).send(edit);
+    expect((await patch({ group: { by: 'item' } })).status).toBe(400);
+    expect((await patch({ after: [{ kind: 'reply' }] })).status).toBe(400);
+    const edited = await patch({ window: null, after: [{ kind: 'reply' }], expectedRevision: 0 });
+    expect(edited.status).toBe(200);
+    expect(edited.body).toMatchObject({ codeWorkspaces, revision: 1 });
+    expect((await patch({ codeWorkspaces: null, expectedRevision: 0 })).status).toBe(409);
+    expect((await patch({ window })).status).toBe(400);
   });
 
   it('lets an owner change or clear the grouping, and refuses one the provider has no key for', async () => {
@@ -280,6 +408,30 @@ describe('creating a subscription', () => {
       expect(await stored()).toBe(0);
     },
   );
+
+  it('returns a specific refusal at the configured cap and still allows existing edits', async () => {
+    let maxPerUser = 1;
+    app = build(undefined, undefined, {
+      getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, maxPerUser } } },
+      }),
+    });
+    const connection = await bind();
+    const created = await create(connection);
+    expect(created.status).toBe(201);
+    const refused = await create(connection);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ code: 'subscription_limit' });
+    maxPerUser = 0;
+    const path = `/subscriptions/${created.body.id}`;
+    expect((await request(app).patch(path).send({ enabled: false })).status).toBe(200);
+    expect((await request(app).patch(path).send({ enabled: true })).status).toBe(200);
+    expect((await request(app).delete(path)).status).toBe(204);
+    expect((await create(connection)).body).toEqual({ code: 'subscription_limit' });
+  });
 
   it('refuses a connection that does not exist', async () => {
     const res = await create('conn_missing');
@@ -474,6 +626,29 @@ describe('the grant', () => {
       agentId: AGENT,
       invocationMode: 'delegated',
     });
+  });
+
+  it("reads every grant of the caller's subscriptions together, as the caller", async () => {
+    grantStates.mockResolvedValueOnce({ one: 'missing', two: 'active' });
+    const res = await request(app).get('/subscriptions/grants').set('x-tenant', 'tenant-a');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ states: { one: 'missing', two: 'active' } });
+    expect(grantStates).toHaveBeenCalledWith({ ownerId: OWNER, tenantId: 'tenant-a' });
+    await request(app).get('/subscriptions/grants').set('x-user', OTHER);
+    expect(grantStates).toHaveBeenLastCalledWith({ ownerId: OTHER, tenantId: null });
+  });
+
+  it('answers an unexpected failure with its code alone', async () => {
+    grantStates.mockRejectedValueOnce(new Error('acl store down at mongodb://secret'));
+    const res = await request(app).get('/subscriptions/grants');
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ code: 'subscription_unavailable' });
+  });
+
+  it('refuses a caller who is not signed in', async () => {
+    const res = await request(app).get('/subscriptions/grants').set('x-anonymous', '1');
+    expect(res.status).toBe(404);
+    expect(grantStates).not.toHaveBeenCalled();
   });
 });
 

@@ -94,18 +94,20 @@ npm run e2e:mock:redis
 
 Memory mode explicitly disables Redis. Redis mode defaults to database 15 with a `LibreChatE2E` key prefix, and fails closed: the test server pings Redis and verifies that the generation job manager did not silently fall back to memory. Override `REDIS_URI` or `E2E_REDIS_KEY_PREFIX` when needed.
 
-Pull request CI runs the complete mock suite in memory mode across forty shards, plus a
+Pull request CI runs the complete mock suite in memory mode across thirty-six shards, plus a
 focused Redis transport suite across four, planned from the same recorded timings. The Redis
 suite covers streaming fidelity, steering, interrupts, resumptions, HITL approvals, completion,
 thread folding, model icons, and usage:
 
 ```sh
-npx playwright test --config=e2e/playwright.config.mock.ts --shard=1/40
+npx playwright test --config=e2e/playwright.config.mock.ts --shard=1/36
 npm run e2e:mock:redis:transport
 ```
 
 The nightly schedule and manual workflow dispatch run the complete mock suite in both stream
-modes, across forty memory shards and ten Redis shards.
+modes, across thirty-six memory shards and ten Redis shards. A nightly whose head commit already
+has a green push run on `dev` runs the Redis shards alone, because that push run passed the same
+memory shards; a manual dispatch always runs both.
 
 The mock config runs one worker unless you pass `--workers`:
 

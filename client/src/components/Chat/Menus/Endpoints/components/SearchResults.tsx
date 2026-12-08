@@ -1,15 +1,17 @@
 import React, { Fragment, useCallback, useMemo } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { VisuallyHidden } from '@ariakit/react';
-import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { isAgentsEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
 import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
+import { modelSearchNames, shouldRenderEndpointOption } from '../utils';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import VirtualizedModelList from './VirtualizedModelList';
-import { shouldRenderEndpointOption } from '../utils';
+import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
 import { useFavorites } from '~/hooks';
@@ -60,23 +62,11 @@ function prepareSearchResults(
     const models = endpoint.models ?? [];
     const filteredModels = endpointMatches
       ? models
-      : models.filter((model) => {
-          let modelName = model.name;
-          if (
-            isAgentsEndpoint(endpoint.value) &&
-            endpoint.agentNames &&
-            endpoint.agentNames[model.name]
-          ) {
-            modelName = endpoint.agentNames[model.name];
-          } else if (
-            isAssistantsEndpoint(endpoint.value) &&
-            endpoint.assistantNames &&
-            endpoint.assistantNames[model.name]
-          ) {
-            modelName = endpoint.assistantNames[model.name];
-          }
-          return modelName.toLowerCase().includes(lowerQuery);
-        });
+      : models.filter((model) =>
+          modelSearchNames(endpoint, model.name).some((name) =>
+            name.toLowerCase().includes(lowerQuery),
+          ),
+        );
 
     if (!filteredModels.length && !showMarketplace) {
       return [];
@@ -173,6 +163,7 @@ interface SearchResultsProps {
 }
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
+  const lang = useLocale();
   const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
     useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
@@ -217,51 +208,66 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
+          const label = resolveLocalizedString(spec.label, lang, spec.name) || spec.name;
+          const description =
+            spec.description != null
+              ? resolveLocalizedString(spec.description, lang, '') || undefined
+              : undefined;
           return (
-            <MenuItem
+            <OverflowTooltip
               key={spec.name}
-              onClick={() => handleSelectSpec(spec)}
-              aria-selected={selectedSpec === spec.name || undefined}
-              aria-posinset={resultOffset + 1}
-              aria-setsize={listboxSetSize}
-              className={cn(
-                'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
-                spec.description ? 'items-start' : 'items-center',
-              )}
-            >
-              <div
-                className={cn(
-                  'flex w-full min-w-0 gap-2 px-1 py-1',
-                  spec.description ? 'items-start' : 'items-center',
-                )}
-              >
-                {(spec.showIconInMenu ?? true) && (
-                  <div className="shrink-0">
-                    <SpecIcon
-                      currentSpec={spec}
-                      endpointsConfig={endpointsConfig}
-                      agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
-                    />
-                  </div>
-                )}
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate text-start">{spec.label}</span>
-                  <SpecDescription description={spec.description} />
-                </div>
-              </div>
-              {selectedSpec === spec.name && (
-                <>
-                  <CheckCircle2
+              description={label}
+              side="top"
+              focusOutline="hidden"
+              tabIndex={-1}
+              render={
+                <MenuItem
+                  onClick={() => handleSelectSpec(spec)}
+                  aria-selected={selectedSpec === spec.name || undefined}
+                  aria-posinset={resultOffset + 1}
+                  aria-setsize={listboxSetSize}
+                  className={cn(
+                    'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
+                    description ? 'items-start' : 'items-center',
+                  )}
+                >
+                  <div
                     className={cn(
-                      'text-text-primary size-4 shrink-0',
-                      spec.description ? 'mt-1' : '',
+                      'flex w-full min-w-0 gap-2 px-1 py-1',
+                      description ? 'items-start' : 'items-center',
                     )}
-                    aria-hidden="true"
-                  />
-                  <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-                </>
-              )}
-            </MenuItem>
+                  >
+                    {(spec.showIconInMenu ?? true) && (
+                      <div className="shrink-0">
+                        <SpecIcon
+                          currentSpec={spec}
+                          endpointsConfig={endpointsConfig}
+                          agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
+                        />
+                      </div>
+                    )}
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                      <span data-overflow-target="" dir="auto" className="max-w-full truncate">
+                        {label}
+                      </span>
+                      <SpecDescription description={description} />
+                    </div>
+                  </div>
+                  {selectedSpec === spec.name && (
+                    <>
+                      <CheckCircle2
+                        className={cn(
+                          'text-text-primary size-4 shrink-0',
+                          description ? 'mt-1' : '',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
+                    </>
+                  )}
+                </MenuItem>
+              }
+            />
           );
         }
 

@@ -19,12 +19,14 @@ const {
   resolveRequestTenantId,
   countTokens,
   getBalanceConfig,
-  omitTitleOptions,
+  prepareTitleClientOptions,
   getProviderConfig,
   resolveTitleConfig,
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  prefetchMCPConfig,
+  createMCPConfigResolver,
   isMemoryAgentEnabled,
   recordCollectedUsage,
   resolveRunUsageContext,
@@ -88,6 +90,9 @@ const {
   canAgentGraphPause,
   resolveRunPause,
   waitsUnattended,
+  showsApprovalCard,
+  resolveAgentBuilderRunApproval,
+  resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -168,6 +173,7 @@ const {
   createAgentMemoryCallback,
   assertAgentAttachmentLimits,
   collectTurnHistoricalIds,
+  includePrimedChatImageIds,
   assertAgentAttachmentTopology,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
@@ -199,7 +205,7 @@ const {
   createPrivateTextInitialAdmissionCallback,
   withPrivateTextAdmissionConfig,
   requirePrivateTextAdmission,
-  rejectPrivateTextAdmission,
+  settlePrivateTextCompletion,
   createInitialModelBoundAdmissionCallback,
   hasModelBoundContentProtection,
   allowsAssistantSideEffects,
@@ -237,6 +243,8 @@ const {
   hasEntityEmbeddings,
   restoreGoogleThoughtSignatures,
   getGoogleHistoryFormatOptions,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } = require('@librechat/api');
 const {
   Run,
@@ -1004,7 +1012,11 @@ class AgentClient extends BaseClient {
       getReqData: (data = {}) => {
         getReqData?.(data);
         if (data.userMessagePromise instanceof Promise) {
-          store.registerParentPersistence(subagentTasks.scopeId, data.userMessagePromise);
+          store.registerParentPersistence(
+            subagentTasks.scopeId,
+            data.userMessagePromise,
+            this.options.req?.resolvedConversation,
+          );
         }
       },
     });
@@ -1998,7 +2010,12 @@ class AgentClient extends BaseClient {
   getTurnConversationFields(options, conversationId, endpointOptions, context) {
     const topLevelAgents = [options.agent, ...(this.agentConfigs?.values() ?? [])];
     return {
-      ...super.getTurnConversationFields(options, conversationId, endpointOptions, context),
+      ...super.getTurnConversationFields(
+        options,
+        conversationId,
+        includePrimedChatImageIds(endpointOptions, options.primedImageIds),
+        context,
+      ),
       preservedFields: getCodeApprovalPreservedFields(
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         options.req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
@@ -2199,7 +2216,7 @@ class AgentClient extends BaseClient {
       ...context,
       checkpointMessageOverlay: {
         source: 'skill',
-        messages: buildAgentEventActorSkillMessages(skillBodies),
+        messages: buildAgentEventActorSkillMessages(skillBodies, this.getEventActorAgents()),
       },
     };
   }
@@ -2349,6 +2366,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      omit: excludeAssistantPrefix,
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
@@ -2427,8 +2445,10 @@ class AgentClient extends BaseClient {
         }
       }
     }
+    const req = this.options.req;
+    const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
     /**
-     * Memory authorization/loading and MCP config resolution do not depend on
+     * Memory authorization/loading and any needed MCP config do not depend on
      * attachment hydration or prompt formatting. Start them before that work,
      * but keep the existing context-application barrier below.
      *
@@ -2439,7 +2459,7 @@ class AgentClient extends BaseClient {
     const sharedMemoryPromise = this.getSharedMemoryContext();
     const earlySharedContextPromise = Promise.all([
       sharedMemoryPromise,
-      resolveConfigServers(this.options.req),
+      prefetchMCPConfig(agentsById.values(), resolveMCPConfig),
     ]);
     void earlySharedContextPromise.catch(() => {});
     assertModelBoundContent({
@@ -2821,7 +2841,7 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
+    const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
@@ -3000,7 +3020,7 @@ class AgentClient extends BaseClient {
         agentId,
         logger,
         mcpManager,
-        configServers,
+        resolveMCPConfig,
         user: this.options.req.user,
         runContext: scopeRunContext(turnContext, agent, runContext),
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
@@ -3316,7 +3336,7 @@ class AgentClient extends BaseClient {
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,
@@ -3676,6 +3696,8 @@ class AgentClient extends BaseClient {
       agentId: usage?.agentId,
       byAgentId: this.options.endpointTokenConfigByAgentId,
       fallback: this.options.endpointTokenConfig,
+      resolver: this.options.resolveEndpointTokenConfig,
+      usage,
     });
   }
 
@@ -4306,7 +4328,9 @@ class AgentClient extends BaseClient {
         ? markToolApprovalAllowAlways(
             markNativeCodeToolApprovalRequests(interrupt.payload, reachableAgents),
             {
-              policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+              policy: resolveAgentBuilderAllowAlwaysPolicy(
+                appConfig?.endpoints?.[EModelEndpoint.agents],
+              ),
               agents: reachableAgents,
               aliases: getRunMCPToolAliases(run),
               storedTools: resolveRunToolApprovalAllows(
@@ -4445,6 +4469,7 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let completionContent;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -4473,6 +4498,11 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        asks: resolveAgentBuilderRunApproval({
+          config: agentsEConfig,
+          agents: topLevelAgents,
+          approvalCard: showsApprovalCard(this.options.req),
+        }).asks,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -4595,7 +4625,7 @@ class AgentClient extends BaseClient {
         payload,
       );
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
 
@@ -4752,6 +4782,7 @@ class AgentClient extends BaseClient {
           indexTokenCountMap,
           manualSkillPrimes,
           alwaysApplySkillPrimes,
+          agents: reachableAgents,
         });
         indexTokenCountMap = primeResult.indexTokenCountMap;
         if (primeResult.inserted > 0) {
@@ -4943,6 +4974,7 @@ class AgentClient extends BaseClient {
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
           hitlCapable: pause.capable,
+          approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
@@ -5012,6 +5044,7 @@ class AgentClient extends BaseClient {
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
           watch: this.options.watch,
+          sessionReads: this.options.sessionReads,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5145,7 +5178,9 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        run,
       });
+      completionContent = contentBeforeReshape;
     } catch (err) {
       if (
         err?.code === 'SCHEDULED_HITL_REQUIRES_SHARED_STORE' ||
@@ -5207,6 +5242,8 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        const protection = settleAssistantPrefix(run, err, this.metadata);
+        this.metadata = protection.fields;
         const videoError = resolveGoogleVideoError({
           error: err,
           provider: this.options.agent?.provider,
@@ -5216,6 +5253,7 @@ class AgentClient extends BaseClient {
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
             videoError ??
+            protection.notice ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',
@@ -5226,7 +5264,13 @@ class AgentClient extends BaseClient {
         });
       }
     } finally {
-      rejectPrivateTextAdmission(this.options.req);
+      settlePrivateTextCompletion(
+        this.options.req,
+        completionContent,
+        abortController?.signal,
+        run,
+        BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel,
+      );
       /** An aborted/erroring run can still have completed compaction before
        * the failure; retain that model-visible state for actor reconciliation. */
       await Promise.all([this.options.runFiles?.close(), this.options.sdkFiles?.close()]);
@@ -5428,15 +5472,13 @@ class AgentClient extends BaseClient {
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
       this.compactionSemanticIndexSnapshot =
         restoreCompactionSemanticIndexSnapshot(compactionSemanticIndex);
-      const agents = collectReachableAgents([
-        this.options.agent,
-        ...(this.agentConfigs?.size > 0 ? this.agentConfigs.values() : []),
-      ]);
+      const graphAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
+      const agents = collectReachableAgents(graphAgents);
       const dynamicToolContexts = getDynamicToolContexts(agents);
       const liveFiles = Array.isArray(this.options.attachments)
         ? [...this.options.attachments]
@@ -5519,14 +5561,16 @@ class AgentClient extends BaseClient {
           ]),
       );
       const resumeMcpManager = getMCPManager();
+      const req = this.options.req;
+      const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
       const resumedTurnContext = prepareResumedTurnContext({
-        req: this.options.req,
+        req,
         agent: this.options.agent,
         conversationId: this.conversationId,
         pin: turnContextAnchor,
         db,
       });
-      const [resumeScopedContext, resumeConfigServers] = await Promise.all([
+      const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
           attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5539,7 +5583,7 @@ class AgentClient extends BaseClient {
           endpointsByAgentId: resumeEndpointsByAgentId,
           tokenCountFn: (text) => countTokens(text),
         }),
-        resolveConfigServers(this.options.req),
+        prefetchMCPConfig(agents, resolveMCPConfig),
       ]);
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),
@@ -5580,7 +5624,7 @@ class AgentClient extends BaseClient {
               agentId: agent.id,
               logger,
               mcpManager: resumeMcpManager,
-              configServers: resumeConfigServers,
+              resolveMCPConfig,
               user: this.options.req.user,
               runContext: { agentFiles: scopedContext },
               ephemeralAgent:
@@ -5689,7 +5733,7 @@ class AgentClient extends BaseClient {
                   agentId: agent.id,
                   logger,
                   mcpManager: resumeMcpManager,
-                  configServers: resumeConfigServers,
+                  resolveMCPConfig,
                   user: this.options.req.user,
                   runContext: { agentFiles: scopedContext },
                 });
@@ -5770,7 +5814,7 @@ class AgentClient extends BaseClient {
           },
           require('~/server/services/Schedules').recordMCPToolAuthFailure,
         ),
-        agents,
+        agents: graphAgents,
         conversationId: this.conversationId,
         isTemporary: isTemporaryTurn(this.options.req),
         modelCallbacks: [
@@ -5784,6 +5828,7 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
@@ -5844,6 +5889,7 @@ class AgentClient extends BaseClient {
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
         watch: this.options.watch,
+        sessionReads: this.options.sessionReads,
       });
 
       if (!run) {
@@ -6142,39 +6188,11 @@ class AgentClient extends BaseClient {
     }
 
     /** @type {import('@librechat/agents').ClientOptions} */
-    clientOptions = { ...options.llmConfig };
-    if (options.configOptions) {
-      clientOptions.configuration = options.configOptions;
-    }
-
-    if (clientOptions.maxTokens != null) {
-      delete clientOptions.maxTokens;
-    }
-    if (clientOptions?.modelKwargs?.max_completion_tokens != null) {
-      delete clientOptions.modelKwargs.max_completion_tokens;
-    }
-    if (clientOptions?.modelKwargs?.max_output_tokens != null) {
-      delete clientOptions.modelKwargs.max_output_tokens;
-    }
-
-    /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
-     *  streaming, etc.), which would also drop its `defaultHeaders` — preserve the
-     *  original `clientOptions` object so gateway/reverse-proxy metadata still
-     *  reaches title requests (the proxy may require it for auth/routing). Restore
-     *  the SAME object reference, not a copy: the Vertex `createClient` closure from
-     *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
-     *  the very object the client is built from. */
-    const anthropicClientOptions = clientOptions?.clientOptions;
-
-    clientOptions = Object.assign(
-      Object.fromEntries(
-        Object.entries(clientOptions).filter(([key]) => !omitTitleOptions.has(key)),
-      ),
-    );
-
-    if (anthropicClientOptions?.defaultHeaders != null && clientOptions.clientOptions == null) {
-      clientOptions.clientOptions = anthropicClientOptions;
-    }
+    clientOptions = prepareTitleClientOptions({
+      llmConfig: options.llmConfig,
+      configOptions: options.configOptions,
+      titleMethod: titleConfig.titleMethod,
+    });
 
     if (
       provider === Providers.GOOGLE &&
@@ -6258,6 +6276,8 @@ class AgentClient extends BaseClient {
         balance: balanceConfig,
         transactions: transactionsConfig,
         messageId: this.responseMessageId,
+        endpointTokenConfig: options.endpointTokenConfig,
+        crossEndpoint: true,
       }).catch((err) => {
         logger.error(
           '[api/server/controllers/agents/client.js #titleConvo] Error recording collected usage',

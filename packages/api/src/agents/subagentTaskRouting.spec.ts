@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   SubagentTaskControlCommand,
   SubagentTaskControlResult,
@@ -184,6 +185,43 @@ function taskHandler(
 }
 
 describe('RedisSubagentTaskControlTransport', () => {
+  it('refreshes registrations without inheriting the first generation context', async () => {
+    const bus = new FakeRedisBus();
+    const generation = new AsyncLocalStorage<string>();
+    const transport = new RedisSubagentTaskControlTransport(
+      asRedis(bus.createClient()),
+      asRedis(bus.createClient()),
+      { registrationHeartbeatMs: 5 },
+    );
+    const observed: (string | undefined)[] = [];
+    try {
+      await transport.bind(taskHandler({ list: () => [snapshot({ taskId: 'task-1' })] }));
+      await new Promise<void>((resolve, reject) => {
+        const deadline = setTimeout(
+          () => reject(new Error('Registration was not refreshed')),
+          1000,
+        );
+        bus.registrationHook = async () => {
+          observed.push(generation.getStore());
+          if (observed.length === 2) {
+            clearTimeout(deadline);
+            resolve();
+          }
+        };
+        generation
+          .run('first generation', () => transport.registerTask('scope-1', 'task-1', 60_000))
+          .catch((error: unknown) => {
+            clearTimeout(deadline);
+            reject(error);
+          });
+      });
+      expect(observed).toEqual(['first generation', undefined]);
+    } finally {
+      await transport.destroy();
+      generation.disable();
+    }
+  });
+
   it('bounds a missing initial SUBSCRIBE acknowledgement and closes only its subscriber', async () => {
     jest.useFakeTimers();
     const bus = new FakeRedisBus();

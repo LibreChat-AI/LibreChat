@@ -25,10 +25,11 @@ const MineFilterToggle: React.FC<MineFilterToggleProps> = ({
           aria-label={localize('com_agents_my_agents')}
           size={iconOnly ? 'icon-sm' : 'compact'}
           aria-pressed={checked}
+          className="max-w-full min-w-0"
           onClick={() => onCheckedChange(!checked)}
         >
-          <Icon className="size-3.5" aria-hidden="true" />
-          {!iconOnly && localize('com_agents_my_agents')}
+          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+          {!iconOnly && <span className="truncate">{localize('com_agents_my_agents')}</span>}
         </Button>
       }
     />

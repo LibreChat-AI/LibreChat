@@ -21,6 +21,7 @@ const settingsContext: SettingsContextValue = {
   allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
+  hasEventConnections: false,
   hasPullRequestConnect: false,
   isTwoFactorPolicyProvider: true,
   twoFactorEnabled: false,
@@ -217,6 +218,22 @@ describe('settings registry', () => {
 
     it('hides the setting when stateful code sessions are unavailable', () => {
       expect(entry?.show?.({ ...settingsContext, hasStatefulCodeSessions: false })).toBe(false);
+    });
+  });
+
+  describe('event connections visibility', () => {
+    const entry = registry.find((setting) => setting.id === 'eventConnections');
+
+    it('places event connections in Account connected accounts beside Slack workspaces', () => {
+      expect(entry).toMatchObject({
+        tab: SettingsTabValues.ACCOUNT,
+        section: 'connections',
+      });
+    });
+
+    it('shows event connections only when hasEventConnections is true', () => {
+      expect(entry?.show?.(settingsContext)).toBe(false);
+      expect(entry?.show?.({ ...settingsContext, hasEventConnections: true })).toBe(true);
     });
   });
 

@@ -57,6 +57,7 @@ test.describe('message menu side panels', () => {
     const usagePanel = page.getByRole('menu', { name: 'Turn usage', exact: true });
     await expect(usagePanel).toBeVisible();
     await expect(usagePanel.getByTestId('message-turn-usage')).toBeVisible();
+    await expect(usagePanel).toBeFocused();
     await page.keyboard.press('ArrowLeft');
     await expect(usagePanel).toBeHidden();
     await expect(usageItem).toBeFocused();

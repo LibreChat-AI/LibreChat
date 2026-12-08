@@ -5,6 +5,7 @@ import {
   prepareTurnContext,
   readConversationAnchor,
   withContextAnchorSelect,
+  withContextAnchorRead,
   applyResumedTurnContext,
   storePendingContextAnchor,
   prepareResumedTurnContext,
@@ -191,6 +192,16 @@ describe('withContextAnchorSelect', () => {
     expect(withContextAnchorSelect(ON)).toBe('+contextAnchor');
     expect(withContextAnchorSelect({}, '-messages')).toBe('-messages');
     expect(withContextAnchorSelect(undefined)).toBeUndefined();
+  });
+});
+
+describe('withContextAnchorRead', () => {
+  it('adds the anchor to the getConvo options only with stableContext', () => {
+    const options = { omitMessages: true };
+    expect(withContextAnchorRead(ON, options)).toEqual({ omitMessages: true, contextAnchor: true });
+    expect(withContextAnchorRead(ON)).toEqual({ contextAnchor: true });
+    expect(withContextAnchorRead({}, options)).toBe(options);
+    expect(withContextAnchorRead(undefined)).toBeUndefined();
   });
 });
 

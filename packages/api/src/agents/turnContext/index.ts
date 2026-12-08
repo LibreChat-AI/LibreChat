@@ -28,6 +28,7 @@ export {
   prepareTurnContext,
   readConversationAnchor,
   withContextAnchorSelect,
+  withContextAnchorRead,
   applyResumedTurnContext,
   applyTurnContextToAgents,
   storePendingContextAnchor,

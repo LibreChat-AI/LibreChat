@@ -123,6 +123,7 @@ export function createRunArtifactSnapshotAdapter({
           fileSizeLimit: Math.min(fileSizeLimit, maxBytes),
           inspectContent,
           determineFileType,
+          metafileLimits: fileConfig.pptxMetafile,
         }),
     });
     signal?.throwIfAborted();

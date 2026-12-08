@@ -33,6 +33,7 @@ export * from './resize';
 export * from './retention';
 export * from './speech';
 export * from './sse';
+export * from './stt';
 export * from './sweep';
 export * from './usage';
 export * from './validation';

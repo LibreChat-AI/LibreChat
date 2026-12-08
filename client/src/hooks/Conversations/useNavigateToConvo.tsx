@@ -28,6 +28,11 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
 import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
@@ -131,15 +136,15 @@ const useNavigateToConvo = (index = 0) => {
   );
 
   const applyConversation = (conversation: TConversation) => {
-    const target = { ...conversation };
+    const target = { ...applyDraftApproval(queryClient, conversation) };
     clearModelForNonEphemeralAgent(target);
     setConversation(target);
     requestChatFocus();
   };
 
-  const fetchConversationRecord = (conversationId: string) =>
-    queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
-      dataService.getConversationById(conversationId),
+  const fetchRecord = (conversationId: string) =>
+    queryClient.fetchQuery([QueryKeys.conversation, conversationId], (request) =>
+      fetchConversationRecord(queryClient, conversationId, request),
     );
 
   /**
@@ -181,6 +186,7 @@ const useNavigateToConvo = (index = 0) => {
           !endpoints[stored.endpoint];
         data = keepTarget ? { ...stored, ...conversationTarget(cached) } : stored;
       }
+      if (response.conversationId === conversationId) data = mergeDraftApproval(queryClient, data);
       queryClient.setQueryData(key, data);
       logger.log('conversation', 'Refreshed cached conversation record', data);
       // Refresh only the routing fields so a stale row cannot undo a target change
@@ -232,7 +238,7 @@ const useNavigateToConvo = (index = 0) => {
     const routeAtStart = currentRoute();
     let record = conversation;
     try {
-      record = await fetchConversationRecord(conversationId);
+      record = await fetchRecord(conversationId);
       logger.log('conversation', 'Fetched fresh conversation data', record);
     } catch (error) {
       if (isCancelledError(error)) {

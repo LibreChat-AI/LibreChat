@@ -5,7 +5,11 @@ import React from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
-import type { TStartupConfig } from 'librechat-data-provider';
+import type {
+  DynamicSettingProps,
+  TEndpointsConfig,
+  TStartupConfig,
+} from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
@@ -13,20 +17,27 @@ import ModelPanel from './ModelPanel';
 
 const mockWebSearchAllowed = jest.fn(() => true);
 
+const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
 const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
+  Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
+  InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
+    <div>{content ?? text}</div>
+  ),
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
   Switch: ({
     id,
     checked,
+    disabled,
     onCheckedChange,
     'aria-label': ariaLabel,
   }: {
     id?: string;
     checked: boolean;
+    disabled?: boolean;
     onCheckedChange: (value: boolean) => void;
     'aria-label'?: string;
   }) => (
@@ -35,6 +46,7 @@ jest.mock('@librechat/client', () => ({
       type="button"
       role="switch"
       aria-checked={checked}
+      disabled={disabled}
       aria-label={ariaLabel}
       onClick={() => onCheckedChange(!checked)}
     />
@@ -79,10 +91,16 @@ jest.mock('~/components/SidePanel/Parameters/components', () => {
   const Stub = ({ settingKey }: { settingKey: string }) => (
     <div data-testid={`param-${settingKey}`} />
   );
+  const Switch = jest.requireActual('~/components/SidePanel/Parameters/DynamicSwitch').default;
   return {
     componentMapping: {
       slider: Stub,
-      switch: Stub,
+      switch: (props: DynamicSettingProps) =>
+        props.settingKey === 'web_search' || props.settingKey === 'useResponsesApi' ? (
+          <Switch {...props} />
+        ) : (
+          <Stub settingKey={props.settingKey} />
+        ),
       input: Stub,
       tags: Stub,
       textarea: Stub,
@@ -94,22 +112,25 @@ jest.mock('~/components/SidePanel/Parameters/components', () => {
 });
 
 jest.mock('~/data-provider', () => ({
-  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetEndpointsQuery: () => ({ data: mockEndpoints() }),
   useGetStartupConfig: () => ({ data: mockStartupConfig() }),
   useReasoningCapabilitiesQuery: () => ({ data: undefined }),
 }));
 
 jest.mock('~/Providers', () => ({
+  useChatContext: () => ({ preset: null }),
   useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
 }));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useHasAccess: () => mockWebSearchAllowed(),
+  useParameterEffects: jest.requireActual('~/hooks/Conversations/useParameterEffects').default,
 }));
 
 jest.mock('~/utils', () => ({
   cn: (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' '),
+  getModelLabel: jest.requireActual('~/utils/endpoints').getModelLabel,
 }));
 
 function TestForm({
@@ -161,8 +182,52 @@ function TestForm({
 describe('ModelPanel', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockEndpoints.mockReturnValue({});
     mockStartupConfig.mockReturnValue({});
     mockWebSearchAllowed.mockReturnValue(true);
+  });
+
+  it('updates Responses routing from the native web-search form field without rewriting it', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const model = 'gpt-6-cyber';
+    mockEndpoints.mockReturnValue({
+      [endpoint]: {
+        order: 0,
+        responsesApiRouting: {
+          [model]: {
+            default: false,
+            on: true,
+            off: false,
+            withWebSearch: { default: true, on: true, off: true },
+          },
+        },
+      },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole } = render(
+      <TestForm
+        defaultProvider={endpoint}
+        defaultModel={model}
+        defaultModelParameters={{ useResponsesApi: false }}
+        formRef={formRef}
+        models={{ [endpoint]: [model] }}
+        modelsReady={true}
+      />,
+    );
+    const responses = getByRole('switch', { name: 'com_endpoint_use_responses_api' });
+    const search = getByRole('switch', { name: 'com_ui_web_search' });
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
+    fireEvent.click(search);
+    expect(responses).toBeChecked();
+    expect(responses).toBeDisabled();
+    expect(formRef.current?.getValues('model_parameters')).toEqual({
+      web_search: true,
+      useResponsesApi: false,
+    });
+    fireEvent.click(search);
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
   });
 
   it('explains a denied native search control without changing saved model parameters', () => {
@@ -217,6 +282,27 @@ describe('ModelPanel', () => {
       <TestForm defaultProvider="removed-provider" models={{}} modelsReady={true} />,
     );
     expect(queryByRole('status')).toBeNull();
+  });
+
+  it('displays a configured model label in the workspace header while keeping the model id', () => {
+    mockEndpoints.mockReturnValue({
+      custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider="custom"
+          defaultModel="custom-model"
+          formRef={formRef}
+          models={{ custom: ['custom-model'] }}
+          modelsReady={true}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
+    expect(formRef.current?.getValues('model')).toBe('custom-model');
   });
 
   it('declares the agent text-only from the switch below the model', () => {

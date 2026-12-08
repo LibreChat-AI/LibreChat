@@ -1,14 +1,15 @@
 import type {
+  IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
+import type {
   Agents,
   TFile,
   TPendingSteer,
   TMessageTrigger,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
-import type {
-  IAgentEventActorContextMeta,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -26,6 +27,7 @@ import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
+import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
 
 /**
@@ -203,6 +205,10 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact request-only message fields embedded at caller-authored paths. */
@@ -246,6 +252,8 @@ export interface SerializableJobData {
   turnContextAnchor?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -544,6 +552,8 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'ephemeralRun'
+    | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
     | 'sender'
@@ -589,6 +599,7 @@ export type JobMetadataPatch = Partial<
     | 'compactionSemanticIndex'
     | 'turnContextAnchor'
     | 'contextMeta'
+    | 'assistantBatch'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
@@ -771,6 +782,16 @@ export const STEER_ENQUEUE_QUEUE_FULL = -2;
 export const STEER_ENQUEUE_RECEIPT_FULL = -3;
 
 /** The store rejected a status CAS because its atomic deadline had elapsed. */
+export class JobCreationDeadlineError extends Error {
+  readonly code = 'GENERATION_ADMISSION_EXPIRED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('The delivery is too old to safely start a generation.');
+    this.name = 'JobCreationDeadlineError';
+  }
+}
+
 export class JobStatusTransitionDeadlineError extends Error {
   readonly notAfterMs: number;
 
@@ -1055,6 +1076,9 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** The latest observed epoch, or zero when no generation evidence exists. */
+  getGenerationEpoch?(streamId: string): Promise<number>;
+
   /** Only an active exact generation can enable, accept, or claim this one-shot request. */
   updateQueuedCompaction?(
     streamId: string,
@@ -1071,6 +1095,13 @@ export interface IJobStore {
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
+
+  /** Notified after this store's stale reap wins, with the job it reaped. The
+   * steers it parked can then be promoted; the reap itself never waits. */
+  setStaleReapHandler?(handler?: (job: SerializableJobData) => void): void;
+
+  /** Plain read of the parked payload, without the claim's owner gate or lease. */
+  readParkedSteers?(streamId: string): Promise<string | undefined>;
 
   initialize(): Promise<void>;
 
@@ -1254,6 +1285,7 @@ export interface IJobStoreV2 extends IJobStore {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData>;
 
   /** Remove transaction-time predecessor receipts after their handoff was

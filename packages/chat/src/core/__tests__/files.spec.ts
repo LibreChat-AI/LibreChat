@@ -1,5 +1,6 @@
 import type { ExtendedFile } from '../files';
 import {
+  usesImagePreview,
   formatPastedText,
   isInlineablePastedText,
   partitionComposerFiles,
@@ -192,5 +193,14 @@ describe('persisted text previews', () => {
   it('keeps the persisted snippet without a file-list entry after reload', () => {
     const files = [{ file_id: 'paste', type: 'text/plain', textPreview: 'persisted excerpt' }];
     expect(hydrateFileDeliveryMetadata(files, undefined, {})).toBe(files);
+  });
+});
+
+describe('usesImagePreview', () => {
+  it('excludes unconverted SVGs so they render as file cards instead of broken images', () => {
+    expect(usesImagePreview({ type: 'image/png', llmDeliveryPath: 'provider' })).toBe(true);
+    expect(usesImagePreview({ type: 'image/svg+xml', llmDeliveryPath: 'none' })).toBe(false);
+    expect(usesImagePreview({ type: 'image/svg', llmDeliveryPath: 'none' })).toBe(false);
+    expect(usesImagePreview({ type: 'image/png', llmDeliveryPath: 'text' })).toBe(false);
   });
 });

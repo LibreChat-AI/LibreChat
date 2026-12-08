@@ -1,7 +1,7 @@
 import { useMemo, useCallback } from 'react';
 import { v4 } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
-import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
+import { Constants, QueryKeys } from 'librechat-data-provider';
 import {
   getOptimisticMessages,
   isInitialNewConversation,
@@ -15,11 +15,19 @@ import type { ActiveJobsResponse } from '~/data-provider';
 import {
   adoptComposerConversation,
   bindComposerLaunch,
+  isNotFoundError,
   upsertConvoInAllQueries,
   removeConvoFromAllQueries,
   clearNewConversationAlias,
   invalidateConversationLists,
 } from '~/utils';
+import {
+  adoptDraftApproval,
+  applyDraftApproval,
+  forgetDraftApproval,
+  fetchConversationRecord,
+  refreshDraftApproval,
+} from '~/utils/draftApproval';
 import {
   queueTitleGeneration,
   streamStatusQueryKey,
@@ -84,7 +92,12 @@ export default function useResumableCache(
         return currentSubmission;
       }
 
-      const optimisticConversation = buildOptimisticConversation(currentSubmission, conversationId);
+      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
+      adoptDraftApproval(queryClient, currentSubmission, conversationId, hydrated);
+      const optimisticConversation = applyDraftApproval(
+        queryClient,
+        buildOptimisticConversation(currentSubmission, conversationId),
+      );
       const optimisticMessages = getOptimisticMessages(
         currentSubmission,
         conversationId,
@@ -105,7 +118,6 @@ export default function useResumableCache(
       );
       upsertConvoInAllQueries(queryClient, optimisticConversation);
 
-      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
       if (
         adoptComposerConversation(
           currentSubmission.conversation,
@@ -156,10 +168,18 @@ export default function useResumableCache(
         queryClient.invalidateQueries({ queryKey: streamStatusQueryKey(conversationId) }),
       addActiveJob: addJob,
       removeActiveJob: removeJob,
-      fetchConversation: (conversationId) =>
-        fetchConvoSnapshot(queryClient, conversationId, () =>
-          dataService.getConversationById(conversationId),
-        ),
+      fetchConversation: async (id, draft) => {
+        if (draft != null) adoptDraftApproval(queryClient, draft, id);
+        try {
+          return await fetchConvoSnapshot(queryClient, id, () =>
+            fetchConversationRecord(queryClient, id, undefined, draft != null),
+          );
+        } catch (error) {
+          if (draft != null && isNotFoundError(error)) forgetDraftApproval(queryClient, draft, id);
+          throw error;
+        }
+      },
+      refreshDraftApproval: (id) => refreshDraftApproval(queryClient, id),
       setConversation: (conversationId, conversation) =>
         queryClient.setQueryData([QueryKeys.conversation, conversationId], conversation),
       upsertConversation: (conversation) =>

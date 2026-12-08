@@ -1,10 +1,11 @@
 import { Constants } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
-import type { TitleClient, TitleGeneration, TitleRequest } from './generate';
+import type { TitleClient, TitleEnvironment, TitleGeneration, TitleRequest } from './generate';
 import type { TitleTasks } from './task';
 import { getConversationWriteContext } from '~/conversations/save';
 import { getAttachmentTitleText } from '~/files/context';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
+import { allowsAgentTitle } from './generate';
 
 /** The chat request fields a first turn's title reads. */
 export type TurnTitleRequest = TitleRequest & {
@@ -14,6 +15,7 @@ export type TurnTitleRequest = TitleRequest & {
 
 export type TurnTitleDependencies<R extends TurnTitleRequest> = {
   tasks: Pick<TitleTasks, 'admit'>;
+  env?: TitleEnvironment;
   /** Produces the title text; the task owns its deadline, save and delivery. */
   generate: (req: R, input: TitleGeneration) => Promise<string | undefined>;
 };
@@ -50,7 +52,7 @@ export type TurnTitle = {
 /**
  * Admits the title attempt of a conversation's first turn, before the start response lets the
  * browser ask about it. Returns `null` for a turn that gets no automatic title: a follow-up, an
- * existing or temporary conversation, or no generator.
+ * existing or temporary conversation, no generator, or request-wide policy disables titles.
  */
 export async function admitTurnTitle<R extends TurnTitleRequest>(
   deps: TurnTitleDependencies<R> | null | undefined,
@@ -63,7 +65,7 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
     !userId ||
     !turn.isNewConvo ||
     turn.parentMessageId !== Constants.NO_PARENT ||
-    req.body?.isTemporary
+    !allowsAgentTitle(req, deps.env)
   ) {
     return null;
   }

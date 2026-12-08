@@ -77,6 +77,7 @@ describe('sidebar labels switch', () => {
       );
       const control = screen.getByRole('switch');
       expect(control).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'com_nav_sidebar_enforced' })).toBeInTheDocument();
       expect(control).toHaveAttribute('aria-checked', String(configured));
       await user.click(control);
       expect(control).toHaveAttribute('aria-checked', String(configured));

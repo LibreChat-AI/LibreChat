@@ -40,7 +40,13 @@ const noop = async (): Promise<void> => undefined;
  * differs from the cached document, the full read runs as without the cache, so missing and
  * fenced users are told apart exactly as before.
  */
-export async function loadJwtUser(userId: string, deps: JwtUserLookupDeps): Promise<JwtUserLookup> {
+export async function loadJwtUser(
+  userId: unknown,
+  deps: JwtUserLookupDeps,
+): Promise<JwtUserLookup> {
+  if (typeof userId !== 'string' || userId.trim().length === 0) {
+    return { user: null, deleting: false, remember: noop };
+  }
   const cacheKey =
     deps.cacheMode === 'on'
       ? buildAuthUserDocCacheKey({ strategy: 'jwt', subject: userId })

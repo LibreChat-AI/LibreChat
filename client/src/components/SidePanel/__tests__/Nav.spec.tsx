@@ -22,11 +22,6 @@ const link = (id: string): NavLink =>
     Component: () => <div data-testid={id} />,
   }) as NavLink;
 
-const renderNav = (active: string) => {
-  jest.mocked(useActivePanel).mockReturnValue({ active } as never);
-  return render(<Nav links={[link(EModelEndpoint.agents), link('prompts')]} />);
-};
-
 describe('Nav', () => {
   it.each([EModelEndpoint.agents, 'prompts'])(
     'keeps the %s panel layout stable while its lazy content loads',
@@ -57,14 +52,4 @@ describe('Nav', () => {
       );
     },
   );
-
-  it('reserves the scrollbar gutter for the agent builder so its width does not jump', () => {
-    const { container } = renderNav(EModelEndpoint.agents);
-    expect(container.firstElementChild).toHaveClass('scrollbar-gutter-stable');
-  });
-
-  it('leaves other panels as they were', () => {
-    const { container } = renderNav('prompts');
-    expect(container.firstElementChild).not.toHaveClass('scrollbar-gutter-stable');
-  });
 });

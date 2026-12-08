@@ -67,6 +67,7 @@ export { default as DelayedRender } from './DelayedRender';
 export { default as CustomIcon } from './CustomIcon';
 export { default as ThemeSelector } from './ThemeSelector';
 export { default as InfoHoverCard } from './InfoHoverCard';
+export type { InfoHoverCardProps } from './InfoHoverCard';
 export { default as ControlCombobox } from './ControlCombobox';
 export { default as EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';

@@ -83,6 +83,7 @@ export function createUserMethods(
   /** Users' display names (name, else username) by id; an id that is not a user is left out. */
   getUserNames: (ids: string[]) => Promise<Map<string, string>>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
+  countUsersForBootstrap: () => Promise<number>;
   createUser: (
     data: CreateUserRequest,
     balanceConfig?: BalanceConfig,
@@ -314,6 +315,11 @@ export function createUserMethods(
   async function countUsers(filter: FilterQuery<IUser> = {}): Promise<number> {
     const User = mongoose.models.User;
     return await User.countDocuments(filter);
+  }
+
+  /** Read from the writer so a replica lag cannot recreate the first-user window. */
+  async function countUsersForBootstrap(): Promise<number> {
+    return await mongoose.models.User.countDocuments({}).read('primary');
   }
 
   /**
@@ -1275,6 +1281,7 @@ export function createUserMethods(
     findUsers,
     findOwnerContactUsers,
     countUsers,
+    countUsersForBootstrap,
     createUser,
     createUserIfAbsent,
     updateUser,
