@@ -226,10 +226,14 @@ export async function warnOnMissingSearchTokens(connection: Connection): Promise
     const scanned = checks.flatMap((check) => (check?.scanned ? [check] : []));
     if (scanned.length > 0) {
       const version = scanned.find((check) => check.version != null)?.version;
-      /** The remedy is known only for planner v1; a later planner that still scans gets the plan alone. */
+      /**
+       * The remedy is known only for DocumentDB planner v1. MongoDB 4.4 and older also report
+       * planner version 1 and DocumentDB documents no cheaper identity signal, so the advice
+       * names the engine it applies to instead of guessing it.
+       */
       const remedy =
         version == null || version === 1
-          ? ' Amazon DocumentDB query planner v1 uses an index for $regex only with hint(); set the cluster parameter plannerVersion to 2.0.'
+          ? ' If this is Amazon DocumentDB, its query planner v1 uses an index for $regex only with hint(): set the cluster parameter plannerVersion to 2.0.'
           : '';
       logger.warn(
         `[SearchTokenMigration] The database plans people search on ${scanned.map((check) => check.name).join(' and ')} as a collection scan although the search token indexes exist${version != null ? ` (query planner version ${version})` : ''}.${remedy}`,

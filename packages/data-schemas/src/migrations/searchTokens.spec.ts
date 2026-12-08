@@ -305,7 +305,7 @@ describe('warnOnMissingSearchTokens', () => {
       expect.stringContaining('users and groups as a collection scan'),
     );
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('(query planner version 1). Amazon DocumentDB query planner v1'),
+      expect.stringContaining('(query planner version 1). If this is Amazon DocumentDB'),
     );
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('plannerVersion to 2.0'));
   });
