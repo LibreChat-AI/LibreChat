@@ -286,10 +286,11 @@ jobs:
           artifact-ids: ${{ needs.summary.outputs.findings }}
           path: findings
           merge-multiple: true
+      # A selection that failed before resolving its commits still reports against the request.
       - env:
           GH_TOKEN: ${{ github.token }}
-          QUALITY_BASE: ${{ needs.select.outputs.base }}
-          QUALITY_HEAD: ${{ needs.select.outputs.head }}
+          QUALITY_BASE: ${{ needs.select.outputs.base || env.QUALITY_BASE }}
+          QUALITY_HEAD: ${{ needs.select.outputs.head || env.QUALITY_HEAD }}
           QUALITY_SELECT: ${{ needs.select.result }}
           QUALITY_HAS_MUTATIONS: ${{ needs.select.outputs.hasMutations }}
           QUALITY_SUMMARY: ${{ needs.summary.result }}

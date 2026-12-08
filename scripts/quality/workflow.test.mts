@@ -197,6 +197,10 @@ test('the merge decision waits on change risk only; mutation is advisory and run
   assert.equal(checkouts(publish)[0].with?.['sparse-checkout'], 'scripts/quality');
   assert.ok(publish.steps.every(({ run }) => !run?.includes('npm')));
   assert.ok(publish.steps.some(({ run }) => run === 'node scripts/quality/advisory.mts'));
+  // A selection that fails before resolving commits still reports against the requested head.
+  const advisory = publish.steps.find(({ run }) => run === 'node scripts/quality/advisory.mts')!;
+  assert.equal(advisory.env?.QUALITY_HEAD, '${{ needs.select.outputs.head || env.QUALITY_HEAD }}');
+  assert.equal(advisory.env?.QUALITY_BASE, '${{ needs.select.outputs.base || env.QUALITY_BASE }}');
   // The publisher reads only the findings file the trusted report step uploaded, by its id.
   const fetched = publish.steps.filter(({ uses }) => uses?.startsWith('actions/download-artifact'));
   assert.deepEqual(
