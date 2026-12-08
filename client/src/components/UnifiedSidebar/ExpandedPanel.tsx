@@ -18,6 +18,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { getRoutePageId } from '~/hooks/Nav/routePanels';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
@@ -194,6 +195,7 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
+  const routePageId = getRoutePageId(location.pathname);
   const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
   const hasParametersLink = links.some((link) => link.id === 'parameters');
   const hasMcpLink = links.some((link) => link.id === 'mcp-builder');
@@ -303,17 +305,13 @@ function ExpandedPanel({
               <NavIconButton
                 key={link.id}
                 link={link}
-                isActive={
-                  link.id === 'insights'
-                    ? isInsightsRoute
-                    : !isInsightsRoute && link.id === selectedPanel
-                }
+                isActive={routePageId ? link.id === routePageId : link.id === selectedPanel}
                 expanded={expanded ?? true}
                 setActive={setActive}
                 onExpand={onExpand}
                 onCollapse={onCollapse}
                 onNavigate={onNavigate}
-                onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
+                onLeaveInsights={routePageId ? onLeaveInsights : undefined}
                 showLabels={showLabels}
               />
             ))}

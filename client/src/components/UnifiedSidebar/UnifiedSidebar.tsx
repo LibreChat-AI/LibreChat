@@ -27,6 +27,7 @@ import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
+import { getRoutePageId } from '~/hooks/Nav/routePanels';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { createResizeMeasure } from './resize';
 import { useLocalize } from '~/hooks';
@@ -109,13 +110,14 @@ function UnifiedSidebar({
   }, [configSettled, allowLayoutTransition]);
 
   const links = useUnifiedSidebarLinks();
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const routePageId = getRoutePageId(location.pathname);
+  const isRoutePage = routePageId != null;
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
   const workspaceActiveId =
     presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
-  const routeActiveId = isInsightsRoute ? 'insights' : workspaceActiveId;
+  const routeActiveId = routePageId ?? workspaceActiveId;
   const panelExpanded =
-    expanded && !isInsightsRoute && !isWorkspacePath && presentation !== 'workspace';
+    expanded && !isRoutePage && !isWorkspacePath && presentation !== 'workspace';
   const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
   /** Stored widths describe the compact layout, so switching labels preserves panel space. */
   const labelWidth = railWidth - COLLAPSED_WIDTH;
@@ -193,11 +195,11 @@ function UnifiedSidebar({
   }, [navigate]);
 
   const handlePanelExpand = useCallback(() => {
-    if (isInsightsRoute) {
+    if (isRoutePage) {
       handleLeaveInsights();
     }
     handleExpand();
-  }, [handleExpand, handleLeaveInsights, isInsightsRoute]);
+  }, [handleExpand, handleLeaveInsights, isRoutePage]);
 
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {

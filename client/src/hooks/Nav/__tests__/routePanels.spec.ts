@@ -1,6 +1,6 @@
 import type { NavLink } from '~/common';
 import { resolveActivePanel } from '~/Providers/ActivePanelContext';
-import { getRoutePanelLinks } from '../routePanels';
+import { getRoutePanelLinks, getRoutePageId } from '../routePanels';
 
 const links = [{ id: 'conversations' }, { id: 'memories' }, { id: 'prompts' }] as NavLink[];
 const ids = (pathname: string) => getRoutePanelLinks(pathname, links).map((link) => link.id);
@@ -21,5 +21,16 @@ describe('getRoutePanelLinks', () => {
     expect(resolveActivePanel('memories', getRoutePanelLinks('/agents', links))).toBe(
       'conversations',
     );
+  });
+});
+
+describe('getRoutePageId', () => {
+  it.each([
+    ['/insights', 'insights'],
+    ['/projects', 'projects'],
+    ['/projects/abc', 'projects'],
+    ['/c/new', undefined],
+  ])('names the rail link a routed page belongs to for %s', (pathname, expected) => {
+    expect(getRoutePageId(pathname)).toBe(expected);
   });
 });

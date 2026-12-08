@@ -185,9 +185,11 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    const choices = await panels.count();
+    /** Projects opens its own page and closes the drawer, so it is not a panel to switch to. */
+    const switchable = panels.filter({ hasNotText: 'Projects' });
+    const choices = await switchable.count();
     expect(choices).toBeGreaterThan(1);
-    await panels.nth(1).click();
+    await switchable.nth(1).click();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     const after = await marketplace.boundingBox();
@@ -231,7 +233,7 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    await panels.nth(1).click();
+    await panels.filter({ hasNotText: 'Projects' }).nth(1).click();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     /** No footer beyond the safe-area inset (zero here): the panel runs to the drawer's bottom. */

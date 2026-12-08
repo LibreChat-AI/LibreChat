@@ -52,7 +52,7 @@ test.describe('Chat Projects permissions in the client', () => {
       const projectRequests = await reloadCounting(page);
       await openSidebar(page);
       await expect(page.getByRole('button', { name: 'All projects' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Projects', exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('nav-panel-projects')).toHaveCount(0);
       const history = page.getByRole('region', { name: 'Chats', exact: true });
       await expect(history).toBeVisible();
       await expect(history.getByText('Projects', { exact: true })).toHaveCount(0);
@@ -89,7 +89,7 @@ test.describe('Chat Projects permissions in the client', () => {
 
       const { page } = member;
       await reloadCounting(page);
-      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      await page.getByTestId('nav-panel-projects').click();
       await expect(page).toHaveURL(/\/projects$/);
       await page.goto('/projects?new=1', { timeout: 10000 });
       await expect(page.getByRole('main').getByText(name)).toBeVisible({ timeout: 15000 });
