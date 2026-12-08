@@ -31,13 +31,16 @@ describe('ProjectsGate', () => {
     expect(screen.getByTestId('projects-page')).toBeInTheDocument();
   });
 
-  it.each(['/workspace/projects', '/workspace/projects/abc'])('sends %s to a new chat without PROJECTS.USE', (path) => {
-    mockAccess.current = { loaded: true, canUse: false, canCreate: false };
-    renderAt(path);
-    expect(screen.getByTestId('new-chat')).toBeInTheDocument();
-    expect(screen.queryByTestId('projects-page')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('project-workspace')).not.toBeInTheDocument();
-  });
+  it.each(['/workspace/projects', '/workspace/projects/abc'])(
+    'sends %s to a new chat without PROJECTS.USE',
+    (path) => {
+      mockAccess.current = { loaded: true, canUse: false, canCreate: false };
+      renderAt(path);
+      expect(screen.getByTestId('new-chat')).toBeInTheDocument();
+      expect(screen.queryByTestId('projects-page')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('project-workspace')).not.toBeInTheDocument();
+    },
+  );
 
   it('waits for the role instead of redirecting a deep link early', () => {
     mockAccess.current = { loaded: false, canUse: false, canCreate: false };
