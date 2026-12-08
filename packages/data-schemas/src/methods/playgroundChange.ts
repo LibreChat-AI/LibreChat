@@ -12,6 +12,7 @@ import type { AppConfig, IConversation, IMessage } from '~/types';
 import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
 import { createChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter } from '~/utils/retention';
+import { FixedScheduleConflict } from './fixedSchedule';
 
 class Refusal extends Error {
   constructor(readonly code?: PlaygroundFailure) {
@@ -29,6 +30,7 @@ export async function writePlayground(
   retain?: () => Promise<Date | undefined>,
   author?: PlaygroundAuthor,
   config?: AppConfig['interfaceConfig'],
+  guardFixedSchedule = false,
 ): Promise<PlaygroundResult> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
@@ -68,7 +70,7 @@ export async function writePlayground(
     if (config?.retentionMode === RetentionMode.ALL) {
       deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
     }
-    return await playgroundHistory(Conversation, Message).write(
+    return await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
       scope,
       {
         action: change.action,
@@ -91,7 +93,8 @@ export async function writePlayground(
     );
   } catch (error) {
     if (error instanceof Refusal) return error.code ? { code: error.code } : null;
-    if (error instanceof PlaygroundHistoryBusy) return { code: 'conversation_busy' };
+    if (error instanceof PlaygroundHistoryBusy || error instanceof FixedScheduleConflict)
+      return { code: 'conversation_busy' };
     throw error;
   }
 }

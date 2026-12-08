@@ -1,7 +1,10 @@
+import { useStore } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { TooltipAnchor } from '@librechat/client';
+import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, Constants } from 'librechat-data-provider';
+import { submissionByIndex } from '@librechat/chat/react';
+import { TooltipAnchor, useMenuEscape, useToastContext } from '@librechat/client';
+import { hasConcreteConversationId, isInitialNewConversation } from '@librechat/chat';
 import { Check, ChevronDown, FilePen, FileQuestionMark, FileTerminal } from 'lucide-react';
 import type { TConversation, CodeApprovalMode, CodeEnvironmentMode } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
@@ -9,6 +12,9 @@ import type { SetterOrUpdater } from 'recoil';
 import type { TranslationKeys } from '~/hooks';
 import { chipClasses, chipMenuClasses, chipMenuItemClasses, chipMenuHeadingClasses } from './chip';
 import { useCodeApprovalModePreference } from '~/hooks/Agents/codeApprovalPreference';
+import { pickDraftApproval, recordSavedApproval } from '~/utils/draftApproval';
+import { getNewConversationDraftToken } from '~/utils/drafts';
+import { useCodeApprovalModeMutation } from '~/data-provider';
 import { useCodeApprovalMode, useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -41,12 +47,14 @@ const modeOptions: Record<
 
 export default function CodeApprovalMenu({
   conversation,
+  index = 0,
   addedConversation,
   codeEnvironmentMode,
   setConversation,
   disabled,
 }: {
   conversation: TConversation | null;
+  index?: number;
   addedConversation?: TConversation | null;
   /** The workspace mode the composer resolved for the next turn. */
   codeEnvironmentMode?: CodeEnvironmentMode;
@@ -55,43 +63,61 @@ export default function CodeApprovalMenu({
 }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const jotai = useStore();
+  const draftToken = getNewConversationDraftToken(index);
   const { available, modes, selected } = useCodeApprovalMode(
     conversation,
     addedConversation,
     codeEnvironmentMode,
   );
   const preference = useCodeApprovalModePreference();
+  const { showToast } = useToastContext();
+  const { mutate: saveMode } = useCodeApprovalModeMutation({
+    onError: (error) => {
+      /** A chat whose first save has not landed yet keeps the pick for its next message. */
+      if ((error as { response?: { status?: number } })?.response?.status === 404) return;
+      showToast({ message: localize('com_ui_code_approval_mode_save_error'), status: 'error' });
+    },
+  });
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const isOpen = menuStore.useState('open');
+  const handleEscape = useMenuEscape(menuStore);
 
   if (!available || selected == null) {
     return null;
   }
 
-  /** Navigation and run recovery rebuild the conversation from its detail
-   *  cache, so the pick lands there too, seeding the record from the live
-   *  conversation when none exists yet (the resumable transport seeds the same
-   *  key optimistically). A chat that has no id yet keeps the pick in
-   *  conversation state alone until the run assigns one. The pick is also this
-   *  browser's remembered default, so the next chat opens on it rather than back
-   *  at `ask`; policy is re-checked before it is ever shown or submitted. */
   const selectMode = (mode: CodeApprovalMode) => {
-    if (!modes.includes(mode)) {
-      return;
-    }
+    if (!modes.includes(mode)) return;
+    const record = conversation;
+    const id = record?.conversationId;
+    const draft = !hasConcreteConversationId(id);
+    if (draft && draftToken !== getNewConversationDraftToken(index)) return;
+
+    const submission = draft ? jotai.get(submissionByIndex(index)) : null;
+    const assigned =
+      submission?.conversation && isInitialNewConversation(submission)
+        ? pickDraftApproval(queryClient, submission, mode)
+        : undefined;
     preference.remember(mode);
     setConversation((current) =>
-      current == null ? current : { ...current, codeApprovalMode: mode },
+      current == null ||
+      (draft && current.conversationId !== id && current.conversationId !== assigned)
+        ? current
+        : { ...current, codeApprovalMode: mode },
     );
-    const record = conversation;
-    const conversationId = record?.conversationId;
-    if (record == null || conversationId == null || conversationId === Constants.NEW_CONVO) {
+    /** Stored on the server at once, so a response already running follows the pick. */
+    if (draft) {
+      if (assigned != null) saveMode({ conversationId: assigned, mode });
       return;
     }
-    queryClient.setQueryData<TConversation>([QueryKeys.conversation, conversationId], (cached) => ({
+    if (record == null || id == null) return;
+    recordSavedApproval(queryClient, id, mode);
+    queryClient.setQueryData<TConversation>([QueryKeys.conversation, id], (cached) => ({
       ...(cached ?? record),
       codeApprovalMode: mode,
     }));
+    saveMode({ conversationId: id, mode });
   };
 
   const SelectedIcon = modeOptions[selected].icon;
@@ -130,7 +156,13 @@ export default function CodeApprovalMenu({
           aria-hidden="true"
         />
       </TooltipAnchor>
-      <Ariakit.Menu portal={true} gutter={8} unmountOnHide={true} className={chipMenuClasses}>
+      <Ariakit.Menu
+        portal={true}
+        gutter={8}
+        unmountOnHide={true}
+        hideOnEscape={handleEscape}
+        className={chipMenuClasses}
+      >
         {/* Names the menu without adding an `h1` to the page outline. */}
         <Ariakit.MenuHeading render={<div />} className={chipMenuHeadingClasses}>
           {localize('com_ui_code_approval_mode')}

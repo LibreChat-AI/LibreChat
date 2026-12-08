@@ -106,6 +106,7 @@ describe('the helpers a reply is made with', () => {
     expect(replyTarget({ item: { key: 'github:pr:7#3' }, thread: '../x' })).toEqual({
       item: 'github:pr:7#3',
     });
+    expect(replyTarget({ item: { key: 'github:pr:7#3' }, groupWindow: true })).toBeNull();
     expect(replyTarget({ kind: 'invoice.paid' })).toBeNull();
     expect(replyTarget(null)).toBeNull();
     expect(replyTarget({ item: { key: 'x'.repeat(300) } })).toBeNull();
@@ -168,7 +169,7 @@ describe('posting an ended run back', () => {
     await run(deps);
     expect(posts).toEqual([
       [
-        '42',
+        connection,
         { item: 'github:pr:7#3', thread: '3200' },
         'The fix looks right.',
         'delivery-1',
@@ -205,7 +206,7 @@ describe('posting an ended run back', () => {
     const { deps, posts } = setup({ status: 'success' });
     await run(deps, 'skipped_cap');
     expect(posts).toEqual([
-      ['42', { item: 'github:pr:7#3' }, 'The fix looks right.', 'delivery-1', 'answer'],
+      [connection, { item: 'github:pr:7#3' }, 'The fix looks right.', 'delivery-1', 'answer'],
     ]);
   });
 
@@ -220,7 +221,7 @@ describe('posting an ended run back', () => {
     const { deps, answered, posts } = setup({ claim: { item: 'linear:session:s' }, awaits: true });
     await run(deps, 'interrupted');
     expect(posts).toEqual([
-      ['42', { item: 'linear:session:s' }, FAILED_REPLY, 'delivery-1', 'error'],
+      [connection, { item: 'linear:session:s' }, FAILED_REPLY, 'delivery-1', 'error'],
     ]);
     expect(deps.answer).not.toHaveBeenCalled();
     expect(answered).toEqual([{ state: 'sent' }]);
@@ -229,7 +230,9 @@ describe('posting an ended run back', () => {
   it('tells an item that waits on an answer that the run wrote none', async () => {
     const { deps, answered, posts } = setup({ answer: '', awaits: true });
     await run(deps);
-    expect(posts).toEqual([['42', { item: 'github:pr:7#3' }, EMPTY_REPLY, 'delivery-1', 'error']]);
+    expect(posts).toEqual([
+      [connection, { item: 'github:pr:7#3' }, EMPTY_REPLY, 'delivery-1', 'error'],
+    ]);
     expect(answered).toEqual([{ state: 'sent' }]);
   });
 

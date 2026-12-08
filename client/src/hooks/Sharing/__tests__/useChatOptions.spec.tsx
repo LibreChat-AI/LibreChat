@@ -190,7 +190,11 @@ describe('useChatOptions', () => {
       defaultOptions: { queries: { retry: false, cacheTime: Infinity } },
     });
     mockClient.current.setQueryData(startupConfigKey(false), {
-      interface: interfaceSchema.parse({ contextUsage: true, contextCost: false }),
+      interface: interfaceSchema.parse({
+        contextUsage: true,
+        contextCost: false,
+        playground: false,
+      }),
     });
     mockState.route = 'convo-1';
     mockState.activeJobs = [];

@@ -1,5 +1,6 @@
 const express = require('express');
 const request = require('supertest');
+const { Constants, EModelEndpoint, generationServer } = require('librechat-data-provider');
 const mockGetFiles = jest.fn();
 const mockCreateMessageFilterPii = jest.fn(() => (_req, _res, next) => next());
 const mockGetSafeErrorMetadata = jest.fn((error) => ({
@@ -15,6 +16,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,
   admitAssistantRequest: (...args) =>
     jest.requireActual('@librechat/api').admitAssistantRequest(...args),
   validateChatMessageIds: jest.requireActual(
@@ -24,8 +27,7 @@ jest.mock('@librechat/api', () => ({
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   createOpenIDTokenRefresh: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
-  createChatResumeContext: jest.requireActual('../../../../../packages/api/src/agents/hitl/context')
-    .createChatResumeContext,
+  createChatResumeContext: jest.requireActual('@librechat/api').createChatResumeContext,
   GenerationJobManager: {
     getJob: jest.fn(),
   },
@@ -92,7 +94,7 @@ describe('agents chat content filtering', () => {
 });
 
 describe('agents chat message-ID ingress', () => {
-  function createAuthenticatedApp() {
+  function createAuthenticatedApp(config) {
     const app = express();
     app.use(express.json({ limit: '3mb' }));
     app.use((req, res, next) => {
@@ -100,6 +102,7 @@ describe('agents chat message-ID ingress', () => {
         return res.sendStatus(401);
       }
       req.user = { id: 'user-123' };
+      req.config = config;
       next();
     });
     app.use('/api/agents/chat', require('../chat'));
@@ -109,6 +112,46 @@ describe('agents chat message-ID ingress', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  describe('tool result protection', () => {
+    const config = { config: { outputProtection: { version: 1, toolText: { timeoutMs: 5000 } } } };
+    const url = generationServer(EModelEndpoint.agents);
+    const body = {
+      text: 'What is 2 + 2?',
+      agent_id: 'agent_calculator',
+      parentMessageId: Constants.NO_PARENT,
+    };
+
+    it.each([url, '/api/agents/chat'])('admits fresh text at %s', async (path) => {
+      const controller = require('~/server/controllers/agents/request');
+      controller.mockImplementationOnce((req, res) => {
+        expect(jest.requireActual('@librechat/api').isInteractiveAssistantRequest(req)).toBe(true);
+        res.sendStatus(202);
+      });
+      await request(createAuthenticatedApp(config))
+        .post(path)
+        .set('Authorization', 'Bearer test-user')
+        .send(body)
+        .expect(202);
+      expect(controller).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['/api/agents/chat/openAI', {}],
+      ['/api/agents/chat/resume', {}],
+      [url, { parentMessageId: 'previous-message' }],
+      [url, { files: ['attachment'] }],
+    ])('rejects an unsupported turn at %s', async (path, override) => {
+      const response = await request(createAuthenticatedApp(config))
+        .post(path)
+        .set('Authorization', 'Bearer test-user')
+        .send({ ...body, ...override })
+        .expect(400);
+      expect(response.body.code).toBe('tool_output_unsupported');
+      expect(require('~/server/controllers/agents/request')).not.toHaveBeenCalled();
+      expect(require('~/server/controllers/agents/resume')).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['/', '/openAI', '/resume'])(

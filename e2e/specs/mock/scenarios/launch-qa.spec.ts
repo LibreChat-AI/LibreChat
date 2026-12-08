@@ -87,7 +87,7 @@ async function expectAuthorOnlyAnnounced(row: Locator, name?: string) {
 }
 
 const sectionHeading = (page: Page, name: string) =>
-  page.getByRole('button', { name, exact: true }).first();
+  page.getByRole('button', { name, exact: true }).and(page.locator('[aria-expanded]')).first();
 
 const textLeft = (page: Page, selector: string, text: string) =>
   page.evaluate(
@@ -343,7 +343,7 @@ test.describe('sidebar', () => {
       for (const heading of ['Projects', 'Chats']) {
         await expect
           .poll(async () => {
-            const left = await textLeft(page, 'button > span', heading);
+            const left = await textLeft(page, 'nav button > span', heading);
             return Math.abs((left ?? 0) - (await dateLeft()));
           })
           .toBeLessThan(1);

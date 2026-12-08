@@ -50,3 +50,23 @@ export const rowActionSlotClasses = ({ open = false }: { open?: boolean } = {}):
       'no-touch:group-focus-within:w-auto no-touch:group-focus-within:overflow-visible',
     ],
   );
+
+/**
+ * The cell a card's trailing control sits in: a square as tall as the card, with the control
+ * centred, so the gap above, below and beside it is the same on every card whatever its height.
+ */
+export const rowActionCellClasses =
+  'relative flex aspect-square shrink-0 items-center justify-center self-stretch';
+
+/**
+ * An action that sits beside the trailing control of a card, such as a pinned chat's Unpin.
+ * Placed in the trailing cell, against the control's own edge, with the gap the row's other
+ * action groups use, so the two read as one group while the control keeps the equal inset the
+ * cell gives it. Out of flow, so the cell keeps its square: `rowActionBesideReserve` holds the
+ * room it needs in the row.
+ */
+export const rowActionBesideClasses =
+  'absolute top-1/2 -translate-y-1/2 end-[calc(50%+var(--theme-button-height-xs)/2+0.125rem)]';
+
+/** The room in the row for the action `rowActionBesideClasses` places in the cell. */
+export const rowActionBesideReserve = 'ms-[var(--theme-button-height-xs)]';

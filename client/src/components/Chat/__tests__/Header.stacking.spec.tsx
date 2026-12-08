@@ -45,6 +45,8 @@ jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartupConfig.current }),
 }));
 jest.mock('~/hooks', () => ({ useHasAccess: () => false }));
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: null }) }));
+jest.mock('../Handoff/action', () => ({ useHandoffAction: () => undefined }));
 jest.mock('~/Providers', () => ({
   useChatContext: () => ({
     conversation: mockConversation.current,

@@ -1,6 +1,7 @@
 import { INSIGHTS_VERSION_MARKER_LIMIT } from 'librechat-data-provider';
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
+import { parseValidDate } from './dates';
 
 type VersionDay = {
   inUse: number | null;
@@ -32,11 +33,10 @@ export function getVersionDays(
   limit: number = INSIGHTS_VERSION_MARKER_LIMIT,
 ): VersionDay[] {
   const dated = versions
-    .filter((version) => version.savedAt != null)
-    .map((version) => ({
-      version: version.version,
-      day: dayKey(new Date(version.savedAt as string), timeZone),
-    }))
+    .flatMap((version) => {
+      const saved = parseValidDate(version.savedAt);
+      return saved ? [{ version: version.version, day: dayKey(saved, timeZone) }] : [];
+    })
     .sort((left, right) => left.version - right.version);
   const latest = dated.at(-1)?.version ?? null;
   const active = versions.find((version) => version.active)?.version ?? null;

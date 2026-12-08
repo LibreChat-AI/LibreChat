@@ -75,6 +75,10 @@ describe('validateFiles', () => {
     ['settings.reg', 'application/octet-stream'],
     ['settings.reg', 'text/x-ms-regedit'],
     ['script.ps1', 'application/octet-stream'],
+    ['records.jsonl', ''],
+    ['records.ndjson', ''],
+    ['records.jsonl', 'application/jsonl'],
+    ['records.ndjson', 'application/x-ndjson'],
   ])(
     'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
     (name, browserType) => {
@@ -94,11 +98,62 @@ describe('validateFiles', () => {
     expect(setError).toHaveBeenCalledWith('Unsupported file type: application/octet-stream');
   });
 
+  it.each([
+    ['email.msg', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['email.msg', 'application/x-msg'],
+    ['email.msg', 'application/vnd.ms-outlook'],
+  ])(
+    'normalizes %s ("%s") to application/vnd.ms-outlook and rejects it under the default allowlist',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(false);
+      expect(fileList[0].type).toBe('application/vnd.ms-outlook');
+      expect(setError).toHaveBeenCalledWith('Unsupported file type: application/vnd.ms-outlook');
+    },
+  );
+
+  it.each([
+    ['email.msg', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['email.msg', 'application/x-msg'],
+    ['email.msg', 'application/vnd.ms-outlook'],
+  ])(
+    'accepts %s ("%s") and normalizes it to application/vnd.ms-outlook when opted in',
+    (name, browserType) => {
+      endpointFileConfig = makeEndpointConfig({
+        supportedMimeTypes: [/^application\/vnd\.ms-outlook$/],
+      });
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('application/vnd.ms-outlook');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
   it('rejects inferred plain-text source files when a restricted endpoint excludes text/plain', () => {
     endpointFileConfig = makeEndpointConfig({
       supportedMimeTypes: [/^image\/(jpeg|png)$/],
     });
     const fileList = [makeFile('script.ahk', '', 128)];
+    const result = validateFiles({
+      files,
+      fileList,
+      setError,
+      endpointFileConfig,
+      fileConfig: defaultFileConfig,
+    });
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledWith('Unsupported file type: text/plain');
+  });
+
+  it('rejects JSON Lines uploads when a restricted endpoint allowlist excludes text/plain', () => {
+    endpointFileConfig = makeEndpointConfig({
+      supportedMimeTypes: [/^image\/(jpeg|png)$/],
+    });
+    const fileList = [makeFile('records.jsonl', '', 128)];
     const result = validateFiles({
       files,
       fileList,

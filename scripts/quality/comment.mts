@@ -27,11 +27,13 @@ export function parseCommand(body: string) {
   const parts = body.trim().split(/\s+/u);
   if (parts.shift() !== '/quality') return undefined;
   const command = parts.shift();
-  const check = command === 'check-all' ? 'both' : command;
+  // The merge decision is change risk only, so `check-all` (and its alias `both`) request risk.
+  // `mutation` requests an advisory sample that never touches the decision.
+  const check = command === 'check-all' || command === 'both' ? 'risk' : command;
   if (check === 'ignore' && !parts.length) {
     return { check, scopes: [] as string[], staticMutants: true };
   }
-  if (!check || !['risk', 'mutation', 'both'].includes(check)) throw new Error(usage);
+  if (!check || !['risk', 'mutation'].includes(check)) throw new Error(usage);
   const options = new Map<string, string>();
   for (const part of parts) {
     const match = /^(scopes|static)=([a-z,-]+)$/u.exec(part);
@@ -45,7 +47,7 @@ export function parseCommand(body: string) {
 }
 
 const usage =
-  'Use `/quality check-all|risk|mutation scopes=all|data-schemas,api,server static=off|on` or `/quality ignore`. Defaults: scopes=all static=off. Mutation supports data-schemas only.';
+  'Use `/quality check-all|risk scopes=all|data-schemas,api,server` for the merge decision, `/quality mutation static=off|on` for an advisory `data-schemas` mutation sample, or `/quality ignore`. Defaults: scopes=all static=off.';
 type Command = NonNullable<ReturnType<typeof parseCommand>>;
 export interface Request extends Command {
   request: number;
@@ -67,7 +69,7 @@ interface Pull {
   number: number;
   state: string;
   head: { sha: string };
-  base: { sha: string };
+  base: { ref: string; sha: string };
 }
 interface Run {
   id: number;
@@ -99,6 +101,8 @@ export interface Context {
   server: string;
   run: number;
   attempt: number;
+  /** The branch this workflow runs from; a mutation sample is dispatched on it. */
+  ref?: string;
 }
 
 /** Only our bot's validated records can link a run, decision and exact PR head. */
@@ -226,13 +230,18 @@ async function cancelRequest(api: API, context: Context, request: Request, run: 
 
 /** States exactly what `publishRun` and `gateDecision` treat as closing the gate. */
 export const GATE_FOOTER = [
-  'The gate opens only when the workflow, source selection, tooling verification, and every report',
-  "job succeed. A report job fails on a failed test in its workspace's own Jest run, a tool error,",
-  'a job timeout, or an incomplete mutation report, including a mutation shard that reaches its',
-  'execution budget. A cancelled workflow keeps the gate closed. Scores are advisory. A change-risk',
-  'file marked incomplete or unavailable, for example by a failed `api/` source-alias suite, does',
-  'not close the gate.',
+  'The gate opens only when the workflow, source selection, tooling verification, and every',
+  "change-risk job succeed. A change-risk job fails on a failed test in its workspace's own Jest",
+  'run, a tool error, or a job timeout. A cancelled workflow keeps the gate closed. Scores are',
+  'advisory. A change-risk file marked incomplete or unavailable, for example by a failed `api/`',
+  'source-alias suite, does not close the gate. Mutation results never hold the gate: mutation runs',
+  'after merge on `dev`, and `/quality mutation` adds an advisory sample for this PR.',
 ].join(' ');
+
+/** First line of the one advisory mutation-sample comment per PR. */
+export const SAMPLE_MARKER = '<!-- quality-mutation-sample -->';
+/** The advisory workflow a `/quality mutation` request dispatches. */
+export const MUTATION_WORKFLOW = 'mutation.yml';
 
 /** change-quality.yml's trusted job that bundles every report, and its upload steps.
  * `workflow.test.mts` asserts the workflow uses these exact names. */
@@ -266,10 +275,13 @@ export function renderRequest(
   const scopes = request.scopes.join(', ') || 'none';
   const url = runURL(context, request.run);
   const risk = request.check === 'risk' || request.check === 'both' ? scopes : 'none';
+  // Records from before mutation left the decision can still carry `both` or `mutation`.
   const mutation =
-    request.check !== 'risk' && request.scopes.includes('data-schemas')
-      ? 'data-schemas (four shards)'
-      : 'none';
+    request.check === 'risk'
+      ? 'not part of the decision. It runs after merge on `dev`; `/quality mutation` adds an advisory sample.'
+      : request.scopes.includes('data-schemas')
+        ? 'data-schemas (four shards)'
+        : 'none';
   return [
     `${PREFIX}${JSON.stringify(request)} -->`,
     HEADING,
@@ -292,9 +304,11 @@ export function renderRequest(
       ? []
       : [
           `- Scopes: **${scopes}**`,
-          `- Static mutants: **${request.staticMutants ? 'on' : 'off'}**${request.check === 'risk' ? ' (not used by change risk)' : ''}`,
+          ...(request.check === 'risk'
+            ? []
+            : [`- Static mutants: **${request.staticMutants ? 'on' : 'off'}**`]),
           `- Change risk: ${risk}`,
-          `- Mutation testing (experimental, \`data-schemas\` only): ${mutation}`,
+          `- Mutation testing: ${mutation}`,
         ]),
     ...(details ? ['', details] : []),
     '',
@@ -356,6 +370,67 @@ async function updateGate(api: API, context: Context, pr: number) {
   });
 }
 
+/** Creates or edits the PR's one advisory mutation comment. Only our bot's marked comment is
+ * edited, so a user comment that quotes the marker is never touched. */
+export async function upsertSample(api: API, pr: number, body: string) {
+  const existing = (await comments(api, pr)).find(
+    (item) =>
+      item.user.type === 'Bot' &&
+      item.user.login === 'github-actions[bot]' &&
+      item.body.startsWith(SAMPLE_MARKER),
+  );
+  await api.request(
+    existing ? 'PATCH' : 'POST',
+    existing ? `issues/comments/${existing.id}` : `issues/${pr}/comments`,
+    { body: `${SAMPLE_MARKER}\n${body}` },
+  );
+}
+
+/** Starts the advisory mutation workflow for the PR head. It writes no request record and no
+ * status, so the merge decision neither waits for it nor reads its result. */
+async function requestSample(
+  api: API,
+  context: Context,
+  pull: Pull,
+  command: Command,
+  comment: Comment,
+) {
+  if (!context.ref) throw new Error('The workflow ref is required to dispatch a mutation sample');
+  if (!SHA.test(pull.head.sha)) throw new Error('Invalid PR commit');
+  try {
+    await api.request('POST', `issues/comments/${comment.id}/reactions`, { content: 'eyes' });
+  } catch {
+    console.warn('Could not add the quality request reaction. Continuing the request.');
+  }
+  const branch = await api.request<{ commit?: { sha?: string } }>(
+    'GET',
+    `branches/${encodeURIComponent(pull.base.ref)}`,
+  );
+  const base = branch.commit?.sha ?? '';
+  if (!SHA.test(base)) throw new Error('Invalid base commit');
+  await api.request('POST', `actions/workflows/${MUTATION_WORKFLOW}/dispatches`, {
+    ref: context.ref,
+    inputs: {
+      base,
+      head: pull.head.sha,
+      pr: String(pull.number),
+      sample: 'on',
+      static: command.staticMutants ? 'on' : 'off',
+    },
+  });
+  await upsertSample(
+    api,
+    pull.number,
+    [
+      '### Mutation sample (advisory)',
+      '',
+      `**Queued** for \`${pull.head.sha}\`, requested by @${comment.user.login}. [Mutation Testing runs](${context.server}/${context.repository}/actions/workflows/${MUTATION_WORKFLOW}).`,
+      '',
+      'This sample does not affect the `Quality decision` status. This comment updates when it finishes.',
+    ].join('\n'),
+  );
+}
+
 /** Authorization precedes parsing or any expensive work. No comment text is executed. */
 export async function acceptRequest(api: API, context: Context, pr: number, comment: Comment) {
   if (!/^\/quality(?:\s|$)/u.test(comment.body.trim())) return;
@@ -383,6 +458,10 @@ export async function acceptRequest(api: API, context: Context, pr: number, comm
     await api.request('POST', `issues/${pr}/comments`, {
       body: `Quality request was not started.\n\n${error instanceof Error ? error.message : usage}`,
     });
+    return;
+  }
+  if (command.check === 'mutation') {
+    await requestSample(api, context, pull, command, comment);
     return;
   }
   const items = await comments(api, pr);
@@ -414,14 +493,23 @@ export async function acceptRequest(api: API, context: Context, pr: number, comm
     });
     return;
   }
-  // Re-running Actions preserves the original request's commit and options.
+  // A PR's base SHA can predate merges from its target branch. Freeze that branch's
+  // current tip for new checks; a rerun keeps the original snapshot.
+  let base = previous?.base ?? pull.base.sha;
+  if (!previous && command.check !== 'ignore') {
+    const branch = await api.request<{ commit?: { sha?: string } }>(
+      'GET',
+      `branches/${encodeURIComponent(pull.base.ref)}`,
+    );
+    base = branch.commit?.sha ?? '';
+  }
   const request: Request = {
     ...(previous ?? {
       ...command,
       request: comment.id,
       pr,
       head: pull.head.sha,
-      base: pull.base.sha,
+      base,
       actor: comment.user.login,
     }),
     run: context.run,
@@ -729,6 +817,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     server: env.GITHUB_SERVER_URL!,
     run: Number(env.GITHUB_RUN_ID),
     attempt: Number(env.GITHUB_RUN_ATTEMPT),
+    ref: env.GITHUB_REF_NAME,
   };
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, 'utf8'));
   if (process.argv[2] === 'request' && event.issue?.pull_request) {
@@ -742,8 +831,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           head: request.head,
           base: request.base,
           scope: request.scopes.join(','),
-          check: request.check,
-          static: request.staticMutants ? 'on' : 'off',
         })
           .map(([key, value]) => `${key}=${value}\n`)
           .join(''),

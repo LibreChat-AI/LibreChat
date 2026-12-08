@@ -10,6 +10,7 @@ does not enable motion outside a scope. Use `off` to veto motion inside a scope.
 `ActionIcon` adds a writing stroke to the new-chat pencil, hidden at rest.
 Brain flexes its canonical folds without extra particles. MCP slides its inner link
 and connected outer bands apart along their diagonal, then gently seats them again.
+Workflow relays a hand-off: the first node dips, the connector dims while it crosses, the second node dips and both settle.
 
 The recipe registry is an explicit list of moving SVG parts. Its selectors refer
 to the installed Lucide 0.528 artwork. Check those selectors when updating Lucide.
@@ -26,13 +27,23 @@ such as Copy to Check switches instantly through MorphIcon's static endpoint mod
 - Outbound movement reverses the current playhead at the same speed. Completed
   gestures that already returned to rest are removed immediately.
   Recipes declare `endsAtRest` for equivalent poses such as a complete turn.
-- Pointer press and keyboard activation preserve the gesture's speed. Hover and visible keyboard focus have independent ownership.
-- Transform origins use SVG view-box coordinates. Transforms and opacity do not
-  change layout. Bookmark uses native path interpolation with a fixed top edge.
-  No custom frame loop, timer, React hover state or per-icon hooks.
+- Fine-pointer hover only (`(hover: hover) and (pointer: fine)` with non-touch pointer).
+  Keyboard focus (`Tab` / `:focus-visible`), keyboard activation (`Enter` / `Space`), and touch
+  interactions stay immediate and static so focus feedback and taps remain responsive apart from
+  hover. Pointer press during an active fine-pointer hover preserves the gesture's speed.
+- Transform origins use SVG view-box coordinates applied statically on the target element (and
+  restored on cleanup) rather than animated per frame. Most recipes animate only `transform` and
+  `opacity` (`writing`, `custom-edit`, `log-out`, `bookmark`, `shield-check`, and `git-fork` stem
+  use transform/opacity equivalents). Three isolated path-morph recipes remain where affine
+  transforms would break connected seam geometry or compound-path anchoring: `brain` (connected lobe
+  arcs), `copy-compound` (`MorphIcon` single merged path), and `git-fork`'s curved crossbar.
+  No custom frame loop, timer, React hover state or per-icon hooks; icons stay static if WAAPI is
+  unavailable or rejects a keyframe property.
 - Reduced motion suppresses motion and cancels any active effect immediately.
 - Disable, detach, change glyph, hide the document, or blur the window: cancel
-  affected effects. Observers only exist while controls are engaged or returning.
+  affected effects. Each active control observes only its own subtree and non-subtree ancestor chain
+  (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
+  or once a `returnsToRest` gesture completes.
 
 Coverage is limited to sidebar navigation and panel controls, account and Help
 menus, and the Temporary Chat button. Message actions, composer controls, tool
@@ -55,7 +66,8 @@ original; they are not claimed to reproduce measured Discord icon animations.
 
 ## Verification
 
-Controller tests cover delegation, interruption, nested controls, keyboard press,
-reduced motion, disabled/detached controls, state swaps, portals and cleanup.
+Controller tests cover delegation, fine-pointer hover vs touch and keyboard modality, scoped
+observer isolation and cleanup, static transform-origin restoration, interruption, nested controls,
+reduced motion, disabled/detached controls, state swaps, portals, WAAPI fallback and cleanup.
 Check native animation playback in the running application as well: jsdom tests
 cannot prove browser interpolation or subjective motion quality.

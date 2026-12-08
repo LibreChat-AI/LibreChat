@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
   AgentTriggerDeliveryFailure,
@@ -15,7 +16,9 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from '~/types/triggerDelivery';
 import {
   AgentTriggerDeliveryConflictError,
@@ -166,6 +169,66 @@ describe('agent trigger delivery methods', () => {
     expect(terminal?.envelope).toEqual(input.envelope);
     expect(terminal?.deliveryKey).toBe(input.deliveryKey);
     expect(terminal?.tenantId).toBe(input.tenantId);
+  });
+
+  it('settles only the scoped manual fire and leaves its transport history intact', async () => {
+    const subscription = 'subscription-1';
+    const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2;
+    const event = {
+      type: MANUAL_SUBSCRIPTION_EVENT,
+      source: { type: 'subscription', id: subscription },
+    };
+    const input = enqueueInput({
+      envelope: { mode: 'fire', event },
+      requiredWorkerCapability: capability,
+    });
+    const { delivery } = await methods.enqueueAgentTriggerDelivery(input);
+    const scope = {
+      deliveryKey: input.deliveryKey,
+      subscription,
+      owner: delivery.user,
+      tenantId: delivery.tenantId ?? null,
+    };
+    await expect(methods.settleManualSubscriptionCap(scope)).resolves.toBe(false);
+
+    const result = { mode: 'fire', status: 'resumed', conversationId: 'conversation-1' };
+    const filter = { _id: delivery.id };
+    await Delivery.updateOne(filter, {
+      $set: { status: 'succeeded', result, attempts: 1, settledAt: START },
+    });
+    const before = await Delivery.findById(delivery.id).lean();
+    for (const mismatch of [
+      { owner: new mongoose.Types.ObjectId().toString() },
+      { tenantId: 'another-tenant' },
+      { subscription: 'another-subscription' },
+      { deliveryKey: 'another-delivery' },
+    ]) {
+      await methods.settleManualSubscriptionCap({ ...scope, ...mismatch });
+      expect((await Delivery.findById(delivery.id).lean())?.result).toEqual(result);
+    }
+
+    const fields = {
+      'envelope.mode': 'fire',
+      'envelope.event.type': event.type,
+      'envelope.event.source.type': event.source.type,
+      requiredWorkerCapability: capability,
+      'result.mode': result.mode,
+    };
+    for (const [field, value] of Object.entries(fields)) {
+      await Delivery.updateOne(filter, { $unset: { [field]: 1 } }, { timestamps: false });
+      await methods.settleManualSubscriptionCap(scope);
+      expect(await Delivery.findById(delivery.id).lean()).toMatchObject({
+        result: { status: 'resumed' },
+      });
+      await Delivery.updateOne(filter, { $set: { [field]: value } }, { timestamps: false });
+    }
+
+    await expect(methods.settleManualSubscriptionCap(scope)).resolves.toBe(true);
+    await expect(methods.settleManualSubscriptionCap(scope)).resolves.toBe(true);
+    expect(await Delivery.findById(delivery.id).lean()).toEqual({
+      ...before,
+      result: { mode: 'fire', status: 'skipped_cap' },
+    });
   });
 
   it('never lets receipt metric failures affect storage correctness', () => {
@@ -1542,6 +1605,7 @@ describe('agent trigger delivery methods', () => {
     AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
     AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
     AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+    AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   ])('keeps %s fenced through lease recovery', async (capability) => {
     const queued = await methods.enqueueAgentTriggerDelivery(
       enqueueInput({
@@ -1567,6 +1631,7 @@ describe('agent trigger delivery methods', () => {
         workerCapabilities: [
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+          AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
         ].filter((earlier) => earlier !== capability),
         claimToken: 'old-claim',
       }),

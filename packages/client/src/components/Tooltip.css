@@ -16,6 +16,51 @@
   max-width: 320px;
   word-wrap: break-word;
   text-align: start;
+  transform-origin: var(--popover-transform-origin, center);
+  opacity: 0;
+  transform: scale(0.97);
+  transition:
+    opacity 125ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 125ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.tooltip[data-side='top'] {
+  transform: translateY(4px) scale(0.97);
+}
+
+.tooltip[data-side='bottom'] {
+  transform: translateY(-4px) scale(0.97);
+}
+
+.tooltip[data-side='left'] {
+  transform: translateX(4px) scale(0.97);
+}
+
+.tooltip[data-side='right'] {
+  transform: translateX(-4px) scale(0.97);
+}
+
+.tooltip[data-enter] {
+  opacity: 1;
+  transform: translate(0, 0) scale(1);
+}
+
+.tooltip[data-leave] {
+  transition-duration: 90ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tooltip,
+  .tooltip[data-side],
+  .tooltip[data-enter],
+  .tooltip[data-leave] {
+    transform: none;
+    transition: none;
+  }
+
+  .tooltip[data-open]:not([data-placing]) {
+    opacity: 1;
+  }
 }
 
 @media (max-width: 640px) {

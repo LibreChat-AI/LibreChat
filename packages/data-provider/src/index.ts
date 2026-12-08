@@ -58,6 +58,7 @@ export * from './types/graph';
 export * from './types/insights';
 export * from './types/traces';
 export * from './types/transport';
+export * from './handoff';
 export type {
   OutputTextProtectionPolicy,
   OutputProtectionConfig,
@@ -73,6 +74,7 @@ export * from './types/background';
 export * from './types/pullRequest';
 export * from './types/eventTypes';
 export * from './events/fields';
+export type { ProviderDescriptor } from './descriptor';
 export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';
@@ -84,6 +86,8 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  chatResume,
+  fixedScheduleStream,
   sharedFileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
@@ -135,3 +139,4 @@ export * from './agents/references';
 
 export * from './compactionHistory';
 export * from './playground';
+export * from './memory';

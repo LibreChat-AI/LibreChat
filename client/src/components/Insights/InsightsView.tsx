@@ -1,8 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AlertCircle, Check, Minus } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, Check, Info, Minus, Search } from 'lucide-react';
-import { Button, Input, MultiSelect, Spinner, TooltipAnchor } from '@librechat/client';
+import {
+  Button,
+  FilterInput,
+  InfoHoverCard,
+  MultiSelect,
+  Spinner,
+  TooltipAnchor,
+} from '@librechat/client';
 import {
   resolveInsightsConfig,
   INSIGHTS_MAX_RANGE_DAYS,
@@ -17,6 +24,7 @@ import type {
   TInsightsUser,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
 import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import { useGetStartupConfig, useInsightsQuery } from '~/data-provider';
@@ -46,41 +54,37 @@ const ranges: Array<{ value: ShortcutRange; labelKey: TranslationKeys; days: num
 const dateRangeSelectionDelayMs = 350;
 const searchDelayMs = 350;
 
-function formatDate(value: string, locale: string) {
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(value));
+function displayUserName(name: string | null | undefined, localize: Localize) {
+  return (typeof name === 'string' ? name.trim() : '') || localize('com_insights_unknown_user');
 }
 
-function formatRecentChatDate(value: string, locale: string) {
-  const date = new Date(value);
-  const now = new Date();
-  const elapsedMinutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
-  const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+const isOverflowing = (event: React.MouseEvent<HTMLElement>) => {
+  const target = event.currentTarget;
+  return target.scrollWidth > target.clientWidth || target.scrollHeight > target.clientHeight;
+};
 
-  if (elapsedMinutes < 1) {
-    return relativeTime.format(0, 'minute');
+function TruncatedText({
+  text,
+  className,
+  dir,
+}: {
+  text: string;
+  className?: string;
+  dir?: 'ltr' | 'rtl' | 'auto';
+}) {
+  if (!text) {
+    return null;
   }
-  if (elapsedMinutes < 60) {
-    return relativeTime.format(-elapsedMinutes, 'minute');
-  }
-  if (elapsedMinutes < 24 * 60) {
-    return relativeTime.format(-Math.floor(elapsedMinutes / 60), 'hour');
-  }
-  if (elapsedMinutes < 7 * 24 * 60) {
-    return relativeTime.format(-Math.floor(elapsedMinutes / (24 * 60)), 'day');
-  }
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  }).format(date);
-}
-
-function displayUserName(name: string, localize: Localize) {
-  return name || localize('com_insights_unknown_user');
+  return (
+    <TooltipAnchor
+      description={text}
+      showOnHover={isOverflowing}
+      className="cursor-default"
+      render={<span dir={dir} className={cn('block', className)} />}
+    >
+      {text}
+    </TooltipAnchor>
+  );
 }
 
 function responseStatus(error: unknown) {
@@ -94,9 +98,19 @@ function getShortcutDateRange(range: ShortcutRange) {
 
 function UserCell({ name, email, localize }: { name: string; email: string; localize: Localize }) {
   return (
-    <div className="min-w-0">
-      <div className="text-text-primary truncate">{displayUserName(name, localize)}</div>
-      <div className="text-text-secondary truncate text-xs">{email}</div>
+    <div className="flex min-w-0 flex-col items-start">
+      <TruncatedText
+        text={displayUserName(name, localize)}
+        dir="auto"
+        className="text-text-primary max-w-full truncate"
+      />
+      {email && (
+        <TruncatedText
+          text={email}
+          dir="ltr"
+          className="text-text-secondary max-w-full truncate text-xs"
+        />
+      )}
     </div>
   );
 }
@@ -116,26 +130,36 @@ function TopUsersTable({
         <EmptyState message={localize('com_insights_no_data')} />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[26.25rem] text-start text-sm">
+          <table className="w-full min-w-[26.25rem] table-fixed text-start text-sm">
             <thead className="border-border-medium text-text-secondary border-b text-xs">
               <tr>
-                <th className="px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-                <th className="px-2 py-2 text-end font-medium">
+                <th scope="col" className="px-2 py-2 text-start font-medium">
+                  {localize('com_insights_user')}
+                </th>
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_messages')}
                 </th>
-                <th className="px-2 py-2 text-end font-medium">{localize('com_insights_chats')}</th>
+                <th
+                  scope="col"
+                  className="w-[5.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
+                  {localize('com_insights_chats')}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-border-light divide-y">
               {rows.map((entry) => (
                 <tr key={entry.userId} className="hover:bg-surface-hover">
-                  <td className="px-2 py-3">
+                  <td className="overflow-hidden px-2 py-3">
                     <UserCell {...entry} localize={localize} />
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.messages, locale)}
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.conversations, locale)}
                   </td>
                 </tr>
@@ -158,23 +182,21 @@ function ChurnedUsersTable({
   locale: string;
 }) {
   const definition = localize('com_insights_churned_users_definition');
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }),
+    [locale],
+  );
   return (
     <TablePanel
       title={
         <span className="inline-flex items-center gap-1.5">
           {localize('com_insights_churned_users')}
-          <TooltipAnchor
-            description={definition}
-            render={
-              <button
-                type="button"
-                aria-label={definition}
-                className="text-text-secondary hover:text-text-primary"
-              >
-                <Info className="size-4" aria-hidden="true" />
-              </button>
-            }
-          />
+          <InfoHoverCard text={definition} />
         </span>
       }
     >
@@ -185,17 +207,31 @@ function ChurnedUsersTable({
           <table className="w-full min-w-[35rem] table-fixed text-start text-sm">
             <thead className="border-border-medium text-text-secondary border-b text-xs">
               <tr>
-                <th className="w-[34%] px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-                <th className="w-[12%] px-2 py-2 text-end font-medium">
+                <th scope="col" className="px-2 py-2 text-start font-medium">
+                  {localize('com_insights_user')}
+                </th>
+                <th
+                  scope="col"
+                  className="w-[5.75rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_messages')}
                 </th>
-                <th className="w-[12%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[4.75rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_chats')}
                 </th>
-                <th className="w-[21%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_first_seen')}
                 </th>
-                <th className="w-[21%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_last_seen')}
                 </th>
               </tr>
@@ -206,17 +242,17 @@ function ChurnedUsersTable({
                   <td className="overflow-hidden px-2 py-3">
                     <UserCell {...entry} localize={localize} />
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.messages, locale)}
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.conversations, locale)}
                   </td>
                   <td className="text-text-secondary px-2 py-3 text-end whitespace-nowrap">
-                    {formatDate(entry.firstSeen, locale)}
+                    {formatDateWithFormatter(entry.firstSeen, dateFormatter)}
                   </td>
                   <td className="text-text-secondary px-2 py-3 text-end whitespace-nowrap">
-                    {formatDate(entry.lastSeen, locale)}
+                    {formatDateWithFormatter(entry.lastSeen, dateFormatter)}
                   </td>
                 </tr>
               ))}
@@ -251,6 +287,12 @@ function LatestConversations({
   localize: Localize;
   locale: string;
 }) {
+  const searchInputId = useId();
+  const normalizedPages = Number.isFinite(pages) && pages > 0 ? Math.floor(pages) : 0;
+  const normalizedPage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+  const totalPages = Math.max(1, normalizedPages);
+  const showPagination = rows.length > 0 || normalizedPage > 1 || normalizedPages > 1;
+
   return (
     <Panel className="overflow-hidden">
       <div className="mb-3 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -260,33 +302,42 @@ function LatestConversations({
           </h2>
           {isFetching && <Spinner tone="secondary" className="size-4" />}
         </div>
-        <div className="relative w-full sm:max-w-md">
-          <Search
-            className="text-text-secondary pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label={localize('com_insights_search_placeholder')}
-            className="pl-9"
-            maxLength={INSIGHTS_SEARCH_MAX_LENGTH}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={localize('com_insights_search_placeholder')}
-            value={search}
-          />
-        </div>
+        <FilterInput
+          inputId={searchInputId}
+          label={localize('com_insights_search_placeholder')}
+          maxLength={INSIGHTS_SEARCH_MAX_LENGTH}
+          onChange={(event) => setSearch(event.target.value)}
+          onClear={() => setSearch('')}
+          value={search}
+          containerClassName="w-full sm:max-w-md"
+        />
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[56.25rem] table-fixed text-start text-sm">
           <thead className="border-border-medium text-text-secondary border-b text-xs">
             <tr>
-              <th className="w-[7.5rem] px-2 py-2 font-medium">{localize('com_insights_date')}</th>
-              <th className="w-[12rem] px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-              <th className="w-[10rem] px-2 py-2 font-medium">{localize('com_insights_agent')}</th>
-              <th className="px-2 py-2 font-medium">{localize('com_insights_first_message')}</th>
-              <th className="w-20 px-2 py-2 text-end font-medium">
+              <th
+                scope="col"
+                className="w-[7.5rem] px-2 py-2 text-start font-medium whitespace-nowrap"
+              >
+                {localize('com_insights_date')}
+              </th>
+              <th scope="col" className="w-[12rem] px-2 py-2 text-start font-medium">
+                {localize('com_insights_user')}
+              </th>
+              <th scope="col" className="w-[10rem] px-2 py-2 text-start font-medium">
+                {localize('com_insights_agent')}
+              </th>
+              <th scope="col" className="px-2 py-2 text-start font-medium">
+                {localize('com_insights_first_message')}
+              </th>
+              <th
+                scope="col"
+                className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+              >
                 {localize('com_insights_messages')}
               </th>
-              <th className="w-20 px-2 py-2 text-end font-medium">
+              <th scope="col" className="w-24 px-2 py-2 text-end font-medium whitespace-nowrap">
                 {localize('com_insights_total_tokens')}
               </th>
             </tr>
@@ -300,19 +351,31 @@ function LatestConversations({
                 <td className="text-text-secondary px-2 py-3 whitespace-nowrap">
                   {formatRecentChatDate(conversation.date, locale)}
                 </td>
-                <td className="px-2 py-3">
+                <td className="overflow-hidden px-2 py-3">
                   <UserCell {...conversation} localize={localize} />
                 </td>
-                <td className="text-text-secondary truncate px-2 py-3">{conversation.agentName}</td>
-                <td className="max-w-xl px-2 py-3">
-                  <span className="line-clamp-2">
-                    {conversation.firstMessage || localize('com_insights_no_message')}
-                  </span>
+                <td className="overflow-hidden px-2 py-3">
+                  <div className="flex min-w-0 items-start">
+                    <TruncatedText
+                      text={conversation.agentName}
+                      dir="auto"
+                      className="text-text-secondary max-w-full truncate"
+                    />
+                  </div>
                 </td>
-                <td className="px-2 py-3 text-end tabular-nums">
+                <td className="max-w-xl px-2 py-3">
+                  <div className="flex min-w-0 items-start">
+                    <TruncatedText
+                      text={conversation.firstMessage || localize('com_insights_no_message')}
+                      dir="auto"
+                      className="line-clamp-2 max-w-full wrap-anywhere"
+                    />
+                  </div>
+                </td>
+                <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                   {formatExactValue(conversation.messages, locale)}
                 </td>
-                <td className="px-2 py-3 text-end tabular-nums">
+                <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                   {formatValue(conversation.totalTokens, locale)}
                 </td>
               </tr>
@@ -329,27 +392,31 @@ function LatestConversations({
           }
         />
       )}
-      <div className="border-border-light text-text-secondary mt-3 flex items-center justify-between gap-3 border-t pt-3 text-sm">
-        <span>{localize('com_insights_page_of', { page, pages })}</span>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching || page <= 1}
-            onClick={() => setPage((value) => Math.max(1, value - 1))}
-          >
-            {localize('com_ui_prev')}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching || page >= pages}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            {localize('com_ui_next')}
-          </Button>
+      {showPagination && (
+        <div className="border-border-light text-text-secondary mt-3 flex items-center justify-between gap-3 border-t pt-3 text-sm">
+          <span>
+            {localize('com_insights_page_of', { page: normalizedPage, pages: totalPages })}
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching || normalizedPage <= 1}
+              onClick={() => setPage((value) => Math.max(1, Math.min(value - 1, totalPages)))}
+            >
+              {localize('com_ui_prev')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching || normalizedPage >= totalPages}
+              onClick={() => setPage((value) => value + 1)}
+            >
+              {localize('com_ui_next')}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </Panel>
   );
 }
@@ -489,11 +556,19 @@ export default function InsightsView() {
   );
 
   const handleSelectDateRange = (startDate: Date, endDate: Date) => {
+    const validStart = parseValidDate(startDate);
+    const validEnd = parseValidDate(endDate);
+    if (!validStart || !validEnd) {
+      return;
+    }
     if (dateRangeSelectionTimeout.current != null) {
       window.clearTimeout(dateRangeSelectionTimeout.current);
     }
     dateRangeSelectionTimeout.current = window.setTimeout(() => {
-      setCustomDateRange({ startDate: new Date(startDate), endDate: new Date(endDate) });
+      setCustomDateRange({
+        startDate: new Date(validStart.getTime()),
+        endDate: new Date(validEnd.getTime()),
+      });
       setPage(1);
       dateRangeSelectionTimeout.current = undefined;
     }, dateRangeSelectionDelayMs);
@@ -675,7 +750,7 @@ export default function InsightsView() {
         </div>
       </header>
       <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <div className="flex w-full min-w-0 flex-col gap-3 px-8 pt-8 pb-4">
+        <div className="flex w-full min-w-0 flex-col gap-3 px-4 pt-4 pb-4 sm:px-5 md:px-6 lg:px-8 lg:pt-8">
           {insights.isFetching && <LoadingState message={localize('com_insights_loading')} />}
           {insights.isError && (
             <Panel className="flex items-center gap-2">
@@ -702,11 +777,14 @@ export default function InsightsView() {
                   <span>{localize('com_insights_no_activity')}</span>
                 ) : (
                   <time dateTime={data.summary.lastUsed}>
-                    {new Intl.DateTimeFormat(locale, {
-                      dateStyle: 'medium',
-                      timeStyle: 'short',
-                      timeZone,
-                    }).format(new Date(data.summary.lastUsed))}
+                    {formatDateWithFormatter(
+                      data.summary.lastUsed,
+                      new Intl.DateTimeFormat(locale, {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                        timeZone,
+                      }),
+                    )}
                   </time>
                 )}
               </p>

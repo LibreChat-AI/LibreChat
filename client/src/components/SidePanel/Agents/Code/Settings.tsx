@@ -1,16 +1,6 @@
 import { useCallback, useEffect, useId } from 'react';
 import { useFormContext } from 'react-hook-form';
-import {
-  Switch,
-  Dropdown,
-  HoverCard,
-  HoverCardPortal,
-  HoverCardContent,
-  HoverCardTrigger,
-  CircleHelpIcon,
-  Input,
-  Checkbox,
-} from '@librechat/client';
+import { Checkbox, Dropdown, InfoHoverCard, Input, Switch } from '@librechat/client';
 import {
   AgentCapabilities,
   MAX_ADDITIONAL_CODE_WORKSPACES,
@@ -157,38 +147,23 @@ export default function CodeSettings() {
 
   return (
     <div className="space-y-3">
-      <HoverCard openDelay={50}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <div className={codeEnabled ? 'text-sm' : 'text-text-tertiary text-sm'}>
-              {localize('com_ui_stateful_sessions')}
-            </div>
-            <HoverCardTrigger>
-              <span className="text-text-tertiary">
-                <CircleHelpIcon className="h-4 w-4" />
-              </span>
-            </HoverCardTrigger>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center space-x-2">
+          <div className={codeEnabled ? 'text-sm' : 'text-text-tertiary text-sm'}>
+            {localize('com_ui_stateful_sessions')}
           </div>
-          <HoverCardPortal>
-            <HoverCardContent side={ESide.Top} className="w-80">
-              <div className="space-y-2">
-                <p className="text-text-secondary text-sm">
-                  {localize('com_nav_info_stateful_sessions')}
-                </p>
-              </div>
-            </HoverCardContent>
-          </HoverCardPortal>
-          <Switch
-            id="stateful-code-sessions"
-            checked={enabled && codeEnabled === true}
-            onCheckedChange={handleChange}
-            className="ms-4"
-            data-testid="stateful-code-sessions"
-            disabled={codeEnabled !== true}
-            aria-label={localize('com_ui_stateful_sessions')}
-          />
+          <InfoHoverCard side={ESide.Top} text={localize('com_nav_info_stateful_sessions')} />
         </div>
-      </HoverCard>
+        <Switch
+          id="stateful-code-sessions"
+          checked={enabled && codeEnabled === true}
+          onCheckedChange={handleChange}
+          className="ms-4"
+          data-testid="stateful-code-sessions"
+          disabled={codeEnabled !== true}
+          aria-label={localize('com_ui_stateful_sessions')}
+        />
+      </div>
       {additionalMachines
         .filter((id) => !executionEnvironments.some((candidate) => candidate.id === id))
         .map((machineId) => (

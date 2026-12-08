@@ -121,6 +121,7 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
         noUpsert: true,
         preserveUpdatedAt: true,
         appendMessageIds: [],
+        omitMessages: true,
       },
     );
     if (saved != null && 'message' in saved) {

@@ -6,6 +6,7 @@ import {
   remember,
   leave,
   clear,
+  stage,
   take,
 } from '../pending';
 
@@ -96,6 +97,21 @@ describe('take', () => {
     expect(take('github', NOW + 1000)).toEqual(pending);
   });
 
+  it('scrubs before routing and carries the current callback even if tab storage rejects it', () => {
+    const write = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+    visit(`/events/connect/github?code=abc123&state=${STATE}#fragment`);
+
+    stage('github', NOW);
+
+    expect(window.location.href).toBe(`${window.location.origin}/events/connect/github`);
+    expect(take('github', NOW)).toMatchObject({ code: 'abc123', state: STATE });
+    clear();
+    expect(take('github', NOW)).toBeUndefined();
+    write.mockRestore();
+  });
+
   it('takes a query that is no callback off the address too, and keeps nothing', () => {
     visit('/events/connect/github?code=abc123');
 
@@ -148,13 +164,17 @@ describe('leaving and coming back', () => {
     },
   );
 
-  it.each(['//evil.example/x', 'https://evil.example/x', '/events/connect/github', ''])(
-    'leads back nowhere for %s',
-    (path) => {
-      remember(path);
-      expect(returnPath()).toBeUndefined();
-    },
-  );
+  it.each([
+    '//evil.example/x',
+    '/\\evil.example/x',
+    '/\t/evil.example/x',
+    'https://evil.example/x',
+    '/EVENTS/CONNECT/github',
+    '',
+  ])('leads back nowhere for %s', (path) => {
+    remember(path);
+    expect(returnPath()).toBeUndefined();
+  });
 
   it("names this app's own connect page as the callback address", () => {
     expect(callbackUrl('github')).toBe(`${window.location.origin}/events/connect/github`);

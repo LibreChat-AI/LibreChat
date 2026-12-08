@@ -6,6 +6,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
+import type { ManagedLane } from '~/methods/restoreAdmission';
 
 export const MAX_AGENT_EVENT_ACTOR_SKILLS = 64;
 export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;
@@ -275,6 +276,7 @@ export interface PlaygroundPublication {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
   playgroundReceipt?: {
@@ -285,6 +287,8 @@ export interface IConversation extends Document {
     action: string;
     base: string | null;
   };
+  fixedScheduleHold?: string;
+  fixedScheduleClaim?: string;
   messageHistoryRevision?: string;
   messageDeletionInProgress?: string;
   conversationId: string;
@@ -323,6 +327,8 @@ export interface IConversation extends Document {
   imageDetail?: string;
   agent_id?: string;
   codeApprovalMode?: CodeApprovalMode;
+  /** When the owner last chose `codeApprovalMode` outside a turn; server-written only. */
+  codeApprovalModeChangedAt?: Date;
   /** Private fence advanced when an admitted generation reads its decision. */
   codeEnvironmentRevision?: number;
   codeEnvironmentMode?: CodeEnvironmentMode;
@@ -335,6 +341,11 @@ export interface IConversation extends Document {
   laneGitSeq?: number;
   /** Moves and detaches of the workspace; fences lane reports from an earlier attachment. */
   codeAttachmentEpoch?: number;
+  /** Private state used only by the opt-in managed restore binding contract. */
+  codeRestoredLane?: ManagedLane & { environmentId: string };
+  codeRestoreGrant?: { token: string; fingerprint: string };
+  codeRunGrant?: { token: string; fingerprint: string };
+  codeRestoreCommit?: string;
   /** Immutable primary persisted-agent attribution for Insights. */
   initial_agent_id?: string | null;
   insightsRepair?: boolean;

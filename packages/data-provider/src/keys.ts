@@ -46,6 +46,7 @@ export enum QueryKeys {
   agents = 'agents',
   agent = 'agent',
   agentChannels = 'agentChannels',
+  handoffReceipt = 'handoffReceipt',
   responseReview = 'responseReview',
   channelLinkTicket = 'channelLinkTicket',
   channelLinks = 'channelLinks',
@@ -128,14 +129,19 @@ export enum QueryKeys {
   /* Scheduled chats */
   schedules = 'schedules',
   scheduleRuns = 'scheduleRuns',
+  fixedSchedulePause = 'fixedSchedulePause',
+  fixedScheduleStop = 'fixedScheduleStop',
   scheduleMCPConsent = 'scheduleMCPConsent',
   scheduleMCPOffer = 'scheduleMCPOffer',
   /* Agent event subscriptions */
   agentEventSubscriptions = 'agentEventSubscriptions',
   agentEventConnections = 'agentEventConnections',
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
+  /** The state of every grant the caller's subscriptions hold, read together for the list. */
+  agentEventSubscriptionGrants = 'agentEventSubscriptionGrants',
   agentEventWatches = 'agentEventWatches',
   agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
+  agentEventSubscriptionReceipt = 'agentEventSubscriptionReceipt',
   agentEventSubscriptionActivity = 'agentEventSubscriptionActivity',
   agentEventActivity = 'agentEventActivity',
   agentEventSetupAccess = 'agentEventSetupAccess',
@@ -173,6 +179,8 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  resumeFixedSchedule = 'resumeFixedSchedule',
+  stopFixedSchedule = 'stopFixedSchedule',
   trashFile = 'trashFile',
   restoreFile = 'restoreFile',
   purgeFile = 'purgeFile',
@@ -181,6 +189,8 @@ export enum MutationKeys {
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   approveCodeSetup = 'approveCodeSetup',
   denyCodeSetup = 'denyCodeSetup',
+  handoffProposal = 'handoffProposal',
+  handoffConfirmation = 'handoffConfirmation',
   responseReviewDecision = 'responseReviewDecision',
   responseCancel = 'responseCancel',
   agentChannels = 'agentChannels',
@@ -190,6 +200,7 @@ export enum MutationKeys {
   subagentControl = 'subagentControl',
   cancelBackgroundTasks = 'cancelBackgroundTasks',
   setFileExclusion = 'setFileExclusion',
+  setCodeApprovalMode = 'setCodeApprovalMode',
   queueLiveCompaction = 'queueLiveCompaction',
   enqueueAgentQueuedTurn = 'enqueueAgentQueuedTurn',
   cancelAgentQueuedTurn = 'cancelAgentQueuedTurn',
@@ -214,6 +225,7 @@ export enum MutationKeys {
   createAgentEventSubscription = 'createAgentEventSubscription',
   updateAgentEventSubscription = 'updateAgentEventSubscription',
   deleteAgentEventSubscription = 'deleteAgentEventSubscription',
+  runAgentEventSubscription = 'runAgentEventSubscription',
   testAgentEventSubscription = 'testAgentEventSubscription',
   deleteAgentEventWatch = 'deleteAgentEventWatch',
   confirmAgentEventSubscriptionGrant = 'confirmAgentEventSubscriptionGrant',

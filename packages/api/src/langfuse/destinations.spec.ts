@@ -29,6 +29,12 @@ jest.mock(
   { virtual: true },
 );
 
+/** `loadDestinations` resets the module registry for every test, which re-evaluated this package each
+ * time. It holds no state, so one copy serves every load. The name is specific to this file: without
+ * an import it is a script to TypeScript, and a top-level name would join the global scope. */
+const mockDestinationsDataProvider = jest.requireActual('librechat-data-provider');
+jest.mock('librechat-data-provider', () => mockDestinationsDataProvider);
+
 let fetchMock: jest.SpiedFunction<typeof fetch>;
 
 /** A fresh module instance per test, so each test's project-id cache (keyed by

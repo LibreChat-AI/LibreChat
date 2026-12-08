@@ -2,10 +2,10 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const { isEnabled } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { Strategy: AppleStrategy } = require('passport-apple');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createSocialUser, handleExistingUser } = require('./process');
-const socialLogin = require('./socialLogin');
+const appleStrategy = require('./appleStrategy');
+const { getProfileDetails } = appleStrategy;
 const { findUser } = require('~/models');
 const { User } = require('~/db/models');
 
@@ -45,7 +45,6 @@ describe('Apple Login Strategy', () => {
   let mongoServer;
   let appleStrategyInstance;
   const OLD_ENV = process.env;
-  let getProfileDetails;
 
   // Start and stop in-memory MongoDB
   beforeAll(async () => {
@@ -75,35 +74,6 @@ describe('Apple Login Strategy', () => {
     jest.clearAllMocks();
     await User.deleteMany({});
 
-    // Define getProfileDetails within the test scope
-    getProfileDetails = ({ idToken, profile }) => {
-      if (!idToken) {
-        logger.error('idToken is missing');
-        throw new Error('idToken is missing');
-      }
-
-      const decoded = jwt.decode(idToken);
-      if (!decoded) {
-        logger.error('Failed to decode idToken');
-        throw new Error('idToken is invalid');
-      }
-
-      console.log('Decoded token:', decoded);
-
-      logger.debug(`Decoded Apple JWT: ${JSON.stringify(decoded, null, 2)}`);
-
-      return {
-        email: decoded.email,
-        id: decoded.sub,
-        avatarUrl: null, // Apple does not provide an avatar URL
-        username: decoded.email ? decoded.email.split('@')[0].toLowerCase() : `user_${decoded.sub}`,
-        name: decoded.name
-          ? `${decoded.name.firstName} ${decoded.name.lastName}`
-          : profile.displayName || null,
-        emailVerified: true, // Apple verifies the email
-      };
-    };
-
     // Mock isEnabled based on environment variable
     isEnabled.mockImplementation((flag) => {
       if (flag === 'true') {
@@ -115,19 +85,7 @@ describe('Apple Login Strategy', () => {
       return false;
     });
 
-    // Initialize the strategy with the mocked getProfileDetails
-    const appleLogin = socialLogin('apple', getProfileDetails);
-    appleStrategyInstance = new AppleStrategy(
-      {
-        clientID: process.env.APPLE_CLIENT_ID,
-        teamID: process.env.APPLE_TEAM_ID,
-        callbackURL: `${process.env.DOMAIN_SERVER}${process.env.APPLE_CALLBACK_URL}`,
-        keyID: process.env.APPLE_KEY_ID,
-        privateKeyLocation: process.env.APPLE_PRIVATE_KEY_PATH,
-        passReqToCallback: false,
-      },
-      appleLogin,
-    );
+    appleStrategyInstance = appleStrategy({ secret: 'test-state-secret', secureCookie: true });
   });
 
   const mockProfile = {
@@ -154,6 +112,7 @@ describe('Apple Login Strategy', () => {
       const fakeDecodedToken = {
         email: 'john.doe@example.com',
         sub: 'apple-sub-1234',
+        email_verified: 'true',
         name: {
           firstName: 'John',
           lastName: 'Doe',
@@ -168,7 +127,6 @@ describe('Apple Login Strategy', () => {
       });
 
       expect(jwt.decode).toHaveBeenCalledWith('fake_id_token');
-      expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Decoded Apple JWT'));
       expect(profileDetails).toEqual({
         email: 'john.doe@example.com',
         id: 'apple-sub-1234',
@@ -197,8 +155,18 @@ describe('Apple Login Strategy', () => {
         avatarUrl: null,
         username: 'user_apple-sub-5678',
         name: 'John Doe',
-        emailVerified: true,
+        emailVerified: false,
       });
+    });
+    it('does not trust the string false for a managed account', () => {
+      jwt.decode.mockReturnValue({
+        sub: 'apple-sub',
+        email: 'managed@example.com',
+        email_verified: 'false',
+      });
+      expect(getProfileDetails({ idToken: 'token', profile: mockProfile }).emailVerified).toBe(
+        false,
+      );
     });
   });
 
@@ -210,6 +178,7 @@ describe('Apple Login Strategy', () => {
     const decodedToken = {
       email: 'jane.doe@example.com',
       sub: 'apple-sub-9012',
+      email_verified: true,
       name: {
         firstName: 'Jane',
         lastName: 'Doe',
@@ -266,7 +235,7 @@ describe('Apple Login Strategy', () => {
         username: 'jane.doe',
         name: 'Jane Doe',
         provider: 'apple',
-        providerId: 'apple-sub-9012',
+        appleId: 'apple-sub-9012',
         avatarUrl: 'old_avatar.png',
       });
 

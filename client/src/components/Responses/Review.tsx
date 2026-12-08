@@ -19,6 +19,7 @@ interface ReviewProps {
   userId: string;
   tenantId?: string;
   refresh: () => Promise<{ data?: ResponseReviewView; isError: boolean }>;
+  pending?: boolean;
 }
 
 export default function Review(props: ReviewProps) {
@@ -38,7 +39,7 @@ export default function Review(props: ReviewProps) {
   );
 }
 
-function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
+function Decision({ review, userId, tenantId, refresh, pending = false }: ReviewProps) {
   const localize = useLocalize();
   const mutation = useResponseReviewDecision(review.responseId, userId, tenantId);
   const [attempt, setAttempt] = useState<ResponseReviewDecision>();
@@ -61,6 +62,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   const running = review.status === 'queued' || review.status === 'in_progress';
   const actionAvailable = running && review.canSubmitDecision === true && !expired;
   const available = enabled && actionAvailable;
+  const showUnavailable = !actionAvailable || (!enabled && !pending);
   const saved = review.pendingDecision?.decision ?? attempt;
   const submit = useCallback(
     async (decision: ResponseReviewDecision) => {
@@ -133,7 +135,7 @@ function Decision({ review, userId, tenantId, refresh }: ReviewProps) {
   if (!action && !saved) return null;
   return (
     <section aria-label={localize('com_ui_response_review_decision')} className="space-y-3">
-      {!available && (
+      {showUnavailable && (
         <p role="status">
           {localize(expired ? 'com_ui_approval_expired' : 'com_ui_response_review_disabled')}
         </p>

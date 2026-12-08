@@ -40,6 +40,8 @@ export interface Resolved<Identity extends RunGrantIdentity = RunGrantIdentity> 
   /** The agent a refusal for want of a place names. */
   agentId?: string;
   options?: Omit<RunGrantExecutionOptions, 'without'>;
+  /** Claim run capacity only after its authorization is attached. */
+  admit?: () => Promise<void>;
 }
 
 /** A status a run's turn ends in, as the chat route reports it to the run's subject. */

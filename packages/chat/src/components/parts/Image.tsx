@@ -1,22 +1,25 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
-import { cn, Skeleton } from '@librechat/client';
+import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { apiBaseUrl } from 'librechat-data-provider';
+import { ArrowDownToLine, ImageOff } from 'lucide-react';
+import { cn, Button, Skeleton, useLocalize } from '@librechat/client';
 import type { CSSProperties } from 'react';
+import {
+  isImagePainted,
+  markImagePainted,
+  resetImageCaches,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from '../../core/dimensions';
 import { toAbsoluteFilePath } from '../../core/media';
 import DialogImage from './DialogImage';
 
 /** Max display height for chat images (Tailwind JIT class) */
 export const IMAGE_MAX_H = 'max-h-[45vh]' as const;
 
-/** Caches image dimensions by src so remounts can reserve space */
-const dimensionCache = new Map<string, { width: number; height: number }>();
-/** Tracks URLs that have been fully painted — skip skeleton on remount */
-const paintedUrls = new Set<string>();
-
 /** Test-only: resets module-level caches */
 export function _resetImageCaches(): void {
-  dimensionCache.clear();
-  paintedUrls.clear();
+  resetImageCaches();
 }
 
 export interface ImageProps {
@@ -44,7 +47,10 @@ const Image = ({
   width,
   height,
 }: ImageProps): React.JSX.Element => {
+  const localize = useLocalize();
   const [isOpen, setIsOpen] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   /** Root-relative server paths (`/images/...` static, `/api/...` downloads and
@@ -52,7 +58,10 @@ const Image = ({
    *  subpath deployment. */
   const absoluteImageUrl = useMemo(() => toAbsoluteFilePath(imagePath, apiBaseUrl()), [imagePath]);
 
-  const downloadImage = async () => {
+  const downloadImage = useCallback(async () => {
+    if (!absoluteImageUrl) {
+      return;
+    }
     try {
       const response = await fetch(absoluteImageUrl);
       if (!response.ok) {
@@ -79,21 +88,87 @@ const Image = ({
       link.click();
       document.body.removeChild(link);
     }
-  };
+  }, [absoluteImageUrl, altText]);
+
+  const validPropsDims = useMemo(() => parseImageDimensions(width, height), [width, height]);
 
   useEffect(() => {
-    if (width && height && absoluteImageUrl) {
-      dimensionCache.set(absoluteImageUrl, { width, height });
+    if (validPropsDims && absoluteImageUrl) {
+      cacheImageDimensions(absoluteImageUrl, validPropsDims.width, validPropsDims.height);
     }
-  }, [absoluteImageUrl, width, height]);
+  }, [absoluteImageUrl, validPropsDims]);
 
-  const dims = width && height ? { width, height } : dimensionCache.get(absoluteImageUrl);
-  const hasDimensions = !!(dims?.width && dims?.height);
+  const dims = validPropsDims ?? getCachedImageDimensions(absoluteImageUrl);
+  const hasDimensions = dims != null;
   /** Height over width: `.chat-image-sized` reserves the box the image will fill from it. */
   const ratio = hasDimensions
     ? ({ '--chat-image-ratio': dims.height / dims.width } as CSSProperties)
     : undefined;
-  const showSkeleton = hasDimensions && !paintedUrls.has(absoluteImageUrl);
+  const isPainted = loadedSrc === absoluteImageUrl || isImagePainted(absoluteImageUrl);
+  const hasError = absoluteImageUrl.length > 0 && failedSrc === absoluteImageUrl;
+  const showSkeleton = hasDimensions && !isPainted && !hasError;
+
+  const handleLoad = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      markImagePainted(absoluteImageUrl);
+      cacheImageDimensions(
+        absoluteImageUrl,
+        event.currentTarget.naturalWidth,
+        event.currentTarget.naturalHeight,
+      );
+      if (showSkeleton) {
+        setLoadedSrc(absoluteImageUrl);
+      }
+    },
+    [absoluteImageUrl, showSkeleton],
+  );
+
+  const handleError = useCallback(() => {
+    if (absoluteImageUrl) {
+      setFailedSrc(absoluteImageUrl);
+    }
+  }, [absoluteImageUrl]);
+
+  if (hasError) {
+    const label = altText?.trim();
+    const unavailableText = localize('com_ui_image_unavailable');
+    const downloadLabel = label
+      ? `${localize('com_ui_download')} ${label}`
+      : localize('com_ui_download');
+    return (
+      <div className={alignRight ? 'ms-auto' : undefined}>
+        <div
+          data-testid="image-error-fallback"
+          className={cn(
+            'border-border-light bg-surface-secondary text-text-secondary relative mt-1 flex w-full max-w-lg items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm',
+            className,
+          )}
+        >
+          <div
+            role="img"
+            aria-label={label ? `${label} — ${unavailableText}` : unavailableText}
+            className="flex min-w-0 items-center gap-3"
+          >
+            <ImageOff className="size-5 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              {label && <div className="text-text-primary truncate font-medium">{label}</div>}
+              <div className="text-text-secondary text-xs">{unavailableText}</div>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => void downloadImage()}
+            aria-label={downloadLabel}
+            className="shrink-0"
+          >
+            <ArrowDownToLine className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={alignRight ? 'ms-auto' : undefined}>
@@ -104,9 +179,9 @@ const Image = ({
         aria-haspopup="dialog"
         onClick={() => setIsOpen(true)}
         className={cn(
-          'border-border-light text-text-secondary-alt relative mt-1 w-full max-w-lg cursor-pointer overflow-hidden rounded-lg border shadow-md transition-shadow',
+          'border-border-light text-text-secondary-alt relative mt-1 max-w-lg cursor-pointer overflow-hidden rounded-lg border shadow-md transition-shadow',
           'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary focus:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2',
-          hasDimensions && 'chat-image-sized',
+          hasDimensions ? 'chat-image-sized w-full' : 'w-fit',
           className,
         )}
         style={ratio}
@@ -115,7 +190,8 @@ const Image = ({
         <img
           alt={altText}
           src={absoluteImageUrl}
-          onLoad={() => paintedUrls.add(absoluteImageUrl)}
+          onLoad={handleLoad}
+          onError={handleError}
           className={cn(
             'relative block text-transparent',
             hasDimensions
@@ -131,6 +207,7 @@ const Image = ({
         downloadImage={downloadImage}
         args={args}
         triggerRef={triggerRef}
+        title={altText || undefined}
       />
     </div>
   );

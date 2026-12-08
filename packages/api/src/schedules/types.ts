@@ -1,6 +1,8 @@
 import type {
+  FixedScheduleDrain,
   ScheduleMethods,
   ISchedule,
+  IScheduleRun,
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
@@ -14,6 +16,9 @@ import type { SlotClaimResult } from './capacity';
 export interface ScheduleLimits {
   /** Feature-level switch: when false the engine claims/fires nothing. */
   enabled: boolean;
+  /** Owner approval and replay of existing fixed pauses. Does not enable dispatch. */
+  fixed?: boolean;
+  fixedDispatch?: boolean;
   mcpConsent?: {
     enabled: boolean;
     maxLifetimeHours: number;
@@ -199,6 +204,8 @@ export interface ScheduleEngineDeps {
   /** Retried even when Mongo has no active/unbookkept run left to enumerate. Resolves how many
    *  retained jobs it examined when it reports one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
+  reconcileFixedHolds?: (olderThan: Date, limit: number) => Promise<void>;
+  drainFixedRun?: (run: IScheduleRun, userId: string) => Promise<boolean>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;
@@ -307,6 +314,8 @@ export interface ScheduleEngineDeps {
 
 /** The immutable scheduled identity of a generation job, for reconcile/abort fencing. */
 export interface JobIdentity {
+  fixedSchedule?: true;
+  fixedDrain?: FixedScheduleDrain;
   createdAt?: number;
   scheduleId: string;
   scheduledFor: string | Date;
@@ -314,6 +323,7 @@ export interface JobIdentity {
 
 /** Job-store state plus the job's scheduled identity (absent on a replacement turn). */
 export interface JobState {
+  fixedTerminal?: FixedScheduleDrain;
   providerDrained?: boolean;
   terminalPersistencePending?: boolean;
   terminalHostActionPending?: boolean;
@@ -354,6 +364,7 @@ export interface FireResult {
     | 'project_deleted'
     | 'project_required'
     | 'rate_limited'
+    | 'workspace_enable_required'
     | 'disabled';
   error?: string;
 }

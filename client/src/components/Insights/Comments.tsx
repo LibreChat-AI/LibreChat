@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { ThumbDownIcon, ThumbUpIcon } from '@librechat/client';
 import type { TInsightsComment } from 'librechat-data-provider';
+import { formatDateWithFormatter } from './dates';
 import { useLocalize } from '~/hooks';
 import { Panel } from './Panel';
 
@@ -26,7 +27,7 @@ export default function FeedbackComments({
           {comments.map(({ agentName, date, rating, text }, index) => {
             const positive = rating === 'thumbsUp';
             const Icon = positive ? ThumbUpIcon : ThumbDownIcon;
-            const details = [agentName, dates.format(new Date(date))].filter(Boolean);
+            const details = [agentName, formatDateWithFormatter(date, dates)].filter(Boolean);
             return (
               <li key={`${date}-${index}`} className="flex gap-3 py-3 text-sm first:pt-0 last:pb-0">
                 <span

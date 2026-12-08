@@ -1,5 +1,6 @@
 import * as React from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useMenuEscape } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { cn } from '~/utils';
 
@@ -54,6 +55,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     setOpen: onOpenChange,
   });
   const isOpen = menuStore.useState('open');
+  const handleEscape = useMenuEscape(menuStore);
   const rootMenuStateClass = isOpen
     ? 'bg-surface-active-alt hover:bg-surface-active-alt'
     : 'bg-presentation hover:bg-surface-active-alt';
@@ -82,6 +84,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
       </Ariakit.MenuButton>
       <Ariakit.Menu
         open={isOpen}
+        hideOnEscape={handleEscape}
         portal
         overlap
         unmountOnHide
@@ -113,7 +116,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                       )}
                     />
                     {comboboxLabel && (
-                      <label className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu pointer-events-none absolute inset-s-2.5 top-2.5 text-sm transition-all duration-200 peer-[:not(:placeholder-shown)]:inset-s-1.5 peer-[:not(:placeholder-shown)]:-top-1.5 peer-[:not(:placeholder-shown)]:text-xs sm:top-1.5">
+                      <label className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
                         {comboboxLabel}
                       </label>
                     )}

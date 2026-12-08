@@ -1,7 +1,13 @@
 import { Types } from 'mongoose';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
-import { Tools, MemoryScope, EModelEndpoint, AgentCapabilities } from 'librechat-data-provider';
+import {
+  Tools,
+  MemoryScope,
+  RetentionMode,
+  EModelEndpoint,
+  AgentCapabilities,
+} from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { RuntimeProviderName } from '@librechat/agents';
@@ -605,6 +611,174 @@ describe('Memory Agent Header Resolution', () => {
       type: 'enabled',
       budget_tokens: 5000,
     });
+  });
+
+  it.each([
+    [Providers.ANTHROPIC, 'claude-haiku-5-5'],
+    [Providers.ANTHROPIC, 'claude-sonnet-5-5'],
+    [Providers.ANTHROPIC, 'claude-opus-4-7'],
+    [Providers.BEDROCK, 'anthropic.claude-sonnet-5-v1:0'],
+  ])(
+    'should omit sampling parameters for %s model %s that rejects them',
+    async (provider, model) => {
+      await processMemory({
+        res: mockRes,
+        userId: 'user-123',
+        setMemory: mockMemoryMethods.setMemory,
+        deleteMemory: mockMemoryMethods.deleteMemory,
+        messages: [],
+        memory: 'existing memory',
+        messageId: 'msg-123',
+        conversationId: 'conv-123',
+        validKeys: ['preferences'],
+        instructions: 'test instructions',
+        llmConfig: { provider, model, topP: 0.9, topK: 40 },
+        user: testUser,
+      });
+
+      const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+      expect(sent.model).toBe(model);
+      expect(sent.temperature).toBeUndefined();
+      expect(sent.topP).toBeUndefined();
+      expect(sent.topK).toBeUndefined();
+    },
+  );
+
+  it('should omit temperature and nested sampling fields for Bedrock models that reject them even with thinking', async () => {
+    const additionalModelRequestFields = {
+      thinking: { type: 'adaptive' },
+      top_k: 40,
+      top_p: 0.9,
+      temperature: 0.5,
+    };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.BEDROCK,
+        model: 'us.anthropic.claude-sonnet-5-v1:0',
+        additionalModelRequestFields,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.additionalModelRequestFields).toEqual({
+      thinking: { type: 'adaptive' },
+    });
+    expect(additionalModelRequestFields).toEqual({
+      thinking: { type: 'adaptive' },
+      top_k: 40,
+      top_p: 0.9,
+      temperature: 0.5,
+    });
+  });
+
+  it('should drop additionalModelRequestFields when stripping sampling params leaves it empty', async () => {
+    const additionalModelRequestFields = { top_k: 40 };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.BEDROCK,
+        model: 'anthropic.claude-sonnet-5-v1:0',
+        additionalModelRequestFields,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.additionalModelRequestFields).toBeUndefined();
+    expect(additionalModelRequestFields).toEqual({ top_k: 40 });
+  });
+
+  it('should strip sampling fields from Anthropic invocationKwargs without mutating caller config', async () => {
+    const invocationKwargs = {
+      temperature: 0.5,
+      top_p: 0.9,
+      top_k: 40,
+      metadata: { user_id: 'user-123' },
+    };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.ANTHROPIC,
+        model: 'claude-opus-4-7',
+        invocationKwargs,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.invocationKwargs).toEqual({
+      metadata: { user_id: 'user-123' },
+    });
+    expect(invocationKwargs).toEqual({
+      temperature: 0.5,
+      top_p: 0.9,
+      top_k: 40,
+      metadata: { user_id: 'user-123' },
+    });
+  });
+
+  it('should strip sampling parameters for Anthropic with adaptive thinking enabled', async () => {
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.ANTHROPIC,
+        model: 'claude-opus-4-6',
+        topP: 0.9,
+        topK: 40,
+        thinking: { type: 'adaptive' },
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.topP).toBeUndefined();
+    expect(sent.topK).toBeUndefined();
+    expect(sent.thinking).toEqual({ type: 'adaptive' });
   });
 
   it('should not modify temperature for Anthropic without thinking enabled', async () => {
@@ -1613,5 +1787,124 @@ describe('selectMemoryWindow', () => {
     );
 
     expect(contents(window)).toEqual(['Status?', 'It finished.']);
+  });
+});
+
+describe('temporary turns never write memories', () => {
+  const piiFilters: FiltersConfig = {
+    memories: {
+      pii: {
+        fields: ['key'],
+        starterPatterns: [],
+        customPatterns: [{ id: 'private', label: 'private value', regex: 'SYNTHETIC-[0-9]+' }],
+      },
+    },
+  };
+
+  const createProcessor = (isTemporary: boolean) => {
+    const memoryMethods = {
+      setMemory: jest.fn(),
+      deleteMemory: jest.fn(),
+      getUserMemories: jest.fn().mockResolvedValue([]),
+      getFormattedMemories: jest.fn().mockResolvedValue({
+        withKeys: 'preferred_name: Synthetic',
+        withoutKeys: 'Synthetic',
+        totalTokens: 2,
+      }),
+    };
+    const result = createMemoryProcessor({
+      req: {},
+      res: { headersSent: false, write: jest.fn() } as unknown as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      filters: piiFilters,
+      isTemporary,
+      memoryMethods,
+    });
+    return { result, memoryMethods };
+  };
+
+  const memoryRequest = ({
+    isTemporary,
+    retentionMode,
+  }: { isTemporary?: boolean; retentionMode?: RetentionMode } = {}) =>
+    ({
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false },
+        ...(retentionMode != null && { interfaceConfig: { retentionMode } }),
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+      body: { isTemporary },
+    }) as ServerRequest;
+
+  const buildTool = (toolName: string, req: ServerRequest) => {
+    const memoryMethods = {
+      setMemory: jest.fn().mockResolvedValue({ ok: true }),
+      deleteMemory: jest.fn().mockResolvedValue({ ok: true }),
+      getFormattedMemories: jest.fn(),
+    };
+    const tool = buildInlineMemoryTool({
+      toolName,
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods,
+      getRoleByName: jest.fn(),
+    });
+    return { tool, memoryMethods };
+  };
+
+  it('gives a temporary turn the memory context without a memory processor', async () => {
+    const { result, memoryMethods } = createProcessor(true);
+
+    await expect(result).resolves.toEqual(['Synthetic', undefined]);
+    expect(memoryMethods.getUserMemories).not.toHaveBeenCalled();
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+
+  it('still creates the memory processor for a normal turn', async () => {
+    const { result, memoryMethods } = createProcessor(false);
+
+    const [context, processor] = await result;
+    expect(context).toBe('Synthetic');
+    expect(typeof processor).toBe('function');
+    expect(memoryMethods.getUserMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['set_memory', 'a temporary chat', { isTemporary: true }],
+    ['delete_memory', 'a temporary chat', { isTemporary: true }],
+    ['set_memory', 'forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+    ['delete_memory', 'forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+  ])('refuses the inline %s tool in %s', async (toolName, _name, options) => {
+    const { tool, memoryMethods } = buildTool(toolName, memoryRequest(options));
+
+    await expect(tool).resolves.toBeNull();
+    expect(memoryMethods.setMemory).not.toHaveBeenCalled();
+    expect(memoryMethods.deleteMemory).not.toHaveBeenCalled();
+  });
+
+  it('writes through the inline set_memory tool on a normal turn', async () => {
+    const { tool, memoryMethods } = buildTool('set_memory', memoryRequest({ isTemporary: false }));
+    const memoryTool = await tool;
+
+    expect(memoryTool).not.toBeNull();
+    await memoryTool?.func({ key: 'preferences', value: 'Synthetic preference' });
+    expect(memoryMethods.setMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'preferences', value: 'Synthetic preference' }),
+    );
+  });
+
+  it('deletes through the inline delete_memory tool on a normal turn', async () => {
+    const { tool, memoryMethods } = buildTool('delete_memory', memoryRequest());
+    const memoryTool = await tool;
+
+    expect(memoryTool).not.toBeNull();
+    await memoryTool?.func({ key: 'preferences' });
+    expect(memoryMethods.deleteMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'preferences' }),
+    );
   });
 });

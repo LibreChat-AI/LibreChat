@@ -46,6 +46,31 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     conversationId: {
       type: String,
     },
+    fixedScheduleTarget: { type: String, select: false },
+    fixedJob: {
+      type: new Schema(
+        {
+          streamId: String,
+          anchorMessageId: String,
+          createdAt: Number,
+          checkpointNamespace: String,
+          pausedActionId: String,
+          initialProviderExecutionId: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
+    fixedScheduleAdmission: {
+      type: String,
+      enum: ['pending', 'acquiring', 'admitted', 'never_started'],
+      select: false,
+    },
+    fixedScheduleCreator: { type: String, select: false },
+    fixedScheduleCancelledTarget: { type: String, select: false },
+    fixedResumeAttempt: { type: String, select: false },
+    fixedDrainExecution: { type: String, select: false },
+    fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,
@@ -141,6 +166,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     admissionOnly: {
       type: Boolean,
     },
+    manualAdmitted: {
+      type: Boolean,
+    },
     /** When an abort was requested. The run keeps holding its capacity slot until the
      *  generation owner confirms settlement, so capacity is never freed early. */
     abortRequestedAt: {
@@ -156,6 +184,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     abortPersistedAt: {
       type: Date,
     },
+    fixedStopAttempt: String,
+    fixedStopExecution: String,
+    fixedStopAcknowledged: String,
     /** When reconciliation last examined this row. Rotates each bounded non-terminal
      *  window so a full batch of live runs cannot starve an abandoned row behind it. */
     reconciledAt: {
@@ -173,6 +204,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       type: Boolean,
     },
     /** A person asked the item an event subscription's run answers to stop, while it ran. */
+    stopItem: { type: String, maxlength: 256 },
     stopRequested: { type: Boolean },
     stopRequestedAt: { type: Date },
     /** Where an event subscription's run posts its answer back, and how that went. */
@@ -209,6 +241,10 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
 scheduleRunSchema.index(
   { 'reply.item': 1, status: 1 },
   { name: 'reply_item', partialFilterExpression: { 'reply.item': { $exists: true } } },
+);
+scheduleRunSchema.index(
+  { stopItem: 1, status: 1 },
+  { name: 'stop_item', partialFilterExpression: { stopItem: { $exists: true } } },
 );
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
@@ -270,6 +306,15 @@ scheduleRunSchema.index({ status: 1, firedAt: 1 });
 // Non-terminal reconciliation windows sort on {reconciledAt, firedAt} within a status;
 // without this the round-robin rotation re-sorts the whole live set every tick.
 scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
+
+// A terminal run stays discoverable after bookkeeping until its conversation hold is released.
+scheduleRunSchema.index(
+  { bookkept: 1, reconciledAt: 1, firedAt: 1 },
+  {
+    name: 'fixed_schedule_release',
+    partialFilterExpression: { fixedScheduleTarget: { $exists: true } },
+  },
+);
 
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });

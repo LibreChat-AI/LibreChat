@@ -1,6 +1,11 @@
 import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
 import debounce from 'lodash/debounce';
-import { PermissionBits, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  PermissionBits,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+} from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import {
@@ -10,13 +15,13 @@ import {
   useEndpoints,
   useLocalize,
 } from '~/hooks';
+import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
 import { useAgentsMapContext, useAssistantsMapContext, useLiveAnnouncer } from '~/Providers';
-import { useGetEndpointsQuery, useListAgentsQuery } from '~/data-provider';
+import { filterItems, filterSelectorAgents, getModelName } from './utils';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import useModelSpecs from '~/hooks/Agents/specs';
-import { filterItems } from './utils';
 
 type ModelSelectorContextType = {
   // State
@@ -86,18 +91,36 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
    * with `useAgentsMap` and `useMentions`. Asking for EDIT here spawned a second full
    * fetch under its own key, holding a duplicate copy of the whole agent list. The
    * marketplace's "my agents" framing is preserved by filtering on `isEditable`, which
-   * the list endpoint resolves from the same ACL read it already performs.
+   * the list endpoint resolves from the same ACL read it already performs. Agents the
+   * user pinned stay in the list too, so a pinned shared agent can be picked here.
    */
+  const agentsAllowed =
+    !!endpointsConfig?.[EModelEndpoint.agents] && (!only || only.includes(EModelEndpoint.agents));
   const wantsEditableOnly = permissionLevel === PermissionBits.EDIT;
+  const needsPinnedAgents = wantsEditableOnly && agentsReady && agentsAllowed;
+  const { data: favoritesQueryData } = useGetFavoritesQuery({ enabled: needsPinnedAgents });
+  const favorites = needsPinnedAgents ? favoritesQueryData : undefined;
+  const pinnedAgentIdsKey = useMemo(() => {
+    if (!Array.isArray(favorites)) {
+      return '';
+    }
+    const ids = Array.from(
+      new Set(
+        favorites
+          .map((favorite) => favorite?.agentId)
+          .filter((agentId): agentId is string => !!agentId),
+      ),
+    ).sort();
+    return JSON.stringify(ids);
+  }, [favorites]);
+  const pinnedAgentIds = useMemo(
+    () => new Set<string>(pinnedAgentIdsKey ? (JSON.parse(pinnedAgentIdsKey) as string[]) : []),
+    [pinnedAgentIdsKey],
+  );
   const selectAgents = useCallback(
-    (data: t.AgentListResponse) => {
-      const list = data?.data;
-      if (!wantsEditableOnly) {
-        return list;
-      }
-      return list?.filter((agent) => agent.isEditable !== false);
-    },
-    [wantsEditableOnly],
+    (data: t.AgentListResponse) =>
+      filterSelectorAgents(data?.data, { editableOnly: wantsEditableOnly, pinnedAgentIds }),
+    [wantsEditableOnly, pinnedAgentIds],
   );
   const agentsQuery = useListAgentsQuery(
     { requiredPermission: PermissionBits.VIEW },
@@ -115,12 +138,13 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
 
   const getModelDisplayName = useCallback(
     (endpoint: Endpoint, model: string): string => {
-      if (isAgentsEndpoint(endpoint.value)) {
-        return endpoint.agentNames?.[model] ?? agentsMap?.[model]?.name ?? model;
+      const customName = getModelName(endpoint, model);
+      if (customName != null) {
+        return customName;
       }
 
-      if (isAssistantsEndpoint(endpoint.value)) {
-        return endpoint.assistantNames?.[model] ?? model;
+      if (isAgentsEndpoint(endpoint.value)) {
+        return agentsMap?.[model]?.name ?? model;
       }
 
       return model;

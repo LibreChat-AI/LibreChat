@@ -72,4 +72,7 @@ transactionSchema.index(
   { name: 'insights_root_period' },
 );
 
+// Bounded candidate pages for owner-scoped session inspection.
+transactionSchema.index({ user: 1, tenantId: 1, conversationId: 1, _id: -1 });
+
 export default transactionSchema;

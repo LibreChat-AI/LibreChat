@@ -40,8 +40,11 @@ const express = require('express');
 const { SystemCapabilities, configCapability } = require('@librechat/data-schemas');
 const configRoute = require('../config');
 
-function createApp(user) {
+function createApp(user, clustered = false) {
   const app = express();
+  if (clustered) {
+    app.locals.automationsUnavailable = 'clustered';
+  }
   app.disable('x-powered-by');
   if (user) {
     app.use((req, _res, next) => {
@@ -124,6 +127,20 @@ afterEach(() => {
 });
 
 describe('GET /api/config', () => {
+  it('reports clustered unavailability only on the signed-in, non-cacheable config', async () => {
+    mockGetAppConfig.mockResolvedValue(baseAppConfig);
+    const [anonymous, standard, clustered] = await Promise.all([
+      request(createApp(null, true)).get('/api/config'),
+      request(createApp(mockUser)).get('/api/config'),
+      request(createApp(mockUser, true)).get('/api/config'),
+    ]);
+
+    expect([anonymous.status, standard.status, clustered.status]).toEqual([200, 200, 200]);
+    expect(anonymous.body).not.toHaveProperty('automationsUnavailable');
+    expect(standard.body).not.toHaveProperty('automationsUnavailable');
+    expect(clustered.body.automationsUnavailable).toBe('clustered');
+    expect(clustered.headers['cache-control']).toBe('private, no-store');
+  });
   describe('unauthenticated (no req.user)', () => {
     it('should resolve the __base__ overrides without runtime augmentation when no tenant context', async () => {
       mockGetAppConfig.mockResolvedValue(baseAppConfig);

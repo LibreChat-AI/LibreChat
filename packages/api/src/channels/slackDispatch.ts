@@ -129,13 +129,15 @@ export function createSlackDispatchHandlers(deps: {
     });
   return {
     bootstrap: global(async (_req, res, { channels }) => {
-      const workers = channels.slackApp?.gateway;
-      if (!workers) {
+      const slack = channels.slackApp;
+      if (!slack) {
         res.sendStatus(404);
         return;
       }
       await prepare();
+      const workers = slack.gateway;
       res.json({
+        messageAdapter: slack.messageAdapter,
         gateway: channelGatewayWirePolicySchema.parse({
           ...channels,
           version: CHANNEL_GATEWAY_POLICY_VERSION,
@@ -191,7 +193,8 @@ export function createSlackDispatchHandlers(deps: {
         if (channelId) {
           const channel = await deps.channels.getAgentChannelMetadata(channelId);
           if (
-            channel?.status === 'active' &&
+            channel?.type === 'slack' &&
+            channel.status === 'active' &&
             channel.workspaceId === workspace.workspaceId &&
             channel.credentialMode === 'per_user'
           ) {

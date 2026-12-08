@@ -10,6 +10,15 @@ export class ClientDisconnectedError extends Error {
   }
 }
 
+/** A prefetched request canceled because an earlier segment already ended the response. */
+export class PrefetchCanceledError extends Error {
+  name = 'AbortError';
+
+  constructor() {
+    super('Prefetch canceled');
+  }
+}
+
 /**
  * Whether `error` is the client going away: the disconnect itself, or a request canceled because
  * its signal aborted for one. Axios keeps that signal on the cancellation's config, whether it
@@ -24,6 +33,18 @@ export function isClientDisconnect(error: unknown): boolean {
     config?: { signal?: { reason?: unknown } };
   };
   return code === 'ERR_CANCELED' && config?.signal?.reason instanceof ClientDisconnectedError;
+}
+
+/** Whether `error` is a prefetched request canceled after an earlier segment ended the response. */
+export function isPrefetchCancel(error: unknown): boolean {
+  if (error instanceof PrefetchCanceledError) {
+    return true;
+  }
+  const { code, config } = (error ?? {}) as {
+    code?: unknown;
+    config?: { signal?: { reason?: unknown } };
+  };
+  return code === 'ERR_CANCELED' && config?.signal?.reason instanceof PrefetchCanceledError;
 }
 
 /**

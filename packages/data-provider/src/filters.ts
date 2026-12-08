@@ -319,12 +319,34 @@ export const assistantTextProtectionSchema = createPiiFilterSchema(messageFilter
   .extend({
     action: z.literal('block').optional(),
     timeoutMs: z.number().int().positive().max(300_000),
+    batching: z
+      .object({
+        batchBytes: z.number().int().min(2).max(524_288),
+        flushMs: z.number().int().positive().max(300_000),
+      })
+      .strict()
+      .optional(),
+  })
+  .refine(hasActivePiiPatterns, { message: 'At least one PII pattern must be selected' });
+
+export const toolTextProtectionSchema = createPiiFilterSchema(toolArgumentFilterFieldSchema)
+  .omit({ fields: true })
+  .extend({
+    action: z.literal('block').optional(),
+    timeoutMs: z.number().int().positive().max(300_000),
   })
   .refine(hasActivePiiPatterns, { message: 'At least one PII pattern must be selected' });
 
 export const outputProtectionSchema = z
-  .object({ version: z.literal(1), assistantText: assistantTextProtectionSchema })
-  .strict();
+  .object({
+    version: z.literal(1),
+    assistantText: assistantTextProtectionSchema.optional(),
+    toolText: toolTextProtectionSchema.optional(),
+  })
+  .strict()
+  .refine((policy) => (policy.assistantText == null) !== (policy.toolText == null), {
+    message: 'Select exactly one output protection source',
+  });
 
 function createSourceFilterSchema<Field extends z.ZodTypeAny>(fieldSchema: Field) {
   return z

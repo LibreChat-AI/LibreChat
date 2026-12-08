@@ -1,6 +1,6 @@
 import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
-import { Button, Chip, Switch } from '@librechat/client';
+import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ScheduleRowState } from './state';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
@@ -16,6 +16,7 @@ import { useLocalize } from '~/hooks';
 export default function Overview({
   schedule,
   canWrite,
+  saving = false,
   nextRun,
   rowState,
   agentNames,
@@ -23,6 +24,7 @@ export default function Overview({
 }: {
   schedule: TSchedule;
   canWrite: boolean;
+  saving?: boolean;
   nextRun: { relative: string } | null;
   rowState: ScheduleRowState;
   agentNames: Record<string, string>;
@@ -37,16 +39,27 @@ export default function Overview({
     if (guard) guard(go);
     else go();
   };
-  const { outcomes, disabledLabel, toggle, toggling } = actions;
+  const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
   const conversationId = schedule.lastRun?.conversationId;
   return (
     <Section title={localize('com_ui_schedule_state')}>
+      {toggleError != null && (
+        <div className="mb-3">
+          <Alert variant="error">{toggleError}</Alert>
+        </div>
+      )}
       <Rows>
         <RowHead id="schedule-enabled-label" label={localize('com_ui_schedule_enabled')}>
           <Switch
             checked={schedule.enabled}
-            onCheckedChange={toggle}
-            disabled={!canWrite || toggling}
+            onCheckedChange={(checked) => {
+              if (toggling || saving) {
+                return;
+              }
+              toggle(checked);
+            }}
+            disabled={!canWrite || toggling || saving}
+            aria-busy={toggling}
             aria-labelledby="schedule-enabled-label"
           />
         </RowHead>
@@ -67,6 +80,13 @@ export default function Overview({
             )}
           </RowHead>
         )}
+        <RowHead label={localize('com_ui_automations_recent_runs')}>
+          <Button asChild variant="ghost" size="xs">
+            <GuardedLink to={`/automations?automation=schedule:${encodeURIComponent(schedule.id)}`}>
+              {localize('com_ui_automations_view_all')}
+            </GuardedLink>
+          </Button>
+        </RowHead>
       </Rows>
       {disabledLabel != null && (
         <div className="mt-2">

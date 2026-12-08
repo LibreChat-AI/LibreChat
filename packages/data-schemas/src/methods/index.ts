@@ -1,3 +1,5 @@
+import type { FixedScheduleWrites } from './fixedSchedule';
+
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
 import { createPlaygroundMethods } from './playground';
 import { settleWrites } from '~/utils/writes';
@@ -22,6 +24,9 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import type { SessionReadStorage } from './sessionReads';
+import { createSessionReadMethods } from './sessionReads';
+
 export {
   createScheduleMCPConsentStorage,
   createAgentKeyMCPConsentStorage,
@@ -32,11 +37,14 @@ export type {
   RunGrantSnapshot,
   ScheduleMCPConsentStorage,
   ScheduleConsentSnapshot,
+  OwnedRunGrant,
+  SubscriptionGrantStorage,
 } from './runGrant';
 import type {
   FileMethods,
   FileOwnerScope,
   ClearFileEmbeddingsParams,
+  FileEmbeddingRecovery,
   AvailableProjectFileRecord,
   AvailableProjectFilesOptions,
   AvailableProjectFilesResult,
@@ -182,6 +190,7 @@ export type {
 /* Tier 3 — Complex (heavier injection) */
 import {
   createTxMethods,
+  getEndpointTokenConfigEntry,
   type TxMethods,
   type TxDeps,
   tokenValues,
@@ -293,7 +302,14 @@ export {
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
 };
-export { tokenValues, cacheTokenValues, premiumTokenValues, defaultRate, createTxMethods };
+export {
+  tokenValues,
+  cacheTokenValues,
+  premiumTokenValues,
+  defaultRate,
+  createTxMethods,
+  getEndpointTokenConfigEntry,
+};
 export { permissionBitSupersets, PERM_BITS_WRITE_ATTEMPTS };
 export { CLIENT_MESSAGE_SELECT, SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT };
 export {
@@ -385,10 +401,11 @@ export type AllMethods = {
   ConfigMethods &
   PrincipalMethods &
   MCPAuthorityMethods &
-  InsightsMethods;
+  InsightsMethods &
+  SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
-export interface CreateMethodsDeps {
+export interface CreateMethodsDeps extends FixedScheduleWrites {
   toolFavorites?: ToolFavoriteMethods;
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
   /** Matches a model name to a canonical key. From @librechat/api. */
@@ -438,8 +455,10 @@ export function createMethods(
     createStructuredTransaction: transactionMethods.createStructuredTransaction,
   });
 
-  const playground = createPlaygroundMethods(mongoose);
+  const { claimFixedScheduleWrite } = deps;
+  const playground = createPlaygroundMethods(mongoose, deps);
   const messageMethods = createMessageMethods(mongoose, {
+    claimFixedScheduleWrite,
     readPlaygroundHistory: playground.readPlaygroundHistory,
     readPlaygroundMessage: playground.readPlaygroundMessage,
     getMCPAppMessageBudget: deps.getMCPAppMessageBudget,
@@ -456,6 +475,7 @@ export function createMethods(
 
   const conversationMethods = createConversationMethods(mongoose, {
     allowSharedLinks: deps.allowSharedLinks,
+    claimFixedScheduleWrite,
     getMessages: messageMethods.getMessages,
     deleteMessages: messageMethods.deleteMessages,
     searchMessages: messageMethods.searchMessages,
@@ -655,6 +675,10 @@ export function createMethods(
     ...createScheduleMethods(mongoose),
     /* Tier 5 */
     ...agentMethods,
+    createSessionReader: createSessionReadMethods(mongoose, {
+      getUserPrincipals: userGroupMethods.getUserPrincipals,
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
     /* Config */
     ...createConfigMethods(mongoose),
     ...createPrincipalMethods(mongoose),
@@ -691,6 +715,7 @@ export type {
   AvailableProjectFileRecord,
   ClearFileCodeEnvRefsParams,
   ClearFileEmbeddingsParams,
+  FileEmbeddingRecovery,
   AvailableProjectFilesOptions,
   AvailableProjectFilesResult,
   ProjectFileRecord,

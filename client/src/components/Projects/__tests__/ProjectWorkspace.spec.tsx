@@ -1,0 +1,283 @@
+import { RecoilRoot } from 'recoil';
+import { request } from 'librechat-data-provider';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type {
+  ConversationListResponse,
+  TChatProject,
+  TConversation,
+} from 'librechat-data-provider';
+import ProjectWorkspace from '../ProjectWorkspace';
+import store from '~/store';
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'en-US' } }),
+}));
+
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: true, canCreate: true }),
+}));
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useNewConvo: () => ({ newConversation: jest.fn() }),
+  useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
+  useClockFormat: () => false,
+  useElementSize: () => ({ ref: { current: null }, height: 600, width: 400 }),
+}));
+
+jest.mock('~/hooks/useDocumentDirection', () => ({
+  __esModule: true,
+  default: () => 'ltr',
+}));
+
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
+  __esModule: true,
+  default: () => true,
+}));
+
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+jest.mock('../ProjectDeleteDialog', () => () => null);
+jest.mock('../ProjectInstructionsDialog', () => () => null);
+jest.mock('../ProjectResources', () => () => null);
+jest.mock('../ProjectEditor', () => () => null);
+jest.mock('../ProjectChatOptions', () => () => null);
+jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
+
+jest.mock('react-virtualized', () => {
+  const actual = jest.requireActual('react-virtualized');
+  return {
+    ...actual,
+    AutoSizer: ({
+      children,
+    }: {
+      children: (size: { width: number; height: number }) => React.ReactNode;
+    }) => children({ width: 320, height: 480 }),
+  };
+});
+
+const sampleProject: TChatProject = {
+  _id: 'proj-1',
+  name: 'Architecture',
+  description: 'Notes',
+  instructions: '',
+  conversationCount: 1284,
+  createdAt: '2026-11-01T10:00:00.000Z',
+  updatedAt: '2026-11-15T10:00:00.000Z',
+};
+
+const createQueryClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+      },
+    },
+    logger: {
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    },
+  });
+
+const renderWorkspace = () =>
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
+        <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
+          <Routes>
+            <Route path="/workspace/projects/:projectId" element={<ProjectWorkspace />} />
+            <Route path="/workspace/projects" element={<div data-testid="all-projects-route" />} />
+          </Routes>
+        </MemoryRouter>
+      </RecoilRoot>
+    </QueryClientProvider>,
+  );
+
+describe('ProjectWorkspace', () => {
+  let getSpy: jest.SpyInstance;
+  let projectRequests: URL[];
+  let convoRequests: URL[];
+  let handleProjectRequest: (url: URL) => Promise<TChatProject>;
+  let handleConvosRequest: (url: URL) => Promise<ConversationListResponse>;
+
+  beforeEach(() => {
+    projectRequests = [];
+    convoRequests = [];
+    handleProjectRequest = async () => sampleProject;
+    handleConvosRequest = async () => ({ conversations: [], nextCursor: null });
+
+    getSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      if (parsed.pathname === '/api/config') {
+        return { ragEnabled: false, projects: {} };
+      }
+      if (parsed.pathname === '/api/agents/chat/active') {
+        return { activeJobIds: [] };
+      }
+      if (parsed.pathname === '/api/projects/proj-1') {
+        projectRequests.push(parsed);
+        return handleProjectRequest(parsed);
+      }
+      if (parsed.pathname === '/api/convos') {
+        convoRequests.push(parsed);
+        return handleConvosRequest(parsed);
+      }
+      return {};
+    });
+  });
+
+  afterEach(() => {
+    getSpy.mockRestore();
+  });
+
+  it('formats large conversationCount in the chats heading', async () => {
+    renderWorkspace();
+    expect(await screen.findByRole('heading', { name: /com_ui_chats/ })).toHaveTextContent('1,284');
+  });
+
+  it('shows a retryable load error on HTTP 500 instead of Project not found and recovers on Retry', async () => {
+    let failInitial = true;
+    handleProjectRequest = async () => {
+      if (failInitial) {
+        throw { response: { status: 500 } };
+      }
+      return sampleProject;
+    };
+
+    renderWorkspace();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_project_load_error');
+    expect(screen.queryByText('com_ui_project_not_found')).not.toBeInTheDocument();
+
+    failInitial = false;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByRole('heading', { name: /com_ui_chats/ })).toHaveTextContent('1,284');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(projectRequests).toHaveLength(2);
+  });
+
+  it('shows Project not found on HTTP 404', async () => {
+    handleProjectRequest = async () => {
+      throw { response: { status: 404 } };
+    };
+
+    renderWorkspace();
+
+    expect(await screen.findByText('com_ui_project_not_found')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  it('shows a retryable chat list error instead of empty state when project chats fail and recovers on Retry', async () => {
+    let failInitial = true;
+    handleConvosRequest = async () => {
+      if (failInitial) {
+        throw { response: { status: 500 } };
+      }
+      return {
+        conversations: [
+          {
+            conversationId: 'c-recovered',
+            title: 'Recovered Chat',
+            endpoint: 'openAI',
+            updatedAt: '2026-12-01T10:00:00.000Z',
+            createdAt: '2026-12-01T10:00:00.000Z',
+          } as TConversation,
+        ],
+        nextCursor: null,
+      };
+    };
+
+    renderWorkspace();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_chats_load_error');
+    expect(screen.queryByText('com_ui_no_project_chats')).not.toBeInTheDocument();
+
+    failInitial = false;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByText('Recovered Chat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(convoRequests).toHaveLength(2);
+  });
+
+  it('keeps loaded chats and retries only the failed cursor page when chat pagination fails', async () => {
+    let failPage2 = true;
+    handleConvosRequest = async (url) => {
+      const cursor = url.searchParams.get('cursor');
+      if (!cursor) {
+        return {
+          conversations: [
+            {
+              conversationId: 'c-page-1',
+              title: 'Page 1 Chat',
+              endpoint: 'openAI',
+              updatedAt: '2026-12-01T10:00:00.000Z',
+              createdAt: '2026-12-01T10:00:00.000Z',
+            } as TConversation,
+          ],
+          nextCursor: 'chat-page-2',
+        };
+      }
+      if (failPage2) {
+        throw { response: { status: 500 } };
+      }
+      return {
+        conversations: [
+          {
+            conversationId: 'c-page-2',
+            title: 'Page 2 Chat',
+            endpoint: 'openAI',
+            updatedAt: '2026-11-30T10:00:00.000Z',
+            createdAt: '2026-11-30T10:00:00.000Z',
+          } as TConversation,
+        ],
+        nextCursor: null,
+      };
+    };
+
+    renderWorkspace();
+
+    expect(await screen.findByText('Page 1 Chat')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_chats_load_error');
+    expect(screen.getByText('Page 1 Chat')).toBeInTheDocument();
+    expect(convoRequests).toHaveLength(2);
+    expect(convoRequests[0].searchParams.get('cursor')).toBeNull();
+    expect(convoRequests[1].searchParams.get('cursor')).toBe('chat-page-2');
+
+    failPage2 = false;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByText('Page 2 Chat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(convoRequests).toHaveLength(3);
+    expect(convoRequests[2].searchParams.get('cursor')).toBe('chat-page-2');
+  });
+
+  it('omits sentinel 1970 timestamps and bogus 1970 date headers in ProjectChatList', async () => {
+    handleConvosRequest = async () => ({
+      conversations: [
+        {
+          conversationId: 'c-epoch',
+          title: 'Epoch Chat',
+          endpoint: 'openAI',
+          updatedAt: '1970-01-01T00:00:00.000Z',
+          createdAt: '1970-01-01T00:00:00.000Z',
+        } as TConversation,
+      ],
+      nextCursor: null,
+    });
+
+    renderWorkspace();
+
+    expect(await screen.findByText('Epoch Chat')).toBeInTheDocument();
+    expect(screen.queryByText(/1970/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+  });
+});

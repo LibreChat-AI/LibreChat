@@ -1,6 +1,7 @@
 import { memo, useMemo, useState, useEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
+import { handoffId } from 'librechat-data-provider';
 import { useIsSubmitting } from '@librechat/chat/react';
 import { hasConcreteConversationId } from '@librechat/chat';
 import {
@@ -21,6 +22,8 @@ import { TraceButton, useTraceControl } from './Trace';
 import { useGetStartupConfig } from '~/data-provider';
 import ExportAndShareMenu from './ExportAndShareMenu';
 import SubagentThreadLink from './SubagentThreadLink';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { useHandoffAction } from './Handoff/action';
 import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
 import { useChatContext } from '~/Providers';
@@ -78,6 +81,32 @@ function Header({
     conversation?.conversationId === routeConversationId &&
     isCodeConversation(conversation);
 
+  const { user } = useAuthContext();
+  const canHandoff = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
+  const handoff = useHandoffAction(
+    startupConfig?.sessionHandoff === true &&
+      !startupConfig.modelSpecs?.enforce &&
+      canHandoff === true &&
+      !readOnly &&
+      parentConversationId == null &&
+      !isAssistantsEndpoint(conversation?.endpointType ?? conversation?.endpoint) &&
+      acknowledgedId === routeConversationId &&
+      typeof routeConversationId === 'string' &&
+      handoffId.safeParse(routeConversationId).success &&
+      user?.id != null &&
+      conversation?.user === user.id
+      ? {
+          user: user.id,
+          conversation: routeConversationId,
+          anchor: isSubmitting ? undefined : latestMessageId,
+          getMessages,
+        }
+      : undefined,
+  );
+
   const interfaceConfig = useMemo(
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig],
@@ -128,7 +157,7 @@ function Header({
       <div
         className={cn(
           'flex min-w-0 flex-1 items-center gap-2',
-          !isSmallScreen && 'ps-3 transition-all duration-200 ease-in-out',
+          !isSmallScreen && 'ps-3',
           hiddenBehindNav,
         )}
       >
@@ -181,6 +210,7 @@ function Header({
             so resizing does not discard dialogs opened from the mobile menu. */}
         {(isSmallScreen || hasShownMobileMenu) && (
           <HeaderMenu
+            handoffItem={isSmallScreen ? handoff?.item : undefined}
             startupConfig={startupConfig}
             trace={trace}
             readOnly={readOnly}
@@ -191,12 +221,14 @@ function Header({
         <div className={cn('items-center gap-2', isSmallScreen ? 'hidden' : 'flex')}>
           {trace.show && <TraceButton onClick={trace.open} />}
           <ExportAndShareMenu
+            handoffItem={!isSmallScreen ? handoff?.item : undefined}
             isSharedButtonEnabled={startupConfig?.sharedLinksEnabled ?? false}
             readOnly={readOnly}
           />
           {showTemporaryChat && <TemporaryChat />}
         </div>
       </div>
+      {handoff?.dialog}
     </div>
   );
 }

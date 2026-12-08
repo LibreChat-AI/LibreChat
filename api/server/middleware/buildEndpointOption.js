@@ -1,11 +1,11 @@
 const {
   handleError,
+  loadChatEndpointConfig,
   applyModelSpecPreset,
   restoreAgentTriggerModelSpec,
   resolveModelSpecForEndpoint,
   resolveModelSpecPromptPrefixVariables,
-  inspectContent,
-  extractChatContent,
+  inspectModelSpecPromptPrefixUserVariables,
   contentFilterBlockResponse,
   getReasoningCapabilities,
   applyRequestReasoningOverride,
@@ -30,47 +30,13 @@ const buildFunction = {
   [EModelEndpoint.azureAssistants]: azureAssistants.buildOptions,
 };
 
-/**
- * Inspects only the user-authored value substituted for `{{current_user}}`.
- * The surrounding model-spec prompt is administrator-authored, so treating the
- * entire resolved prompt as user provenance would incorrectly apply user
- * content policy to static deployment configuration.
- *
- * `extractChatContent` deliberately gives prompt prefixes both prompt and
- * agent-instruction semantics, preserving the source-specific field controls
- * for the exact value that becomes model-bound.
- *
- * @param {ServerRequest} req
- * @param {unknown} promptPrefixTemplate
- * @returns {import('@librechat/api').ProtectionFinding | null}
- */
-function inspectResolvedCurrentUser(req, promptPrefixTemplate) {
-  if (
-    typeof promptPrefixTemplate !== 'string' ||
-    !/{{\s*current_user\s*}}/i.test(promptPrefixTemplate) ||
-    !req.user?.name
-  ) {
-    return null;
-  }
-
-  return inspectContent(extractChatContent({ promptPrefix: String(req.user.name) }), {
-    filters: req.config?.filters,
-  });
-}
-
 async function buildEndpointOption(req, res, next) {
   restoreAgentTriggerModelSpec(req);
   const { endpoint, endpointType } = req.body;
   const isAgents =
     isAgentsEndpoint(endpoint) || req.baseUrl.startsWith(EndpointURLs[EModelEndpoint.agents]);
 
-  let endpointsConfig;
-  try {
-    endpointsConfig = await getEndpointsConfig(req);
-  } catch (error) {
-    logger.error('Error fetching endpoints config in buildEndpointOption', error);
-  }
-
+  const endpointsConfig = await loadChatEndpointConfig(req, endpoint, getEndpointsConfig);
   const defaultParamsEndpoint = getDefaultParamsEndpoint(endpointsConfig, endpoint);
 
   let parsedBody;
@@ -171,7 +137,11 @@ async function buildEndpointOption(req, res, next) {
       req.user,
       req.body.clientTimestamp,
     );
-    const finding = inspectResolvedCurrentUser(req, promptPrefixTemplate);
+    const finding = inspectModelSpecPromptPrefixUserVariables(
+      promptPrefixTemplate,
+      req.user,
+      req.config?.filters,
+    );
     if (finding != null) {
       return res.status(400).json(contentFilterBlockResponse(finding));
     }
@@ -193,6 +163,9 @@ async function buildEndpointOption(req, res, next) {
       parsedModel: parsedBody.model,
       isAgent: isAgents,
       endpointsConfig,
+      loadEndpointConfig: endpointsConfig
+        ? (name) => loadChatEndpointConfig(req, name, getEndpointsConfig)
+        : undefined,
       defaultParamsEndpoint,
       appliedModelSpecPrivateFields,
       enforcedModelSpecFields,

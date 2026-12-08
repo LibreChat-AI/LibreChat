@@ -19,6 +19,10 @@ export {
   allowsAssistantSideEffects,
   runAssistantSideEffect,
   rejectLegacyAssistantOutput,
+  rejectBatchedAssistantSteer,
+  assistantBatchJob,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } from './assistant';

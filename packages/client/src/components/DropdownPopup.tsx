@@ -3,6 +3,7 @@ import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
+import useMenuEscape from '~/hooks/useMenuEscape';
 import { cn, disabledInkClasses } from '~/utils';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
@@ -101,6 +102,7 @@ const Menu: React.FC<MenuProps> = ({
   unmountOnHide,
   preserveTabOrder,
   hideAll,
+  hideOnEscape,
   style,
   ...props
 }) => {
@@ -117,6 +119,7 @@ const Menu: React.FC<MenuProps> = ({
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
    *  everywhere else, and the dialog stays open for the next one. */
   useHeldEscape(menu, menu?.hideAll);
+  const handleEscape = useMenuEscape(menu, hideOnEscape);
   /** An item with an id is keyed by it, so a focused row stays the same element when items are added
    *  before it. A missing or repeated id falls back to the position, which cannot collide. */
   const seenIds = new Set<string>();
@@ -164,14 +167,17 @@ const Menu: React.FC<MenuProps> = ({
         key={itemKey(item, index)}
         id={item.id}
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
           dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
           item.className,
         )}
         disabled={item.disabled}
-        render={item.render}
+        render={
+          item.render ??
+          (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
+        }
         ref={item.ref}
         hideOnClick={item.hideOnClick}
         aria-haspopup={item.ariaHasPopup}
@@ -225,6 +231,7 @@ const Menu: React.FC<MenuProps> = ({
       finalFocus={finalFocus}
       unmountOnHide={unmountOnHide}
       preserveTabOrder={preserveTabOrder}
+      hideOnEscape={handleEscape}
       style={{
         zIndex,
         minWidth:

@@ -426,6 +426,8 @@ export namespace Agents {
      * so a reconnecting client can rebuild its pending-steer chips.
      */
     pendingSteers?: TPendingSteer[];
+    /** This generation accepted manual compaction; its run steps show if it has started. */
+    pendingCompaction?: true;
   }
   /**
    * Represents a run step delta i.e. any changed fields on a run step during

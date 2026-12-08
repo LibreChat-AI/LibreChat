@@ -1,4 +1,12 @@
-import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
+import React, {
+  useMemo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
@@ -67,10 +75,12 @@ import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import { agentHistoryOpenAtom } from './Page/state';
+import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
+import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
@@ -1151,6 +1161,7 @@ export default function AgentPanel() {
         canSchedules={canSchedules}
         canEvents={canUseEvents}
         canCreateEvents={canCreateEvents}
+        unavailable={startupConfig?.automationsUnavailable === 'clustered'}
       />
     ) : null;
 
@@ -1178,32 +1189,52 @@ export default function AgentPanel() {
   const historyLabel = localize(
     historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
   );
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. */
-  const historyToggle = hasHistory ? (
-    <span data-agent-preview-toggle="">
-      <TooltipAnchor
-        description={historyLabel}
-        side="bottom"
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={historyLabel}
-            aria-expanded={historyOpen}
-            aria-controls={historyId}
-            onClick={() => setHistoryOpen(!historyOpen)}
-          >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
-          </Button>
-        }
-      />
-    </span>
-  ) : undefined;
+  /* Putting the pane away can widen the form into two columns, which swaps the Profile copy
+     of the toggle for the Capabilities one. Focus follows it to the copy that is showing. */
+  const pressed = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const from = pressed.current;
+    pressed.current = null;
+    if (from == null || from.getClientRects().length > 0) {
+      return;
+    }
+    const next = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>('[data-agent-preview-toggle] button') ?? [],
+    ).find((button) => button.getClientRects().length > 0);
+    next?.focus();
+  }, [historyOpen]);
+  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
+     toggle sits on the heading of the column nearest the pane: Capabilities when the form
+     has two columns, Profile when it has one. The page's CSS shows one of the two. */
+  const historyToggle = (placement: 'single' | 'split') =>
+    hasHistory ? (
+      <span data-agent-preview-toggle="" data-page-split={placement}>
+        <TooltipAnchor
+          description={historyLabel}
+          side="bottom"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={historyLabel}
+              aria-expanded={historyOpen}
+              aria-controls={historyId}
+              onClick={(event) => {
+                pressed.current = event.currentTarget;
+                setHistoryOpen(!historyOpen);
+              }}
+            >
+              {historyOpen ? (
+                <PanelRightClose className="size-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="size-4" aria-hidden="true" />
+              )}
+            </Button>
+          }
+        />
+      </span>
+    ) : undefined;
 
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
@@ -1385,7 +1416,8 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
-                  capabilitiesAction={historyToggle}
+                  profileAction={historyToggle('single')}
+                  capabilitiesAction={historyToggle('split')}
                 />
               )}
               {!canEditAgent && !loading && (
@@ -1448,6 +1480,7 @@ export default function AgentPanel() {
 
   return (
     <FormProvider {...methods}>
+      <Leaving onSaveAndLeave={saveThen} />
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
@@ -1516,30 +1549,32 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.model &&
-            modelPanel}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.builder && (
-              <AgentConfig
-                instructionsPromptStatus={instructionsPromptStatus}
-                onRetryInstructionsPrompt={retryInstructionsPrompt}
-                channels={channelsSection}
-                events={eventsSection}
-                providers={providers}
-              />
-            )}
-          {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-          {!canEditAgent && channelsSection}
-          {!canEditAgent && eventsSection}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.advanced && <AdvancedPanel />}
+          <PanelTransition id={activePanel ?? Panel.builder} skipInitial>
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.model &&
+              modelPanel}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.builder && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  events={eventsSection}
+                  providers={providers}
+                />
+              )}
+            {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
+            {!canEditAgent && channelsSection}
+            {!canEditAgent && eventsSection}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.advanced && <AdvancedPanel />}
+          </PanelTransition>
         </div>
         {footer}
       </form>

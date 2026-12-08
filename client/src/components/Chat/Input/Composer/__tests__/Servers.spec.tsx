@@ -40,7 +40,7 @@ jest.mock('~/hooks', () => ({
   useToolFavorites: () => ({ favoriteKeys: new Set<string>(), toggle: jest.fn() }),
 }));
 
-const OPEN_LABEL = 'com_ui_composer_show_all_label:com_ui_mcp_servers';
+const OPEN_LABEL = 'com_ui_mcp_servers';
 
 const server = (name: string): PaletteEntry => ({
   key: `mcp:${name}`,
@@ -160,11 +160,5 @@ describe('MCP Servers chip', () => {
     const settled = status.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, STATUS_INTERVAL * 4));
     expect(status).toHaveBeenCalledTimes(settled);
-  });
-
-  it("unpins through the user's MCP pin", () => {
-    renderHarness(SERVERS);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_unpin' }));
-    expect(mockSetIsPinned).toHaveBeenCalledWith(false);
   });
 });

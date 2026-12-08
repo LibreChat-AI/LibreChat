@@ -41,12 +41,13 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     pen(p(2)),
     {
       selector: '[data-part="ink"]',
+      origin: '8px 17px',
       duration: 720,
       frames: [
-        { opacity: 0, strokeDashoffset: 1, offset: 0 },
-        { opacity: 1, strokeDashoffset: 1, offset: 0.3 },
-        { opacity: 1, strokeDashoffset: 0, offset: 0.72 },
-        { opacity: 0, strokeDashoffset: 1, offset: 1 },
+        { opacity: 0, transform: 'scaleX(0)', offset: 0 },
+        { opacity: 1, transform: 'scaleX(0)', offset: 0.3 },
+        { opacity: 1, transform: 'scaleX(1)', offset: 0.72 },
+        { opacity: 0, transform: 'scaleX(0)', offset: 1 },
       ],
     },
   ],
@@ -68,14 +69,15 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     },
     {
       selector: '[data-part="writing"]',
+      origin: '4px 21px',
       duration: 820,
       frames: [
-        { opacity: 0, strokeDashoffset: 1, offset: 0 },
-        { opacity: 0, strokeDashoffset: 1, offset: 0.2 },
-        { opacity: 0.8, strokeDashoffset: 0.9, offset: 0.32 },
-        { opacity: 0.8, strokeDashoffset: 0, offset: 0.72 },
-        { opacity: 0, strokeDashoffset: 0, offset: 0.92 },
-        { opacity: 0, strokeDashoffset: 1, offset: 1 },
+        { opacity: 0, transform: 'scaleX(0)', offset: 0 },
+        { opacity: 0, transform: 'scaleX(0)', offset: 0.2 },
+        { opacity: 0.8, transform: 'scaleX(0.1)', offset: 0.32 },
+        { opacity: 0.8, transform: 'scaleX(1)', offset: 0.72 },
+        { opacity: 0, transform: 'scaleX(1)', offset: 0.92 },
+        { opacity: 0, transform: 'scaleX(0)', offset: 1 },
       ],
     },
   ],
@@ -219,18 +221,13 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
   bookmark: [
     {
       selector: ':scope > path',
+      origin: '12px 3px',
       duration: 720,
       frames: [
-        { d: 'path("M19 21 L12 17 L5 21 V5 A2 2 0 0 1 7 3 H17 A2 2 0 0 1 19 5 V21 Z")', offset: 0 },
-        {
-          d: 'path("M19 17 L12 15 L5 17 V5 A2 2 0 0 1 7 3 H17 A2 2 0 0 1 19 5 V17 Z")',
-          offset: 0.36,
-        },
-        {
-          d: 'path("M19 22 L12 18 L5 22 V5 A2 2 0 0 1 7 3 H17 A2 2 0 0 1 19 5 V22 Z")',
-          offset: 0.76,
-        },
-        { d: 'path("M19 21 L12 17 L5 21 V5 A2 2 0 0 1 7 3 H17 A2 2 0 0 1 19 5 V21 Z")', offset: 1 },
+        { transform: 'scaleY(1)', offset: 0 },
+        { transform: 'scaleY(0.84)', offset: 0.36 },
+        { transform: 'scaleY(1.05)', offset: 0.76 },
+        { transform: 'scaleY(1)', offset: 1 },
       ],
     },
   ],
@@ -245,22 +242,61 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     pose(p(5), ['scaleX(1)', 'scaleX(1.4)', 'scaleX(1)'], '21px 20px'),
     pose(p(6), ['scaleX(1)', 'scaleX(0.7778)', 'scaleX(1)'], '3px 20px'),
   ],
+  // One shot: slide out on the owner's spring, then spring back so the icon ends as it rests.
   folders: [
     {
       selector: p(1),
-      duration: 600,
+      duration: 1000,
       frames: [
         { transform: 'translate(0px, 0px)', easing: foldersSpring },
-        { transform: 'translate(-2px, 2px)' },
+        { transform: 'translate(-2px, 2px)', easing: foldersSpring },
+        { transform: 'translate(0px, 0px)' },
       ],
     },
     {
       selector: p(2),
       origin: '10px 14.5px',
-      duration: 600,
+      duration: 1000,
       frames: [
         { transform: 'translate(0px, 0px) scale(1)', opacity: 1, easing: foldersSpring },
-        { transform: 'translate(2px, -2px) scale(0.9)', opacity: 0 },
+        { transform: 'translate(2px, -2px) scale(0.9)', opacity: 0, easing: foldersSpring },
+        { transform: 'translate(0px, 0px) scale(1)', opacity: 1 },
+      ],
+    },
+  ],
+  // A relay: the first node hands off, the connector dims while the signal crosses, the second node takes it.
+  workflow: [
+    {
+      selector: p(1),
+      origin: '7px 7px',
+      duration: 640,
+      frames: [
+        { transform: 'scale(1)', offset: 0 },
+        { transform: 'scale(0.9)', offset: 0.2 },
+        { transform: 'scale(1)', offset: 0.5 },
+        { transform: 'scale(1)', offset: 1 },
+      ],
+    },
+    {
+      selector: p(2),
+      duration: 640,
+      frames: [
+        { opacity: 1, offset: 0 },
+        { opacity: 0.3, offset: 0.3 },
+        { opacity: 1, offset: 0.7 },
+        { opacity: 1, offset: 1 },
+      ],
+    },
+    {
+      selector: p(3),
+      origin: '17px 17px',
+      duration: 640,
+      frames: [
+        { transform: 'scale(1)', offset: 0 },
+        { transform: 'scale(1)', offset: 0.3 },
+        { transform: 'scale(0.9)', offset: 0.5 },
+        { transform: 'scale(1)', offset: 0.8 },
+        { transform: 'scale(1)', offset: 1 },
       ],
     },
   ],
@@ -337,12 +373,13 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
   'shield-check': [
     {
       selector: ':scope > path:last-child',
+      origin: '11.5px 12.5px',
       duration: 950,
       frames: [
-        { strokeDasharray: '9 9', strokeDashoffset: 0, offset: 0 },
-        { strokeDasharray: '9 9', strokeDashoffset: 3, offset: 0.28 },
-        { strokeDasharray: '9 9', strokeDashoffset: 0, offset: 0.82 },
-        { strokeDasharray: '9 9', strokeDashoffset: 0, offset: 1 },
+        { transform: 'scale(1)', opacity: 1, offset: 0 },
+        { transform: 'scale(0.82)', opacity: 0.55, offset: 0.28 },
+        { transform: 'scale(1.06)', opacity: 1, offset: 0.82 },
+        { transform: 'scale(1)', opacity: 1, offset: 1 },
       ],
     },
   ],
@@ -455,12 +492,13 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     },
     {
       selector: p(2),
+      origin: '9px 12px',
       duration: 950,
       frames: [
-        { d: 'path("M21 12H9")', offset: 0 },
-        { d: 'path("M22.5 12H9")', offset: 0.4 },
-        { d: 'path("M22.5 12H9")', offset: 0.54 },
-        { d: 'path("M21 12H9")', offset: 1 },
+        { transform: 'scaleX(1)', offset: 0 },
+        { transform: 'scaleX(1.125)', offset: 0.4 },
+        { transform: 'scaleX(1.125)', offset: 0.54 },
+        { transform: 'scaleX(1)', offset: 1 },
       ],
     },
   ],
@@ -479,8 +517,13 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     },
     {
       selector: p(5),
+      origin: '12px 15px',
       duration: 820,
-      frames: [{ d: 'path("M12 12V15")' }, { d: 'path("M12 13V15")' }, { d: 'path("M12 12V15")' }],
+      frames: [
+        { transform: 'scaleY(1)' },
+        { transform: 'scaleY(0.6667)' },
+        { transform: 'scaleY(1)' },
+      ],
     },
   ],
   'refresh-cw': [turn(':scope > path', 120)],

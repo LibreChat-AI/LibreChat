@@ -378,11 +378,15 @@ export async function fetchModels({
       }
     }
 
-    if (!baseURLIsUserProvided && process.env.OPENAI_ORGANIZATION && baseURL?.includes('openai')) {
+    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
+    if (
+      !baseURLIsUserProvided &&
+      process.env.OPENAI_ORGANIZATION &&
+      url.hostname.toLowerCase().includes('openai')
+    ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }
 
-    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
     if (user && userIdQuery) {
       url.searchParams.append('user', user);
     }
@@ -677,16 +681,70 @@ export async function getAnthropicModels(
   }
 }
 
+/** Gemini API's OpenAI-compatible base URL, whose `/models` lists what the key can access. */
+const GOOGLE_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+/** Versioned Gemini IDs; aliases such as `gemini-flash-latest` miss the version-based request rules. */
+const GOOGLE_CHAT_MODEL = /^gemini-\d/;
+const GOOGLE_NON_CHAT_MODEL =
+  /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
+
+export interface GetGoogleModelsOptions extends CatalogDiscoveryOptions {
+  /** A model list configured for the endpoint; when set, it is returned without discovery. */
+  configuredModels?: string[];
+  /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
+  fetch?: boolean;
+  /** Server Google API key (defaults to `process.env.GOOGLE_KEY` when omitted). */
+  apiKey?: string;
+  /** Reverse proxy URL that disables direct Gemini discovery (defaults to `process.env.GOOGLE_REVERSE_PROXY` when omitted). */
+  reverseProxyUrl?: string;
+  /** Comma-separated Google model list override (defaults to `process.env.GOOGLE_MODELS` when omitted). */
+  envModels?: string;
+  /** Provider model-fetching client (defaults to `fetchModels` when omitted). */
+  fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
+}
+
 /**
- * Gets Google models from environment or defaults.
- * @returns Array of model IDs
+ * Gets Google models from config, environment, or defaults. With `fetch`, Gemini API models the
+ * defaults lack are appended; defaults are never removed, since Vertex validates against them too.
+ * @param opts - Options for getting models
+ * @returns Promise resolving to array of model IDs
  */
-export function getGoogleModels(): string[] {
-  let models = defaultModels[EModelEndpoint.google];
-  if (process.env.GOOGLE_MODELS) {
-    models = splitAndTrim(process.env.GOOGLE_MODELS);
+export async function getGoogleModels(opts: GetGoogleModelsOptions = {}): Promise<string[]> {
+  if (opts.configuredModels) {
+    return opts.configuredModels;
   }
-  return models;
+  const models = defaultModels[EModelEndpoint.google];
+  const envModels = Object.prototype.hasOwnProperty.call(opts, 'envModels')
+    ? opts.envModels
+    : process.env.GOOGLE_MODELS;
+  if (envModels) {
+    return splitAndTrim(envModels);
+  }
+
+  const rawApiKey = Object.prototype.hasOwnProperty.call(opts, 'apiKey')
+    ? opts.apiKey
+    : process.env.GOOGLE_KEY;
+  const apiKey = rawApiKey?.trim();
+  const rawReverseProxy = Object.prototype.hasOwnProperty.call(opts, 'reverseProxyUrl')
+    ? opts.reverseProxyUrl
+    : process.env.GOOGLE_REVERSE_PROXY;
+  if (!opts.fetch || !apiKey || isUserProvided(apiKey) || rawReverseProxy?.trim()) {
+    return models;
+  }
+
+  const listModels = opts.fetchModels ?? fetchModels;
+  const listed = await listModels({
+    apiKey,
+    baseURL: GOOGLE_OPENAI_BASE_URL,
+    name: EModelEndpoint.google,
+    createTokenConfig: false,
+    ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
+  });
+  const chat = listed
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.replace(/^models\//, ''))
+    .filter((id) => GOOGLE_CHAT_MODEL.test(id) && !GOOGLE_NON_CHAT_MODEL.test(id));
+  return [...new Set([...models, ...chat])];
 }
 
 /**

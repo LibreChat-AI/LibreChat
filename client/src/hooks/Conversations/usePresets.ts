@@ -56,7 +56,8 @@ export default function usePresets(index = 0) {
 
   useEffect(() => {
     const { data: presets } = presetsQuery;
-    if (_defaultPreset || !presets || hasLoaded.current) {
+    /** The default spec's preset (no `presetId`, set by `useAppStartup`) must not hide a pin */
+    if (_defaultPreset?.presetId || !presets || hasLoaded.current) {
       return;
     }
 
@@ -70,6 +71,7 @@ export default function usePresets(index = 0) {
       hasLoaded.current = true;
       return;
     }
+    /** `ChatRoute` starts the first new chat from the pin, after waiting for this query */
     setDefaultPreset(defaultPreset);
     hasLoaded.current = true;
     // dependencies are stable and only needed once
@@ -120,7 +122,11 @@ export default function usePresets(index = 0) {
       if (data.defaultPreset && data.presetId !== _defaultPreset?.presetId) {
         message = `${toastTitle} ${localize('com_endpoint_preset_default')}`;
         setDefaultPreset(data);
-        newConversation({ preset: data, disableParams: true, retarget: true });
+        newConversation({
+          preset: { ...data, spec: resolvePresetSpec(data, modelSpecs) },
+          disableParams: true,
+          retarget: true,
+        });
       } else if (preset.defaultPreset === false) {
         setDefaultPreset(null);
         message = `${toastTitle} ${localize('com_endpoint_preset_default_removed')}`;

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const http = require('http');
 const net = require('net');
 const path = require('path');
 require('dotenv').config();
@@ -8,6 +9,7 @@ const DEFAULT_RUNTIME_ENV_PATH = path.resolve(__dirname, '../specs/.test-results
 const REDIS_STREAM_STARTUP_TIMEOUT_MS = 15_000;
 const REDIS_PING_TIMEOUT_MS = 10_000;
 let mongoServer;
+let scheduleTickServer;
 
 function decodeMongoValue(value) {
   try {
@@ -117,10 +119,13 @@ function withDbName(uri, dbName) {
   return parsed.toString();
 }
 
-function writeRuntimeEnv() {
+function writeRuntimeEnv(extra = {}) {
   const runtimeEnvPath = process.env.E2E_RUNTIME_ENV_PATH || DEFAULT_RUNTIME_ENV_PATH;
   fs.mkdirSync(path.dirname(runtimeEnvPath), { recursive: true });
-  fs.writeFileSync(runtimeEnvPath, JSON.stringify({ MONGO_URI: process.env.MONGO_URI }, null, 2));
+  fs.writeFileSync(
+    runtimeEnvPath,
+    JSON.stringify({ MONGO_URI: process.env.MONGO_URI, ...extra }, null, 2),
+  );
 }
 
 async function maybeStartMemoryMongo() {
@@ -152,7 +157,45 @@ async function maybeStartMemoryMongo() {
   console.log(`[e2e] Started memory MongoDB at ${process.env.MONGO_URI}`);
 }
 
+// Drive the app's own engine pass without changing its timer or exposing a production route.
+async function exposeScheduleTick() {
+  if (process.env.NODE_ENV !== 'CI' || process.env.E2E_SCHEDULE_TICK !== 'true') return;
+  const api = path.resolve(__dirname, '../../api');
+  require('module-alias')({ base: api });
+  const schedules = require(path.join(api, 'server/services/Schedules'));
+  const initialize = schedules.initializeScheduleEngine;
+  let engine;
+  schedules.initializeScheduleEngine = async (...args) => {
+    engine = await initialize(...args);
+    return engine;
+  };
+
+  scheduleTickServer = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/tick') {
+      res.writeHead(404).end();
+      return;
+    }
+    if (!engine) {
+      res.writeHead(503).end();
+      return;
+    }
+    try {
+      await engine.runTick();
+      res.writeHead(204).end();
+    } catch (error) {
+      console.error('[e2e] Schedule tick failed:', error);
+      res.writeHead(500).end();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    scheduleTickServer.once('error', reject);
+    scheduleTickServer.listen(0, '127.0.0.1', resolve);
+  });
+  writeRuntimeEnv({ scheduleTickPort: scheduleTickServer.address().port });
+}
+
 async function shutdown() {
+  scheduleTickServer?.close();
   if (mongoServer) {
     await mongoServer.stop();
   }
@@ -211,6 +254,7 @@ process.once('SIGTERM', async () => {
 function startServer() {
   return maybeStartMemoryMongo()
     .then(requireRedisStreams)
+    .then(exposeScheduleTick)
     .then(async () => {
       require(path.resolve(__dirname, '../../api/server/index.js'));
       await verifyRedisStreams();

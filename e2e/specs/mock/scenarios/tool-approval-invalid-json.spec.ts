@@ -94,7 +94,9 @@ test('an invalid edit is announced and drawn destructive @scenario:tool-approval
     await expect(editor).toHaveValue(new RegExp(`original-${label}`));
 
     const destructiveBorder = () =>
-      editor.evaluate((node) => {
+      editor.evaluate(async (node) => {
+        /** The field eases its edge in, so it is read once that has settled. */
+        await Promise.all(node.getAnimations().map((animation) => animation.finished));
         const probe = document.createElement('div');
         probe.style.borderStyle = 'solid';
         probe.style.borderColor = 'rgb(var(--border-destructive))';

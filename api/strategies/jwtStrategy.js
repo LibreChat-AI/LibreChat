@@ -5,39 +5,25 @@ const {
   loadJwtUser,
   isTokenRetired,
   getAuthUserDocCacheMode,
-  AGENT_TRIGGER_SCOPE,
+  allowsTriggerBearer,
+  selectTriggerJwtKey,
   continueAfterBearerRetirement,
 } = require('@librechat/api');
 const { getUserById, updateUser } = require('~/models');
 const getLogStores = require('~/cache/getLogStores');
-
-const AGENT_TRIGGER_ADMISSION_PATHS = ['/api/agents/chat/agents', '/api/agents/chat/steer/deliver'];
-
-/** A trigger-scoped bearer is deliberately useless outside the two internal
- * admission routes that the execution host calls. */
-function isAgentTriggerAdmissionRequest(req) {
-  if (req?.method !== 'POST' || req?.headers?.['x-lc-agent-trigger'] !== '1') {
-    return false;
-  }
-  try {
-    const pathname = new URL(req.originalUrl ?? req.url ?? '', 'http://localhost').pathname;
-    return AGENT_TRIGGER_ADMISSION_PATHS.some((path) => pathname.endsWith(path));
-  } catch {
-    return false;
-  }
-}
 
 // JWT strategy
 const jwtLogin = () =>
   new JwtStrategy(
     {
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      secretOrKey: process.env.JWT_SECRET,
+      secretOrKeyProvider: (req, _token, done) =>
+        done(null, selectTriggerJwtKey(req, process.env.JWT_SECRET)),
       passReqToCallback: true,
     },
     async (req, payload, done) => {
       try {
-        if (payload?.scope === AGENT_TRIGGER_SCOPE && !isAgentTriggerAdmissionRequest(req)) {
+        if (!allowsTriggerBearer(payload?.scope, req)) {
           done(null, false, { message: 'Agent trigger token is not valid for this endpoint' });
           return;
         }
@@ -76,7 +62,7 @@ const jwtLogin = () =>
             isTokenRetired,
           );
         } else {
-          logger.warn('[jwtLogin] JwtStrategy => no user found: ' + payload?.id);
+          logger.warn('[jwtLogin] JwtStrategy => no user found');
           done(null, false);
         }
       } catch (err) {
