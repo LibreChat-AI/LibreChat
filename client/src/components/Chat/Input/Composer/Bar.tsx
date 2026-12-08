@@ -81,6 +81,9 @@ interface RoundButtonProps {
   children: React.ReactNode;
   primary?: boolean;
   disabled?: boolean;
+  /** Why the control cannot work here. A disabled button gets no pointer events, so the
+   *  reason rides on a focusable wrapper that can still show a tooltip. */
+  unavailable?: string | null;
 }
 
 function RoundButton({
@@ -89,35 +92,41 @@ function RoundButton({
   children,
   primary = false,
   disabled = false,
+  unavailable = null,
 }: RoundButtonProps) {
-  return (
-    <TooltipAnchor
-      description={label}
-      disabled={disabled}
-      render={
-        <IconButton
-          label={label}
-          size="md"
-          shape="composer"
-          variant={primary ? 'primary' : 'ghost'}
-          onClick={onClick}
-          disabled={disabled}
-        >
-          {/* IconButton owns its own text color; this fills the button so the
-              icon (currentColor) starts muted and brightens on hover, without
-              restyling the primitive itself. */}
-          <span
-            className={cn(
-              'flex h-full w-full items-center justify-center',
-              !primary && 'text-text-secondary hover:text-text-primary transition-colors',
-            )}
-          >
-            {children}
-          </span>
-        </IconButton>
-      }
-    />
+  const button = (
+    <IconButton
+      label={label}
+      size="md"
+      shape="composer"
+      variant={primary ? 'primary' : 'ghost'}
+      onClick={onClick}
+      disabled={disabled || unavailable != null}
+    >
+      {/* IconButton owns its own text color; this fills the button so the
+          icon (currentColor) starts muted and brightens on hover, without
+          restyling the primitive itself. */}
+      <span
+        className={cn(
+          'flex h-full w-full items-center justify-center',
+          !primary && 'text-text-secondary hover:text-text-primary transition-colors',
+        )}
+      >
+        {children}
+      </span>
+    </IconButton>
   );
+  if (unavailable != null) {
+    return (
+      <TooltipAnchor
+        description={unavailable}
+        render={<span role="group" tabIndex={0} aria-label={unavailable} className="inline-flex" />}
+      >
+        {button}
+      </TooltipAnchor>
+    );
+  }
+  return <TooltipAnchor description={label} disabled={disabled} render={button} />;
 }
 
 /**
@@ -525,6 +534,7 @@ function Bar({
             <RoundButton
               label={dictating ? localize('com_ui_stop') : localize('com_ui_use_micrphone')}
               onClick={dictating ? dictation.stopToComposer : dictation.start}
+              unavailable={dictating ? null : dictation.unavailable}
               /* Once the take is handed to the transcriber there is nothing left
                  to stop, and pressing either of these again would only rewrite
                  how a take that has already been committed gets spent. Cancel,
