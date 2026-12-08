@@ -121,7 +121,7 @@ describe('workspace chats page', () => {
     mount();
     expect(screen.getByRole('link', { name: 'com_ui_projects' })).toHaveAttribute(
       'href',
-      '/projects',
+      '/workspace/projects',
     );
   });
 

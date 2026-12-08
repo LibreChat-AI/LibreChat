@@ -124,6 +124,15 @@
   transition-delay: 80ms;
 }
 
+/* Collapsing hides the labeled rail's text at once. The narrowing rail would clip it mid-fade,
+ * and the transition of the style being entered is the one that runs, so only the fade in keeps
+ * its delay and duration. */
+[data-sidebar-labels='false'] [data-sidebar-usage-card],
+[data-sidebar-labels='false'] [data-sidebar-brand],
+[data-sidebar-labels='false'] [data-sidebar-navigation-label] {
+  transition: none;
+}
+
 /* Mobile drawer resting offsets use CSS `transform` (not Tailwind v4's
  * standalone `translate` property) so inline swipe/settle transforms override
  * the closed offset cleanly instead of composing additively with it. */

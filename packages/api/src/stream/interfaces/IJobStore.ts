@@ -23,6 +23,7 @@ import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
@@ -296,6 +297,9 @@ export interface SerializableJobData {
   /** False while the identified provider segment can still mutate user data;
    * true before provider startup and after the owner has fully unwound. */
   providerDrained?: boolean;
+  providerWritesFenced?: true;
+  providerWriteEpoch?: number;
+  providerLeasePolicy?: Pick<ProviderLease, 'ttlMs' | 'graceMs'>;
   /** Exact segment certified by the host-loss recovery CAS, not by ordinary drain. */
   providerOwnerLossExecutionId?: string;
 
@@ -476,7 +480,7 @@ export type ReplacedGeneration = Pick<
   | 'providerAbortReady'
   | 'providerExecutionId'
   | 'providerDrained'
->;
+> & { providerLeaseExpired?: true };
 
 /** Latest generation epoch checked by a conditional create. A retained epoch
  * can outlive its job hash, so inactive mismatches intentionally omit job-only
@@ -613,6 +617,7 @@ export type JobMetadataPatch = Partial<
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
     | 'providerDrained'
+    | 'providerWriteEpoch'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
   >
@@ -1091,6 +1096,19 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  revokeExpiredPausedLease?(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+  ): Promise<boolean>;
+
+  renewProviderLease?(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+    lease: ProviderLease,
+  ): Promise<boolean>;
+
   /** The latest observed epoch, or zero when no generation evidence exists. */
   getGenerationEpoch?(streamId: string): Promise<number>;
 
@@ -1340,6 +1358,7 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt: number,
     providerExecutionId: string,
     ownerId?: string,
+    lease?: ProviderLease,
   ): Promise<boolean>;
 
   /** Includes terminal jobs whose provider still owns user-data writes. */

@@ -343,7 +343,7 @@ const useNavigateToConvo = (index = 0) => {
        * `refetchOnMount: true`, so a cached conversation renders immediately
        * and revalidates in the background instead of unmounting into a
        * spinner (the old removeQueries path), including when navigating in
-       * from a non-chat route (e.g. /projects).
+       * from a non-chat route (e.g. a project page).
        */
       queryClient.invalidateQueries([QueryKeys.messages, convo.conversationId]);
       const cachedConvo = queryClient.getQueryData<TConversation>([

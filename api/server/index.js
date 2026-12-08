@@ -12,7 +12,12 @@ const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const mongoSanitize = require('express-mongo-sanitize');
-const { logger, runAsSystem, createRoleChangeSource } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  createRoleChangeSource,
+  createGenerationFenceStorage,
+} = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const {
@@ -181,6 +186,7 @@ const configureGenerationStreams = () => {
   const streamServices = createStreamServices();
   GenerationJobManager.configure({
     ...streamServices,
+    generationFence: createGenerationFenceStorage(mongoose),
     retireCompaction: createCompactionRetirement(agentEventMethods),
     recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
       getJob: (streamId) => streamServices.jobStore.getJob(streamId),

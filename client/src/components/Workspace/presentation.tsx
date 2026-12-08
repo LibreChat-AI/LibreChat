@@ -24,9 +24,12 @@ export function WorkspaceSearch({ children }: { children: ReactNode }) {
 }
 
 const WORKSPACE_ROUTE_PATTERN = /^\/workspace\/([^/]+)\/?$/;
+/** Projects are pages in either presentation, so their address says nothing about it. */
+const PROJECTS_ROUTE_PATTERN = /^\/workspace\/projects(?:\/|$)/;
 
+/** A section page that exists only in the full-page workspace presentation. */
 export function isWorkspaceRoute(pathname: string): boolean {
-  return WORKSPACE_ROUTE_PATTERN.test(pathname);
+  return WORKSPACE_ROUTE_PATTERN.test(pathname) && !PROJECTS_ROUTE_PATTERN.test(pathname);
 }
 
 export function workspacePanel(pathname: string): string | undefined {
@@ -34,7 +37,7 @@ export function workspacePanel(pathname: string): string | undefined {
   if (match) {
     return match[1];
   }
-  if (/^\/projects(?:\/|$)/.test(pathname)) {
+  if (PROJECTS_ROUTE_PATTERN.test(pathname)) {
     return 'projects';
   }
   if (/^\/skills(?:\/|$)/.test(pathname)) {

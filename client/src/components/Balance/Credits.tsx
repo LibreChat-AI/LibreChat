@@ -47,11 +47,16 @@ function Face({
   }
   return (
     <>
-      <span className="flex items-baseline justify-between gap-2 text-sm">
+      <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
         <span className="text-text-primary font-medium">{label}</span>
         {state.status === 'loading' && <Skeleton className="h-3 w-12" />}
         {value != null && state.status === 'success' && (
-          <span className={cn('font-medium tabular-nums', TONE_TEXT[state.summary.tone])}>
+          <span
+            className={cn(
+              'min-w-0 font-medium wrap-anywhere tabular-nums',
+              TONE_TEXT[state.summary.tone],
+            )}
+          >
             {value} <span className="text-text-secondary text-xs font-normal">{unit}</span>
           </span>
         )}
@@ -134,6 +139,9 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const figure = state.status === 'success' ? usageFigure(state.summary, currency) : null;
   const value = figure?.value ?? null;
   const unit = figure ? localize(figure.unit) : '';
+  /** The card is a glance, so an amount too long for its row reads short; the labels and the
+   *  details keep the exact one. */
+  const glance = state.status === 'success' ? usageFigure(state.summary, currency, true) : null;
   const rail = !mobile;
   const used = state.status === 'success' ? state.summary.usedPercent : null;
 
@@ -148,8 +156,9 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     });
   };
 
-  /** The card already shows everything the details would, so it goes straight to the usage
-   *  settings: no preview to open, and no hover fill that would suggest one. */
+  /** The card already shows what the details would, bar the cents of an amount from a billion
+   *  credits (its name keeps them), so it goes straight to the usage settings: no preview to
+   *  open, and no hover fill that would suggest one. */
   const card = (
     <Button
       ref={cardRef}
@@ -166,7 +175,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
         state={state}
         currency={currency}
         label={localize('com_ui_current_usage')}
-        value={value}
+        value={glance?.value ?? null}
         unit={unit}
       />
     </Button>

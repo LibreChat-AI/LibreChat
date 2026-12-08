@@ -478,11 +478,6 @@
       "count": 13
     }
   },
-  "client/src/components/SidePanel/Agents/Advanced/AdvancedPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
   "client/src/components/SidePanel/Agents/Advanced/AgentHandoffs.tsx": {
     "shadcn/no-restyle": {
       "count": 1

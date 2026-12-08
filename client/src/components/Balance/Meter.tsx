@@ -24,7 +24,8 @@ export const TONE_VARIANT = {
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What has been used, in the unit the deployment chose to show (what remains without an allowance). */
+/** What has been used, in the unit the deployment chose to show (what remains without an
+ *  allowance, or above it). */
 export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   const localize = useLocalize();
   const figure = usageFigure(summary, currency);
@@ -85,8 +86,13 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
           {localize('com_ui_balance_usage_unavailable')}
         </p>
       ) : (
-        <p className="flex items-baseline gap-1.5" data-testid="balance-value">
-          <span className={cn('text-2xl font-semibold tabular-nums', TONE_TEXT[tone])}>
+        <p className="flex flex-wrap items-baseline gap-x-1.5" data-testid="balance-value">
+          <span
+            className={cn(
+              'min-w-0 text-2xl font-semibold wrap-anywhere tabular-nums',
+              TONE_TEXT[tone],
+            )}
+          >
             {figure.value}
           </span>{' '}
           <span className="text-text-secondary text-sm">{figure.unit}</span>

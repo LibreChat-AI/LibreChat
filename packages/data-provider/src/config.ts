@@ -1975,6 +1975,10 @@ export const DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS = 300_000;
  * stream that is silent while a tool runs is not closed underneath the client. */
 export const DEFAULT_STREAM_KEEPALIVE_INTERVAL_MS = 25_000;
 export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
+export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{ ttlMs: number; graceMs: number }> = {
+  ttlMs: 10_000,
+  graceMs: 2_000,
+};
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
 /** Deployment tuning cannot remove the parser's deadline or process admission ceiling. */
@@ -2293,6 +2297,26 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(300_000)
         .default(DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS),
+      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. Set false to opt out of new leases. */
+      redisGenerationLease: z
+        .union([
+          z.literal(false),
+          z.object({
+            ttlMs: z
+              .number()
+              .int()
+              .min(1_000)
+              .max(120_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.ttlMs),
+            graceMs: z
+              .number()
+              .int()
+              .min(0)
+              .max(30_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.graceMs),
+          }),
+        ])
+        .default(DEFAULT_REDIS_GENERATION_LEASE),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
@@ -5337,6 +5361,19 @@ export const retainRecentConfigSchema = z.object({
   tokens: z.number().positive().optional(),
 });
 
+/**
+ * When a run compacts on its own. `threshold` is the share of the agent's context budget at which
+ * a run compacts before its next model call; `false` turns that off. `overflowRecovery` reads a
+ * generic provider rejection of a near-full prompt as a context overflow, so the run compacts and
+ * retries once instead of failing.
+ */
+export const compactionPolicySchema = z.object({
+  threshold: z.union([z.number().gt(0).max(1), z.literal(false)]).optional(),
+  overflowRecovery: z.boolean().optional(),
+});
+
+export type CompactionPolicy = z.infer<typeof compactionPolicySchema>;
+
 export const summarizationConfigSchema = z.object({
   enabled: z.boolean().optional(),
   provider: z.string().optional(),
@@ -5351,6 +5388,7 @@ export const summarizationConfigSchema = z.object({
   maxSummaryTokens: z.number().positive().optional(),
   contextPruning: contextPruningSchema.optional(),
   retainRecent: retainRecentConfigSchema.optional(),
+  compaction: compactionPolicySchema.optional(),
 });
 
 export type SummarizationConfig = z.infer<typeof summarizationConfigSchema>;

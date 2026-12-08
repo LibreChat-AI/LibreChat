@@ -1899,6 +1899,9 @@ endpoints:
 #   retainRecent:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
+#   compaction:
+#     threshold: 0.85 # Compact before a model call once the prompt fills this share of the context budget; false turns it off
+#     overflowRecovery: true # Treat a generic provider rejection of a near-full prompt as an overflow: compact and retry once
 
 # My Files trash retention, in days (default: 30, range: 1-3650).
 # An earlier staging or file retention deadline takes precedence. At the deadline

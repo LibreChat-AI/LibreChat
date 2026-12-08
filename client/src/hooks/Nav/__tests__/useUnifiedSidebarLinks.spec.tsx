@@ -61,14 +61,14 @@ describe('Projects sidebar link', () => {
         'agents',
       ]);
       act(() => result.current.links[1].onClick?.());
-      expect(result.current.location.pathname).toBe('/projects');
+      expect(result.current.location.pathname).toBe('/workspace/projects');
     },
   );
 
   it('returns from a project to the list', () => {
-    const { result } = render('/projects/abc');
+    const { result } = render('/workspace/projects/abc');
     act(() => result.current.links[1].onClick?.());
-    expect(result.current.location.pathname).toBe('/projects');
+    expect(result.current.location.pathname).toBe('/workspace/projects');
   });
 
   it('is hidden for a role without Chat Projects access', () => {

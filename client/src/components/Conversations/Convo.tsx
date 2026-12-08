@@ -370,14 +370,23 @@ function Conversation({
     />
   ) : null;
 
+  const sharedBadge = isSharedBadgeVisible ? (
+    <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
+  ) : null;
+
   const leading = (
     <span
-      className={cn('flex shrink-0 items-center', !workspace && projectBadgeProjectId && 'ps-2')}
+      className={cn(
+        'flex shrink-0 items-center',
+        !workspace && projectBadgeProjectId && 'ps-2',
+        workspace && 'relative z-10 -me-3.5 gap-1 empty:me-0',
+      )}
     >
       {projectBadgeProjectId && (
         <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
       )}
       {workspace && pullRequest}
+      {workspace && sharedBadge}
     </span>
   );
 
@@ -532,9 +541,7 @@ function Conversation({
         </ConvoLink>
       )}
       {workspace && leading}
-      {isSharedBadgeVisible && (
-        <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
-      )}
+      {!workspace && sharedBadge}
       {conversation.pinned === true && !workspace && (
         <UnpinButton {...unpinProps} className="me-1" />
       )}

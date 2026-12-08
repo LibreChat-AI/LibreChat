@@ -15,7 +15,8 @@ type Jobs = Pick<
   | 'claimTerminalJob'
   | 'completeJob'
   | 'markProviderExecutionDrained'
->;
+> &
+  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider'>>;
 
 type Response = { text?: string; content?: unknown; unfinished?: boolean };
 type Content = ReturnType<typeof filterPersistableAbortContent>;
@@ -51,15 +52,19 @@ export function createChatFinalization<T>({
   provider,
   claimProviderOwner,
   signal,
+  legacyHandoff,
   failure,
 }: {
   jobs: Jobs;
-  config?: Partial<Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs'>>;
+  config?: Partial<
+    Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs' | 'redisGenerationLease'>
+  >;
   streamId: string;
   createdAt: number;
   provider?: string;
   claimProviderOwner?: boolean;
   signal: AbortSignal;
+  legacyHandoff?: boolean;
   failure: Failure<T>;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
@@ -92,14 +97,33 @@ export function createChatFinalization<T>({
         claimProviderOwner === true && jobs.supportsProviderStartOwnership
           ? randomUUID()
           : undefined;
-      const started = redis
-        ? await jobs.beginProviderExecution(streamId, createdAt, provider, ownerId, timeout)
-        : await jobs.beginProviderExecution(
-            streamId,
-            createdAt,
-            provider,
-            ...(ownerId == null ? [] : [ownerId]),
-          );
+      const lease = redis ? config?.redisGenerationLease : undefined;
+      let started: boolean;
+      if (redis && !legacyHandoff && jobs.beginFencedChatProvider && lease !== false) {
+        started = await jobs.beginFencedChatProvider(
+          streamId,
+          createdAt,
+          provider,
+          timeout,
+          lease,
+          ...(ownerId == null ? [] : [ownerId]),
+        );
+      } else if (redis) {
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          ownerId,
+          timeout,
+        );
+      } else {
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          ...(ownerId == null ? [] : [ownerId]),
+        );
+      }
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',
