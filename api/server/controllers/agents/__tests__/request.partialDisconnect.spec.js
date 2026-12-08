@@ -141,6 +141,8 @@ jest.mock('@librechat/api', () => ({
     pending: new Map(),
     cleanupStarted: false,
   })),
+  handoffFailureWriter: (...args) =>
+    jest.requireActual('@librechat/api').handoffFailureWriter(...args),
   createChatFinalization: (...args) =>
     jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),

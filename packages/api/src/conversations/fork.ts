@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createChatExpirationDate } from '@librechat/data-schemas';
 import { Constants, ContentTypes, EModelEndpoint, ForkOptions } from 'librechat-data-provider';
 import type {
   HandoffProposal,
@@ -9,6 +10,10 @@ import type {
   FiltersConfig,
   TMessage,
 } from 'librechat-data-provider';
+import {
+  getUserSubmittedMessageFieldPathState,
+  getUserSubmittedPathState,
+} from '~/protection/provenance';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getAllMessagesUpToParent } from './lineage';
@@ -150,16 +155,34 @@ function matchesSelection(rows: TMessage[], lineage: readonly string[], tip: str
 }
 
 /** Project display text, never tool calls/results or fields that rehydrate a source run. */
-function transcript(message: SourceMessage): SourceMessage {
+function transcript(message: SourceMessage): SourceMessage | null {
   const { messageId, parentMessageId, createdAt, isCreatedByUser, sender, text } = message;
-  const content: TMessage['content'] = [];
-  if (Array.isArray(message.content)) {
-    for (const part of message.content) {
-      if (part?.type !== ContentTypes.TEXT) continue;
-      const value = typeof part.text === 'string' ? part.text : part.text?.value;
-      if (typeof value === 'string') content.push({ type: ContentTypes.TEXT, text: value });
-    }
-  }
+  const content: NonNullable<TMessage['content']> = [];
+  const indices = new Map<number, number>();
+  const parts = Array.isArray(message.content) ? message.content : [];
+  parts.forEach((part, index) => {
+    if (part?.type !== ContentTypes.TEXT) return;
+    const value = typeof part.text === 'string' ? part.text : part.text?.value;
+    if (typeof value !== 'string') return;
+    indices.set(index, content.length);
+    content.push({ type: ContentTypes.TEXT, text: value });
+  });
+  const paths = getUserSubmittedPathState(message, { includeSemanticContent: false });
+  const fields = getUserSubmittedMessageFieldPathState(message);
+  if (paths.overflowed || fields.overflowed) return null;
+  const projectPath = (path: string): string | undefined => {
+    if (path === '/text') return path;
+    if (path === '/content') return content.length > 0 ? path : undefined;
+    const match = /^\/content\/(0|[1-9]\d*)(\/text(?:\/value)?)?$/.exec(path);
+    if (!match) return;
+    const index = indices.get(Number(match[1]));
+    if (index != null) return `/content/${index}${match[2] ? '/text' : ''}`;
+  };
+  const userSubmittedPaths = [...new Set(paths.paths.flatMap((path) => projectPath(path) ?? []))];
+  const userSubmittedMessageFieldPaths = fields.entries.flatMap(({ path, field }) => {
+    const projected = projectPath(path);
+    return projected == null ? [] : [{ path: projected, field }];
+  });
   return {
     messageId,
     conversationId: null,
@@ -167,19 +190,55 @@ function transcript(message: SourceMessage): SourceMessage {
     createdAt,
     isCreatedByUser,
     sender,
-    text,
+    text: text ?? '',
     ...(content.length > 0 && { content }),
+    isUserSubmitted: message.isUserSubmitted,
+    ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
+    ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
+    isTemporary: message.isTemporary,
+    expiredAt: message.expiredAt,
     // The native copy uses these only to inspect/reseal the retained text, not as clone fields.
     privacyRevision: message.privacyRevision,
     privateTextTokens: message.privateTextTokens,
   };
 }
 
+type Retained = { isTemporary?: boolean; expiredAt?: Date | string | null };
+
+/** Respect the active policy and never extend either the source row or its conversation. */
+function capTranscriptRetention(
+  result: TForkConvoResponse,
+  source: Conversation,
+  rows: readonly SourceMessage[],
+  config?: Retention,
+): void {
+  let temporaryDeadline: number | undefined;
+  const cap = (copy: TConversation | TMessage, original: Retained, parent?: Retained) => {
+    if (copy.isTemporary || parent?.isTemporary || isTemporaryRecord(original)) {
+      copy.isTemporary = true;
+    } else if (original.isTemporary === false || parent?.isTemporary === false) {
+      copy.isTemporary = false;
+    }
+    let deadline = Infinity;
+    for (const date of [copy.expiredAt, original.expiredAt, parent?.expiredAt]) {
+      if (date != null) deadline = Math.min(deadline, new Date(date).getTime());
+    }
+    if (copy.isTemporary) {
+      temporaryDeadline ??= createChatExpirationDate(config, true).getTime();
+      deadline = Math.min(deadline, temporaryDeadline);
+    }
+    if (Number.isFinite(deadline)) copy.expiredAt = new Date(deadline).toISOString();
+  };
+  cap(result.conversation, source);
+  for (const [index, row] of result.messages.entries()) cap(row, rows[index], result.conversation);
+}
+
 // Protocol ceilings: reject oversize snapshots rather than approving a truncated transcript.
 const MAX_TRANSCRIPT_ROWS = 64;
 const MAX_TRANSCRIPT_BYTES = 512 * 1024;
 const TRANSCRIPT_FIELDS =
-  'messageId parentMessageId createdAt isCreatedByUser sender text content privacyRevision privateTextTokens tenantId expiredAt';
+  'messageId parentMessageId createdAt isCreatedByUser sender text content isUserSubmitted ' +
+  'userSubmittedPaths userSubmittedMessageFieldPaths privacyRevision privateTextTokens tenantId isTemporary expiredAt';
 
 function fingerprint(rows: readonly SourceMessage[]): string | null {
   const hash = createHash('sha256');
@@ -222,7 +281,13 @@ export function createNativeFork(deps: Deps): NativeFork {
       ordered.push(row);
     }
     if (!matchesSelection(ordered, lineage, anchor)) return null;
-    return ordered.map(transcript);
+    const projected: SourceMessage[] = [];
+    for (const row of ordered) {
+      const snapshot = transcript(row);
+      if (snapshot == null) return null;
+      projected.push(snapshot);
+    }
+    return projected;
   }
 
   function fork(options: Options, withAnchor: false): Promise<TForkConvoResponse>;
@@ -329,6 +394,7 @@ export function createNativeFork(deps: Deps): NativeFork {
         new Date(),
         transcriptOnly ? {} : forkFileScope(excludeFiles).conversation(source),
       );
+      if (transcriptOnly) capTranscriptRetention(result, source, selected, interfaceConfig);
       const { conversationId } = result.conversation;
       if (conversationId == null) throw new Error('Fork builder did not assign a conversation ID.');
       try {

@@ -21,6 +21,8 @@
  */
 
 const express = require('express');
+const { MongoClient } = require('mongodb');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const request = require('supertest');
 const { Tools, Constants, ResourceType, AgentCapabilities } = require('librechat-data-provider');
 
@@ -128,6 +130,7 @@ const mockSettleAgentEventActorDetachedAction = jest.fn();
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
+  createHandoffStore: jest.fn(),
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -498,7 +501,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         agent: Promise.resolve(endpointAgent),
       };
       Object.assign(req, requestStateOverrides);
-      next();
+      const { tenantStorage } = require('@librechat/data-schemas');
+      tenantStorage.run({ userId: req.user.id, tenantId: req.user.tenantId }, next);
     });
     app.post('/api/agents/chat/resume', (req, res, next) =>
       ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
@@ -554,6 +558,193 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
     return expiredAt;
   };
+
+  describe('handoff receipt observation', () => {
+    const { createHandoffStore, tenantStorage } = require('@librechat/data-schemas');
+    const actualStore = jest.requireActual('@librechat/data-schemas').createHandoffStore;
+    const scope = { userId: USER_ID, tenantId: TENANT_ID };
+    let mongo;
+    let connection;
+    let store;
+    let id;
+    let turn;
+
+    beforeAll(async () => {
+      mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+      connection = await new MongoClient(mongo.getUri()).connect();
+      store = await actualStore(connection.db());
+      createHandoffStore.mockResolvedValue(store);
+    });
+
+    afterAll(async () => {
+      await connection?.close();
+      await mongo?.stop();
+    });
+
+    beforeEach(async () => {
+      requestConfigOverrides.config = { sessionHandoff: true };
+      const entry = await tenantStorage.run(scope, async () => {
+        const proposal = await store.issue(scope, {
+          selection: {
+            conversationId: 'source',
+            anchor: 'tip',
+            lineage: ['tip'],
+            transcript: 'a'.repeat(64),
+          },
+          targetAgent: AGENT_ID,
+          inputDigest: 'digest',
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        const claim = await store.claim(scope, proposal.id);
+        const recorded = await store.record(scope, proposal.id, claim, {
+          status: 'copied',
+          conversationId: CONVO_ID,
+          anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
+        });
+        if (!recorded) throw new Error('Could not record fixture copy');
+        const binding = {
+          agentId: AGENT_ID,
+          conversationId: CONVO_ID,
+          parentMessageId: THREAD_PARENT_ID,
+          clientRequestId: proposal.id,
+          userMessageId: USER_MSG_ID,
+          responseMessageId: RESPONSE_MSG_ID,
+          generationId: CONVO_ID,
+          generationCreatedAt: 1000,
+        };
+        if (!(await store.bind(scope, proposal.id, 'digest', binding))) {
+          throw new Error('Could not bind fixture receipt');
+        }
+        return { id: proposal.id, turn: binding };
+      });
+      ({ id, turn } = entry);
+      mockJobStore.getJob.mockResolvedValue({ createdAt: 1000, handoffReceiptId: id });
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ options: { agent: endpointAgent } }),
+      });
+      mockGenerationJobManager.claimTerminalJob.mockImplementation(
+        async (streamId, status, _error, createdAt) => ({
+          streamId,
+          status,
+          createdAt,
+          userId: USER_ID,
+          conversationId: CONVO_ID,
+          persistencePending: true,
+          drainedSteers: [],
+        }),
+      );
+      mockSaveMessage.mockImplementation(async (_ctx, message) => ({
+        ...message,
+        tenantId: TENANT_ID,
+      }));
+    });
+
+    function paused(ask = false) {
+      return (ask ? makeAskUserJob : makeToolApprovalJob)({
+        streamId: CONVO_ID,
+        metadata: {
+          idempotencyClientRequestId: id,
+          conversationId: CONVO_ID,
+          userMessage: {
+            messageId: USER_MSG_ID,
+            parentMessageId: THREAD_PARENT_ID,
+            conversationId: CONVO_ID,
+            text: 'Continue.',
+          },
+        },
+      });
+    }
+
+    async function expectReceipt(status) {
+      expect(await tenantStorage.run(scope, () => store.read(scope, id))).toMatchObject({
+        admission: { status, turn },
+      });
+    }
+
+    it.each(['tool approval', 'ask user'])(
+      'settles only after successfully publishing the resumed %s',
+      async (kind) => {
+        const ask = kind === 'ask user';
+        mockGenerationJobManager.getJob.mockResolvedValue(paused(ask));
+        mockGenerationJobManager.publishTerminalClaim.mockImplementation(
+          async (_claim, finalEvent) => {
+            await expectReceipt('bound');
+            expect(mockSaveMessage).toHaveBeenCalledTimes(1);
+            return { finalEvent, persistenceFailed: false };
+          },
+        );
+        await post(
+          approveBody(ask ? { decisions: undefined, answer: 'Use report.pdf' } : {}),
+        ).expect(200);
+        await settled;
+        await expectReceipt('settled');
+        expect(mockGenerationJobManager.approvals.resolve).toHaveBeenCalledTimes(1);
+        const claimOptions = mockGenerationJobManager.claimTerminalJob.mock.calls[0][4];
+        expect(claimOptions.expectedProviderExecutionId).toBe(
+          mockGenerationJobManager.beginProviderExecution.mock.calls[0][2],
+        );
+      },
+    );
+
+    it.each([
+      'disabled',
+      'no marker',
+      'changed binding',
+      'replaced',
+      'lost terminal claim',
+      're-pause',
+      'save failed',
+      'wrong saved row',
+      'incomplete',
+      'publication failed',
+      'publication fenced',
+      'reconciliation',
+    ])('leaves the receipt bound on %s', async (failure) => {
+      const job = paused();
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      if (failure === 'disabled') requestConfigOverrides.config.sessionHandoff = false;
+      if (failure === 'no marker') mockJobStore.getJob.mockResolvedValue({ createdAt: 1000 });
+      if (failure === 'changed binding') job.metadata.userMessage.parentMessageId = 'other-parent';
+      if (failure === 'replaced') mockJobStore.getJob.mockResolvedValue({ createdAt: 1001 });
+      if (failure === 'lost terminal claim')
+        mockGenerationJobManager.claimTerminalJob.mockResolvedValue(null);
+      if (failure === 're-pause' || failure === 'incomplete') {
+        mockInitializeClient.mockResolvedValue({
+          client: makeClient({
+            options: { agent: endpointAgent },
+            ...(failure === 're-pause'
+              ? { pendingApproval: { actionId: NEXT_ACTION_ID } }
+              : { stepLimitReached: true }),
+          }),
+        });
+      }
+      if (failure === 'save failed') mockSaveMessage.mockResolvedValue(null);
+      if (failure === 'wrong saved row')
+        mockSaveMessage.mockImplementation(async (_ctx, message) => ({
+          ...message,
+          tenantId: 'wrong-tenant',
+        }));
+      if (failure === 'publication failed')
+        mockGenerationJobManager.publishTerminalClaim.mockRejectedValue(
+          new Error('Transport down'),
+        );
+      if (failure === 'publication fenced' || failure === 'reconciliation') {
+        mockGenerationJobManager.publishTerminalClaim.mockResolvedValue({
+          persistenceFailed: failure === 'reconciliation',
+          publicationFenced: failure === 'publication fenced' ? true : undefined,
+        });
+      }
+      await post(approveBody()).expect(200);
+      await settled;
+      await expectReceipt('bound');
+      expect(mockGenerationJobManager.approvals.resolve).toHaveBeenCalledTimes(1);
+      if (failure === 'disabled' || failure === 'no marker') {
+        expect(mockGenerationJobManager.claimTerminalJob.mock.calls[0][4]).toEqual({
+          persistencePending: true,
+        });
+      }
+    });
+  });
 
   describe('event-bound actor resume lifecycle', () => {
     it('claims a versioned Conversation suspension and recovers an ambiguous job projection ACK', async () => {

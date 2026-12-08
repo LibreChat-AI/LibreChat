@@ -12,12 +12,14 @@ import {
 } from 'librechat-data-provider';
 import type { AppConfig, HandoffScope, HandoffStore, IRole } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
+import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { HandoffAdmission } from './handoff';
 import type { createNativeFork } from './fork';
+import type { GenerationJob } from '~/types';
+import { createSessionHandoff, recoverHandoffReceipt } from './handoff';
 import { isScheduleFireRequest } from '~/schedules/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isAgentTriggerRequest } from '~/crypto/jwt';
-import { createSessionHandoff } from './handoff';
 
 const uuid = z.string().uuid();
 const input = z
@@ -109,16 +111,51 @@ export function resolveHandoffCapability(config: AppConfig): { sessionHandoff?: 
     : {};
 }
 
-export function createHandoffHandlers(deps: Ports): Handlers {
+export function createHandoffStoreLoader(load: Ports['loadStore']): Ports['loadStore'] {
   let store: Promise<HandoffStore> | undefined;
-  const submissions = new WeakMap<Request, z.infer<typeof confirmation>>();
-  const admissions = new WeakMap<Request, HandoffAdmission>();
-  function load(): Promise<HandoffStore> {
-    return (store ??= deps.loadStore().catch((error) => {
+  return () =>
+    (store ??= load().catch((error) => {
       store = undefined;
       throw error;
     }));
-  }
+}
+
+export function createHandoffResumeObserver(
+  load: Ports['loadStore'],
+  logger: Ports['logger'],
+): (
+  req: HandoffRequest,
+  job: GenerationJob,
+  live: Pick<SerializableJobData, 'handoffReceiptId'>,
+  conversationId: string,
+  agentId?: string,
+) => ReturnType<typeof recoverHandoffReceipt> {
+  return (req, job, live, conversationId, agentId) => {
+    if (
+      !live.handoffReceiptId ||
+      req.config?.config?.sessionHandoff !== true ||
+      req.config.modelSpecs?.enforce
+    )
+      return;
+    const scope = owner(req);
+    // The initial pause snapshot can predate the persistence barrier release.
+    if (scope != null)
+      return recoverHandoffReceipt(
+        scope,
+        job,
+        live.handoffReceiptId,
+        conversationId,
+        agentId,
+        load,
+        logger,
+      );
+  };
+}
+
+export function createHandoffHandlers(deps: Ports): Handlers {
+  const submissions = new WeakMap<Request, z.infer<typeof confirmation>>();
+  const admissions = new WeakMap<Request, HandoffAdmission>();
+  const load = createHandoffStoreLoader(deps.loadStore);
   function safe(handler: RequestHandler): RequestHandler {
     return async (req, res, next) => {
       try {

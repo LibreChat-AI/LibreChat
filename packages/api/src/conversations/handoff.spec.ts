@@ -257,7 +257,7 @@ it('binds only the copied anchor and settles only the exact bound turn', () =>
         new AbortController().signal,
       ),
     ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
-    const settle = await prepared.admission.bind(
+    const { settle } = await prepared.admission.bind(
       scope,
       request.input,
       turn,

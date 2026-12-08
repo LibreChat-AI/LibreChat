@@ -710,7 +710,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
       expect(observe).not.toHaveBeenCalled();
       if (mode === 'rejected') throw new Error('handoff refused');
-      return observe;
+      return { id: 'handoff-request', settle: observe };
     });
     const admission = { bind };
     const tools = jest.fn();
@@ -878,7 +878,12 @@ describe('ResumableAgentController resume metadata', () => {
         const input = 'Continue this copy.';
         const { id } = await handoff.issue(scope, {
           input,
-          selection: { conversationId: 'source', anchor: 'tip', lineage: ['tip'] },
+          selection: {
+            conversationId: 'source',
+            anchor: 'tip',
+            lineage: ['tip'],
+            transcript: 'a'.repeat(64),
+          },
           targetAgent: 'agent_target',
           expiresAt: new Date(Date.now() + 60_000),
         });

@@ -8,6 +8,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { TerminalJobClaim } from '~/stream/GenerationJobManager';
 import type { createNativeFork } from './fork';
+import type { GenerationJob } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type HandoffTurn = Parameters<HandoffStore['bind']>[3];
@@ -22,11 +23,19 @@ type Attempt =
   | Refused
   | (Copied & ({ acknowledged: false } | { acknowledged: true; targetAgent: string }));
 type Prepared = Refused | Replay | (Copied & { targetAgent: string; admission: HandoffAdmission });
-type Settle = (turn: HandoffTurn) => Promise<void>;
+type Receipt = { id: string; settle(turn: HandoffTurn): Promise<void> };
+type Publication = { persistenceFailed: boolean; publicationFenced?: true };
+type Claim = Pick<TerminalJobClaim, 'streamId' | 'createdAt' | 'status'>;
+type Logger = { error(message: string, metadata: object): void };
 
 /** Server-only capability. Never construct it from a chat request body. */
 export interface HandoffAdmission {
-  bind(scope: HandoffScope, input: string, turn: HandoffTurn, signal: AbortSignal): Promise<Settle>;
+  bind(
+    scope: HandoffScope,
+    input: string,
+    turn: HandoffTurn,
+    signal: AbortSignal,
+  ): Promise<Receipt>;
 }
 
 function notAdmitted(): Error {
@@ -114,10 +123,11 @@ interface BoundTurn {
   admitAgent(agentId: string): Promise<void>;
   assertAgent(agentId: string | null): void;
   verify(message: Message, response: string, historyLeaf: string | undefined): void;
+  pauseReceipt(): [] | [undefined, string];
   complete(
-    claim: Pick<TerminalJobClaim, 'streamId' | 'createdAt' | 'status'>,
+    claim: Claim,
     response: Message,
-    publication: { persistenceFailed: boolean; publicationFenced?: true },
+    publication: Publication,
     unfinished: boolean,
   ): Promise<void>;
 }
@@ -132,7 +142,7 @@ export function createHandoffTurn(
 ): BoundTurn {
   let attempted = false;
   let turn: HandoffTurn | undefined;
-  let settle: Settle | undefined;
+  let receipt: Receipt | undefined;
   let verified = false;
   return {
     async admitAgent(agentId: string) {
@@ -144,7 +154,7 @@ export function createHandoffTurn(
       await begin();
       if (signal.aborted) throw notAdmitted();
       turn = resolved;
-      settle = confirm;
+      receipt = confirm;
     },
     assertAgent(agentId: string | null) {
       if (turn == null || agentId !== turn.agentId || signal.aborted) throw notAdmitted();
@@ -164,24 +174,118 @@ export function createHandoffTurn(
       }
       verified = true;
     },
-    /** Only a successfully persisted terminal result from the exact owner settles this receipt. */
+    pauseReceipt() {
+      return verified && receipt != null && !signal.aborted ? [undefined, receipt.id] : [];
+    },
     async complete(claim, response, publication, unfinished) {
       if (
         turn != null &&
         verified &&
-        claim.streamId === turn.generationId &&
-        claim.createdAt === turn.generationCreatedAt &&
-        claim.status === 'complete' &&
-        response.conversationId === turn.conversationId &&
-        response.parentMessageId === turn.userMessageId &&
-        response.messageId === turn.responseMessageId &&
-        !publication.persistenceFailed &&
-        !publication.publicationFenced &&
-        !unfinished
+        terminalMatches(turn, claim, response, publication, unfinished)
       ) {
-        await settle?.(turn);
+        await receipt?.settle(turn);
       }
     },
+  };
+}
+
+function terminalMatches(
+  turn: HandoffTurn,
+  claim: Claim,
+  response: Message,
+  publication: Publication,
+  unfinished: boolean,
+): boolean {
+  return (
+    claim.streamId === turn.generationId &&
+    claim.createdAt === turn.generationCreatedAt &&
+    claim.status === 'complete' &&
+    response.conversationId === turn.conversationId &&
+    response.parentMessageId === turn.userMessageId &&
+    response.messageId === turn.responseMessageId &&
+    !publication.persistenceFailed &&
+    !publication.publicationFenced &&
+    !unfinished
+  );
+}
+
+async function settleReceipt(
+  store: HandoffStore,
+  scope: HandoffScope,
+  id: string,
+  turn: HandoffTurn,
+  logger: Logger,
+) {
+  try {
+    await store.settle(scope, id, turn);
+  } catch (error) {
+    logger.error('Session handoff receipt not confirmed', getSafeErrorMetadata(error));
+  }
+}
+
+type Saved = Message & {
+  user?: string;
+  tenantId?: string | null;
+  agent_id?: string;
+  error?: boolean;
+  unfinished?: boolean;
+};
+
+/** A paused generation can recover only an observer. The exact Mongo CAS still owns settlement. */
+export function recoverHandoffReceipt(
+  scope: HandoffScope,
+  job: Pick<GenerationJob, 'createdAt' | 'metadata' | 'streamId' | 'status'>,
+  id: string,
+  conversationId: string,
+  agentId: string | undefined,
+  loadStore: () => Promise<HandoffStore>,
+  logger: Logger,
+):
+  | ((claim: TerminalJobClaim, response: Saved, publication: Publication) => Promise<void>)
+  | undefined {
+  const meta = job.metadata;
+  if (
+    job.status !== 'requires_action' ||
+    id !== meta.idempotencyClientRequestId ||
+    meta.userId !== scope.userId ||
+    meta.tenantId !== scope.tenantId ||
+    meta.endpoint !== 'agents' ||
+    !agentId ||
+    agentId !== meta.agent_id ||
+    job.streamId !== conversationId ||
+    meta.conversationId !== conversationId ||
+    meta.userMessage?.conversationId !== conversationId ||
+    !meta.userMessage.parentMessageId ||
+    !meta.userMessage.messageId ||
+    !meta.responseMessageId
+  )
+    return;
+  const turn = {
+    agentId,
+    conversationId,
+    parentMessageId: meta.userMessage.parentMessageId,
+    clientRequestId: id,
+    userMessageId: meta.userMessage.messageId,
+    responseMessageId: meta.responseMessageId,
+    generationId: job.streamId,
+    generationCreatedAt: job.createdAt,
+  };
+  return async (claim, response, publication) => {
+    if (
+      claim.userId !== scope.userId ||
+      claim.conversationId !== conversationId ||
+      response.user !== scope.userId ||
+      (response.tenantId ?? undefined) !== scope.tenantId ||
+      response.agent_id !== agentId ||
+      response.error !== false ||
+      !terminalMatches(turn, claim, response, publication, response.unfinished !== false)
+    )
+      return;
+    try {
+      await settleReceipt(await loadStore(), scope, id, turn, logger);
+    } catch (error) {
+      logger.error('Session handoff receipt store unavailable', getSafeErrorMetadata(error));
+    }
   };
 }
 
@@ -334,22 +438,17 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
                   (await store.bind(owner, id, confirmedDigest, turn)) &&
                   (await allowed())
                 ) {
-                  return async (completed) => {
-                    if (
-                      !(Object.keys(turn) as (keyof HandoffTurn)[]).every(
-                        (key) => turn[key] === completed[key],
+                  return {
+                    id,
+                    async settle(completed) {
+                      if (
+                        !(Object.keys(turn) as (keyof HandoffTurn)[]).every(
+                          (key) => turn[key] === completed[key],
+                        )
                       )
-                    ) {
-                      return;
-                    }
-                    try {
-                      await store.settle(owner, id, turn);
-                    } catch (error) {
-                      logger.error(
-                        'Session handoff receipt not confirmed',
-                        getSafeErrorMetadata(error),
-                      );
-                    }
+                        return;
+                      await settleReceipt(store, owner, id, turn, logger);
+                    },
                   };
                 }
               }

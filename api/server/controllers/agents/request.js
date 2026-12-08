@@ -3045,6 +3045,7 @@ const ResumableAgentController = async (
               streamId,
               pauseActionId,
               pauseCreatedAt,
+              ...(handoffTurn?.pauseReceipt() ?? []),
             );
             if (!released) {
               logger.warn(

@@ -1,7 +1,12 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Constants, EModelEndpoint, ForkOptions } = require('librechat-data-provider');
-const { createSessionHandoff, extractDiscoveredToolsFromHistory } = require('@librechat/api');
+const {
+  assertModelBoundContent,
+  createSessionHandoff,
+  extractDiscoveredToolsFromHistory,
+  isContentFilterError,
+} = require('@librechat/api');
 const { formatAgentMessages, formatMessage } = require('@librechat/agents');
 const {
   createModels,
@@ -338,6 +343,135 @@ describe('forkConversation with excludeFiles (database)', () => {
     expect(copy.conversation.lastResponseAt).toBeUndefined();
     expect((await readPersisted(conversationId)).messages).toEqual(source.messages);
   });
+
+  it.each([
+    ['imported', { isUserSubmitted: true }, ['content_part']],
+    [
+      'edited',
+      { userSubmittedPaths: ['/content/0/tool_call', '/content/1/text'] },
+      ['content_part'],
+    ],
+    [
+      'field-attributed',
+      { userSubmittedMessageFieldPaths: [{ path: '/content/1/text', field: 'answer' }] },
+      ['answer'],
+    ],
+  ])(
+    'inspects %s assistant text after a handoff projection and after reload',
+    async (_, markers, fields) => {
+      const selection = {
+        requestUserId: owner,
+        originalConvoId: conversationId,
+        targetMessageId: 'assistant-1',
+        expectedLineage: ['user-1', 'assistant-1'],
+        sourceTenantId: tenantId,
+      };
+      const filters = {
+        messages: {
+          pii: {
+            fields,
+            starterPatterns: [],
+            customPatterns: [{ id: 'fixture', label: 'Credential', regex: 'PRIVATE-SENTINEL' }],
+          },
+        },
+      };
+      const { Message, Conversation } = mongoose.models;
+      const filter = { conversationId, user: owner, tenantId, messageId: 'assistant-1' };
+      await runAsSystem(() =>
+        Message.collection.updateOne(filter, {
+          $unset: { text: '' },
+          $set: {
+            content: [
+              { type: 'tool_call', tool_call: { name: 'dropped' } },
+              { type: 'text', text: { value: 'PRIVATE-SENTINEL' } },
+            ],
+          },
+        }),
+      );
+      const scoped = (fn) => tenantStorage.run({ tenantId, userId: owner }, fn);
+      const preview = await scoped(() => readForkTranscript(selection));
+      expect(preview.messages.at(-1)).toEqual({
+        messageId: 'assistant-1',
+        sender: 'GPT-4o',
+        isCreatedByUser: false,
+        text: '',
+        parts: ['PRIVATE-SENTINEL'],
+      });
+      await runAsSystem(() => Message.collection.updateOne(filter, { $set: markers }));
+      const copy = (digest, filters) =>
+        scoped(() =>
+          forkConversationWithAnchor({
+            ...selection,
+            expectedTranscript: digest,
+            transcriptOnly: true,
+            excludeFiles: true,
+            filters,
+          }),
+        );
+      await expect(copy(preview.digest)).resolves.toEqual({ status: 'anchor_not_selected' });
+      const pinned = await scoped(() => readForkTranscript(selection));
+      const source = await readPersisted(conversationId);
+      const check = (row) => assertModelBoundContent({ filters, storedMessages: [row] });
+      expect(() => check(source.messages[1])).toThrow();
+      await expect(copy(pinned.digest, filters).catch(isContentFilterError)).resolves.toBe(true);
+      expect(await scoped(() => Conversation.countDocuments({ user: owner }))).toBe(1);
+      const result = await copy(pinned.digest);
+      expect(result.status).toBe('copied');
+      const stored = (await readPersisted(result.conversationId)).messages[1];
+      expect(stored.text).toBe('');
+      if (markers.isUserSubmitted) expect(stored.isUserSubmitted).toBe(true);
+      if (markers.userSubmittedPaths)
+        expect(stored.userSubmittedPaths).toEqual(['/content/0/text']);
+      if (markers.userSubmittedMessageFieldPaths) {
+        expect(stored.userSubmittedMessageFieldPaths).toEqual([
+          { path: '/content/0/text', field: 'answer' },
+        ]);
+      }
+      expect(() => check(stored)).toThrow();
+    },
+  );
+
+  it.each([true, false])(
+    'caps source conversation and row deadlines in default retention (temporary=%s)',
+    async (isTemporary) => {
+      const deadline = new Date(Date.now() + 3_600_000);
+      const earlier = new Date(deadline.getTime() - 60_000);
+      const scope = { tenantId, userId: owner };
+      await runAsSystem(async () => {
+        const { Message, Conversation } = mongoose.models;
+        await Conversation.collection.updateOne(
+          { conversationId, user: owner, tenantId },
+          { $set: { isTemporary, expiredAt: deadline } },
+        );
+        await Message.collection.updateOne(
+          { conversationId, user: owner, tenantId, messageId: 'assistant-1' },
+          { $set: { isTemporary: true, expiredAt: earlier } },
+        );
+      });
+      const result = await tenantStorage.run(scope, async () => {
+        const selection = {
+          requestUserId: owner,
+          originalConvoId: conversationId,
+          targetMessageId: 'assistant-1',
+          expectedLineage: ['user-1', 'assistant-1'],
+          sourceTenantId: tenantId,
+        };
+        const transcript = await readForkTranscript(selection);
+        return forkConversationWithAnchor({
+          ...selection,
+          expectedTranscript: transcript.digest,
+          transcriptOnly: true,
+          excludeFiles: true,
+        });
+      });
+      expect(result.status).toBe('copied');
+      const copy = await readPersisted(result.conversationId);
+      expect(copy.conversation).toMatchObject({ isTemporary, expiredAt: deadline });
+      expect(copy.messages[0].expiredAt).toEqual(deadline);
+      expect(copy.messages[0].isTemporary).toBe(isTemporary);
+      expect(copy.messages[1]).toMatchObject({ isTemporary: true, expiredAt: earlier });
+    },
+  );
 
   it('copies the visible branch with no uploads, code outputs or conversation file list', async () => {
     const result = await fork({ excludeFiles: true });
