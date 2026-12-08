@@ -5361,6 +5361,19 @@ export const retainRecentConfigSchema = z.object({
   tokens: z.number().positive().optional(),
 });
 
+/**
+ * When a run compacts on its own. `threshold` is the share of the agent's context budget at which
+ * a run compacts before its next model call; `false` turns that off. `overflowRecovery` reads a
+ * generic provider rejection of a near-full prompt as a context overflow, so the run compacts and
+ * retries once instead of failing.
+ */
+export const compactionPolicySchema = z.object({
+  threshold: z.union([z.number().gt(0).max(1), z.literal(false)]).optional(),
+  overflowRecovery: z.boolean().optional(),
+});
+
+export type CompactionPolicy = z.infer<typeof compactionPolicySchema>;
+
 export const summarizationConfigSchema = z.object({
   enabled: z.boolean().optional(),
   provider: z.string().optional(),
@@ -5375,6 +5388,7 @@ export const summarizationConfigSchema = z.object({
   maxSummaryTokens: z.number().positive().optional(),
   contextPruning: contextPruningSchema.optional(),
   retainRecent: retainRecentConfigSchema.optional(),
+  compaction: compactionPolicySchema.optional(),
 });
 
 export type SummarizationConfig = z.infer<typeof summarizationConfigSchema>;

@@ -30,6 +30,7 @@ import type {
   MultiAgentGraphConfig,
   ContextPruningConfig,
   CompactionSemanticIndex,
+  ContextUsageEvent,
   OpenAIClientOptions,
   StandardGraphConfig,
   StreamPreemption,
@@ -68,6 +69,7 @@ import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runti
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
+import type { OverflowSignalCallback, ContextPressure } from './overflow';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -122,6 +124,13 @@ import {
   usesSubagentCompletionWakeups,
 } from '~/agents/subagentDelivery';
 import {
+  sumTokenCounts,
+  createOverflowSignal,
+  createThresholdClaim,
+  createContextPressure,
+  resolveCompactionPolicy,
+} from './overflow';
+import {
   resolveStreamLimits,
   resolveModelTransportTimeouts,
   resolveSubagentMaxTurns,
@@ -169,6 +178,7 @@ import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
@@ -1837,7 +1847,10 @@ type CallbackClientOptions = {
   fallbacks?: FallbackConfig[];
 };
 
-type RunModelCallback = ModelBoundChatModelCallback | ModelErrorTrackerCallback;
+type RunModelCallback =
+  | ModelBoundChatModelCallback
+  | ModelErrorTrackerCallback
+  | OverflowSignalCallback;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2866,6 +2879,21 @@ export async function createRun({
   removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
+  /** Context usage per agent, measured by the SDK before each of its model calls. */
+  const pressures = new Map<string, ContextPressure>();
+  const pressureFor = (agentId: string, budget?: number): ContextPressure => {
+    let pressure = pressures.get(agentId);
+    if (pressure == null) {
+      pressure = createContextPressure({
+        agentId,
+        budget,
+        initialTokens: agentId === agents[0]?.id ? sumTokenCounts(indexTokenCountMap) : undefined,
+        calibrationRatio,
+      });
+      pressures.set(agentId, pressure);
+    }
+    return pressure;
+  };
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -2929,6 +2957,25 @@ export async function createRun({
       { user, tenantId, requestBody, agent: safePrimaryAgent },
       agent,
     );
+    const budget =
+      shapedSummarization.config.reserveRatio != null
+        ? (agent.baseContextTokens ?? agent.maxContextTokens)
+        : agent.maxContextTokens;
+    /** Recognizes a generic rejection of a near-full context on this agent's model and summarizer. */
+    const overflowSignal = resolveCompactionPolicy(
+      (agent.summarization ?? summarizationConfig)?.compaction,
+    ).overflowRecovery
+      ? createOverflowSignal({
+          budget,
+          tokenCounter,
+          calibrationRatio,
+          pressure: pressureFor(agent.id, budget),
+        })
+      : undefined;
+    const agentCallbacks =
+      overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
+    /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
+     *  their own replace them, so those carry every callback, the overflow signal included. */
     const summarization = modelCallbacks?.length
       ? {
           ...shapedSummarization,
@@ -2936,7 +2983,7 @@ export async function createRun({
             ...shapedSummarization.config,
             parameters: withModelCallbacks(
               { ...(shapedSummarization.config.parameters ?? {}) },
-              modelCallbacks,
+              agentCallbacks,
             ),
           },
         }
@@ -2955,7 +3002,7 @@ export async function createRun({
         },
         modelParameters,
       ) as t.RunLLMConfig,
-      modelCallbacks,
+      agentCallbacks,
     );
 
     const joinInstructionMap = (map?: Record<string, unknown>) =>
@@ -3642,15 +3689,38 @@ export async function createRun({
           graphConfig.type !== 'standard',
           protection.batching == null ? undefined : protection.maxCharacters,
         );
-  const compactionControl =
+  const canCompact =
     registration == null &&
     graphConfig.type === 'standard' &&
     !summarizeOnly &&
-    agentInputs[0].summarizationEnabled === true
-      ? queuedCompaction
-      : undefined;
+    agentInputs[0].summarizationEnabled === true;
+  const compactionControl = canCompact ? queuedCompaction : undefined;
+  let claimQueuedCompaction: RunConfig['claimQueuedCompaction'] = compactionControl?.claim;
+  const { threshold } = resolveCompactionPolicy(
+    (agents[0].summarization ?? summarizationConfig)?.compaction,
+  );
+  if (canCompact && threshold != null && supportsQueuedCompaction()) {
+    claimQueuedCompaction = createThresholdClaim({
+      pressure: pressureFor(agents[0].id, agentInputs[0].maxContextTokens),
+      threshold,
+      claim: compactionControl?.claim,
+    });
+  }
+  if (pressures.size > 0) {
+    const usageHandler = runHandlers?.[GraphEvents.ON_CONTEXT_USAGE];
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_CONTEXT_USAGE]: {
+        handle: (event, data, metadata, graph) => {
+          const usage = data as ContextUsageEvent;
+          pressures.get(usage.agentId ?? agents[0].id)?.observe(usage);
+          return usageHandler?.handle(event, data, metadata, graph);
+        },
+      },
+    };
+  }
   const runConfig = {
-    claimQueuedCompaction: compactionControl?.claim,
+    claimQueuedCompaction,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
