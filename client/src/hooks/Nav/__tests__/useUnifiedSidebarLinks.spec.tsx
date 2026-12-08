@@ -50,22 +50,32 @@ describe('Projects sidebar link', () => {
     mockPresentation = 'panel';
   });
 
-  it.each(['panel', 'workspace'] as const)(
-    'sits next to Chats and opens the projects list with %s presentation',
-    (presentation) => {
-      mockPresentation = presentation;
-      const { result } = render();
-      expect(result.current.links.map((link) => link.id)).toEqual([
-        'conversations',
-        'projects',
-        'agents',
-      ]);
-      act(() => result.current.links[1].onClick?.());
-      expect(result.current.location.pathname).toBe('/workspace/projects');
-    },
-  );
+  it('sits next to Chats and opens the projects list as a side panel', () => {
+    const { result } = render();
+    expect(result.current.links.map((link) => link.id)).toEqual([
+      'conversations',
+      'projects',
+      'agents',
+    ]);
+    expect(result.current.links[1].Component).toBeDefined();
+    act(() => result.current.links[1].onClick?.());
+    expect(result.current.location.pathname).toBe('/c/new');
+  });
+
+  it('opens the projects list as a page with workspace presentation', () => {
+    mockPresentation = 'workspace';
+    const { result } = render();
+    expect(result.current.links.map((link) => link.id)).toEqual([
+      'conversations',
+      'projects',
+      'agents',
+    ]);
+    act(() => result.current.links[1].onClick?.());
+    expect(result.current.location.pathname).toBe('/workspace/projects');
+  });
 
   it('returns from a project to the list', () => {
+    mockPresentation = 'workspace';
     const { result } = render('/workspace/projects/abc');
     act(() => result.current.links[1].onClick?.());
     expect(result.current.location.pathname).toBe('/workspace/projects');
