@@ -4511,7 +4511,7 @@ module.exports = function fakeModelHook(run, context) {
   ) {
     return;
   }
-  if (/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(text)) {
+  if (/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+(?::restart)?$/.test(text)) {
     observeCalculator(text);
     return;
   }
