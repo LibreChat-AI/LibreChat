@@ -11,6 +11,8 @@ import { GridHeading, NoMatches, VirtualGrid } from '~/components/ui';
 import { DateLabel } from '~/components/Conversations/Conversations';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import Convo from '~/components/Conversations/Convo';
+import EdgeFades from '~/components/ui/EdgeFades';
+import useScrollFade from '~/hooks/useScrollFade';
 import { useActiveJobs } from '~/data-provider';
 import { groupConversations } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -86,6 +88,15 @@ function ChatList({
   );
   const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const { attach, hasMore, hasAbove } = useScrollFade<HTMLDivElement>();
+  /** The grid measures against the same node the fades watch. */
+  const setScroller = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollerRef.current = node;
+      attach(node);
+    },
+    [attach],
+  );
   const scrollKeyRef = useRef(scrollKey);
   scrollKeyRef.current = scrollKey;
   /** The scroller reports 0 while it mounts, before the saved place is applied.
@@ -260,18 +271,21 @@ function ChatList({
   }
 
   return (
-    <div
-      ref={scrollerRef}
-      className="min-h-0 flex-1 overflow-y-auto"
-      aria-busy={isLoading || isFetchingNextPage}
-      onScroll={(event) => {
-        if (restoredKeyRef.current === scrollKeyRef.current) {
-          const top = event.currentTarget.scrollTop;
-          store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
-        }
-      }}
-    >
-      {body}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={setScroller}
+        className="min-h-0 flex-1 overflow-y-auto"
+        aria-busy={isLoading || isFetchingNextPage}
+        onScroll={(event) => {
+          if (restoredKeyRef.current === scrollKeyRef.current) {
+            const top = event.currentTarget.scrollTop;
+            store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
+          }
+        }}
+      >
+        {body}
+      </div>
+      <EdgeFades above={hasAbove} below={hasMore} surface="page" />
     </div>
   );
 }
