@@ -48,8 +48,11 @@ export default function Application({
       try {
         await dataService.configureDiscordApplication(value);
       } catch (error) {
-        if (axios.isAxiosError(error) && error.response?.status === 409) await onConflict();
-        throw new Error('Discord application configuration failed');
+        const code = axios.isAxiosError<{ error?: { code?: string } }>(error)
+          ? error.response?.data?.error?.code
+          : undefined;
+        if (code === 'changed' || code === 'application_changed') await onConflict();
+        throw new Error(code === 'unsupported_installation' ? code : 'configuration_failed');
       }
     },
     onSuccess: onSaved,
@@ -103,7 +106,15 @@ export default function Application({
         maxLength={512}
         required={!app}
       />
-      {save.isError && <Alert variant="error">{localize('com_ui_discord_save_error')}</Alert>}
+      {save.isError && (
+        <Alert variant="error">
+          {localize(
+            save.error instanceof Error && save.error.message === 'unsupported_installation'
+              ? 'com_ui_discord_code_grant_required'
+              : 'com_ui_discord_save_error',
+          )}
+        </Alert>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" variant="submit" disabled={save.isLoading}>
           {localize('com_ui_save')}

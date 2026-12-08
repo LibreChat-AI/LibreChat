@@ -91,6 +91,7 @@
   "com_ui_discord_rotate_help": "Leave a credential blank to keep its current value.",
   "com_ui_discord_review_current": "The change could not be saved. Review the current application and server settings before trying again.",
   "com_ui_discord_save_error": "Could not save this application. Check the credentials and refresh if another administrator changed it.",
+  "com_ui_discord_code_grant_required": "Turn on Requires OAuth2 Code Grant for this application's bot in the Discord Developer Portal, then save again.",
   "com_ui_discord_commands": "Slash commands",
   "com_ui_discord_commands_error": "Could not check the slash commands. Check your access and try again.",
   "com_ui_discord_command_replaced": "Delete the replacement {{0}} command in the Discord Developer Portal, then register commands again.",

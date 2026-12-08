@@ -120,7 +120,7 @@ it('refreshes a stale configuration and requires an explicit retry at the new re
     .spyOn(dataService, 'configureDiscordApplication')
     .mockRejectedValueOnce({
       isAxiosError: true,
-      response: { status: 409 },
+      response: { status: 409, data: { ok: false, error: { code: 'changed' } } },
     })
     .mockResolvedValue(app);
   jest
@@ -143,6 +143,21 @@ it('refreshes a stale configuration and requires an explicit retry at the new re
       expect.objectContaining({ expectedRevision: 'current', botToken: 'second' }),
     ),
   );
+});
+
+it('keeps the form with Code Grant guidance instead of treating a setup failure as a conflict', async () => {
+  jest.spyOn(dataService, 'configureDiscordApplication').mockRejectedValue({
+    isAxiosError: true,
+    response: { status: 409, data: { ok: false, error: { code: 'unsupported_installation' } } },
+  });
+  page();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_rotate' }));
+  await user.type(screen.getByLabelText('com_ui_discord_bot_token'), 'token');
+  await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  expect(await screen.findByText('com_ui_discord_code_grant_required')).toBeInTheDocument();
+  expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveValue('token');
+  expect(screen.queryByText('com_ui_discord_review_current')).not.toBeInTheDocument();
 });
 
 it('refreshes the application revision before retrying registration', async () => {
@@ -230,4 +245,15 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   const buttons = screen.getAllByRole('button', { name: 'com_ui_discord_disconnect' });
   await user.click(buttons[buttons.length - 1]);
   await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
+});
+
+it('keeps Discord cleanup reachable when disabled and the first applications page is empty', async () => {
+  mockDiscordEnabled = false;
+  jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [],
+    next: 'cursor',
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  page();
+  expect(await screen.findByRole('button', { name: 'com_ui_load_more' })).toBeInTheDocument();
 });
