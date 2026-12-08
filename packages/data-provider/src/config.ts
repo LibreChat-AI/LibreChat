@@ -141,6 +141,7 @@ export const BASE_ONLY_CONFIG_SECTIONS = [
   'filters',
   'mcpAppSandbox',
   'outputProtection',
+  'sessionHandoff',
   'turnstile',
 ] as const;
 /** Sections that may be stored in the tenant's base config document but must
@@ -5775,6 +5776,7 @@ export const meiliRetentionSchema = z
   .strict();
 
 export const configSchema = z.object({
+  sessionHandoff: z.boolean().default(false),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),

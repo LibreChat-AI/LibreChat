@@ -1,4 +1,7 @@
 const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const request = require('supertest');
@@ -6,19 +9,16 @@ const mongoose = require('mongoose');
 const passport = require('passport');
 const jwt = require('jsonwebtoken');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { Constants, EModelEndpoint } = require('librechat-data-provider');
 const {
-  createSessionHandoff,
-  createStreamServices,
-  GenerationJobManager,
-  ErrorController,
-} = require('@librechat/api');
-const {
-  createModels,
-  createHandoffStore,
-  runAsSystem,
-  logger,
-} = require('@librechat/data-schemas');
+  Constants,
+  EModelEndpoint,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+  PermissionBits,
+} = require('librechat-data-provider');
+const { createStreamServices, GenerationJobManager, ErrorController } = require('@librechat/api');
+const { createModels, createHandoffStore, runAsSystem } = require('@librechat/data-schemas');
 
 jest.unmock('~/config');
 
@@ -26,7 +26,11 @@ const endpoint = EModelEndpoint.agents;
 const model = 'gpt-4o-mini';
 const agentId = 'agent_handoff_integration';
 const text = 'Continue the approved branch.';
-const path = '/test/session-handoff';
+const base = '/api/agents/session-handoff';
+const path = `${base}/confirmations`;
+let configDir;
+let disabled;
+let agent;
 let mongo;
 let provider;
 let mcp;
@@ -39,12 +43,17 @@ const calls = [];
 const providerRoutes = [];
 let failure;
 
-/** Only the test bridge below is synthetic; no production HTTP route is installed. */
 beforeAll(async () => {
+  configDir = fs.mkdtempSync(join(os.tmpdir(), 'handoff-'));
+  const config = join(configDir, 'librechat.yaml');
+  fs.writeFileSync(config, 'version: 1.3.19\nsessionHandoff: true\n');
   jest.replaceProperty(process, 'env', {
     ...process.env,
     BAN_VIOLATIONS: 'false',
-    CONFIG_PATH: `${__dirname}/missing-librechat.yaml`,
+    OPENAI_MODERATION: 'false',
+    FORK_USER_MAX: '100',
+    FORK_IP_MAX: '100',
+    CONFIG_PATH: config,
     OPENAI_MODELS: model,
   });
   provider = http.createServer(async (req, res) => {
@@ -83,15 +92,29 @@ beforeAll(async () => {
   const { createMCPServersRegistry, createMCPManager } = require('~/config');
   createMCPServersRegistry(mongoose);
   mcp = await createMCPManager({});
-  const {
-    requireJwtAuth,
-    strictConfigMiddleware,
-    buildEndpointOption,
-  } = require('~/server/middleware');
-  const { forkConversationWithAnchor, readForkTranscript } = require('~/server/utils/import/fork');
-  const { initializeClient } = require('~/server/services/Endpoints/agents');
-  const controller = require('~/server/controllers/agents/request');
+  const { createChatReadinessGate } = require('@librechat/api');
+  const configService = require('~/server/services/Config');
+  const getConfig = configService.getAppConfig;
+  jest.spyOn(configService, 'getAppConfig').mockImplementation(async (options) => {
+    const config = await getConfig(options);
+    return disabled ? { ...config, config: { ...config.config, sessionHandoff: false } } : config;
+  });
   store = await createHandoffStore(mongoose.connection.db);
+  const storage = require('@librechat/data-schemas');
+  jest.spyOn(storage, 'createHandoffStore').mockResolvedValue({
+    ...store,
+    async record(...args) {
+      const recorded = await store.record(...args);
+      if (recorded && failure === 'record') throw new Error('Lost copy acknowledgment');
+      return recorded;
+    },
+    async bind(...args) {
+      const bound = await store.bind(...args);
+      if (bound && failure === 'bind') throw new Error('Lost admission acknowledgment');
+      return bound;
+    },
+  });
+  const router = require('~/server/routes/agents/sessionHandoff');
   await runAsSystem(async () => {
     await db.initializeRoles();
     [owner, other] = await mongoose.models.User.create(
@@ -105,7 +128,7 @@ beforeAll(async () => {
         tenantId: 'handoff-tenant',
       })),
     );
-    await mongoose.models.Agent.create({
+    agent = await mongoose.models.Agent.create({
       id: agentId,
       author: owner._id,
       name: 'Target',
@@ -113,84 +136,29 @@ beforeAll(async () => {
       model,
       tenantId: owner.tenantId,
     });
+    await mongoose.models.AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: PrincipalModel.USER,
+      principalId: owner._id,
+      resourceType: ResourceType.AGENT,
+      resourceId: agent._id,
+      permBits: PermissionBits.VIEW,
+      tenantId: owner.tenantId,
+    });
   });
   GenerationJobManager.configure({ ...createStreamServices(), cleanupOnComplete: false });
   GenerationJobManager.initialize();
-  const handoff = createSessionHandoff({
-    store: {
-      ...store,
-      async record(...args) {
-        const recorded = await store.record(...args);
-        if (recorded && failure === 'record') throw new Error('Lost copy receipt acknowledgment');
-        return recorded;
-      },
-      async bind(...args) {
-        const bound = await store.bind(...args);
-        if (bound && failure === 'bind') throw new Error('Lost admission acknowledgment');
-        return bound;
-      },
-    },
-    async authorize(scope, intent) {
-      const [source, agent] = await Promise.all([
-        db.getConvo(scope.userId, intent.selection.conversationId, { omitMessages: true }),
-        db.getAgentWithVersionCount({ id: intent.targetAgent }),
-      ]);
-      return source?.tenantId === scope.tenantId && agent?.author?.toString() === scope.userId
-        ? {}
-        : false;
-    },
-    fork: forkConversationWithAnchor,
-    logger,
-  });
-
-  const scope = ({ user }) => ({ userId: user.id, tenantId: user.tenantId });
   passport.use(require('~/strategies/jwtStrategy')());
   app = express();
-  app.use(express.json(), passport.initialize(), requireJwtAuth, strictConfigMiddleware);
-  app.post(`${path}/seed`, async (req, res) => {
-    const { conversationId, anchor, root } = req.body;
-    const transcript = await readForkTranscript({
-      requestUserId: req.user.id,
-      originalConvoId: conversationId,
-      targetMessageId: anchor,
-      expectedLineage: [root, anchor],
-      sourceTenantId: req.user.tenantId,
-    });
-    if (transcript == null) return res.sendStatus(403);
-    res.json(
-      await handoff.issue(scope(req), {
-        selection: { conversationId, anchor, lineage: [root, anchor], transcript },
-        targetAgent: agentId,
-        input: text,
-        expiresAt: new Date(Date.now() + 60_000),
-      }),
-    );
-  });
-  app.post(
-    path,
-    async (req, res, next) => {
-      const { id, input } = req.body;
-      const prepared = await handoff.prepare(scope(req), id, input);
-      if (prepared.status === 'denied') return res.sendStatus(403);
-      if (prepared.status === 'unconfirmed') return res.sendStatus(409);
-      if (!prepared.admission)
-        return res.status(200).json({ copied: prepared.fact.conversationId });
-      req.body = {
-        endpoint,
-        agent_id: agentId,
-        conversationId: prepared.fact.conversationId,
-        parentMessageId: prepared.fact.anchor.messageId,
-        clientRequestId: id,
-        messageId: randomUUID(),
-        text: input,
-      };
-      res.locals.admission = prepared.admission;
-      next();
-    },
-    buildEndpointOption,
-    async (req, res, next) => {
-      await controller(req, res, next, initializeClient, null, res.locals.admission);
-    },
+  app.use(express.json(), passport.initialize());
+  app.use(
+    base,
+    router(
+      createChatReadinessGate(
+        () => true,
+        () => false,
+      ),
+    ),
   );
   app.use(ErrorController);
 }, 120_000);
@@ -201,17 +169,25 @@ afterAll(async () => {
   await mongoose.disconnect();
   await mongo?.stop();
   if (provider) await new Promise((resolve) => provider.close(resolve));
+  if (configDir) fs.rmSync(configDir, { recursive: true, force: true });
   jest.restoreAllMocks();
 });
 
 function post(url, body, user = owner) {
-  return request(app)
-    .post(url)
-    .set('Authorization', `Bearer ${jwt.sign({ id: user.id }, process.env.JWT_SECRET)}`)
-    .send(body);
+  return authenticated(url, user).send(body);
 }
 
-async function seedSource(answer = 'Source answer') {
+function authenticated(url, user = owner, method = 'post') {
+  return request(app)
+    [method](url)
+    .set(
+      'User-Agent',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    )
+    .set('Authorization', `Bearer ${jwt.sign({ id: user.id }, process.env.JWT_SECRET)}`);
+}
+
+async function seedSource(answer = 'Source answer', runtime = false) {
   const conversationId = randomUUID();
   const root = randomUUID();
   const anchor = randomUUID();
@@ -221,6 +197,23 @@ async function seedSource(answer = 'Source answer') {
       ...scope,
       agent_id: agentId,
       title: conversationId,
+      ...(runtime && {
+        agentEventBinding: {
+          bindingId: 'old-binding',
+          sourceKeyId: 'old-key',
+          actorId: 'old-actor',
+        },
+        agentEventActorEpoch: 3,
+        subagentThread: {
+          rootConversationId: randomUUID(),
+          parentConversationId: randomUUID(),
+          parentMessageId: randomUUID(),
+          parentToolCallId: 'old-tool',
+          subagentType: 'old-agent',
+          subagentKind: 'agent',
+          depth: 1,
+        },
+      }),
     });
     await mongoose.models.Message.insertMany([
       {
@@ -252,9 +245,16 @@ async function seedSource(answer = 'Source answer') {
   return { conversationId, root, anchor };
 }
 
-async function seed() {
-  const { conversationId, root, anchor } = await seedSource();
-  const { body } = await post(`${path}/seed`, { conversationId, root, anchor }).expect(200);
+async function seed(runtime = false) {
+  const { conversationId, root, anchor } = await seedSource(undefined, runtime);
+  const { body } = await post(`${base}/proposals`, {
+    conversationId,
+    anchor,
+    lineage: [root, anchor],
+    targetAgent: agentId,
+    input: text,
+  }).expect(200);
+  expect(body).toEqual({ id: expect.any(String) });
   return { id: body.id, conversationId, anchor };
 }
 
@@ -297,6 +297,11 @@ it('rejects an altered same-owner approval and a different user, then copies and
   const { body } = await post(path, { id, input: text }).expect(200);
   const { fact, admission } = await waitForSettlement(id);
   expect(body.conversationId).toBe(fact.conversationId);
+  await authenticated(`${base}/receipts/${id}`, owner, 'get').expect(200, {
+    status: 'settled',
+    conversationId: fact.conversationId,
+  });
+  await authenticated(`${base}/receipts/${id}`, other, 'get').expect(403);
   expect(fact.anchor.sourceMessageId).toBe(anchor);
   expect(fact.anchor.messageId).not.toBe(anchor);
   expect(admission.turn).toMatchObject({
@@ -385,7 +390,100 @@ it.each([
 
 it('refuses to issue an approval for a partial or oversized snapshot', async () => {
   const source = await seedSource('x'.repeat(512 * 1024));
-  await post(`${path}/seed`, source).expect(403);
+  await post(`${base}/proposals`, {
+    conversationId: source.conversationId,
+    anchor: source.anchor,
+    lineage: [source.root, source.anchor],
+    targetAgent: agentId,
+    input: text,
+  }).expect(403);
   expect(await copies(source.conversationId)).toBe(0);
   expect(providerRoutes).toHaveLength(0);
+});
+
+it('does not enter authentication or handoff storage when the deployment flag is off', async () => {
+  disabled = true;
+  const auth = jest.spyOn(passport, 'authenticate');
+  try {
+    await post(`${base}/proposals`, {}).expect(404);
+    await post(path, {}).expect(404);
+    await authenticated(`${base}/receipts/${randomUUID()}`, owner, 'get').expect(404);
+    expect(auth).not.toHaveBeenCalled();
+    expect(require('@librechat/data-schemas').createHandoffStore).not.toHaveBeenCalled();
+  } finally {
+    auth.mockRestore();
+    disabled = false;
+  }
+});
+
+it('rechecks the exact target ACL before copying or exposing a receipt', async () => {
+  const { id, conversationId } = await seed();
+  await runAsSystem(() => mongoose.models.AclEntry.deleteOne({ resourceId: agent._id }));
+  try {
+    await post(path, { id, input: text }).expect(403);
+    await authenticated(`${base}/receipts/${id}`, owner, 'get').expect(403);
+    expect(await read(id)).not.toHaveProperty('claim');
+    expect(await copies(conversationId)).toBe(0);
+    expect(providerRoutes).toHaveLength(0);
+  } finally {
+    await runAsSystem(() =>
+      mongoose.models.AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalModel: PrincipalModel.USER,
+        principalId: owner._id,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: PermissionBits.VIEW,
+        tenantId: owner.tenantId,
+      }),
+    );
+  }
+});
+
+it('rejects a source moved out of the authenticated owner tenant after proposal', async () => {
+  const { id, conversationId } = await seed();
+  await runAsSystem(() =>
+    mongoose.models.Conversation.collection.updateOne(
+      { conversationId },
+      { $set: { tenantId: 'other-tenant' } },
+    ),
+  );
+  await post(path, { id, input: text }).expect(403);
+  await authenticated(`${base}/receipts/${id}`, owner, 'get').expect(403);
+  expect(await read(id)).not.toHaveProperty('claim');
+  expect(await copies(conversationId)).toBe(0);
+  expect(providerRoutes).toHaveLength(0);
+});
+
+it('does not accept caller-controlled runtime or wake fields', async () => {
+  const { id, conversationId } = await seed();
+  await post(path, {
+    id,
+    input: text,
+    agentTrigger: { version: 1 },
+    codeWorkspaces: ['old'],
+  }).expect(400);
+  expect(await read(id)).not.toHaveProperty('claim');
+  expect(await copies(conversationId)).toBe(0);
+  expect(providerRoutes).toHaveLength(0);
+});
+
+it('admits one simultaneous confirmation and leaves inherited runtime behind', async () => {
+  const { id, conversationId } = await seed(true);
+  const results = await Promise.all([
+    post(path, { id, input: text }),
+    post(path, { id, input: text }),
+  ]);
+  const { fact } = await waitForSettlement(id);
+  expect(results.filter(({ body }) => body.conversationId === fact.conversationId)).toHaveLength(1);
+  expect(await copies(conversationId)).toBe(1);
+  expect(calls).toHaveLength(1);
+  const copy = await runAsSystem(() =>
+    mongoose.models.Conversation.collection.findOne({
+      conversationId: fact.conversationId,
+    }),
+  );
+  expect(copy).not.toHaveProperty('agentEventBinding');
+  expect(copy).not.toHaveProperty('agentEventActorEpoch');
+  expect(copy).not.toHaveProperty('subagentThread');
 });

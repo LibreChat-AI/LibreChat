@@ -32,9 +32,13 @@ type Builder = {
   saveBatch: () => Promise<void>;
 };
 
+type Retention = Partial<
+  Pick<TInterfaceConfig, 'retentionMode' | 'generalChatRetention' | 'temporaryChatRetention'>
+>;
+
 type BuilderFactory = (
   user: string,
-  config?: TInterfaceConfig,
+  config?: Retention,
   filters?: FiltersConfig,
   legacyPii?: MessageFilterPiiConfig,
 ) => Builder;
@@ -52,7 +56,7 @@ type Options = {
   filters?: FiltersConfig;
   legacyPii?: MessageFilterPiiConfig;
   builderFactory?: BuilderFactory;
-  interfaceConfig?: TInterfaceConfig;
+  interfaceConfig?: Retention;
 };
 
 type AnchorOptions = Omit<Options, 'records'> & {

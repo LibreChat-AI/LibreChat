@@ -6,6 +6,7 @@ export * from './files';
 export * from './filters';
 export * from './fork';
 export * from './handoff';
+export * from './handoffHttp';
 export * from './import';
 export * from './lineage';
 export * from './load';

@@ -17,8 +17,11 @@ type Draft = Omit<HandoffIntent, 'inputDigest'> & { input: string };
 type Refused = { status: 'denied' | 'unconfirmed' };
 type Copied = { status: 'copied'; fact: HandoffForkFact };
 type Result = Refused | Copied;
-type Attempt = Refused | (Copied & { acknowledged: boolean });
-type Prepared = Refused | (Copied & { admission?: HandoffAdmission });
+type Replay = Copied & { admission?: never; targetAgent?: never };
+type Attempt =
+  | Refused
+  | (Copied & ({ acknowledged: false } | { acknowledged: true; targetAgent: string }));
+type Prepared = Refused | Replay | (Copied & { targetAgent: string; admission: HandoffAdmission });
 type Settle = (turn: HandoffTurn) => Promise<void>;
 
 /** Server-only capability. Never construct it from a chat request body. */
@@ -248,7 +251,12 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
       if (!(await authorize(scope, structuredClone(intent))) || !active(intent)) {
         return { status: 'denied' };
       }
-      return { status: 'copied', fact: result, acknowledged: true };
+      return {
+        status: 'copied',
+        fact: result,
+        acknowledged: true,
+        targetAgent: intent.targetAgent,
+      };
     } catch (error) {
       logger.error('Session handoff copy not confirmed', getSafeErrorMetadata(error));
       return { status: 'unconfirmed' };
@@ -297,6 +305,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
       const confirmedDigest = digest(input);
       return {
         ...result,
+        targetAgent: attempt.targetAgent,
         admission: {
           async bind(principal, text, resolved, signal) {
             const turn = { ...resolved };
