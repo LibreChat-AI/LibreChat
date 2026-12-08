@@ -135,31 +135,64 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     await enter.dispose();
 
     // Close Settings and confirm matched 150ms ease-out scrim/panel leave before unmount.
+    // The leave can end before a click and an evaluate round trip return on a loaded runner,
+    // so record each child's styles in the browser the moment Headless UI marks it data-leave.
     await page.waitForTimeout(240);
-    await panel.getByRole('button', { name: 'Close Settings', exact: true }).click();
-    await page.waitForTimeout(35);
-
-    const midExit = await page.evaluate(() => {
-      const p = document.querySelector('[id^="headlessui-dialog-panel-"]');
-      const wrapper = p?.parentElement;
-      const dialogRoot = wrapper?.parentElement;
-      const scrim = dialogRoot
-        ? Array.from(dialogRoot.children).find(
-            (child) => child.getAttribute('aria-hidden') === 'true',
-          )
-        : null;
-      return {
-        mounted: Boolean(p),
-        scrimTP: scrim ? getComputedStyle(scrim).transitionProperty : null,
-        scrimDur: scrim ? getComputedStyle(scrim).transitionDuration : null,
-        scrimEase: scrim ? getComputedStyle(scrim).transitionTimingFunction : null,
-        scrimPE: scrim ? getComputedStyle(scrim).pointerEvents : null,
-        wrapperTP: wrapper ? getComputedStyle(wrapper).transitionProperty : null,
-        wrapperDur: wrapper ? getComputedStyle(wrapper).transitionDuration : null,
-        wrapperEase: wrapper ? getComputedStyle(wrapper).transitionTimingFunction : null,
-        wrapperPE: wrapper ? getComputedStyle(wrapper).pointerEvents : null,
+    const exit = await page.evaluateHandle(() => {
+      const midExit = {
+        mounted: false,
+        scrimTP: null as string | null,
+        scrimDur: null as string | null,
+        scrimEase: null as string | null,
+        scrimPE: null as string | null,
+        wrapperTP: null as string | null,
+        wrapperDur: null as string | null,
+        wrapperEase: null as string | null,
+        wrapperPE: null as string | null,
       };
+      const observer = new MutationObserver(() => {
+        const p = document.querySelector('[id^="headlessui-dialog-panel-"]');
+        const wrapper = p?.parentElement;
+        const dialogRoot = wrapper?.parentElement;
+        const scrim = dialogRoot
+          ? Array.from(dialogRoot.children).find(
+              (child) => child.getAttribute('aria-hidden') === 'true',
+            )
+          : null;
+        if (midExit.scrimTP === null && scrim?.hasAttribute('data-leave')) {
+          const style = getComputedStyle(scrim);
+          midExit.scrimTP = style.transitionProperty;
+          midExit.scrimDur = style.transitionDuration;
+          midExit.scrimEase = style.transitionTimingFunction;
+          midExit.scrimPE = style.pointerEvents;
+        }
+        if (midExit.wrapperTP === null && wrapper?.hasAttribute('data-leave')) {
+          const style = getComputedStyle(wrapper);
+          midExit.wrapperTP = style.transitionProperty;
+          midExit.wrapperDur = style.transitionDuration;
+          midExit.wrapperEase = style.transitionTimingFunction;
+          midExit.wrapperPE = style.pointerEvents;
+        }
+        if (midExit.scrimTP !== null && midExit.wrapperTP !== null) {
+          midExit.mounted = Boolean(p);
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributeFilter: ['data-leave'],
+      });
+      return midExit;
     });
+    await panel.getByRole('button', { name: 'Close Settings', exact: true }).click();
+    await expect
+      .poll(() => exit.evaluate((sample) => sample.scrimTP !== null && sample.wrapperTP !== null), {
+        message: 'Settings scrim and panel should both start their leave transition',
+      })
+      .toBe(true);
+    const midExit = await exit.evaluate((sample) => sample);
+    await exit.dispose();
 
     expect(midExit.mounted).toBe(true);
     expect(midExit.scrimTP).toBe('opacity');
