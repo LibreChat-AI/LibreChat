@@ -38,8 +38,11 @@ function Tool({
   'data-testid': testId,
 }: ToolProps): React.JSX.Element {
   return (
+    /* Named like the button, as the chip it replaces was, so a reader lands on the tool by name
+       when moving through the list. */
     <span
       role="listitem"
+      aria-label={label}
       data-testid={testId}
       className="inline-flex max-w-full shrink-0 items-stretch"
     >
