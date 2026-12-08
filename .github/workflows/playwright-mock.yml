@@ -753,6 +753,8 @@ jobs:
         env:
           E2E_STREAM_STORE: redis
           REDIS_URI: redis://127.0.0.1:6379
+          # This invocation starts a fresh MongoDB. Do not reuse cached role IDs from earlier steps.
+          E2E_REDIS_KEY_PREFIX: LibreChatE2E-ProtectedRestart-${{ github.run_id }}-${{ github.run_attempt }}
           E2E_REPLICA_DIAGNOSTIC: 'true'
         run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts
 
