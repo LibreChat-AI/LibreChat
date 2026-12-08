@@ -922,6 +922,39 @@ describe('useDrivenContract', () => {
         expect(view.result.current.followed.isUnattached).toBe(false);
       });
 
+      it('can still be stopped while its rows are read, before the server says it has ended', async () => {
+        const { harness, runs } = opened();
+        const onStopped = jest.fn();
+        harness.reconnectToStream.mockImplementationOnce(async (request) => {
+          request?.onGeneration?.(named);
+          return null;
+        });
+        const view = setup({ runs: { ...runs, onStopped }, harness });
+        let land: () => void = () => undefined;
+        const held = new Promise<TMessage[]>((resolve) => {
+          land = () => resolve([user, reply('response-1', 'Hi')]);
+        });
+        view.loadMessages.mockImplementation(async () =>
+          view.loadMessages.mock.calls.length === 1 ? [user, reply('response-1', 'Hi')] : held,
+        );
+        await view.ready();
+        await waitFor(() => expect(view.loadMessages).toHaveBeenCalledTimes(2));
+        await settle();
+
+        /** Its stream is gone, but only the status asked after this read says whether it runs. */
+        expect(view.result.current.followed.isFollowing).toBe(true);
+        expect(view.result.current.followed.isRunning).toBe(true);
+        expect(view.store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
+        await act(async () => {
+          void view.result.current.contract.stopGenerating();
+          await Promise.resolve();
+        });
+        expect(onStopped).toHaveBeenCalledWith({ createdAt: 3000, protocolVersion: 2 });
+
+        await act(async () => land());
+        await settle();
+      });
+
       it('is settled by the server’s word when its stream could never be had', async () => {
         const { harness, onGeneration, onRunEnd, runs } = opened();
         harness.reconnectToStream.mockImplementation(async (request) => {

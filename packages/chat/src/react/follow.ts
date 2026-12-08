@@ -435,6 +435,11 @@ export function useFollowChat({
     let attaching = false;
     /** Whether the attachment in progress is past its stream, reading the stored rows. */
     let reading = false;
+    /**
+     * Whether those rows are read for a generation whose end nothing has confirmed: its stream is
+     * gone, and only the server's status, asked after the read, says whether it still runs.
+     */
+    let unconfirmed = false;
     /** A live signal that arrived during that read, when it could only be for a newer run. */
     let owed = false;
     let attachment: Attachment | undefined;
@@ -454,11 +459,12 @@ export function useFollowChat({
     /**
      * Whether what is being settled is a run that is over: a turn sent from here is being
      * concluded, or the stored rows are being read back. Not an attachment that is not reading,
-     * nor a turn whose stream dropped: each has a generation it may still reach.
+     * or that reads for a generation whose end is unconfirmed, nor a turn whose stream dropped:
+     * each has a generation it may still reach.
      */
     const isOver = (): boolean => {
       if (attaching) {
-        return reads > 0;
+        return reads > 0 && !unconfirmed;
       }
       return reattaching.size === 0 && (concluding > 0 || (loaded && reads > 0));
     };
@@ -1085,12 +1091,14 @@ export function useFollowChat({
           reached = settles && !kept && generation == null;
         } else {
           reading = true;
-          await read();
           const gone = last?.finished?.isSettled === true && last.terminal == null;
+          /** Kept from an earlier look, and still nothing to follow. */
+          const absent = last?.finished == null && generation != null;
+          unconfirmed = settles === true && (gone || absent);
+          await read();
           if (settles && gone) {
             kept = await settleLost('gone', last);
-          } else if (settles && last?.finished == null && generation != null) {
-            /** Kept from an earlier look, and still nothing to follow. */
+          } else if (settles && absent) {
             kept = await settleLost('gone');
           } else {
             if (last != null && unsettled(last)) {
@@ -1107,6 +1115,7 @@ export function useFollowChat({
       } finally {
         attaching = false;
         reading = false;
+        unconfirmed = false;
         publishSettling();
         /**
          * Lost, or never read back: nothing is addressed as running any more. Unless it is kept
