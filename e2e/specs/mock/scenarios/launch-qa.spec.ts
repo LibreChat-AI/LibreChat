@@ -352,29 +352,4 @@ test.describe('sidebar', () => {
       await cleanupAgent(page, agentId);
     }
   });
-
-  test('the memories panel stays off the agents route and returns to the chat @scenario:memories-panel-stays-off-the-agents-route', async ({
-    page,
-  }) => {
-    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    const rail = page.getByTestId('nav-panel-memories');
-    await rail.click();
-    await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    const filter = page.getByPlaceholder('Search memories').or(page.getByLabel('Search memories'));
-    await expect(filter.first()).toBeVisible();
-
-    await page.getByTestId('nav-agents-marketplace-button').click();
-    await page.waitForURL(/\/workspace\/marketplace/);
-    await expect(filter).toHaveCount(0);
-    await expect(rail).toHaveCount(0);
-    await expect(page.getByTestId('nav-panel-conversations')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-
-    await page.goBack();
-    await page.waitForURL(/\/c\//);
-    await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    await expect(filter.first()).toBeVisible();
-  });
 });

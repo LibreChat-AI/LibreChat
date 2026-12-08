@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
+import { openMemoriesSettings } from './ui-scale.helpers';
 import { openPanel } from './panels';
 
 const LONG_NAME = 'Aleksandra Wiśniewska-Kowalczyk';
@@ -328,7 +329,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     });
 
     await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-    await openPanel(page, 'memories', 'Memories');
+    await openMemoriesSettings(page);
 
     const ring = page.locator('[role="img"][aria-label*="142%"]').first();
     await expect(ring).toBeVisible({ timeout: 10_000 });

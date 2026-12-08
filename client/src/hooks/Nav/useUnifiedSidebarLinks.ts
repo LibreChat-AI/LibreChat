@@ -21,7 +21,6 @@ import { useAuthContext, useProjectsAccess } from '~/hooks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
-import { getRoutePanelLinks } from './routePanels';
 import store from '~/store';
 
 const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Chats'));
@@ -82,7 +81,7 @@ export default function useUnifiedSidebarLinks() {
     [keyExpiry.expiresAt, userProvidesKey],
   );
 
-  const allSideNavLinks = useSideNavLinks({
+  const sideNavLinks = useSideNavLinks({
     keyProvided,
     endpoint,
     endpointType,
@@ -91,14 +90,6 @@ export default function useUnifiedSidebarLinks() {
     includeHidePanel: false,
     workspace: presentation === 'workspace',
   });
-  const sideNavLinks = useMemo(
-    () =>
-      presentation === 'workspace'
-        ? allSideNavLinks
-        : getRoutePanelLinks(location.pathname, allSideNavLinks),
-    [location.pathname, allSideNavLinks, presentation],
-  );
-
   const links = useMemo(() => {
     const conversationLink: NavLink = {
       title: 'com_ui_chats',

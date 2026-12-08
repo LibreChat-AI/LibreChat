@@ -1,10 +1,6 @@
 import type { TUserMemory } from 'librechat-data-provider';
-import { useWorkspace } from '~/components/Workspace/presentation';
-import { TileGrid } from '~/components/Workspace/Tile';
 import MemoryEmptyState from './MemoryEmptyState';
-import { VirtualGrid } from '~/components/ui';
 import { getMemoryListKey } from './address';
-import MemoryTile from './MemoryTile';
 import MemoryCard from './MemoryCard';
 import { useLocalize } from '~/hooks';
 
@@ -22,35 +18,18 @@ export default function MemoryList({
   onClearFilter,
 }: MemoryListProps) {
   const localize = useLocalize();
-  const workspace = useWorkspace();
 
   if (memories.length === 0) {
     return <MemoryEmptyState isFiltered={isFiltered} onClearFilter={onClearFilter} />;
   }
 
-  if (workspace) {
-    return (
-      <TileGrid label={localize('com_ui_memories')}>
-        {memories.map((memory) => (
-          <MemoryTile
-            key={getMemoryListKey(memory)}
-            memory={memory}
-            hasUpdateAccess={hasUpdateAccess}
-          />
-        ))}
-      </TileGrid>
-    );
-  }
-
   return (
-    <VirtualGrid label={localize('com_ui_memories')} gap={2} estimateSize={96}>
+    <div role="list" aria-label={localize('com_ui_memories')} className="flex flex-col gap-2">
       {memories.map((memory) => (
-        <MemoryCard
-          key={getMemoryListKey(memory)}
-          memory={memory}
-          hasUpdateAccess={hasUpdateAccess}
-        />
+        <div key={getMemoryListKey(memory)} role="listitem">
+          <MemoryCard memory={memory} hasUpdateAccess={hasUpdateAccess} />
+        </div>
       ))}
-    </VirtualGrid>
+    </div>
   );
 }

@@ -49,6 +49,15 @@ export function useSettingsContext(): SettingsContextValue {
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
   });
+  const canUseMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.USE,
+  });
+  const canReadMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.READ,
+  });
+  const hasMemoryAccess = canUseMemories === true && canReadMemories === true;
 
   const balanceEnabled = startupConfig?.balance?.enabled === true;
   const langfuseConnectionAccess = startupConfig?.langfuseConnectionAccess === true;
@@ -108,6 +117,7 @@ export function useSettingsContext(): SettingsContextValue {
       balanceEnabled,
       hasAnyPersonalizationFeature,
       hasMemoryOptOut,
+      hasMemoryAccess,
       hasStatefulCodeSessions,
       hasRemoteAgents: hasRemoteAgentsBool,
       hasUserProvidedEndpoints,
@@ -140,6 +150,7 @@ export function useSettingsContext(): SettingsContextValue {
       balanceEnabled,
       hasAnyPersonalizationFeature,
       hasMemoryOptOut,
+      hasMemoryAccess,
       hasStatefulCodeSessions,
       hasRemoteAgentsBool,
       hasUserProvidedEndpoints,
