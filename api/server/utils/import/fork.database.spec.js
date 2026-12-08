@@ -13,7 +13,7 @@ jest.mock('~/server/controllers/ModelController', () => ({
 }));
 
 createModels(mongoose);
-const { forkConversation } = require('./fork');
+const { forkConversation, forkConversationWithAnchor } = require('./fork');
 
 const owner = 'fork-owner';
 const tenantId = 'fork-tenant';
@@ -149,6 +149,27 @@ describe('forkConversation with excludeFiles (database)', () => {
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer?.stop();
+  });
+
+  it('returns the persisted ID of the exact direct-path anchor for internal callers', async () => {
+    const result = await tenantStorage.run({ tenantId, userId: owner }, () =>
+      forkConversationWithAnchor({
+        requestUserId: owner,
+        originalConvoId: conversationId,
+        targetMessageId: 'assistant-1',
+        option: ForkOptions.DIRECT_PATH,
+        excludeFiles: true,
+      }),
+    );
+    expect(result.status).toBe('copied');
+    const persisted = await readPersisted(result.conversationId);
+    const [question, answer] = persisted.messages;
+    expect(persisted.messages).toHaveLength(2);
+    expect(answer.text).toBe('A chart of weekly sales.');
+    expect(answer.messageId).not.toBe('assistant-1');
+    expect(answer.parentMessageId).toBe(question.messageId);
+    expect(answer.attachments ?? []).toEqual([]);
+    expect(result.anchor).toEqual({ sourceMessageId: 'assistant-1', messageId: answer.messageId });
   });
 
   it('copies the visible branch with no uploads, code outputs or conversation file list', async () => {

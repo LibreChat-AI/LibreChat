@@ -4,6 +4,7 @@ export * from './chatgpt';
 export * from './exclusion';
 export * from './files';
 export * from './filters';
+export * from './fork';
 export * from './import';
 export * from './lineage';
 export * from './load';
