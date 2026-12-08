@@ -421,6 +421,42 @@ describe('browser setup durable lifecycle', () => {
     });
   });
 
+  test('a signed completion read before a released sweep lease completes from the current state', async () => {
+    const f = await fixture();
+    await f.service.approve(await f.latest(), ownerId, 'code-api');
+    const signature = await f.signature();
+    const stale = await f.latest();
+    const sweep = f.make();
+    const held = await sweep.store.claim({
+      attemptId: stale.attemptId,
+      requestHash: stale.requestHash,
+      revision: stale.revision,
+      leaseId: 'background-sweep',
+      now: Date.now(),
+      leaseMs: 120_000,
+    });
+    expect(
+      await sweep.store.release({
+        attemptId: held!.attemptId,
+        requestHash: held!.requestHash,
+        revision: held!.revision,
+        leaseId: 'background-sweep',
+      }),
+    ).not.toBeNull();
+    await expect(f.service.cancel(stale)).rejects.toEqual(new SetupError(409, 'SETUP_BUSY'));
+    expect(f.external.status().redeemCount).toBe(0);
+    const outcome = await f.service.advance(stale, signature);
+    expect(f.service.machineResponse(outcome)).toMatchObject({
+      status: 'completed',
+      credential: { workerId: stale.workerId },
+    });
+    expect(f.external.status().redeemCount).toBe(1);
+    const after = await f.latest();
+    expect(after.status).toBe('completed');
+    expect(after.leaseId).toBeUndefined();
+    expect(await f.registry.listAccessible({ userId: ownerId })).toHaveLength(1);
+  });
+
   test('lost issuance response resumes the exact operation on another replica without another worker', async () => {
     const f = await fixture();
     f.external.loseIssue();
