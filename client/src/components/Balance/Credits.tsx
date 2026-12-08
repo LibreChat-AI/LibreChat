@@ -48,7 +48,7 @@ function Face({
   return (
     <>
       <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
-        <span className="text-text-primary font-medium whitespace-nowrap">{label}</span>
+        <span className="text-text-primary font-medium">{label}</span>
         {state.status === 'loading' && <Skeleton className="h-3 w-12" />}
         {value != null && state.status === 'success' && (
           <span
@@ -156,8 +156,9 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     });
   };
 
-  /** The card already shows everything the details would, so it goes straight to the usage
-   *  settings: no preview to open, and no hover fill that would suggest one. */
+  /** The card already shows what the details would, bar the cents of an amount from a billion
+   *  credits (its name keeps them), so it goes straight to the usage settings: no preview to
+   *  open, and no hover fill that would suggest one. */
   const card = (
     <Button
       ref={cardRef}

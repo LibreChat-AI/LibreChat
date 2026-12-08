@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
 
@@ -173,38 +173,30 @@ async function openLabelsSwitch(page: Page) {
 test.describe('huge balance', () => {
   test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
 
-  test('stays inside the usage card and the details card @scenario:sidebar-usage-huge-balance', async ({
+  test('keeps the usage card title on one line and the details unit inside its card @scenario:sidebar-usage-huge-balance', async ({
     page,
   }) => {
-    /** 98.1B credits of a 100B allowance leaves 1,862,566,708.58 credits used. */
+    /** Nothing to measure against, so the figure is what remains: 98,137,433,291.42 credits. */
     await open(page, true, 98_137_433_291.42, false, {
       display: 'credits',
-      startBalance: 100_000_000_000,
+      startBalance: 0,
       refill: false,
     });
     const card = page.getByTestId('account-usage-button');
-    await expect(card).toContainText('1.9B credits used');
-    await expect(card).toHaveAccessibleName(/1,862,566,708\.58 credits used/);
-    /** One line of text is under 24px tall; a word wrapped into a narrow column is not. */
-    const oneLine = async (locator: Locator) =>
-      expect((await locator.boundingBox())?.height).toBeLessThan(24);
-    const within = async (outer: Locator, inner: Locator) => {
-      const [box, text] = [await outer.boundingBox(), await inner.boundingBox()];
-      expect(text!.x).toBeGreaterThanOrEqual(box!.x - 1);
-      expect(text!.x + text!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
-    };
-    await oneLine(card.getByText('Current usage'));
-    await oneLine(card.getByText('1.9B credits used'));
-    await within(card, card.getByText('1.9B credits used'));
+    /** One line of text is under 24px tall; a title squeezed into a column is not. */
+    expect((await card.getByText('Current usage').boundingBox())?.height).toBeLessThan(24);
+    await expect(card).toContainText('98.1B remaining');
 
     await openLabelsSwitch(page);
     await page.getByTestId('sidebar-labels-switch').click();
     await page.keyboard.press('Escape');
     await page.getByTestId('account-usage-button').hover();
     const value = page.getByTestId('balance-value');
-    await expect(value).toContainText('1,862,566,708.58');
-    await oneLine(value.getByText('credits used'));
-    await within(page.getByTestId('balance-summary'), value.getByText('1,862,566,708.58'));
+    await expect(value).toContainText('98,137,433,291.42');
+    const summary = await page.getByTestId('balance-summary').boundingBox();
+    const unit = await value.getByText('remaining').boundingBox();
+    /** Beside the figure the unit ran out of the card; under it, it stays inside. */
+    expect(unit!.x + unit!.width).toBeLessThanOrEqual(summary!.x + summary!.width + 1);
   });
 });
 

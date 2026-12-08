@@ -46,6 +46,36 @@ describe('sidebar credits', () => {
     },
   );
 
+  it.each([
+    [
+      'an allowance',
+      { refillAmount: 100_000_000_000 },
+      20_000,
+      '1.9B credits used',
+      /1,862,566,708\.58 credits used/,
+    ],
+    [
+      'no allowance',
+      { autoRefillEnabled: false },
+      0,
+      '98.1B remaining',
+      /98,137,433,291\.42 remaining/,
+    ],
+  ])(
+    'reads billions short on the card and exact in its name, with %s',
+    async (_, over, startBalance, shown, name) => {
+      const current = { ...balance, tokenCredits: 98_137_433_291.42, ...over };
+      harness.getBalance.mockResolvedValue(response(current));
+      harness.getConfig.mockResolvedValue(
+        response({ ...config(), balance: { ...config().balance, startBalance } }),
+      );
+      render(<Credits labels />, { wrapper: harness.Wrapper });
+      const card = await screen.findByTestId('account-usage-button');
+      await waitFor(() => expect(card).toHaveTextContent(shown));
+      expect(card).toHaveAccessibleName(name);
+    },
+  );
+
   it('previews the remaining balance when the row takes keyboard focus', async () => {
     renderCredits();
     const trigger = await screen.findByRole('button', { name: /^Usage/ });
