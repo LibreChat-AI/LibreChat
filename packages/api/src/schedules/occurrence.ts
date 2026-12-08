@@ -286,11 +286,17 @@ export async function registerFixedOccurrenceJob(
     };
   }
   const token = fixedOccurrenceToken(ref);
-  const decline = () => registry.declineFixedScheduleRun(ref, token, anchorMessageId);
+  const decline = async () => {
+    await registry.declineFixedScheduleRun(ref, token, anchorMessageId);
+  };
   const job = await jobs.createJob(streamId, ref.userId, ref.conversationId, {
     ...options,
     onCreateNotAttempted: decline,
     onPredecessorRefused: decline,
+    onCommittedCreateRefused: (proof) =>
+      proof.streamId === streamId
+        ? registry.declineFixedScheduleRun(ref, token, anchorMessageId)
+        : Promise.resolve(false),
     expectedPredecessorCreatedAt: 0,
     rejectActivePredecessor: true,
     initialMetadata: {

@@ -188,7 +188,8 @@ export async function createFixedDispatchJob(
   if (await active()) throw unavailable();
   const claim = { ...ref, creator: randomUUID() };
   if (!(await registry.admitFixedScheduleRun(claim))) throw unavailable();
-  if (await active()) {
+  // No create has been issued, even if the foreground recheck fails.
+  if (await active().catch(() => true)) {
     await registry.declineFixedScheduleRun(claim, fixedOccurrenceToken(ref));
     throw unavailable();
   }

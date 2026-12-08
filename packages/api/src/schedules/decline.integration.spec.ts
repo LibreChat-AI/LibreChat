@@ -33,6 +33,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { buildPendingAction } from '~/agents/hitl/policy';
 import { createFixedPauseReferences } from './reference';
+import { createFixedDispatchJob } from './dispatch';
 import { createSchedulesService } from './service';
 
 const db = new mongoose.Mongoose();
@@ -526,6 +527,227 @@ async function registration(owner: ReturnType<typeof context>, slot: number) {
   return { ...f, ref, anchor, token, streamId };
 }
 
+testRedis('declines only the foreground attempt whose post-admission read failed', async () => {
+  const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+  const store = new RedisJobStore(redis);
+  const jobs = manager(store);
+  const owner = context();
+  try {
+    await tenantStorage.run(owner, async () => {
+      const f = await fixture(owner, 35);
+      const ref = { ...f.ref, anchor: randomUUID(), configRevision: 0 };
+      const read = store.getJob.bind(store);
+      jest
+        .spyOn(store, 'getJob')
+        .mockImplementationOnce(read)
+        .mockRejectedValueOnce(new Error('Foreground read unavailable'));
+      const create = jest.spyOn(store, 'createJob');
+      const admit = jest.fn(methods.admitFixedScheduleRun);
+      const decline = jest.fn(methods.declineFixedScheduleRun);
+      const registry = {
+        ...methods,
+        admitFixedScheduleRun: admit,
+        declineFixedScheduleRun: decline,
+      };
+      const dispatch = () =>
+        createFixedDispatchJob(
+          ref,
+          {},
+          {
+            agentId: ref.agentId,
+            parentMessageId: ref.anchor,
+            isTemporary: false,
+          },
+          registry,
+          jobs,
+        );
+      await expect(dispatch()).rejects.toMatchObject({ code: 'SERVER_NOT_READY' });
+      expect(create).not.toHaveBeenCalled();
+      expect(decline).toHaveBeenCalledTimes(1);
+      expect(decline).toHaveBeenCalledWith(admit.mock.calls[0][0], fixedOccurrenceToken(ref));
+      expect(await f.run()).toMatchObject({
+        status: 'interrupted',
+        fixedScheduleAdmission: 'never_started',
+      });
+      expect(await f.run()).not.toHaveProperty('capacitySlot');
+      expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+
+      const next = {
+        ...ref,
+        scheduledFor: new Date(),
+        deliveryKey: randomUUID(),
+        creator: randomUUID(),
+      };
+      expect(await f.reserve(next.scheduledFor, next.deliveryKey)).not.toHaveProperty('conflict');
+      expect(await methods.admitFixedScheduleRun(next)).toBe(true);
+      await expect(dispatch()).rejects.toMatchObject({ code: 'SERVER_NOT_READY' });
+      await expect(methods.declineFixedScheduleRun(...decline.mock.calls[0])).resolves.toBe(false);
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(next) });
+      expect(create).not.toHaveBeenCalled();
+    });
+  } finally {
+    await jobs.destroy({ settlementBudgetMs: 0 });
+    redis.disconnect();
+  }
+});
+
+testRedis(
+  'uses exact post-commit refusal proof and retains unconfirmed or started epochs',
+  async () => {
+    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    try {
+      for (const [failure, slot] of [
+        ['shutdown', 36],
+        ['read', 37],
+        ['unknown', 38],
+        ['started', 39],
+        ['default', 40],
+        ['stale', 41],
+      ] as const) {
+        const store = new RedisJobStore(redis);
+        const transport = new RedisEventTransport(redis, redis.duplicate());
+        const jobs = new GenerationJobManagerClass();
+        jobs.configure({ jobStore: store, eventTransport: transport, isRedis: true });
+        const owner = context();
+        try {
+          await tenantStorage.run(owner, async () => {
+            const f = await registration(owner, slot);
+            const { ref, anchor, token, streamId } = f;
+            const create = store.createJob.bind(store);
+            const write = jest.spyOn(store, 'createJob').mockImplementationOnce(async (...args) => {
+              const job = await create(...args);
+              if (failure === 'shutdown') jobs.prepareForShutdown();
+              return job;
+            });
+            const decline = jest.fn(methods.declineFixedScheduleRun);
+            const bind = jest.fn(methods.bindFixedScheduleJob);
+            const registry = {
+              ...methods,
+              declineFixedScheduleRun: decline,
+              bindFixedScheduleJob: bind,
+            };
+            const admissionCheck = jest
+              .fn(async () => true)
+              .mockImplementationOnce(async () => true)
+              .mockImplementationOnce(async () => {
+                if (failure === 'default') return true;
+                if (failure === 'started') {
+                  const current = await store.getJob(streamId);
+                  expect(current?.providerExecutionId).toBeDefined();
+                  expect(
+                    await store.beginProviderExecution(
+                      streamId,
+                      current!.createdAt,
+                      current!.providerExecutionId!,
+                    ),
+                  ).toBe(true);
+                }
+                throw new Error('Admission read unavailable');
+              });
+            if (failure === 'unknown' || failure === 'stale') {
+              const read = store.getJob.bind(store);
+              const mark = jobs.markProviderExecutionDrained.bind(jobs);
+              jest
+                .spyOn(jobs, 'markProviderExecutionDrained')
+                .mockImplementationOnce(async (...args) => {
+                  const marked = await mark(...args);
+                  if (failure === 'unknown') {
+                    jest
+                      .spyOn(store, 'getJob')
+                      .mockRejectedValueOnce(new Error('Confirmation unavailable'))
+                      .mockImplementation(read);
+                  } else {
+                    await store.updateJob(
+                      streamId,
+                      { preserveForScheduleReconcile: false },
+                      args[1],
+                    );
+                    await create(streamId, ref.userId, ref.conversationId, ref.tenantId, {
+                      preserveForScheduleReconcile: true,
+                    });
+                  }
+                  return marked;
+                });
+            }
+            const result = registerFixedOccurrenceJob(ref, anchor, registry, jobs, {
+              admissionCheck,
+            });
+            if (failure === 'default') {
+              await expect(result).resolves.toMatchObject({ streamId, job: { status: 'running' } });
+              expect(bind).toHaveBeenCalledTimes(1);
+            } else {
+              await expect(result).rejects.toThrow(
+                failure === 'shutdown'
+                  ? 'Generation job manager is shutting down'
+                  : 'Generation admission could not be verified',
+              );
+              expect(bind).not.toHaveBeenCalled();
+            }
+            expect(write).toHaveBeenCalledTimes(1);
+            const job = await store.getJob(streamId);
+            if (failure === 'stale') {
+              const committed = await write.mock.results[0].value;
+              expect(job?.createdAt).toBeGreaterThan(committed.createdAt);
+              expect(job).toMatchObject({ status: 'running', preserveForScheduleReconcile: true });
+            } else {
+              expect(job).toMatchObject({
+                status: failure === 'default' ? 'running' : 'error',
+                fixedScheduleToken: token,
+              });
+            }
+            if (failure === 'shutdown' || failure === 'read') {
+              expect(decline).toHaveBeenCalledTimes(1);
+              expect(decline).toHaveBeenCalledWith(ref, token, anchor);
+              expect(job).not.toHaveProperty('providerExecutionStartedId', expect.anything());
+              expect(job).toMatchObject({
+                providerDrained: true,
+                preserveForScheduleReconcile: false,
+              });
+              expect(
+                await store.beginProviderExecution(
+                  streamId,
+                  job!.createdAt,
+                  job!.providerExecutionId!,
+                ),
+              ).toBe(false);
+              expect(await f.run()).toMatchObject({
+                status: 'interrupted',
+                fixedScheduleAdmission: 'never_started',
+              });
+              expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+              const next = {
+                ...ref,
+                scheduledFor: new Date(),
+                deliveryKey: randomUUID(),
+                creator: randomUUID(),
+              };
+              expect(await f.reserve(next.scheduledFor, next.deliveryKey)).not.toHaveProperty(
+                'conflict',
+              );
+              expect(await methods.admitFixedScheduleRun(next)).toBe(true);
+              await expect(methods.declineFixedScheduleRun(...decline.mock.calls[0])).resolves.toBe(
+                false,
+              );
+              expect(await f.hold()).toMatchObject({
+                fixedScheduleHold: fixedOccurrenceToken(next),
+              });
+            } else {
+              expect(decline).not.toHaveBeenCalled();
+              expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+              expect(await f.hold()).toMatchObject({ fixedScheduleHold: token });
+            }
+          });
+        } finally {
+          await jobs.destroy({ settlementBudgetMs: 0 });
+          jest.restoreAllMocks();
+        }
+      }
+    } finally {
+      redis.disconnect();
+    }
+  },
+);
+
 it.each([
   ['guard', 28],
   ['shutdown', 31],
@@ -553,7 +775,7 @@ it.each([
             await methods.declineFixedScheduleRun(ref, token);
             expect(await f.hold()).toMatchObject({ fixedScheduleHold: token });
             expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
-            await methods.declineFixedScheduleRun(...args);
+            return methods.declineFixedScheduleRun(...args);
           },
         );
         const error = {

@@ -152,8 +152,8 @@ type FixedDecline = FixedDelivery & { creator: string };
 export type ScheduleMethods = {
   /** Only the acknowledged acquiring → admitted transition authorizes a creator. */
   admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
-  /** Exact creator refusal. An anchor targets only that partial registration. */
-  declineFixedScheduleRun: (ref: FixedDecline, token: string, anchor?: string) => Promise<void>;
+  /** True confirms the exact creator decline committed. An anchor targets only that partial registration. */
+  declineFixedScheduleRun: (ref: FixedDecline, token: string, anchor?: string) => Promise<boolean>;
   releaseDeclinedScheduleHold: (ref: FixedDelivery) => Promise<void>;
   /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
@@ -526,7 +526,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     ref: FixedDecline,
     token: string,
     anchor?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const tenant = getTenantId();
     if (
       tenant === SYSTEM_TENANT_ID ||
@@ -534,7 +534,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       !ref.creator ||
       token !== fixedOccurrenceToken(ref)
     )
-      return;
+      return false;
     const declined = await ScheduleRun().updateOne(
       {
         ...fixedDelivery(ref),
@@ -565,8 +565,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       },
       admissionWrite,
     );
-    if (declined.acknowledged && declined.modifiedCount === 1)
-      await releaseDeclinedScheduleHold(ref);
+    if (!declined.acknowledged || declined.modifiedCount !== 1) return false;
+    await releaseDeclinedScheduleHold(ref);
+    return true;
   }
 
   async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {

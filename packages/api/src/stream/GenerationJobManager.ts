@@ -742,9 +742,15 @@ export interface CreateGenerationJobOptions {
   onCreateNotAttempted?: () => Promise<void>;
   /** Only invoked at the store CAS boundary on a definite, unapplied refusal. */
   onPredecessorRefused?: () => Promise<void>;
+  /** Exact committed epoch terminalized before provider start. Return true when the exact decline commits. */
+  onCommittedCreateRefused?: (job: CommittedCreateRefusal) => Promise<boolean>;
   /** Deadline checked inside the atomic job create, not just before dispatch. */
   notAfterMs?: number;
 }
+
+type CommittedCreateRefusal = Readonly<
+  Pick<CreatedJobData, 'streamId' | 'createdAt'> & { providerExecutionId: string }
+>;
 
 /**
  * Proof that this manager won the only legal `running -> terminal` transition
@@ -2779,6 +2785,39 @@ class GenerationJobManagerClass {
     }
   }
 
+  private async confirmCommittedCreateRefusal(
+    job: CreatedJobData,
+    attempt: string,
+    decline: NonNullable<CreateGenerationJobOptions['onCommittedCreateRefused']>,
+  ): Promise<void> {
+    // Terminal status fences a future provider start; the start marker rules out an earlier one.
+    const current = (await this.jobStore.getJob(job.streamId)) as CreatedJobData | null;
+    if (
+      current?.createdAt !== job.createdAt ||
+      current.creationAttemptId !== attempt ||
+      current.providerExecutionId !== attempt ||
+      current.providerExecutionStartedId != null ||
+      current.providerDrained !== true ||
+      current.status !== 'error' ||
+      current.terminalPersistencePending === true ||
+      current.terminalHostActionPending === true
+    )
+      return;
+    if (
+      await decline({
+        streamId: job.streamId,
+        createdAt: job.createdAt,
+        providerExecutionId: attempt,
+      })
+    ) {
+      await this.jobStore.updateJob(
+        job.streamId,
+        { preserveForScheduleReconcile: false },
+        job.createdAt,
+      );
+    }
+  }
+
   private async prepareJobCreation(
     streamId: string,
     userId: string,
@@ -3083,6 +3122,12 @@ class GenerationJobManagerClass {
           getSafeErrorMetadata(retireError),
         );
         throw new GenerationAdmissionUnavailableError();
+      }
+      if (options.onCommittedCreateRefused) {
+        const decline = options.onCommittedCreateRefused;
+        await this.onJobCreationRefused(() =>
+          this.confirmCommittedCreateRefusal(jobData, creationAttemptId, decline),
+        );
       }
       throw postCommitRefusal ?? new Error(SHUTTING_DOWN_ERROR);
     }

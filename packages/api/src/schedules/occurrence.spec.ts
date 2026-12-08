@@ -32,7 +32,7 @@ const req = {
 
 it('admits only an existing destination enrolled by the verified schedule delivery', async () => {
   const target = jest.fn(async () => true);
-  const decline = jest.fn(async () => undefined);
+  const decline = jest.fn(async () => true);
   await expect(
     admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target, decline),
   ).resolves.toBeUndefined();
