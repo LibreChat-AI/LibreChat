@@ -55,8 +55,10 @@ const PanelContent = React.forwardRef<
         aria-busy={isLoading}
         className={cn(
           'min-h-0 flex-1 overflow-x-hidden overflow-y-auto',
-          fadeInset,
           className,
+          /* After the caller's classes: a panel's own `pb-3` must not leave its last row under
+             the bottom fade. */
+          fadeInset,
           /* The page column already sets the inset a narrow sidebar adds per panel. */
           workspace && 'px-0',
         )}

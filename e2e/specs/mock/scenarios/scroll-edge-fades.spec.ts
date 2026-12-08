@@ -55,29 +55,51 @@ test('the edge fades of a panel cover only its padding at rest, and it never scr
   await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
   await openPanel(page, 'memories', 'Memories');
   const first = page.getByText('note_0', { exact: true });
-  const last = page.getByText('note_29', { exact: true });
   await expect(first).toBeVisible({ timeout: 10_000 });
 
-  const scroller = page
-    .locator('[aria-busy="false"].overflow-y-auto')
-    .filter({ visible: true })
-    .first();
-  const fades = scroller.locator('xpath=..').locator(':scope > [aria-hidden="true"]');
-  const box = async (locator: typeof first) => (await locator.boundingBox())!;
+  /** The panel's own scroller, the nearest one around its rows. Held as an element, since the
+   *  list is virtualized and the row it was found from leaves the DOM once scrolled. */
+  const scroller = await first.evaluateHandle(
+    (node) => node.closest('.overflow-y-auto') as HTMLElement,
+  );
+  /** The fades are the scroller's decorative siblings: top, then bottom. */
+  const fade = (index: number) =>
+    scroller.evaluate((node, at) => {
+      const fades = [...node.parentElement!.children].filter(
+        (child) => child !== node && child.getAttribute('aria-hidden') === 'true',
+      );
+      const rect = fades[at].getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
+    }, index);
+  /** Where the rows start and end on screen: each row is its card, padding and background
+   *  included, not only its label. */
+  const rows = () =>
+    scroller.evaluate((node) => {
+      const cards = [...node.querySelectorAll('.rounded-lg')].map((card) =>
+        card.getBoundingClientRect(),
+      );
+      return {
+        top: Math.min(...cards.map((rect) => rect.top)),
+        bottom: Math.max(...cards.map((rect) => rect.bottom)),
+      };
+    });
 
   /** At rest the first row starts below the top fade, so nothing reads as faded. */
-  const top = await box(fades.nth(0));
-  expect((await box(first)).y).toBeGreaterThanOrEqual(top.y + top.height);
+  const top = await fade(0);
+  expect((await rows()).top).toBeGreaterThanOrEqual(top.bottom);
 
-  /** Scrolled to the end, the last row ends above the bottom fade. */
-  await scroller.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
-  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-  const bottom = await box(fades.nth(1));
-  const end = await box(last);
-  expect(end.y + end.height).toBeLessThanOrEqual(bottom.y);
+  /** Scrolled to the end, the last row ends above the bottom fade. The list is virtualized, so
+   *  its height settles as rows are measured on the way down. */
+  await expect(async () => {
+    await scroller.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+    expect(
+      await scroller.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+    ).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 10_000 });
+  expect((await rows()).bottom).toBeLessThanOrEqual((await fade(1)).top);
 
   /** A sideways trackpad scroll leaves the column where it is. */
-  await page.mouse.move(top.x + top.width / 2, top.y + 120);
+  await page.mouse.move(top.left + top.width / 2, top.bottom + 120);
   await page.mouse.wheel(200, 0);
   await expect.poll(() => scroller.evaluate((node) => node.scrollLeft)).toBe(0);
 });
