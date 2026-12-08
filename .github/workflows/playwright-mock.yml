@@ -748,6 +748,14 @@ jobs:
           E2E_REPLICA_DIAGNOSTIC: 'true'
         run: npx playwright test --config=e2e/playwright.config.mcp-connect.ts
 
+      - name: Test output protection after generation owner loss
+        if: matrix.replicas == 2
+        env:
+          E2E_STREAM_STORE: redis
+          REDIS_URI: redis://127.0.0.1:6379
+          E2E_REPLICA_DIAGNOSTIC: 'true'
+        run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts
+
       # Debugging aids that no job downloads: non-fatal and bounded, as the note on the
       # e2e_shards uploads explains.
       - name: Upload Playwright HTML report
