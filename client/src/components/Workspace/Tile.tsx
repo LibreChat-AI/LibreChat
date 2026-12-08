@@ -43,8 +43,8 @@ export function Tile({
   /** A line under the description, such as a date or a count. */
   meta?: ReactNode;
   /** Controls of the item's own, such as edit and delete, laid over the tile's last line (which
-   *  keeps clear of them). A tile that holds controls is not itself a target, so give it
-   *  neither `to` nor `onClick`. */
+   *  keeps clear of them). On a tile that also opens they sit beside its target, never inside
+   *  it, so each stays its own stop in the tab order. */
   actions?: ReactNode;
   /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
   actionsGutter?: string;
@@ -153,7 +153,7 @@ export function Tile({
     );
   }
   return (
-    <div className="border-border-light flex rounded-2xl border">
+    <div className="border-border-light relative flex rounded-2xl border">
       {to != null ? (
         <OverflowTooltip
           description={title}
@@ -180,6 +180,7 @@ export function Tile({
           }
         />
       )}
+      {actions != null && <div className="absolute inset-e-2 bottom-2">{actions}</div>}
     </div>
   );
 }

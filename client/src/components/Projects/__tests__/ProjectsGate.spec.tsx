@@ -1,12 +1,17 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import { ProjectsRoute, ProjectWorkspaceRoute } from '../ProjectsGate';
 
 const mockAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 
 jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
   useProjectsAccess: () => mockAccess.current,
 }));
+jest.mock('~/components/Workspace/Shell', () => ({ children }: { children: ReactNode }) => (
+  <>{children}</>
+));
 jest.mock('../ProjectsView', () => () => <div data-testid="projects-page" />);
 jest.mock('../ProjectWorkspace', () => () => <div data-testid="project-workspace" />);
 

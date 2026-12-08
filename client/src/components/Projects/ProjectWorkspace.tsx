@@ -8,10 +8,8 @@ import { useDefaultLayout } from 'react-resizable-panels';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Constants, QueryKeys, projectFilesEnabled } from 'librechat-data-provider';
 import {
-  ArrowLeft,
   ArrowUpDown,
   Check,
-  Folder,
   MoreHorizontal,
   NotebookPen,
   Pencil,
@@ -35,19 +33,21 @@ import {
   useProjectQuery,
 } from '~/data-provider';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { WorkspaceActions } from '~/components/Workspace/presentation';
 import { formatProjectCount, getProjectErrorStatus } from './format';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
 import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
+import Back from '~/components/Workspace/Page/Back';
 import ProjectResources from './ProjectResources';
 import ProjectChatList from './ProjectChatList';
 import { clearMessagesCache } from '~/utils';
 import { ErrorCard } from '~/components/ui';
 import ProjectEditor from './ProjectEditor';
 import { PROJECTS_PATH } from './links';
+import { ProjectIcon } from './icon';
 import store from '~/store';
 
 type ChatSortField = 'updatedAt' | 'createdAt';
@@ -272,11 +272,27 @@ export default function ProjectWorkspace() {
     });
   }, [run, activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
 
+  /** Every state leads back to the list from the page bar, the way an editor page does. */
+  const back = (name: string) => (
+    <Back
+      parent={localize('com_ui_projects')}
+      backLabel={localize('com_ui_all_projects')}
+      name={name}
+      unsaved={false}
+      onLeave={() => navigate(PROJECTS_PATH)}
+      onSaveAndLeave={(leave) => leave()}
+    />
+  );
+
   if (isProjectLoading && !isProjectError) {
     return (
-      <div className="bg-surface-primary-alt text-text-primary flex h-full items-center justify-center">
-        <Spinner />
-      </div>
+      <>
+        {back(localize('com_ui_project'))}
+        <div role="status" className="flex flex-1 items-center justify-center">
+          <Spinner />
+          <span className="sr-only">{localize('com_ui_loading')}</span>
+        </div>
+      </>
     );
   }
 
@@ -284,8 +300,9 @@ export default function ProjectWorkspace() {
     const projectErrorStatus = isProjectError ? getProjectErrorStatus(projectError) : undefined;
     if (isProjectError && projectErrorStatus !== 404) {
       return (
-        <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center px-4 sm:px-6">
-          <div className="w-full max-w-md">
+        <>
+          {back(localize('com_ui_project'))}
+          <div className="mx-auto w-full max-w-md pt-10">
             <ErrorCard
               message={
                 projectErrorStatus === 403
@@ -298,29 +315,17 @@ export default function ProjectWorkspace() {
                 disabled: isProjectFetching,
                 'aria-busy': isProjectFetching,
               }}
-              actions={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => navigate(PROJECTS_PATH)}
-                >
-                  {localize('com_ui_all_projects')}
-                </Button>
-              }
             />
           </div>
-        </div>
+        </>
       );
     }
 
     return (
-      <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <p className="text-text-secondary text-sm">{localize('com_ui_project_not_found')}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => navigate(PROJECTS_PATH)}>
-          {localize('com_ui_all_projects')}
-        </Button>
-      </div>
+      <>
+        {back(localize('com_ui_project'))}
+        <EmptyState icon={ProjectIcon} description={localize('com_ui_project_not_found')} />
+      </>
     );
   }
 
@@ -335,10 +340,10 @@ export default function ProjectWorkspace() {
   ) : (
     <div className="min-w-0">
       <div className="flex min-w-0 items-start gap-4">
-        <span className="bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl">
-          <Folder className="size-5" aria-hidden="true" />
+        <span className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl">
+          <ProjectIcon className="size-5" aria-hidden="true" />
         </span>
-        <h1 className="min-w-0 flex-1">
+        <h2 className="min-w-0 flex-1">
           <Button
             ref={titleButtonRef}
             type="button"
@@ -351,7 +356,7 @@ export default function ProjectWorkspace() {
             </span>
             <span className="sr-only">, {localize('com_ui_project_edit_name')}</span>
           </Button>
-        </h1>
+        </h2>
       </div>
       <Button
         ref={descriptionButtonRef}
@@ -492,7 +497,7 @@ export default function ProjectWorkspace() {
       maxSize="70"
       className="min-w-0"
     >
-      <div className="flex h-full min-h-0 min-w-0 flex-col gap-4 py-6 ps-4 md:ps-6">
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-4 pb-2">
         <div className="pe-3">{detailsHeader}</div>
         {/** The gutter before the workspace separator lives on each section rather than
          *  this column, so the details group reaches the panel edge and its horizontal
@@ -545,68 +550,56 @@ export default function ProjectWorkspace() {
       minSize="30"
       className="min-w-0"
     >
-      <div className="flex h-full min-h-0 min-w-0 flex-col py-6 ps-3 pe-4 md:pe-6">
-        {chatsSection}
-      </div>
+      <div className="flex h-full min-h-0 min-w-0 flex-col ps-3 pb-2">{chatsSection}</div>
     </ResizablePanel>,
   ];
 
   return (
-    <main className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 min-w-0 flex-col">
-      <header className="border-border-light bg-surface-primary-alt sticky top-0 z-10 border-b">
-        <div className="flex h-14 w-full items-center gap-2 px-4 md:px-6">
-          {isSmallScreen ? <OpenSidebar className="size-9 shrink-0" /> : null}
-          <Button
-            type="button"
-            variant="section-action"
-            size="sm"
-            onClick={() => navigate(PROJECTS_PATH)}
-            className="-ms-1.5"
-          >
-            <ArrowLeft className="size-theme-icon rtl:-scale-x-100" aria-hidden="true" />
-            {localize('com_ui_all_projects')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            shape="default"
-            className="ms-auto shrink-0"
-            variant="default"
-            onClick={startProjectChat}
-            aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
-          </Button>
-          <DropdownPopup
-            portal={true}
-            focusLoop={true}
-            unmountOnHide={true}
-            menuId={projectMenuId}
-            isOpen={isProjectMenuOpen}
-            setIsOpen={setIsProjectMenuOpen}
-            trigger={
-              <Ariakit.MenuButton
-                aria-label={localize('com_ui_project_options')}
-                className="aria-expanded:bg-surface-hover shrink-0"
-                render={<Button type="button" variant="outline" size="icon" />}
-              >
-                <MoreHorizontal className="size-5" aria-hidden="true" />
-              </Ariakit.MenuButton>
-            }
-            items={[
-              {
-                label: localize('com_ui_delete_project_action'),
-                icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-                onClick: () => setIsDeleteOpen(true),
-                hideOnClick: false,
-                ref: deleteMenuRef,
-                render: (props) => <button {...props} />,
-              },
-            ]}
-          />
-        </div>
-      </header>
+    <section
+      aria-label={project.name}
+      className="text-text-primary flex h-full min-h-0 min-w-0 flex-col"
+    >
+      {back(project.name)}
+      <WorkspaceActions>
+        <Button
+          type="button"
+          size="sm"
+          variant="default"
+          className="shrink-0"
+          onClick={startProjectChat}
+          aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
+        </Button>
+        <DropdownPopup
+          portal={true}
+          focusLoop={true}
+          unmountOnHide={true}
+          menuId={projectMenuId}
+          isOpen={isProjectMenuOpen}
+          setIsOpen={setIsProjectMenuOpen}
+          trigger={
+            <Ariakit.MenuButton
+              aria-label={localize('com_ui_project_options')}
+              className="aria-expanded:bg-surface-hover shrink-0"
+              render={<Button type="button" variant="ghost" size="icon" />}
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </Ariakit.MenuButton>
+          }
+          items={[
+            {
+              label: localize('com_ui_delete_project_action'),
+              icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
+              onClick: () => setIsDeleteOpen(true),
+              hideOnClick: false,
+              ref: deleteMenuRef,
+              render: (props) => <button {...props} />,
+            },
+          ]}
+        />
+      </WorkspaceActions>
 
       <ProjectDeleteDialog
         open={isDeleteOpen}
@@ -626,7 +619,7 @@ export default function ProjectWorkspace() {
       {isSmallScreen ? (
         /** Panels need a bounded height to resize against, which a stacked phone
          *  layout cannot give them; scroll the column instead. */
-        <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-6">
+        <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto">
           {detailsHeader}
           {hasInstructions && <div className="h-72 shrink-0">{instructionsSection}</div>}
           {filesSection != null && <div className="h-72 shrink-0">{filesSection}</div>}
@@ -645,6 +638,6 @@ export default function ProjectWorkspace() {
           {reversed ? workspacePanels.reverse() : workspacePanels}
         </ResizablePanelGroup>
       )}
-    </main>
+    </section>
   );
 }

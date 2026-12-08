@@ -399,11 +399,6 @@
       "count": 1
     }
   },
-  "client/src/components/Projects/ProjectsView.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Prompts/dialogs/VariableDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 1

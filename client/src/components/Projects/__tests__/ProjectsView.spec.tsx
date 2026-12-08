@@ -2,7 +2,7 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
 import ProjectsView from '../ProjectsView';
 import store from '~/store';
@@ -16,7 +16,7 @@ jest.mock('react-router-dom', () => ({
 }));
 
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en-US' } }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
@@ -26,38 +26,13 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
+  useScrollFade: () => ({ attach: () => undefined, hasMore: false }),
   useLocalize:
     () =>
     (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {
       const value = options?.replace?.count ?? options?.count;
       return value !== undefined ? `${key}:${value}` : key;
     },
-}));
-
-jest.mock('../ProjectsNavBar', () => ({
-  __esModule: true,
-  default: ({
-    onCreate,
-    search,
-    onSearchChange,
-  }: {
-    onCreate?: () => void;
-    search: string;
-    onSearchChange: (value: string) => void;
-  }) => (
-    <header>
-      <input
-        aria-label="search-projects"
-        value={search}
-        onChange={(event) => onSearchChange(event.target.value)}
-      />
-      {onCreate ? (
-        <button type="button" onClick={onCreate}>
-          {'new-project'}
-        </button>
-      ) : null}
-    </header>
-  ),
 }));
 
 jest.mock('../ProjectCreateDialog', () => () => null);
@@ -141,6 +116,8 @@ const renderView = (queryClient = createQueryClient()) =>
       </RecoilRoot>
     </QueryClientProvider>,
   );
+
+const emptyState = () => document.querySelector<HTMLElement>('[data-empty-state]') as HTMLElement;
 
 type ProjectsHttpHandler = (url: URL) => Promise<ProjectListResponse>;
 
@@ -321,7 +298,9 @@ describe('ProjectsView', () => {
     expect(await screen.findByText('Project 1')).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
 
-    fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'alpha' } });
+    fireEvent.change(screen.getByLabelText('com_ui_search_projects'), {
+      target: { value: 'alpha' },
+    });
 
     expect(await screen.findByText('Alpha')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
@@ -345,11 +324,21 @@ describe('ProjectsView', () => {
         </RecoilRoot>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
+    /* The page bar keeps its own create button; the empty state offers one too. */
+    expect(
+      within(emptyState()).getByRole('button', { name: 'com_ui_new_project' }),
+    ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'missing' } });
+    fireEvent.change(screen.getByLabelText('com_ui_search_projects'), {
+      target: { value: 'missing' },
+    });
     expect(await screen.findByText('com_ui_no_matching_projects')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(
+      within(emptyState()).queryByRole('button', { name: 'com_ui_new_project' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(emptyState()).getByRole('button', { name: 'com_ui_clear_search' }),
+    ).toBeInTheDocument();
   });
 
   it('hoists edit and delete dialogs and opens them on demand for the selected card', async () => {
