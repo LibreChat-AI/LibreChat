@@ -412,10 +412,7 @@ describe('required calculator protection with child topology', () => {
   it.each([
     ['enabled subagents', self],
     ['resolved child configs', { ...agent, subagentAgentConfigs: [child] }],
-    [
-      'handoff edges',
-      { ...agent, edges: [{ from: agent.id, to: child.id, edgeType: 'handoff' }] },
-    ],
+    ['handoff edges', { ...agent, edges: [{ from: agent.id, to: child.id, edgeType: 'handoff' }] }],
   ] satisfies [string, Parameters<typeof createRun>[0]['agents'][number]][])(
     'refuses %s before SDK creation or execution and admits a fresh calculator run',
     async (_name, root) => {
