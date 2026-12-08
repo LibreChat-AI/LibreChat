@@ -3,14 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"strconv"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,16 +32,15 @@ func TestRuntimeTraceLogs(t *testing.T) {
 		t.Fatal("LANGFUSE_TEST_REDIS_PORT must be a local test Redis port")
 	}
 
-	const (
-		canary = "synthetic-private-payload"
-		authA  = "Basic cGstdGVzdC1hOnNrLXRlc3QtYQ=="
-		authB  = "Basic cGstdGVzdC1iOnNrLXRlc3QtYg=="
-	)
+	const canary = "synthetic-private-payload"
+	authA := "Basic " + base64.StdEncoding.EncodeToString([]byte("pk-test-a:sk-test-a"))
+	authB := "Basic " + base64.StdEncoding.EncodeToString([]byte("pk-test-b:sk-test-b"))
 	type export struct {
 		tenant, auth, route, enabled, payload string
 	}
 	var mu sync.Mutex
 	var seen []export
+	outage := true
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		var request tracepb.ExportTraceServiceRequest
@@ -62,11 +62,13 @@ func TestRuntimeTraceLogs(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		tenant := fields[tenantIDAttribute]
 		seen = append(seen, export{
-			fields[tenantIDAttribute], r.Header.Get("Authorization"), fields[tenantDestAttribute],
+			tenant, r.Header.Get("Authorization"), fields[tenantDestAttribute],
 			fields[tenantExportAttribute], fields["fixture.payload"],
 		})
-		if len(seen) == 1 {
+		if tenant == "tenant-a" && outage {
+			outage = false
 			http.Error(w, canary, http.StatusServiceUnavailable)
 			return
 		}

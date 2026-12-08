@@ -82,7 +82,7 @@ jobs:
           redis=""
           cleanup() {
             docker rm "$gateway" >/dev/null
-            if [ -n "$redis" ]; then docker rm -f "$redis" >/dev/null; fi
+            if [ -n "$redis" ]; then docker rm -fv "$redis" >/dev/null; fi
           }
           trap cleanup EXIT
           docker cp "$gateway:/usr/local/bin/langfuse-fanout" "$RUNNER_TEMP/langfuse-fanout"
