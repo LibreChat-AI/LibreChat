@@ -1,7 +1,7 @@
 import React, { memo, useRef, useMemo, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { ComposerChip as Chip } from '@librechat/chat/components';
-import { Mic, Plus, Check, Square, ChevronDown } from 'lucide-react';
+import { Mic, Check, Square, ChevronDown } from 'lucide-react';
+import { ComposerTool as Tool } from '@librechat/chat/components';
 import { useElementSize, useElementSizeSelect } from '@librechat/chat/react';
 import { IconButton, TooltipAnchor, SendIcon, useMenuEscape } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
@@ -162,7 +162,7 @@ export function ChipModes({ modes }: ChipModesProps) {
             : localize('com_ui_mode')
         }
         onClick={(e) => e.stopPropagation()}
-        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-border-xheavy -mr-0.5 flex shrink-0 items-center gap-0.5 rounded px-1 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+        className="bg-accent-primary/15 text-accent-primary hover:bg-accent-primary/25 aria-expanded:bg-accent-primary/25 border-accent-primary/25 rounded-e-theme-control focus-visible:ring-text-primary flex shrink-0 items-center gap-0.5 border-s px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
       >
         {active != null && <span className="max-w-[7rem] truncate">{active.label}</span>}
         <ChevronDown
@@ -358,42 +358,27 @@ function Bar({
     if (entry.key === SERVERS_KEY) {
       return <ServersChip key={entry.key} entry={entry} triggerRef={serversTriggerRef} />;
     }
-    const pinnedInactive = entry.pinned && !entry.active;
     const menuModes = chipMenuModes(entry.modes);
-    const modeMenu = menuModes.length > 0 ? <ChipModes modes={menuModes} /> : null;
-    const activate = pinnedInactive ? (
-      <IconButton
-        label={localize('com_ui_select_var', { 0: entry.label })}
-        size="xs"
-        className="-mr-1"
-        onClick={entry.onSelect}
-      >
-        {/* Matches the chip's own `tone="surface"` text color: IconButton owns
-            its own color, so the glyph carries it directly rather than
-            inheriting through the button. */}
-        <Plus className="text-text-secondary size-3" aria-hidden="true" />
-      </IconButton>
-    ) : null;
-
     return (
-      <Chip
+      <Tool
         key={entry.key}
         label={entry.label}
         icon={entry.icon}
-        trailing={
-          modeMenu != null || activate != null ? (
-            <span className="flex items-center gap-0.5">
-              {modeMenu}
-              {activate}
-            </span>
-          ) : undefined
-        }
-        onRemove={pinnedInactive ? () => entry.onPinChange?.(false) : entry.onSelect}
-        removeLabel={
-          pinnedInactive
-            ? localize('com_ui_unpin')
-            : localize('com_ui_remove_var', { 0: entry.label })
-        }
+        pressed={entry.active}
+        hint={localize(entry.active ? 'com_ui_tool_turn_off' : 'com_ui_tool_turn_on', {
+          0: entry.label,
+        })}
+        onClick={(event) => {
+          /* Turned off from the keyboard (a click with no pointer count), a tool that is not
+             pinned leaves the bar with focus on it: hand focus to the message field rather
+             than drop it on the page. A pointer or touch keeps focus where it is. */
+          const leaving = event.detail === 0 && entry.active && !entry.pinned;
+          entry.onSelect();
+          if (leaving) {
+            anchorRef.current?.querySelector<HTMLElement>('[data-testid="text-input"]')?.focus();
+          }
+        }}
+        addon={menuModes.length > 0 ? <ChipModes modes={menuModes} /> : undefined}
         data-testid={`composer-active-${entry.itemType}`}
       />
     );
@@ -470,8 +455,8 @@ function Bar({
           aria-label={localize('com_ui_composer_tools')}
           aria-hidden={dictating}
           /* Hidden from a reader and unreachable by a pointer, but every chip
-             still holds a remove button that Tab would land on. `inert` is what
-             takes those out of the tab order along with everything else. */
+             is still a button that Tab would land on. `inert` is what takes
+             those out of the tab order along with everything else. */
           {...(dictating ? { inert: '' } : {})}
           className={cn(
             'flex min-w-0 flex-wrap items-center gap-1.5',
