@@ -287,77 +287,103 @@ test('a live owner renews through an original lease window and cannot be replace
   });
 });
 
-test('revokes an expired paused segment without changing the public generation epoch', async () => {
-  const stream = randomUUID();
-  const first = await replica();
-  const next = await replica(directUrl());
-  const dbMethods = createMethods(db);
-  const message = {
-    messageId: randomUUID(),
-    conversationId: stream,
-    text: 'paused',
-    isCreatedByUser: false,
-  };
-  await withGenerationWrites(async () => {
-    const job = await first.manager.createJob(stream, owner, stream, options);
-    const provider = job.metadata.providerExecutionId!;
-    expect(
-      await first.manager.beginFencedChatProvider(
-        stream,
-        job.createdAt,
-        provider,
-        undefined,
-        policy,
-      ),
-    ).toBe(true);
-    await expect(dbMethods.saveMessage({ userId: owner }, message)).resolves.toMatchObject({
-      text: 'paused',
-    });
-    const action = {
-      actionId: randomUUID(),
-      streamId: stream,
+test.each(['same', 'other'] as const)(
+  'revokes an expired paused segment and restores preempt on the %s replica',
+  async (placement) => {
+    const stream = randomUUID();
+    const first = await replica();
+    const router = await replica(directUrl());
+    const next = placement === 'same' ? first : router;
+    const dbMethods = createMethods(db);
+    const message = {
+      messageId: randomUUID(),
       conversationId: stream,
-      createdAt: Date.now(),
-      payload: { type: 'ask_user_question' as const, question: { question: 'Continue?' } },
+      text: 'paused',
+      isCreatedByUser: false,
     };
-    expect(
-      await first.manager.approvals.pause(stream, action, {
-        expectedCreatedAt: job.createdAt,
-        expectedProviderExecutionId: provider,
-      }),
-    ).toBe(true);
-    const resumed = randomUUID();
-    const resolve = () =>
-      next.manager.approvals.resolve(
-        stream,
-        action.actionId,
-        { providerExecutionId: resumed, providerDrained: true },
-        job.createdAt,
-      );
-    expect(await resolve()).toBe(false);
-    redis.block();
-    await waitUntil(() => job.abortController.signal.aborted);
-    await waitForLease(stream);
-    const facade = await next.manager.getJob(stream);
-    expect(facade?.createdAt).toBe(job.createdAt);
-    expect(await resolve()).toBe(true);
-    expect(await resolve()).toBe(false);
-    await expect(
-      dbMethods.saveMessage({ userId: owner }, { ...message, text: 'old' }),
-    ).resolves.toBeNull();
     await withGenerationWrites(async () => {
+      const job = await first.manager.createJob(stream, owner, stream, options);
+      const provider = job.metadata.providerExecutionId!;
       expect(
-        await next.manager.beginFencedChatProvider(
+        await first.manager.beginFencedChatProvider(
           stream,
           job.createdAt,
-          resumed,
+          provider,
           undefined,
           policy,
         ),
       ).toBe(true);
+      await expect(dbMethods.saveMessage({ userId: owner }, message)).resolves.toMatchObject({
+        text: 'paused',
+      });
+      const action = {
+        actionId: randomUUID(),
+        streamId: stream,
+        conversationId: stream,
+        createdAt: Date.now(),
+        payload: { type: 'ask_user_question' as const, question: { question: 'Continue?' } },
+      };
+      expect(
+        await first.manager.approvals.pause(stream, action, {
+          expectedCreatedAt: job.createdAt,
+          expectedProviderExecutionId: provider,
+        }),
+      ).toBe(true);
+      const resumed = randomUUID();
+      const resolve = () =>
+        next.manager.approvals.resolve(
+          stream,
+          action.actionId,
+          { providerExecutionId: resumed, providerDrained: true, preemptCapable: true },
+          job.createdAt,
+        );
+      expect(await resolve()).toBe(false);
+      redis.block();
+      await waitUntil(() => job.abortController.signal.aborted);
+      await waitForLease(stream);
+      if (placement === 'same') {
+        redis.restore();
+        await waitUntil(() => first.client.status === 'ready');
+      }
+      const facade = await next.manager.getJob(stream);
+      expect(facade?.createdAt).toBe(job.createdAt);
+      expect(await resolve()).toBe(true);
+      expect((await next.manager.getJob(stream))?.abortController.signal.aborted).toBe(false);
+      expect(await resolve()).toBe(false);
       await expect(
-        dbMethods.saveMessage({ userId: owner }, { ...message, text: 'resumed' }),
-      ).resolves.toMatchObject({ text: 'resumed' });
+        dbMethods.saveMessage({ userId: owner }, { ...message, text: 'old' }),
+      ).resolves.toBeNull();
+      await withGenerationWrites(async () => {
+        expect(
+          await next.manager.beginFencedChatProvider(
+            stream,
+            job.createdAt,
+            resumed,
+            undefined,
+            policy,
+          ),
+        ).toBe(true);
+        await expect(
+          dbMethods.saveMessage({ userId: owner }, { ...message, text: 'resumed' }),
+        ).resolves.toMatchObject({ text: 'resumed' });
+        const steerId = randomUUID();
+        const enqueued = await router.manager.steering.enqueueVersioned(
+          stream,
+          { steerId, text: 'interrupt', userId: owner, createdAt: Date.now() },
+          true,
+          job.createdAt,
+        );
+        if (typeof enqueued === 'number')
+          throw new Error(`Unexpected enqueue rejection: ${enqueued}`);
+        await router.manager.requestPreempt(
+          stream,
+          steerId,
+          job.createdAt,
+          enqueued.item.preemptRevision ?? 0,
+        );
+        await waitUntil(() => next.manager.isPreemptRequested(stream));
+        expect(next.manager.getArmedPreemptIds(stream)).toContain(steerId);
+      });
     });
-  });
-});
+  },
+);

@@ -1403,6 +1403,7 @@ class GenerationJobManagerClass {
         this.releaseAbortSubscription(runtime);
         runtime.abortController = new AbortController();
         await this.registerAbortSubscription(streamId, runtime);
+        void this.registerPreemptSubscription(streamId, runtime);
       },
       onExpired: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
       onPausePersistenceFailed: (streamId, createdAt, error, drainedSteers) =>
