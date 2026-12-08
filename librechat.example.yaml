@@ -296,6 +296,18 @@ interface:
   # and how many of the most recently left conversations keep that grace (default: 1). Older ones are refetched.
   # historyCacheTtlMs: 60000
   # historyCacheRecent: 1
+  # Your own logo wherever LibreChat shows its logo: sign-in and registration, OAuth and channel
+  # link pages (default: the bundled logo). Each value is an http(s) URL or a path served by the
+  # app, such as /assets/logo.svg after mounting the file into client/dist/assets. The bundled
+  # logo returns if an image fails to load. Each field also reads an environment variable when
+  # the yaml leaves it unset: APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
+  # logo:
+  #   url: https://example.com/logo.svg
+  #   # Shown instead of url in dark mode.
+  #   darkUrl: https://example.com/logo-dark.svg
+  #   # Browser tab and home screen icon. Read once at server start. The web app manifest keeps
+  #   # the bundled icons.
+  #   iconUrl: https://example.com/icon.png
   # Deployment theme applied to every user, in both light and dark mode (default: unset).
   # It is not saved to the browser, outranks REACT_APP_THEME_* colors and stored themes,
   # and yields to the high-contrast modes. Either a bundled theme name (librechat, clickhouse):

@@ -2769,3 +2769,22 @@ describe('librechat.example.yaml Groq configuration', () => {
     }
   });
 });
+
+describe('interface.logo', () => {
+  it('accepts http(s) URLs and app-relative paths', () => {
+    const logo = {
+      url: 'https://cdn.example.com/logo.svg',
+      darkUrl: '/assets/logo-dark.svg',
+      iconUrl: 'assets/icon.png',
+    };
+
+    expect(interfaceSchema.parse({ logo }).logo).toEqual(logo);
+  });
+
+  it.each(['javascript:alert(1)', 'data:image/svg+xml,<svg/>', '//evil.example/logo.svg', ' '])(
+    'refuses %p so it never reaches an image source',
+    (url) => {
+      expect(interfaceSchema.safeParse({ logo: { url } }).success).toBe(false);
+    },
+  );
+});
