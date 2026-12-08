@@ -13,7 +13,8 @@ type Jobs = Pick<
   | 'claimTerminalJob'
   | 'completeJob'
   | 'markProviderExecutionDrained'
->;
+> &
+  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider'>>;
 
 type Response = { text?: string; content?: unknown; unfinished?: boolean };
 type Content = ReturnType<typeof filterPersistableAbortContent>;
@@ -51,7 +52,9 @@ export function createChatFinalization<T>({
   failure,
 }: {
   jobs: Jobs;
-  config?: Partial<Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs'>>;
+  config?: Partial<
+    Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs' | 'redisGenerationLease'>
+  >;
   streamId: string;
   createdAt: number;
   provider?: string;
@@ -81,9 +84,12 @@ export function createChatFinalization<T>({
       const timeout =
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
-      const started = redis
-        ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
-        : await jobs.beginProviderExecution(streamId, createdAt, provider);
+      const lease = redis ? config?.redisGenerationLease : undefined;
+      const started = lease
+        ? await jobs.beginFencedChatProvider?.(streamId, createdAt, provider, timeout, lease)
+        : redis
+          ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
+          : await jobs.beginProviderExecution(streamId, createdAt, provider);
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',
@@ -131,31 +137,4 @@ export function createChatFinalization<T>({
       }
     },
   };
-}
-
-export async function beginChatProviderWithLease(
-  finalization: ChatFinalization,
-  jobs: GenerationJobManagerClass,
-  config:
-    | Partial<Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs' | 'redisGenerationLease'>>
-    | undefined,
-  streamId: string,
-  epoch: number,
-  provider?: string,
-): Promise<void> {
-  if (!jobs.isRedis || !provider || !config?.redisGenerationLease) return finalization.begin();
-  if (
-    !(await jobs.beginFencedChatProvider(
-      streamId,
-      epoch,
-      provider,
-      config.redisFinalizationRecoveryTimeoutMs ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
-      config.redisGenerationLease,
-    ))
-  ) {
-    throw Object.assign(new Error('Generation stopped before provider startup'), {
-      code: 'RUN_REPLACED',
-      status: 409,
-    });
-  }
 }

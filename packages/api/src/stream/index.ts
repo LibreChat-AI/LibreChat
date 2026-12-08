@@ -114,4 +114,4 @@ export type { GenerationSettlementState } from './interfaces/IJobStore';
 
 export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
 
-export { createChatFinalization, beginChatProviderWithLease } from './chatFinalization';
+export { createChatFinalization } from './chatFinalization';

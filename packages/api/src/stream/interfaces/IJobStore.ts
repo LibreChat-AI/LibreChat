@@ -1093,6 +1093,13 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  renewProviderLease?(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+    lease: ProviderLease,
+  ): Promise<boolean>;
+
   /** The latest observed epoch, or zero when no generation evidence exists. */
   getGenerationEpoch?(streamId: string): Promise<number>;
 
@@ -1343,13 +1350,6 @@ export interface IJobStoreV2 extends IJobStore {
     providerExecutionId: string,
     ownerId?: string,
     lease?: ProviderLease,
-  ): Promise<boolean>;
-
-  renewProviderLease?(
-    streamId: string,
-    createdAt: number,
-    providerExecutionId: string,
-    lease: ProviderLease,
   ): Promise<boolean>;
 
   /** Includes terminal jobs whose provider still owns user-data writes. */

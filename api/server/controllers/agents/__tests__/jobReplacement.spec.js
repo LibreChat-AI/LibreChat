@@ -29,6 +29,8 @@ const mockSaveMessage = jest.fn();
 const mockDecrementPendingRequest = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
+  withGenerationWrites: jest.requireActual('@librechat/data-schemas').withGenerationWrites,
+  captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
 }));
 

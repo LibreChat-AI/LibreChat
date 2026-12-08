@@ -176,7 +176,10 @@ test('recovers after an outage outlasts shutdown and rejects the late predecesso
         { conversationId: stream, title: 'first' },
         { appendMessageIds: [], initialAgentId: 'agent' },
       ),
-    ).resolves.toMatchObject({ conversationId: stream, title: 'first', initial_agent_id: 'agent' });
+    ).resolves.toMatchObject({ conversationId: stream, title: 'first' });
+    await expect(
+      db.models.Conversation.findOne({ conversationId: stream }).select('+initial_agent_id').lean(),
+    ).resolves.toMatchObject({ initial_agent_id: 'agent' });
     const collection = db.models.Message.collection;
     const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
     let enter!: () => void;

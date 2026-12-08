@@ -35,7 +35,6 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
-  beginChatProviderWithLease,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -2036,16 +2035,7 @@ async function continueRequest({
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    await beginOrdinaryTurn(handoff, () =>
-      beginChatProviderWithLease(
-        finalization,
-        GenerationJobManager,
-        req.config?.endpoints?.agents,
-        streamId,
-        jobCreatedAt,
-        providerExecutionId,
-      ),
-    );
+    await beginOrdinaryTurn(handoff, finalization.begin);
     const recheckDispatch = dispatch.checkLive();
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
