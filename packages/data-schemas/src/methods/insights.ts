@@ -419,10 +419,12 @@ function emptyTimeline(from: Date, to: Date, bucket: 'hour' | 'day', timeZone: s
     }
   };
   if (bucket === 'hour') {
-    const start = Math.floor(from.getTime() / hourMs) * hourMs;
-    for (let instant = start; instant <= to.getTime(); instant += hourMs) {
+    /** Quarter-hour steps meet every local hour the window touches, in zones offset by 30 or
+     *  45 minutes as well as whole hours; the end's own hour closes the line. */
+    for (let instant = from.getTime(); instant < to.getTime(); instant += hourMs / 4) {
       add(hourKey(new Date(instant), timeZone));
     }
+    add(hourKey(to, timeZone));
     return points;
   }
   const lastDay = dateKey(to, timeZone);
@@ -919,7 +921,6 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const messageMatch = {
       ...tenant,
       isTemporary: { $ne: true },
-      createdAt: { $gte: from, $lte: to },
       user: { $nin: [null, ''] },
       conversationId: { $in: conversationIds },
       $or: ownerMatches,
@@ -929,7 +930,14 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       owners.length === 0
         ? Promise.resolve([] as ConversationMessageSummary[])
         : Message.aggregate<ConversationMessageSummary>([
-            ...scopedMessages(messageMatch, scope, agentIds, options.tenantId),
+            /** The counts cover the window; the first prompt below may predate it, as in an
+             *  imported conversation. */
+            ...scopedMessages(
+              { ...messageMatch, createdAt: { $gte: from, $lte: to } },
+              scope,
+              agentIds,
+              options.tenantId,
+            ),
             {
               $group: {
                 _id: { conversationId: '$conversationId', userId: '$user' },

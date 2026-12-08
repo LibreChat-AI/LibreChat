@@ -716,6 +716,43 @@ describe('Insights methods', () => {
     ]);
   });
 
+  it('shows the first prompt of a conversation even when it predates the window', async () => {
+    const user = new mongoose.Types.ObjectId().toString();
+    await fixtures.conversations.insertOne({
+      conversationId: 'imported',
+      user,
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+    });
+    await fixtures.messages.insertMany([
+      {
+        messageId: 'original',
+        conversationId: 'imported',
+        user,
+        isCreatedByUser: true,
+        text: 'Original prompt',
+        createdAt: new Date('2025-06-01T00:00:00.000Z'),
+      },
+      {
+        messageId: 'later',
+        conversationId: 'imported',
+        user,
+        isCreatedByUser: true,
+        text: 'Later prompt',
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      },
+    ]);
+
+    const result = await createScopedInsightsMethods().getInsightsConversations({
+      range: 'custom',
+      fromTimestamp: '2026-01-01T00:00:00.000Z',
+      toTimestamp: '2026-01-07T23:59:59.999Z',
+    });
+
+    expect(result.conversations).toEqual([
+      expect.objectContaining({ firstMessage: 'Original prompt', messages: 1 }),
+    ]);
+  });
+
   it('uses the selected timezone for daily buckets and fills inactive dates', async () => {
     const userId = new mongoose.Types.ObjectId();
     const activity = [new Date('2026-08-01T12:00:00.000Z'), new Date('2026-08-03T12:00:00.000Z')];
@@ -1320,6 +1357,9 @@ describe('Insights methods', () => {
       expect(result.summary.totalMessages).toBe(1);
       expect(result.previous.totalMessages).toBe(1);
       expect(result.timeline.reduce((sum, point) => sum + point.messages, 0)).toBe(1);
+      /** 18:30 yesterday to 17:50 today in Kolkata: every local hour, the last one included. */
+      expect(result.timeline.map((point) => point.date)).toHaveLength(24);
+      expect(result.timeline[result.timeline.length - 1]?.date).toBe('2026-03-10T17');
     } finally {
       jest.useRealTimers();
     }
