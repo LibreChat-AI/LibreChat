@@ -1,7 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
+import { X, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Info, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys, SettingsTabValues } from 'librechat-data-provider';
 import {
   Alert,
