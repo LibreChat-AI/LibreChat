@@ -92,7 +92,9 @@ export const ClearChats = () => {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="clear-all-chats-label">{localize('com_nav_clear_all_chats')}</Label>
+      <Label variant="row" id="clear-all-chats-label">
+        {localize('com_nav_clear_all_chats')}
+      </Label>
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>
           <Button

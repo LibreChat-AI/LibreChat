@@ -3,38 +3,38 @@ import { useTimeTick } from '@librechat/chat/react';
 import { Progress, Skeleton } from '@librechat/client';
 import type { BalanceSummary, BalanceTone, CurrencyConfig } from '~/utils';
 import type { BalanceState } from '~/hooks/useBalanceSummary';
-import { formatBalanceAmount, formatResetDate, formatTimeUntil } from '~/utils/balance';
+import {
+  formatBalanceAmount,
+  formatResetDate,
+  formatTimeUntil,
+  usageFigure,
+} from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
 
 export const TONE_TEXT: Record<BalanceTone, string> = {
   normal: 'text-text-primary',
-  warning: 'text-text-warning',
-  danger: 'text-text-destructive',
+  warning: 'text-status-warning',
+  danger: 'text-status-error',
 };
 
-const TONE_VARIANT = {
+export const TONE_VARIANT = {
   normal: 'default',
   warning: 'warning',
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What is left, in the unit the deployment chose to show; null when the allowance is unknown. */
+/** What has been used, in the unit the deployment chose to show (what remains without an allowance). */
 export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   const localize = useLocalize();
-  const { display, credits, usedPercent } = summary;
-  if (display === 'percent') {
-    return usedPercent == null
-      ? null
-      : { value: `${100 - usedPercent}%`, unit: localize('com_ui_usage_left') };
+  const figure = usageFigure(summary, currency);
+  if (figure == null) {
+    return null;
   }
-  return {
-    value: formatBalanceAmount(credits, display, currency),
-    unit: localize(display === 'credits' ? 'com_ui_usage_credits_left' : 'com_ui_usage_left'),
-  };
+  return { value: figure.value, unit: localize(figure.unit) };
 }
 
-function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
+export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   /** Re-render once a minute so "in 5 minutes" counts down while the view stays open */
@@ -101,10 +101,7 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
         />
       )}
       <p
-        className={cn(
-          'text-xs',
-          tone === 'danger' ? 'text-text-destructive' : 'text-text-secondary',
-        )}
+        className={cn('text-xs', tone === 'danger' ? 'text-status-error' : 'text-text-secondary')}
         data-testid="balance-refill"
       >
         {tone === 'danger' ? localize('com_ui_balance_empty_refill', { 0: refill }) : refill}

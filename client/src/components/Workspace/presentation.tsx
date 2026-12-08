@@ -34,6 +34,9 @@ export function workspacePanel(pathname: string): string | undefined {
   if (match) {
     return match[1];
   }
+  if (/^\/projects(?:\/|$)/.test(pathname)) {
+    return 'projects';
+  }
   if (/^\/skills(?:\/|$)/.test(pathname)) {
     return 'skills';
   }

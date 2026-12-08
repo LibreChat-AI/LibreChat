@@ -16,9 +16,12 @@ import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
+import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
+import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
 import { workspacePanel } from '~/components/Workspace/presentation';
@@ -232,51 +235,62 @@ function ExpandedPanel({
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
+  const { data: config } = useGetStartupConfig();
+  const toggle = workspace ? (
+    <WorkspaceToggle />
+  ) : (
+    <TooltipAnchor
+      side={tooltipSide}
+      description={toggleSidebarHint}
+      render={
+        <Button
+          id={expanded ? CLOSE_SIDEBAR_ID : undefined}
+          data-testid={expanded ? 'close-sidebar-button' : 'open-sidebar-button'}
+          size="icon"
+          variant="nav"
+          aria-label={localize(toggleLabel)}
+          aria-expanded={expanded}
+          aria-keyshortcuts={toggleSidebarAriaKey}
+          className="h-9 w-9 shrink-0"
+          onClick={() => toggleClick?.()}
+        >
+          <SidebarIcon
+            icon={Sidebar}
+            animation={expanded ? 'panel-left-close' : 'panel-left-open'}
+            className="h-5 w-5 shrink-0 rtl:-scale-x-100"
+          />
+        </Button>
+      }
+    />
+  );
 
   return (
     <div
       data-sidebar-labels={showLabels}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
-      className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 py-2"
+      className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"
       style={
         {
           width: pxToRem(showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH),
+          '--sidebar-labeled-width': pxToRem(LABELED_WIDTH),
           '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
           '--sidebar-navigation-easing': EASING,
         } as CSSProperties
       }
     >
-      {workspace ? (
-        <WorkspaceToggle />
-      ) : (
-        <TooltipAnchor
-          side={tooltipSide}
-          description={toggleSidebarHint}
-          enabled={!showLabels}
-          render={
-            <Button
-              id={expanded ? CLOSE_SIDEBAR_ID : undefined}
-              data-testid={expanded ? 'close-sidebar-button' : 'open-sidebar-button'}
-              size={showLabels ? 'nav-row' : 'icon'}
-              variant="nav"
-              aria-label={localize(toggleLabel)}
-              aria-expanded={expanded}
-              aria-keyshortcuts={toggleSidebarAriaKey}
-              className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 shrink-0'}
-              onClick={() => toggleClick?.()}
-            >
-              <SidebarIcon
-                icon={Sidebar}
-                animation={expanded ? 'panel-left-close' : 'panel-left-open'}
-                className="h-5 w-5 shrink-0 rtl:-scale-x-100"
-              />
-              <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
-                {localize(toggleLabel)}
-              </span>
-            </Button>
-          }
-        />
-      )}
+      <div className="border-border-light relative -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center border-b px-2">
+        <div
+          data-sidebar-brand=""
+          aria-hidden={!showLabels}
+          className="pointer-events-none absolute inset-y-0 start-2 end-12 flex items-center gap-2"
+        >
+          <Logo alt="" className="size-9 shrink-0 p-1" />
+          <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
+            {config?.appTitle || DEFAULT_APP_TITLE}
+          </span>
+        </div>
+        <div className="ms-auto">{toggle}</div>
+      </div>
       <NewChatButton
         setActive={setActive}
         switchToHistory={switchToHistory}
@@ -284,9 +298,8 @@ function ExpandedPanel({
       />
       {coreReady ? (
         <>
-          <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
-          <div className="border-border-inset mx-2 border-b" />
           <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto">
+            <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => (
               <NavIconButton
                 key={link.id}

@@ -151,25 +151,23 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             ref={accountSettingsButtonRef}
             aria-label={localize('com_nav_account_settings')}
             data-testid="nav-user"
-            className={
-              collapsed
-                ? 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-9 w-9 items-center justify-center rounded-lg transition-colors'
-                : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-colors ease-out motion-reduce:transition-none'
-            }
+            className="hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast relative flex h-9 w-9 items-center rounded-lg ps-1 transition-colors ease-out motion-reduce:transition-none"
           >
-            <div className={collapsed ? 'size-7 shrink-0' : 'h-8 w-8 shrink-0'}>
+            <div className="size-7 shrink-0">
               <div className="relative flex">
-                <Avatar user={user} size={collapsed ? 28 : 32} />
+                <Avatar user={user} size={28} />
               </div>
             </div>
-            {!collapsed && (
-              <div
-                dir="auto"
-                className="text-text-primary min-w-0 grow truncate ltr:text-left rtl:text-right"
-              >
-                {accountName}
-              </div>
-            )}
+            {/* Always mounted: the rail fades and slides the name with its other labels. */}
+            <span
+              data-sidebar-navigation-label=""
+              data-sidebar-label-fill=""
+              aria-hidden={collapsed}
+              dir="auto"
+              className="text-text-primary text-sm ltr:text-left rtl:text-right"
+            >
+              <span className="block truncate">{accountName}</span>
+            </span>
           </Menu.MenuButton>
         }
       />

@@ -231,7 +231,7 @@ export default function useSideNavLinks({
       hasAccessToCreateMCP
     ) {
       links.push({
-        title: 'com_nav_setting_mcp',
+        title: 'com_ui_mcp_servers',
         label: '',
         icon: MCPIcon,
         id: 'mcp-builder',

@@ -86,7 +86,7 @@ test.describe('pinned drag rules', () => {
     await dragRowOnto(
       page,
       dragSource(draggedRow),
-      page.getByRole('button', { name: 'Chats', exact: true }),
+      page.getByRole('navigation').getByRole('button', { name: 'Chats', exact: true }),
       0.5,
     );
 

@@ -60,7 +60,7 @@ export default function Workspace() {
                     page beneath them at every width. */}
                   <div
                     data-workspace-bar=""
-                    className="mx-auto flex h-14 w-full max-w-6xl items-center gap-2 px-4 sm:gap-3 md:px-6 2xl:max-w-7xl"
+                    className="mx-auto flex h-(--chrome-bar-h) w-full max-w-6xl items-center gap-2 px-4 sm:gap-3 md:px-6 2xl:max-w-7xl"
                   >
                     {mobile && <WorkspaceToggle />}
                     <div

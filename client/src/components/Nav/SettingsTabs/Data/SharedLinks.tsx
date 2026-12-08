@@ -291,7 +291,9 @@ export default function SharedLinks() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="shared-links-label">{localize('com_nav_shared_links')}</Label>
+      <Label variant="row" id="shared-links-label">
+        {localize('com_nav_shared_links')}
+      </Label>
 
       <OGDialog open={isOpen} onOpenChange={setIsOpen}>
         <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>

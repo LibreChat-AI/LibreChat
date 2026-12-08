@@ -565,7 +565,7 @@ export default function Activity() {
       className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col"
     >
       <header className="border-border-light shrink-0 border-b">
-        <div className="mx-auto flex min-h-14 w-full max-w-6xl flex-wrap items-center gap-2 px-4 py-2 md:px-6">
+        <div className="mx-auto flex min-h-(--chrome-bar-h) w-full max-w-6xl flex-wrap items-center gap-2 px-4 py-2 md:px-6">
           {mobile && <OpenSidebar />}
           <h1 className="text-text-primary text-base font-semibold">
             {localize('com_ui_events_activity')}

@@ -67,7 +67,7 @@ import ExpandedPanel from '../ExpandedPanel';
 
 const createLinks = (): NavLink[] => [
   {
-    title: 'com_ui_chat_history' as const,
+    title: 'com_ui_chats' as const,
     icon: MessagesSquare,
     id: DEFAULT_PANEL,
   },
@@ -141,20 +141,19 @@ describe('ExpandedPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });
 
   describe('workspace navigation toggle', () => {
-    it('places the workspace toggle directly above new chat', () => {
+    it('puts the workspace toggle under the header ahead of new chat', () => {
       renderPanel({ workspace: true });
       const panel = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
       const buttons = panel?.querySelectorAll('button, a') ?? [];
       const order = Array.from(buttons).map((node) => node.getAttribute('data-testid'));
-      expect(order.indexOf('new-chat-button')).toBe(
-        order.indexOf('workspace-navigation-toggle') + 1,
-      );
+      expect(order.indexOf('workspace-navigation-toggle')).toBe(0);
+      expect(order.indexOf('new-chat-button')).toBeGreaterThan(0);
       expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
       expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
     });
@@ -199,6 +198,29 @@ describe('ExpandedPanel', () => {
   });
 
   describe('sidebar toggle button', () => {
+    it('keeps focus on the toggle when the labels flip and it changes place', () => {
+      const props = {
+        links: createLinks(),
+        expanded: true,
+        onCollapse: jest.fn(),
+        onExpand: jest.fn(),
+        switchToHistory: true,
+      };
+      const tree = (showLabels: boolean) => (
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel {...props} showLabels={showLabels} />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>
+      );
+      const { rerender } = render(tree(false));
+      screen.getByTestId('close-sidebar-button').focus();
+      rerender(tree(true));
+      expect(screen.getByTestId('close-sidebar-button')).toHaveFocus();
+    });
+
     it('collapses without forwarding the click event as an afterSlide callback', () => {
       const { onCollapse } = renderPanel({ expanded: true });
       fireEvent.click(screen.getByTestId('close-sidebar-button'));
@@ -217,7 +239,7 @@ describe('ExpandedPanel', () => {
   describe.each([false, true])('navigation with showLabels=%s', (showLabels) => {
     it('keeps the same accessible actions and panel switching', () => {
       const { onCollapse } = renderPanel({ showLabels });
-      const history = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const history = screen.getByRole('button', { name: 'com_ui_chats' });
       const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
       for (const button of [history, prompts, screen.getByTestId('new-chat-button')]) {
         expect(button.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
@@ -246,7 +268,7 @@ describe('ExpandedPanel', () => {
   describe('NavIconButton collapse toggle', () => {
     it('collapses sidebar when clicking the active icon while expanded', () => {
       const { onCollapse } = renderPanel({ expanded: true });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onCollapse).toHaveBeenCalledTimes(1);
     });
@@ -261,7 +283,7 @@ describe('ExpandedPanel', () => {
 
     it('expands sidebar when clicking any icon while collapsed', () => {
       const { onExpand } = renderPanel({ expanded: false });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onExpand).toHaveBeenCalledTimes(1);
     });
@@ -296,7 +318,7 @@ describe('ExpandedPanel', () => {
 
     it('marks only the current panel pressed and paints it with the navigation roles', () => {
       renderPanel({ expanded: true });
-      const active = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const active = screen.getByRole('button', { name: 'com_ui_chats' });
       const idle = screen.getByRole('button', { name: 'com_ui_prompts' });
 
       expect(active).toHaveAttribute('aria-pressed', 'true');
@@ -381,7 +403,7 @@ describe('ExpandedPanel', () => {
 
       const links: NavLink[] = [
         ...createLinks(),
-        { title: 'com_nav_setting_mcp' as const, icon: NotebookPen, id: 'mcp-builder' },
+        { title: 'com_ui_mcp_servers' as const, icon: NotebookPen, id: 'mcp-builder' },
         { title: 'com_insights_navigation' as const, icon: NotebookPen, id: 'insights' },
       ];
 

@@ -42,6 +42,7 @@ type ButtonVariantOptions =
         | 'panel-back'
         | 'inline-edit'
         | 'card'
+        | 'meter'
         | 'activity-card'
         | 'fold-header'
         | 'disclosure'
@@ -83,6 +84,7 @@ type ButtonVariantOptions =
         | 'row'
         | 'nav-row'
         | 'tile'
+        | 'stack'
         | null
         | undefined;
       shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | 'nested' | null | undefined;
@@ -309,6 +311,9 @@ const buttonVariantRecipe = cva(
           'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-[opacity,color,background-color,border-color] motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
         'activity-card': '',
         'fold-header': '',
+        /** A soft filled card that is itself the button, with no hover fill: such as the sidebar's usage meter. */
+        meter:
+          'justify-start whitespace-normal rounded-2xl bg-surface-secondary text-start font-normal text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         card: 'justify-start whitespace-normal rounded-2xl text-start font-normal hover:bg-surface-hover focus-visible:ring-inset focus-visible:ring-offset-0',
         /** A small text action in the secondary ink beside a status line, such as a failed
          *  steer's Retry or a pending one's Cancel; it rises to the primary ink under the pointer. */
@@ -396,6 +401,8 @@ const buttonVariantRecipe = cva(
           'h-auto min-h-theme-button justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
         /** The padding of a tile that reserves a corner for an overflow menu. */
         tile: 'h-auto gap-0 p-4 pe-12',
+        /** Content stacked in rows inside the button, as a card's figure, bar and caption. */
+        stack: 'h-auto flex-col items-stretch gap-2 px-3 py-2.5',
       },
       shape: {
         default: 'rounded-lg',

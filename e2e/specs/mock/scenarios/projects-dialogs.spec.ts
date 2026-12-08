@@ -102,7 +102,9 @@ test.describe('project dialogs', () => {
       await openSidebar.click();
       await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
     }
-    const projects = page.getByRole('button', { name: 'Projects', exact: true });
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
     if ((await projects.getAttribute('aria-expanded')) === 'false') {
       await projects.click();
     }

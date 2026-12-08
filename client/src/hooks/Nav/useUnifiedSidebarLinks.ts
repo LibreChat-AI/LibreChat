@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { BarChart3, MessagesSquare } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
+import { BarChart3, FolderKanban, MessagesSquare } from 'lucide-react';
 import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
@@ -16,18 +16,16 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
+import { useAuthContext, useProjectsAccess } from '~/hooks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getRoutePanelLinks } from './routePanels';
-import { useAuthContext } from '~/hooks';
 import store from '~/store';
 
 const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Chats'));
 const WorkspaceAgents = lazyWithRecovery(() => import('~/components/Workspace/Agents'));
 const workspaceTitles: Record<string, NavLink['title']> = {
   agents: 'com_ui_agents',
-  conversations: 'com_ui_chats',
-  'mcp-builder': 'com_ui_mcp_servers',
 };
 
 const defaultInterface = getConfigDefaults().interface;
@@ -38,6 +36,7 @@ export default function useUnifiedSidebarLinks() {
   const location = useLocation();
   const guard = useAtomValue(leaveGuardAtom);
   const { user } = useAuthContext();
+  const { canUse: canUseProjects } = useProjectsAccess();
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
   const endpoint = useRecoilValue(store.conversationEndpointByIndex(0)) ?? undefined;
@@ -98,18 +97,34 @@ export default function useUnifiedSidebarLinks() {
 
   const links = useMemo(() => {
     const conversationLink: NavLink = {
-      title: 'com_ui_chat_history',
+      title: 'com_ui_chats',
       label: '',
       icon: MessagesSquare,
       id: 'conversations',
       Component: presentation === 'workspace' ? WorkspaceChats : ConversationsSection,
     };
 
+    /** Chat Projects is a routed page, so its link opens it as Insights does. A role without
+     *  the permission never sees it: `/api/projects` would refuse everything behind it. */
+    const projectsLink: NavLink = {
+      title: 'com_ui_projects',
+      label: '',
+      icon: FolderKanban,
+      id: 'projects',
+      navigates: true,
+      onClick: () => {
+        if (!/^\/projects\/?$/.test(location.pathname)) {
+          navigate('/projects');
+        }
+      },
+    };
+    const head = canUseProjects ? [conversationLink, projectsLink] : [conversationLink];
+
     if (
       !insightsFeatureEnabled ||
       (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
     ) {
-      return [conversationLink, ...sideNavLinks];
+      return [...head, ...sideNavLinks];
     }
 
     const insightsLink: NavLink = {
@@ -129,8 +144,9 @@ export default function useUnifiedSidebarLinks() {
     const nextLinks = [...sideNavLinks];
     nextLinks.splice(mcpIndex >= 0 ? mcpIndex + 1 : nextLinks.length, 0, insightsLink);
 
-    return [conversationLink, ...nextLinks];
+    return [...head, ...nextLinks];
   }, [
+    canUseProjects,
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,
