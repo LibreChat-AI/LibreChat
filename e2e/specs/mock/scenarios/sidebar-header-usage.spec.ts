@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
 
@@ -11,7 +11,16 @@ import { openSidebar } from './sidebar';
  */
 test.use({ serviceWorkers: 'block' });
 
-async function open(page: Page, labels: boolean, tokenCredits = 80000, drawer = false) {
+type Balance = { display: 'percent' | 'credits'; startBalance: number; refill: boolean };
+const PERCENT: Balance = { display: 'percent', startBalance: 100000, refill: true };
+
+async function open(
+  page: Page,
+  labels: boolean,
+  tokenCredits = 80000,
+  drawer = false,
+  { display, startBalance, refill }: Balance = PERCENT,
+) {
   await page.addInitScript((value) => {
     localStorage.setItem('sidebarLabels', JSON.stringify(value ? 'labels' : 'icons'));
   }, labels);
@@ -20,7 +29,7 @@ async function open(page: Page, labels: boolean, tokenCredits = 80000, drawer = 
     const config = await response.json();
     await route.fulfill({
       response,
-      json: { ...config, balance: { enabled: true, startBalance: 100000, display: 'percent' } },
+      json: { ...config, balance: { enabled: true, startBalance, display } },
     });
   });
   await page.route('**/api/roles/*', async (route) => {
@@ -36,7 +45,7 @@ async function open(page: Page, labels: boolean, tokenCredits = 80000, drawer = 
     route.fulfill({
       json: {
         tokenCredits,
-        autoRefillEnabled: true,
+        autoRefillEnabled: refill,
         refillMode: 'reset',
         refillAmount: 100000,
         refillIntervalValue: 7,
@@ -52,7 +61,15 @@ async function open(page: Page, labels: boolean, tokenCredits = 80000, drawer = 
   await expect(page.getByTestId('account-usage-button')).toBeVisible({ timeout: 30000 });
 }
 
-type Frame = { card: number[]; title: number[]; name: number[]; avatar: number[]; width: number };
+type Frame = {
+  card: number[];
+  title: number[];
+  name: number[];
+  avatar: number[];
+  width: number;
+  /** Labeled-rail text that is painting: it would show clipped inside a narrowing rail. */
+  shown: number;
+};
 
 /** Every painted frame of the rail while its labels switch, so mid-animation wrapping shows. */
 async function sample(page: Page, labels: boolean): Promise<Frame[]> {
@@ -76,6 +93,14 @@ async function sample(page: Page, labels: boolean): Promise<Frame[]> {
         width: Math.round(
           document.querySelector('[data-sidebar-labels]')?.getBoundingClientRect().width ?? 0,
         ),
+        shown: [
+          ...document.querySelectorAll(
+            '[data-sidebar-navigation-label], [data-sidebar-brand], [data-sidebar-usage-card]',
+          ),
+        ].filter((el) => {
+          const style = getComputedStyle(el);
+          return style.visibility === 'visible' && Number(style.opacity) > 0;
+        }).length,
       });
       if (w.__sampling) {
         requestAnimationFrame(tick);
@@ -128,8 +153,60 @@ async function openLabelsSwitch(page: Page) {
         }
       });
     }
+
+    test('labels are gone as soon as the rail starts to collapse @scenario:sidebar-collapse-labels', async ({
+      page,
+    }) => {
+      await open(page, true, 6000);
+      await openLabelsSwitch(page);
+      const frames = (await sample(page, false)).filter((f) => f.width > 0);
+      const narrowing = frames.filter((f) => f.width < 224);
+      expect(narrowing.length).toBeGreaterThan(4);
+      /** A label painting in the narrowing rail shows clipped: "Open sidel", "Agent Mar". */
+      for (const frame of narrowing) {
+        expect(frame.shown).toBe(0);
+      }
+    });
   });
 }
+
+test.describe('huge balance', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+  test('stays inside the usage card and the details card @scenario:sidebar-usage-huge-balance', async ({
+    page,
+  }) => {
+    /** 98.1B credits of a 100B allowance leaves 1,862,566,708.58 credits used. */
+    await open(page, true, 98_137_433_291.42, false, {
+      display: 'credits',
+      startBalance: 100_000_000_000,
+      refill: false,
+    });
+    const card = page.getByTestId('account-usage-button');
+    await expect(card).toContainText('1.9B credits used');
+    await expect(card).toHaveAccessibleName(/1,862,566,708\.58 credits used/);
+    /** One line of text is under 24px tall; a word wrapped into a narrow column is not. */
+    const oneLine = async (locator: Locator) =>
+      expect((await locator.boundingBox())?.height).toBeLessThan(24);
+    const within = async (outer: Locator, inner: Locator) => {
+      const [box, text] = [await outer.boundingBox(), await inner.boundingBox()];
+      expect(text!.x).toBeGreaterThanOrEqual(box!.x - 1);
+      expect(text!.x + text!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+    };
+    await oneLine(card.getByText('Current usage'));
+    await oneLine(card.getByText('1.9B credits used'));
+    await within(card, card.getByText('1.9B credits used'));
+
+    await openLabelsSwitch(page);
+    await page.getByTestId('sidebar-labels-switch').click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('account-usage-button').hover();
+    const value = page.getByTestId('balance-value');
+    await expect(value).toContainText('1,862,566,708.58');
+    await oneLine(value.getByText('credits used'));
+    await within(page.getByTestId('balance-summary'), value.getByText('1,862,566,708.58'));
+  });
+});
 
 test.describe('mobile drawer', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

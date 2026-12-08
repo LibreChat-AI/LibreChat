@@ -85,8 +85,13 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
           {localize('com_ui_balance_usage_unavailable')}
         </p>
       ) : (
-        <p className="flex items-baseline gap-1.5" data-testid="balance-value">
-          <span className={cn('text-2xl font-semibold tabular-nums', TONE_TEXT[tone])}>
+        <p className="flex flex-wrap items-baseline gap-x-1.5" data-testid="balance-value">
+          <span
+            className={cn(
+              'min-w-0 text-2xl font-semibold wrap-anywhere tabular-nums',
+              TONE_TEXT[tone],
+            )}
+          >
             {figure.value}
           </span>{' '}
           <span className="text-text-secondary text-sm">{figure.unit}</span>
