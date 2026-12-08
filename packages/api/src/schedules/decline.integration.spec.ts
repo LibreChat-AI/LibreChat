@@ -1259,6 +1259,28 @@ async function expectPrivateSettlement(outcome: Outcome, redis?: Redis) {
       expect(stream).not.toContain(streamId);
 
       if (outcome === 'success') {
+        const abort = jest.fn();
+        const prune = jest.fn();
+        const beforeStop = jest.fn();
+        await expect(schedule.inactive(approved, async () => false, abort, prune)).resolves.toEqual(
+          {
+            status: 409,
+            body: { code: 'SCHEDULE_NO_LONGER_ACTIVE' },
+          },
+        );
+        await expect(
+          schedule.start(approved, randomUUID(), ref.userId).staleFence({
+            finalize: async () => false,
+            release: jest.fn(),
+            beforeStop,
+            stop: abort,
+            prune,
+          }),
+        ).rejects.toThrow('Fixed schedule resume fence changed');
+        expect(beforeStop).not.toHaveBeenCalled();
+        expect(abort).not.toHaveBeenCalled();
+        expect(prune).not.toHaveBeenCalled();
+
         await expect(
           issuer.issue('approval', resolved, { ...expected, createdAt: 1 }),
         ).resolves.toBeNull();

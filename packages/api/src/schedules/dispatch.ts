@@ -9,8 +9,8 @@ import type { GenerationJobManagerClass } from '../stream/GenerationJobManager';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { createFixedOccurrenceWriter } from './occurrence';
 import type { ServerRequest } from '../types/http';
+import { canSettleScheduleInitialization, registerFixedOccurrenceJob } from './occurrence';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
-import { registerFixedOccurrenceJob } from './occurrence';
 import { verifyFixedScheduleToken } from '../crypto/jwt';
 import { captureScheduleFireContext } from './trigger';
 import { isPrivateScheduleStream } from './private';
@@ -286,7 +286,27 @@ type Writer = Pick<ReturnType<typeof createFixedOccurrenceWriter>, 'drain'>;
 type Snapshots = Parameters<Writer['drain']>[0];
 type Log = Pick<typeof logger, 'warn'>;
 
+type Outcome = Pick<RecordScheduleOutcomeInput, 'status' | 'error' | 'clearConversationId'>;
+type LegacyIdentity = Pick<RecordScheduleOutcomeInput, 'conversationId' | 'checkpointNamespace'> & {
+  scheduleId: string | null;
+  scheduledFor: RecordScheduleOutcomeInput['scheduledFor'] | null;
+};
+
 interface ScheduleDispatch {
+  outcome: (config: {
+    scheduled: boolean;
+    isNew: boolean;
+    read: () => LegacyIdentity & Owner & { streamId: string };
+    trigger: (
+      outcome: Outcome &
+        Pick<LegacyIdentity, 'conversationId' | 'checkpointNamespace'> &
+        Pick<Owner, 'jobCreatedAt'>,
+    ) => Promise<boolean>;
+  }) => {
+    settle: (outcome: Outcome) => Promise<boolean>;
+    terminalRecorded: () => boolean;
+    shouldSettleInitialization: (finalized: boolean, createdAt?: number) => boolean;
+  };
   stage: (
     outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error'>,
     streamId: string,
@@ -321,7 +341,11 @@ interface ScheduleDispatch {
   ) => Promise<T | void>;
   usePublicClaim: (id?: string) => boolean;
   usePublicPredecessor: (error: { code?: string } | null) => boolean;
-  useLegacySchedule: (id: string | null) => boolean;
+  checkLegacy: (
+    id: string | null,
+    revision: number | null | undefined,
+    scheduledFor: LegacyIdentity['scheduledFor'],
+  ) => Promise<void> | undefined;
   checkLive: () => Promise<void> | undefined;
   createJob: (
     streamId: string,
@@ -365,9 +389,43 @@ export function createScheduleDispatch(
         );
       });
   };
+  const stage: ScheduleDispatch['stage'] = (input, streamId, createdAt, legacy) =>
+    outcome ? outcome.stage(input, streamId, createdAt) : legacy();
   return {
-    stage: (input, streamId, createdAt, legacy) =>
-      outcome ? outcome.stage(input, streamId, createdAt) : legacy(),
+    stage,
+    outcome({ scheduled, isNew, read, trigger }) {
+      let recorded = false;
+      return {
+        async settle({ status, error, clearConversationId = false }) {
+          const {
+            scheduleId,
+            scheduledFor,
+            conversationId,
+            checkpointNamespace,
+            streamId,
+            jobCreatedAt,
+          } = read();
+          const info = { status, error, clearConversationId, conversationId, jobCreatedAt };
+          if (!scheduleId) return trigger({ ...info, checkpointNamespace });
+          return stage({ status, error }, streamId, jobCreatedAt, async () => {
+            if (status !== 'requires_action' && recorded) return true;
+            const result = await record({
+              ...info,
+              scheduleId,
+              scheduledFor: scheduledFor as RecordScheduleOutcomeInput['scheduledFor'],
+              streamId,
+              ...(status === 'requires_action' &&
+                checkpointNamespace != null && { checkpointNamespace }),
+            });
+            if (result && status !== 'requires_action') recorded = true;
+            return result;
+          });
+        },
+        terminalRecorded: () => recorded,
+        shouldSettleInitialization: (finalized, createdAt) =>
+          canSettleScheduleInitialization(finalized, recorded, scheduled, isNew, createdAt),
+      };
+    },
     settle,
     async finish(owner, writer, snapshots, drain) {
       await writer.drain(snapshots);
@@ -399,7 +457,21 @@ export function createScheduleDispatch(
     usePublicClaim: (id?: string): boolean => Boolean(id && !ref),
     usePublicPredecessor: (error: { code?: string } | null): boolean =>
       error?.code === 'GENERATION_PREDECESSOR_MISMATCH' && !ref,
-    useLegacySchedule: (id: string | null): boolean => Boolean(id && !ref),
+    checkLegacy(id, revision, scheduledFor) {
+      if (!id || ref) return;
+      return live(id, revision as number | undefined, {
+        automatic: req._isManualScheduledFire !== true,
+        policy: true,
+        // Validate this occurrence's recorded destination, not a later schedule pin.
+        scheduledFor: scheduledFor as RecordScheduleOutcomeInput['scheduledFor'],
+      }).then((active) => {
+        if (!active)
+          throw Object.assign(new Error('This scheduled occurrence is no longer active'), {
+            code: 'SCHEDULE_NO_LONGER_ACTIVE',
+            status: 409,
+          });
+      });
+    },
     checkLive: (): Promise<void> | undefined =>
       ref ? checkFixedDispatchLive(ref, req, live) : undefined,
     createJob(

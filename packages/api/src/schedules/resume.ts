@@ -11,10 +11,12 @@ import type {
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
+import type { SchedulesService } from './service';
 import type { ServerRequest } from '~/types/http';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
+import { isStopConfirmed } from '~/stream/interfaces/IJobStore';
 import { createFixedPauseReferences } from './reference';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { persistFixedOccurrence } from './occurrence';
@@ -131,7 +133,12 @@ interface ResumeAdmission {
   streamId: string;
   getJob: () => Promise<GenerationJob | undefined> | undefined;
   rejectTarget: (job: GenerationJob | undefined) => typeof targetChanged | undefined;
-  inactive: { code: 'SCHEDULE_NO_LONGER_ACTIVE' } | undefined;
+  inactive: (
+    job: GenerationJob,
+    live: ScheduleExecutionMethods['isScheduleLive'],
+    stop: Stop,
+    prune: PruneCheckpoint,
+  ) => Promise<ResumeRejection | undefined> | undefined;
   readOptions: NonNullable<Parameters<GenerationJobManagerClass['getResumeState']>[2]>;
   rejectMissingState: (state: unknown) => typeof targetChanged | undefined;
   recoverPreflight: (job: GenerationJob, prune: Prune) => Promise<void> | undefined;
@@ -165,7 +172,13 @@ interface ResumeExecution {
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
   beginPublic: () => Promise<void> | undefined;
-  assertPublicStaleFence: () => void;
+  staleFence: (deps: {
+    finalize: () => ReturnType<SchedulesService['finalizeScheduleResumeClaim']>;
+    release: () => Promise<void>;
+    beforeStop: () => Promise<void>;
+    stop: Stop;
+    prune: PruneCheckpoint;
+  }) => Promise<ResumeRejection | undefined> | undefined;
   fixedProvider: string | undefined;
   finalizeFailure: (message: string) => Promise<boolean>;
   stage: (outcome: ResumeOutcome | undefined) => void;
@@ -186,6 +199,75 @@ type Jobs = Pick<
 
 type Log = Pick<typeof logger, 'warn' | 'error'>;
 type Prune = () => Promise<void>;
+type PruneCheckpoint = (namespace: string) => Promise<void>;
+type Stop = GenerationJobManagerClass['abortJob'];
+export function sendScheduleResumeRejection<T>(
+  res: Pick<Response, 'set'>,
+  { status, body, retryAfter }: ResumeRejection,
+  send: (status: number, body: ResumeRejection['body']) => T,
+): T {
+  if (retryAfter) res.set('Retry-After', retryAfter);
+  return send(status, body);
+}
+
+type ResumeRejection = {
+  status: 409 | 503;
+  body: { code: string; error?: string };
+  retryAfter?: '1';
+};
+
+async function stopUnavailableResume(
+  identity: Omit<RecordScheduleOutcomeInput, 'status'> & { streamId: string },
+  namespace: string | undefined,
+  phase: 'inactive' | 'stale',
+  stop: Stop,
+  record: ScheduleExecutionMethods['recordScheduleOutcome'],
+  prune: PruneCheckpoint,
+  logger: Log,
+): Promise<ResumeRejection> {
+  let stopped = false;
+  try {
+    stopped = isStopConfirmed(
+      await stop(identity.streamId, {
+        expectedCreatedAt: identity.jobCreatedAt,
+        awaitProviderDrain: true,
+      }),
+    );
+  } catch (error) {
+    logger.warn(
+      phase === 'inactive'
+        ? '[ResumeAgentController] Failed to stop inactive scheduled run'
+        : '[ResumeAgentController] Failed to stop stale scheduled resume',
+      error,
+    );
+  }
+  if (!stopped)
+    return {
+      status: 503,
+      retryAfter: '1',
+      body: {
+        code: 'SCHEDULE_STOP_UNCONFIRMED',
+        error:
+          phase === 'inactive'
+            ? 'The inactive scheduled run could not be confirmed stopped. Please retry.'
+            : 'The stale scheduled resume could not be confirmed stopped.',
+      },
+    };
+  await record({
+    ...identity,
+    status: 'interrupted',
+    error: 'Schedule was disabled, changed, or deleted before approval',
+  });
+  if (typeof namespace === 'string' && namespace !== '') {
+    await prune(namespace).catch((error) => {
+      logger.warn(`[ResumeAgentController] Failed to prune ${phase} schedule checkpoint`, error);
+    });
+  }
+  return {
+    status: 409,
+    body: { code: 'SCHEDULE_NO_LONGER_ACTIVE', error: 'This schedule can no longer be resumed' },
+  };
+}
 type Release = (
   id: string,
   scheduledFor: string | undefined,
@@ -214,7 +296,33 @@ export function createScheduleResume(
           ._agentEventBindingParentConversationId != null)
         ? targetChanged
         : undefined,
-    inactive: fixed ? { code: 'SCHEDULE_NO_LONGER_ACTIVE' } : undefined,
+    inactive(job, live, stop, prune) {
+      const meta = job.metadata;
+      if (!meta?.scheduleId) return;
+      // Later pauses must also prove their scheduled checkpoint is durable.
+      (req as Request & { _isScheduledFire?: boolean })._isScheduledFire = true;
+      const { scheduleId, scheduledFor, checkpointNamespace } = meta;
+      return (async () => {
+        if (
+          await live(scheduleId, meta.scheduleConfigRevision, {
+            automatic: meta.scheduleManual !== true,
+            policy: true,
+            scheduledFor,
+          })
+        )
+          return;
+        if (fixed) return { status: 409, body: { code: 'SCHEDULE_NO_LONGER_ACTIVE' } };
+        return stopUnavailableResume(
+          { scheduleId, scheduledFor, streamId, jobCreatedAt: job.createdAt, conversationId },
+          checkpointNamespace,
+          'inactive',
+          stop,
+          record,
+          prune,
+          logger,
+        );
+      })();
+    },
     readOptions: {
       validateEarlyBufferRecovery: true,
       ...(fixed && {
@@ -361,8 +469,30 @@ function createResumeExecution(
           });
       });
     },
-    assertPublicStaleFence: () => {
-      if (fixed) throw new Error('Fixed schedule resume fence changed');
+    staleFence({ finalize, release, beforeStop, stop, prune }) {
+      if (!identity.scheduleId) return;
+      return (async () => {
+        // Consume the schedule fence after the approval CAS, against the original revision.
+        let current = false;
+        try {
+          current = await finalize();
+        } catch (error) {
+          logger.error('[ResumeAgentController] Failed to finalize scheduled resume fence', error);
+          await release();
+        }
+        if (current) return;
+        if (fixed) throw new Error('Fixed schedule resume fence changed');
+        await beforeStop();
+        return stopUnavailableResume(
+          identity,
+          job.metadata?.checkpointNamespace,
+          'stale',
+          stop,
+          record,
+          prune,
+          logger,
+        );
+      })();
     },
     fixedProvider: fixed ? provider : undefined,
     async finalizeFailure(message) {

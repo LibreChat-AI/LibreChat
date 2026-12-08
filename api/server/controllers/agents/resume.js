@@ -44,7 +44,6 @@ const {
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
   isSteerPreemptSupported,
-  isStopConfirmed,
   createMCPRuntimeRequestBody,
   getSafeErrorMetadata,
   logGenerationResumeFailure,
@@ -70,6 +69,7 @@ const {
   applyResumeRetention,
   announceReply,
   createScheduleResume,
+  sendScheduleResumeRejection,
   GENERIC_RESUME_ERROR,
   recordPublicScheduleResumeOutcome,
   resumedTerminalOptions,
@@ -838,6 +838,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     logger,
   );
   const { streamId } = schedule;
+  const sendScheduleRejection = (response) =>
+    sendScheduleResumeRejection(res, response, (status, body) =>
+      sendGenerationJson(res, status, body, generationProtocolVersion),
+    );
 
   if (!streamId || streamId === 'new') {
     return sendGenerationJson(
@@ -914,80 +918,17 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
   const scheduleId = job.metadata?.scheduleId;
   const scheduledFor = job.metadata?.scheduledFor;
-  // A resumed schedule is still an unattended scheduled run. Preserve that
-  // provenance on the rebuilt client so every later pause (a second approval
-  // or follow-up question) must prove its durable checkpoint before the job is
-  // exposed as `requires_action` again.
-  if (scheduleId) {
-    req._isScheduledFire = true;
-  }
-  if (
-    scheduleId &&
-    !(await isScheduleLive(scheduleId, job.metadata?.scheduleConfigRevision, {
-      automatic: job.metadata?.scheduleManual !== true,
-      policy: true,
-      // Re-validate the destination THIS occurrence recorded, not the schedule's
-      // current one: a later fire can have redirected the schedule while this run sat
-      // paused, and its conversation stays where it was filed.
-      scheduledFor,
-    }))
-  ) {
-    if (schedule.inactive)
-      return sendGenerationJson(res, 409, schedule.inactive, generationProtocolVersion);
-    let stopped = false;
-    try {
-      const abortResult = await GenerationJobManager.abortJob(streamId, {
-        expectedCreatedAt: job.createdAt,
-        awaitProviderDrain: true,
-      });
-      // `success` is the authoritative signal, exactly as the abort route gates. A
-      // `success: false` result WITHOUT a failure reason no longer exists — an
-      // unreached job, a replacement, or a lost CAS all report one — so the old
-      // `failureReason == null` test settled the occurrence and pruned the
-      // checkpoint on aborts that were never confirmed.
-      stopped = isStopConfirmed(abortResult);
-    } catch (error) {
-      logger.warn('[ResumeAgentController] Failed to stop inactive scheduled run', error);
-    }
-    if (!stopped) {
-      res.set('Retry-After', '1');
-      return sendGenerationJson(
-        res,
-        503,
-        {
-          code: 'SCHEDULE_STOP_UNCONFIRMED',
-          error: 'The inactive scheduled run could not be confirmed stopped. Please retry.',
-        },
-        generationProtocolVersion,
-      );
-    }
-    await recordScheduleOutcome({
-      scheduleId,
-      scheduledFor,
-      streamId,
-      jobCreatedAt: job.createdAt,
-      status: 'interrupted',
+  const stopSchedule = (...args) => GenerationJobManager.abortJob(...args);
+  const inactive = schedule.inactive(job, isScheduleLive, stopSchedule, (checkpointNamespace) =>
+    deleteAgentCheckpoint(
       conversationId,
-      error: 'Schedule was disabled, changed, or deleted before approval',
-    });
-    const checkpointNamespace = job.metadata?.checkpointNamespace;
-    if (typeof checkpointNamespace === 'string' && checkpointNamespace !== '') {
-      await deleteAgentCheckpoint(
-        conversationId,
-        req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer,
-        undefined,
-        { checkpointNamespace },
-      ).catch((error) => {
-        logger.warn('[ResumeAgentController] Failed to prune inactive schedule checkpoint', error);
-      });
-    }
-    return sendGenerationJson(
-      res,
-      409,
-      { code: 'SCHEDULE_NO_LONGER_ACTIVE', error: 'This schedule can no longer be resumed' },
-      generationProtocolVersion,
-    );
-  }
+      req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer,
+      undefined,
+      { checkpointNamespace },
+    ),
+  );
+  const inactiveResponse = inactive && (await inactive);
+  if (inactiveResponse) return sendScheduleRejection(inactiveResponse);
 
   const pendingAction = job.metadata?.pendingAction;
   if (job.status !== 'requires_action') {
@@ -1783,79 +1724,27 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     try {
       const startFixed = execution.beginFixed();
       if (startFixed) await startFixed;
-      // Linearize the consumed approval against the schedule's live config. The schedule
-      // document fence was acquired only after all async policy reads, and this atomic
-      // consume checks its token/revision/enabled state immediately after the approval CAS.
-      // An edit/disable that won first makes this fail; one that lands afterward is ordered
-      // after the continuation has started. Never begin provider execution on a stale claim.
-      if (scheduleId) {
-        let scheduleClaimCurrent = false;
-        try {
-          scheduleClaimCurrent = await finalizeScheduleResumeClaim(
+      const fence = execution.staleFence({
+        finalize: () =>
+          finalizeScheduleResumeClaim(
             scheduleId,
             scheduleResumeClaimToken,
             scheduleResumeLeaseBy,
             scheduleResumeOptions,
-          );
-        } catch (error) {
-          logger.error('[ResumeAgentController] Failed to finalize scheduled resume fence', error);
-          await releaseScheduleFence();
-        }
-        if (!scheduleClaimCurrent) {
-          execution.assertPublicStaleFence();
+          ),
+        release: releaseScheduleFence,
+        beforeStop: async () => {
           resumeSlotReleased = true;
           await decrementPendingRequest(userId);
-          let stopped = false;
-          try {
-            const abortResult = await GenerationJobManager.abortJob(streamId, {
-              expectedCreatedAt: job.createdAt,
-              awaitProviderDrain: true,
-            });
-            // Same authoritative gate as the inactive-schedule path above: only a landed
-            // abort (or an already-terminal, drained generation) may settle this occurrence.
-            stopped = isStopConfirmed(abortResult);
-          } catch (error) {
-            logger.warn('[ResumeAgentController] Failed to stop stale scheduled resume', error);
-          }
-          if (!stopped) {
-            res.set('Retry-After', '1');
-            return sendGenerationJson(
-              res,
-              503,
-              {
-                code: 'SCHEDULE_STOP_UNCONFIRMED',
-                error: 'The stale scheduled resume could not be confirmed stopped.',
-              },
-              generationProtocolVersion,
-            );
-          }
-          await recordScheduleOutcome({
-            scheduleId,
-            scheduledFor,
-            streamId,
-            jobCreatedAt: job.createdAt,
-            status: 'interrupted',
-            conversationId,
-            error: 'Schedule was disabled, changed, or deleted before approval',
-          });
-          if (checkpointNamespace !== '') {
-            await deleteAgentCheckpoint(conversationId, checkpointerCfg, undefined, {
-              checkpointNamespace,
-            }).catch((error) => {
-              logger.warn(
-                '[ResumeAgentController] Failed to prune stale schedule checkpoint',
-                error,
-              );
-            });
-          }
-          return sendGenerationJson(
-            res,
-            409,
-            { code: 'SCHEDULE_NO_LONGER_ACTIVE', error: 'This schedule can no longer be resumed' },
-            generationProtocolVersion,
-          );
-        }
-      }
+        },
+        stop: stopSchedule,
+        prune: (checkpointNamespace) =>
+          deleteAgentCheckpoint(conversationId, checkpointerCfg, undefined, {
+            checkpointNamespace,
+          }),
+      });
+      const stale = fence && (await fence);
+      if (stale) return sendScheduleRejection(stale);
       // Re-read the authoritative conversation/project only after approvals.resolve
       // wins its CAS. The approval CAS/epoch is the owner fence: a mismatch
       // terminalizes only this claimed job before initializeClient can start provider

@@ -164,3 +164,45 @@ it('rejects an unsigned fixed schedule fire but keeps ordinary and new-chat path
   expect(next).toHaveBeenCalledTimes(2);
   expect(getFixedScheduleJob).not.toHaveBeenCalled();
 });
+
+it('does not settle an unbound scheduled initialization and stages a bound failure', async () => {
+  const { dispatch, record } = setup();
+  const trigger = jest.fn(async () => true);
+  const outcome = dispatch.outcome({
+    scheduled: true,
+    isNew: false,
+    read: () => ({ ...owner, scheduleId: 'schedule', scheduledFor }),
+    trigger,
+  });
+  expect(outcome.shouldSettleInitialization(true)).toBe(false);
+  expect(outcome.shouldSettleInitialization(false, owner.jobCreatedAt)).toBe(false);
+  expect(outcome.shouldSettleInitialization(true, owner.jobCreatedAt)).toBe(true);
+  await expect(outcome.settle({ status: 'error' })).resolves.toBe(true);
+  expect(record).not.toHaveBeenCalled();
+  expect(trigger).not.toHaveBeenCalled();
+});
+
+it('records a public schedule terminal once without suppressing pause updates', async () => {
+  const { dispatch, record } = setup(false);
+  const outcome = dispatch.outcome({
+    scheduled: true,
+    isNew: true,
+    read: () => ({
+      ...owner,
+      scheduleId: 'schedule',
+      scheduledFor,
+      checkpointNamespace: 'checkpoint',
+    }),
+    trigger: jest.fn(),
+  });
+  await outcome.settle({ status: 'requires_action' });
+  expect(outcome.terminalRecorded()).toBe(false);
+  await outcome.settle({ status: 'success' });
+  await outcome.settle({ status: 'error' });
+  expect(outcome.shouldSettleInitialization(true, owner.jobCreatedAt)).toBe(false);
+  expect(record.mock.calls).toHaveLength(2);
+  expect(record.mock.calls[0]).toEqual([
+    expect.objectContaining({ status: 'requires_action', checkpointNamespace: 'checkpoint' }),
+  ]);
+  expect(record.mock.calls[1]).toEqual([expect.objectContaining({ status: 'success' })]);
+});

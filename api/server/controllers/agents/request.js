@@ -104,7 +104,6 @@ const {
   settleStoppedTurn,
   createScheduleDispatch,
   createFixedOccurrenceWriter,
-  canSettleScheduleInitialization,
   toEphemeralRun,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -1751,41 +1750,22 @@ async function continueRequest({
   let disconnectSnapshots;
   const occurrence = createFixedOccurrenceWriter(userId, conversationId);
   const scheduleOwner = () => ({ streamId, jobCreatedAt, providerExecutionId });
-  let scheduleTerminalOutcomeRecorded = false;
-  const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
-    if (!scheduleId) {
-      return settleTriggeredRun(req, {
-        status,
-        error,
-        conversationId,
-        jobCreatedAt,
-        clearConversationId,
-        checkpointNamespace: client?.checkpointNamespace,
-      });
-    }
-    return dispatch.stage({ status, error }, streamId, jobCreatedAt, async () => {
-      if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
-        return true;
-      }
-      const recorded = await recordScheduleOutcome({
-        scheduleId,
-        scheduledFor,
-        streamId,
-        jobCreatedAt,
-        status,
-        conversationId,
-        ...(status === 'requires_action' && client?.checkpointNamespace != null
-          ? { checkpointNamespace: client.checkpointNamespace }
-          : {}),
-        clearConversationId,
-        error,
-      });
-      if (recorded && status !== 'requires_action') {
-        scheduleTerminalOutcomeRecorded = true;
-      }
-      return recorded;
-    });
-  };
+  const {
+    settle: settleScheduledRun,
+    terminalRecorded,
+    shouldSettleInitialization,
+  } = dispatch.outcome({
+    scheduled: isScheduledFire,
+    isNew: isNewConvo,
+    read: () => ({
+      ...scheduleOwner(),
+      scheduleId,
+      scheduledFor,
+      conversationId,
+      checkpointNamespace: client?.checkpointNamespace,
+    }),
+    trigger: (outcome) => settleTriggeredRun(req, outcome),
+  });
   /** The loopback trigger host binds this lifecycle identity to the same
    * idempotency key that owns generation admission. Ignore mismatched or
    * direct-chat metadata rather than letting callers relabel another run. */
@@ -2017,23 +1997,8 @@ async function continueRequest({
         });
       }
     }
-    if (
-      dispatch.useLegacySchedule(scheduleId) &&
-      !(await isScheduleLive(scheduleId, scheduleConfigRevision, {
-        automatic: req._isManualScheduledFire !== true,
-        policy: true,
-        // The occurrence's OWN recorded scope, exactly as the resume path passes it.
-        // The run row is reserved before this loopback request is dispatched, so a pin
-        // introduced while the request sat queued must not be validated in place of the
-        // destination this occurrence's envelope was already built with.
-        scheduledFor,
-      }))
-    ) {
-      throw Object.assign(new Error('This scheduled occurrence is no longer active'), {
-        code: 'SCHEDULE_NO_LONGER_ACTIVE',
-        status: 409,
-      });
-    }
+    const legacySchedule = dispatch.checkLegacy(scheduleId, scheduleConfigRevision, scheduledFor);
+    if (legacySchedule) await legacySchedule;
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
@@ -3621,7 +3586,7 @@ async function continueRequest({
           await eventActorTurn?.historyPersisted();
         }
 
-        if (ownsScheduledFailure && !scheduleTerminalOutcomeRecorded) {
+        if (ownsScheduledFailure && !terminalRecorded()) {
           const scheduledFailure = classifyScheduledFailure(
             error,
             job.abortController.signal.aborted,
@@ -3676,7 +3641,7 @@ async function continueRequest({
             })) === true;
         if (
           (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
-          !scheduleTerminalOutcomeRecorded
+          !terminalRecorded()
         ) {
           await settleScheduledRun(classifyScheduledFailure(err));
         }
@@ -3840,15 +3805,7 @@ async function continueRequest({
           return false;
         })) === true;
     }
-    if (
-      canSettleScheduleInitialization(
-        initializationFinalized,
-        scheduleTerminalOutcomeRecorded,
-        isScheduledFire,
-        isNewConvo,
-        jobCreatedAt,
-      )
-    ) {
+    if (shouldSettleInitialization(initializationFinalized, jobCreatedAt)) {
       await settleScheduledRun(classifyScheduledFailure(error));
     }
     if (ownedIdempotencyClaim) {
