@@ -14,7 +14,8 @@ const toneOf = (percent: number): BalanceTone => {
 
 /**
  * How much of the memory budget is used, as the label, the count against the limit and a
- * thin bar, in the tones of the sidebar usage card.
+ * thin bar, in the tones of the sidebar usage card. The inset is the list rows' padding, so
+ * the label, the bar's ends, the titles and the dates read as one column.
  */
 export default function MemoryUsage({
   percentage,
@@ -29,7 +30,7 @@ export default function MemoryUsage({
   const percent = Number.isFinite(percentage) ? Math.max(0, percentage) : 0;
   const tone = toneOf(percent);
   return (
-    <div role="group" aria-label={localize('com_ui_usage')} className="flex flex-col gap-1.5">
+    <div role="group" aria-label={localize('com_ui_usage')} className="flex flex-col gap-1.5 px-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
         <span className="text-text-secondary">{localize('com_ui_usage')}</span>
         <span className={cn('tabular-nums', TONE_TEXT[tone])} data-testid="memory-usage-value">

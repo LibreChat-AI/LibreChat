@@ -138,7 +138,8 @@ export default function SavedMemories() {
           />
         </div>
         {partition}
-        <div className="ms-auto flex shrink-0 items-center gap-2">
+        {/* me-1 puts the icon button's glyph on the rows' text inset (12px), like the dates. */}
+        <div className="ms-auto me-1 flex shrink-0 items-center gap-2">
           {create}
           {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
         </div>
