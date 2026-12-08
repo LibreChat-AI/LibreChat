@@ -170,7 +170,7 @@ interface ResumeExecution {
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
-  beginPublic: () => Promise<void> | undefined;
+  beginPublic: (lease?: { ttlMs: number; graceMs: number }) => Promise<void> | undefined;
   staleFence: (deps: {
     finalize: () => Promise<boolean>;
     release: () => Promise<void>;
@@ -459,9 +459,12 @@ function createResumeExecution(
           if (!ok) throw new Error('Fixed schedule resume ownership changed');
         });
     },
-    beginPublic: () => {
+    beginPublic: (lease) => {
       if (fixed) return;
-      return jobs.beginProviderExecution(streamId, job.createdAt, provider).then((ok) => {
+      const start = lease
+        ? jobs.beginFencedChatProvider(streamId, job.createdAt, provider, undefined, lease)
+        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
+      return start.then((ok) => {
         if (!ok)
           throw Object.assign(new Error('Generation stopped before provider resume'), {
             code: 'RUN_REPLACED',

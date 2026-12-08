@@ -1,3 +1,4 @@
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { Buffer } from 'node:buffer';
 import {
   RetentionMode,
@@ -2577,6 +2578,12 @@ export function createConversationMethods(
     metadata?: Parameters<ConversationMethods['saveConvo']>[2],
   ) {
     const claim = fixedScheduleClaim(deps);
+    const fence = getGenerationWrites();
+    const fenced = fence?.user === userId && fence.conversationId === conversationId;
+    const target = fenced
+      ? await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch)
+      : undefined;
+    if (target === null) return null;
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
       metadata?.noUpsert !== true
@@ -2592,6 +2599,7 @@ export function createConversationMethods(
 
       const appendMessageIds = metadata?.appendMessageIds;
       const update: Record<string, unknown> = { ...convo, user: userId };
+      delete update.generationWriteEpoch;
       delete update.isTemporary;
       delete update.expiredAt;
       /* Read-state fields are server-owned. A stale marker must never be reintroduced by a
@@ -2637,6 +2645,7 @@ export function createConversationMethods(
         delete update.messages;
       }
       const unsetFields: Record<string, number> = { ...(metadata?.unsetFields ?? {}) };
+      delete unsetFields.generationWriteEpoch;
       delete unsetFields.lastResponseIsManual;
       delete unsetFields.isMarkedUnread;
       delete unsetFields.lastResponseMessageId;
@@ -2839,7 +2848,9 @@ export function createConversationMethods(
           : null;
 
       const buildOperation = (setFields: Record<string, unknown>) => {
-        const operation: Record<string, unknown> = { $set: setFields };
+        const operation: Record<string, unknown> = {
+          $set: target ? { ...setFields, conversationId } : setFields,
+        };
         if (metadata?.titleSource === 'manual') {
           operation.$inc = { titleRevision: 1 };
         }
@@ -2880,8 +2891,9 @@ export function createConversationMethods(
       };
 
       const baseFilter = {
-        conversationId,
-        user: userId,
+        ...(target && fence
+          ? { _id: target, generationWriteEpoch: fence.epoch }
+          : { conversationId, user: userId }),
         // Initial ID assignment must never match a source inserted after the
         // absence check. Upsert may create the new ID, but cannot rename that row.
         ...(replacingConversationId ? { _id: { $exists: false } } : {}),
@@ -2898,7 +2910,7 @@ export function createConversationMethods(
       ) =>
         Conversation.findOneAndUpdate(filter, operation, {
           new: true,
-          upsert,
+          upsert: upsert && target == null,
           includeResultMetadata: true,
           projection,
           session: deps?.saveSession,
@@ -2927,6 +2939,9 @@ export function createConversationMethods(
       }
 
       if (claimWrite) await claimWrite();
+      if (target && !canUpsert) {
+        Object.assign(baseFilter, { user: userId, conversationId });
+      }
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
         /** DocumentDB documents no support for pipeline-form updates on any engine

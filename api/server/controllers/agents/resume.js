@@ -1,3 +1,4 @@
+const { withGenerationWrites } = require('@librechat/data-schemas');
 const { randomUUID } = require('crypto');
 const { isDeepStrictEqual } = require('util');
 const mongoose = require('mongoose');
@@ -1933,7 +1934,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           // An owner's resume keeps following the mode they choose; an unattended run's does not.
           followsCodeApprovalMode: !isUnattendedRun(job.metadata),
         });
-      const startPublic = execution.beginPublic();
+      const startPublic = execution.beginPublic(req.config?.endpoints?.agents?.redisGenerationLease);
       if (startPublic) await startPublic;
 
       await applyInteractiveResumeCodeApproval(
@@ -2196,4 +2197,4 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   }
 };
 
-module.exports = ResumeAgentController;
+module.exports = (...args) => withGenerationWrites(() => ResumeAgentController(...args));

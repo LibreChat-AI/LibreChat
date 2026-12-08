@@ -1,5 +1,10 @@
 import { randomUUID } from 'crypto';
-import { logger, getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import {
+  logger,
+  getTenantId,
+  SYSTEM_TENANT_ID,
+  bindGenerationWrites,
+} from '@librechat/data-schemas';
 import {
   Constants,
   ContentTypes,
@@ -20,6 +25,7 @@ import type {
   Agents,
 } from 'librechat-data-provider';
 import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
+import type { GenerationFenceStorage } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
   FixedResumeOutcome,
@@ -76,6 +82,7 @@ import {
 } from '~/app/metrics';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
+import { monitorProviderLease } from './internal/providerLease';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -1069,6 +1076,7 @@ class GenerationJobManagerClass {
       redisRecovery?: RedisFinalizationRecovery;
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
+      stopLease?: () => void;
     }
   >();
 
@@ -1080,6 +1088,8 @@ class GenerationJobManagerClass {
   private _deltaCoalescingEnabled = false;
 
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+  private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
   /** Whether to cleanup event transport immediately on job completion */
@@ -1187,6 +1197,7 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
@@ -1249,6 +1260,7 @@ class GenerationJobManagerClass {
     this._steering = new SteeringLifecycle(this.jobStore);
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
+    this.generationFence = services.generationFence;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
      * without them would silently lose the awaited per-event ordering contract
@@ -2310,12 +2322,28 @@ class GenerationJobManagerClass {
 
     const acknowledged: number[] = [];
     let allReceiptsDelivered = true;
+    const hasExpiredLease = receipts.some((receipt) => receipt.providerLeaseExpired === true);
+    if (
+      hasExpiredLease &&
+      (!this.generationFence ||
+        !(await this.generationFence.advance(
+          {
+            user: job.userId,
+            tenantId: job.tenantId,
+            conversationId: job.conversationId ?? fallbackConversationId ?? streamId,
+          },
+          job.createdAt,
+        )))
+    )
+      return false;
     for (const receipt of receipts) {
       // A paused run has already released provider ownership. If resume won
       // before this atomic replacement, the receipt status is running and the
       // resumed owner must acknowledge like any other live provider.
       const hadRunningProvider =
-        receipt.status === 'running' && receipt.providerAbortReady !== false;
+        receipt.status === 'running' &&
+        receipt.providerAbortReady !== false &&
+        receipt.providerLeaseExpired !== true;
       let delivered = await this.notifyReplacedGeneration(
         streamId,
         receipt.createdAt,
@@ -2324,7 +2352,7 @@ class GenerationJobManagerClass {
         job.creationAttemptId,
         hadRunningProvider,
       );
-      if (delivered && receipt.providerDrained === false) {
+      if (delivered && receipt.providerDrained === false && receipt.providerLeaseExpired !== true) {
         if (!receipt.providerExecutionId) {
           logger.error(
             `[GenerationJobManager] Replacement receipt lacks provider identity: ${streamId}/${receipt.createdAt}`,
@@ -9250,6 +9278,52 @@ class GenerationJobManagerClass {
     return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
   }
 
+  async beginFencedChatProvider(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+    recovery: number | undefined,
+    policy: { ttlMs: number; graceMs: number } | undefined,
+  ): Promise<boolean> {
+    if (!this._isRedis || !policy) {
+      return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
+    }
+    const job = await this.jobStore.getJob(streamId);
+    if (
+      !job ||
+      job.createdAt !== createdAt ||
+      job.providerExecutionId !== provider ||
+      job.status !== 'running'
+    )
+      return false;
+    if (
+      job.preserveForScheduleReconcile ||
+      job.agentEventDeliveryKey ||
+      job.compact ||
+      (job.mcpRequestBody?.conversationId != null &&
+        job.mcpRequestBody.conversationId !== job.conversationId)
+    ) {
+      return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
+    }
+    const scope = {
+      user: job.userId,
+      tenantId: job.tenantId,
+      conversationId: job.conversationId ?? streamId,
+    };
+    if (!this.generationFence || !(await this.generationFence.advance(scope, createdAt)))
+      return false;
+    const started = await this.beginProviderExecution(
+      streamId,
+      createdAt,
+      provider,
+      undefined,
+      recovery,
+      policy,
+    );
+    if (started) bindGenerationWrites(scope, createdAt);
+    return started;
+  }
+
   /** Starts the initial provider owner only if account deletion, abort, or a
    * replacement has not already changed the exact running generation. */
   async beginProviderExecution(
@@ -9258,6 +9332,7 @@ class GenerationJobManagerClass {
     providerExecutionId: string,
     ownerId?: string,
     redisRecoveryTimeoutMs?: number,
+    leasePolicy?: { ttlMs: number; graceMs: number },
   ): Promise<boolean> {
     if (providerExecutionId.length === 0 || providerExecutionId.length > 128) {
       return false;
@@ -9289,21 +9364,65 @@ class GenerationJobManagerClass {
       return false;
     let started: boolean;
     try {
-      started =
-        ownerId == null
-          ? ((await this.jobStore.beginProviderExecution?.(
-              streamId,
-              expectedCreatedAt,
-              providerExecutionId,
-            )) ?? false)
-          : await this.jobStore.beginProviderExecution(
-              streamId,
-              expectedCreatedAt,
-              providerExecutionId,
-              ownerId,
-            );
+      if (leasePolicy != null) {
+        const store = this.jobStore;
+        const runtime = this.runtimeState.get(streamId);
+        const renew = store.renewProviderLease?.bind(store);
+        const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
+        const entry = this.openProviderExecutions.get(key);
+        if (
+          !this.generationFence ||
+          !renew ||
+          !entry ||
+          runtime?.createdAt !== expectedCreatedAt ||
+          runtime.abortController.signal.aborted
+        ) {
+          this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
+          return false;
+        }
+        const lease = { ...leasePolicy, token: randomUUID() };
+        const sentAt = performance.now();
+        started = await store.beginProviderExecution(
+          streamId,
+          expectedCreatedAt,
+          providerExecutionId,
+          ownerId,
+          lease,
+        );
+        if (started) {
+          entry.stopLease = monitorProviderLease({
+            ...lease,
+            startedAt: sentAt,
+            renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
+            lost: () => runtime.abortController.abort(REDIS_STREAM_INTERRUPTED),
+          });
+          if (
+            this.openProviderExecutions.get(key) !== entry ||
+            this.shuttingDown ||
+            runtime.abortController.signal.aborted
+          ) {
+            entry.stopLease();
+            started = false;
+          }
+        }
+      } else
+        started =
+          ownerId == null
+            ? ((await this.jobStore.beginProviderExecution?.(
+                streamId,
+                expectedCreatedAt,
+                providerExecutionId,
+              )) ?? false)
+            : await this.jobStore.beginProviderExecution(
+                streamId,
+                expectedCreatedAt,
+                providerExecutionId,
+                ownerId,
+              );
     } catch (error) {
-      if (ownerId == null) throw error;
+      if (leasePolicy != null)
+        this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
+      if (ownerId == null || leasePolicy != null) throw error;
       let confirmed = false;
       try {
         const current = await this.jobStore.getJob(streamId);
@@ -9367,6 +9486,7 @@ class GenerationJobManagerClass {
       return;
     }
     this.openProviderExecutions.delete(key);
+    entry.stopLease?.();
     entry.settle();
   }
 
@@ -9383,6 +9503,7 @@ class GenerationJobManagerClass {
   /** Settle and drop every open tracker; used wherever the services they belong to go away. */
   private releaseOpenProviderExecutions(): void {
     for (const entry of this.openProviderExecutions.values()) {
+      entry.stopLease?.();
       entry.settle();
     }
     this.openProviderExecutions.clear();

@@ -23,6 +23,7 @@ import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
@@ -476,7 +477,7 @@ export type ReplacedGeneration = Pick<
   | 'providerAbortReady'
   | 'providerExecutionId'
   | 'providerDrained'
->;
+> & { providerLeaseExpired?: true };
 
 /** Latest generation epoch checked by a conditional create. A retained epoch
  * can outlive its job hash, so inactive mismatches intentionally omit job-only
@@ -1340,6 +1341,14 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt: number,
     providerExecutionId: string,
     ownerId?: string,
+    lease?: ProviderLease,
+  ): Promise<boolean>;
+
+  renewProviderLease?(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+    lease: ProviderLease,
   ): Promise<boolean>;
 
   /** Includes terminal jobs whose provider still owns user-data writes. */

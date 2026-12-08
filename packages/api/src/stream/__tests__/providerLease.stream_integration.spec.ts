@@ -1,0 +1,222 @@
+import Redis from 'ioredis';
+import mongoose from 'mongoose';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  createModels,
+  createMethods,
+  withGenerationWrites,
+  createGenerationFenceStorage,
+} from '@librechat/data-schemas';
+import { startRedis, sleep, waitUntil } from '~/cache/__tests__/outage.helper';
+import { RedisEventTransport } from '../implementations/RedisEventTransport';
+import { GenerationJobManagerClass } from '../GenerationJobManager';
+import { RedisJobStore } from '../implementations/RedisJobStore';
+
+let redis: Awaited<ReturnType<typeof startRedis>>;
+let mongo: MongoMemoryServer;
+const db = new mongoose.Mongoose();
+const fence = createGenerationFenceStorage(db);
+const policy = { ttlMs: 900, graceMs: 100 };
+const replicas: Array<{ manager: GenerationJobManagerClass; client: Redis; subscriber: Redis }> =
+  [];
+
+beforeAll(async () => {
+  redis = await startRedis(false);
+  mongo = await MongoMemoryServer.create({
+    instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
+  });
+  createModels(db);
+  await db.connect(mongo.getUri());
+  await db.models.Message.init();
+});
+
+afterEach(async () => {
+  redis.restore();
+  for (const { manager, client, subscriber } of replicas.splice(0)) {
+    await manager.destroy({ settlementBudgetMs: 0 }).catch(() => undefined);
+    client.disconnect();
+    subscriber.disconnect();
+  }
+});
+
+afterAll(async () => {
+  await db.disconnect();
+  await mongo?.stop();
+  await redis?.close();
+});
+
+async function replica(url = redis.url) {
+  const client = new Redis(url, {
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 0,
+    retryStrategy: () => 20,
+  });
+  const subscriber = client.duplicate();
+  for (const connection of [client, subscriber]) connection.on('error', () => undefined);
+  const store = new RedisJobStore(client);
+  const manager = new GenerationJobManagerClass();
+  manager.configure({
+    jobStore: store,
+    eventTransport: new RedisEventTransport(client, subscriber),
+    isRedis: true,
+    cleanupOnComplete: false,
+    generationFence: fence,
+  });
+  replicas.push({ manager, client, subscriber });
+  await waitUntil(() => client.status === 'ready' && subscriber.status === 'ready');
+  manager.initialize();
+  return { manager, client, store };
+}
+
+const owner = 'test-user';
+const options = { initialMetadata: { generationProtocolVersion: 2 as const } };
+
+function directUrl(): string {
+  return `redis://127.0.0.1:${redis.admin.options.port}`;
+}
+
+async function waitForLease(stream: string): Promise<void> {
+  const key = `stream:{${stream}}:job`;
+  const [expiry, grace] = await redis.admin.hmget(
+    key,
+    'providerLeaseExpiresAt',
+    'providerLeaseGraceMs',
+  );
+  expect(Number(expiry)).toBeGreaterThan(0);
+  const [seconds, microseconds] = await redis.admin.time();
+  const now = Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
+  await sleep(Math.max(0, Number(expiry) + Number(grace) - now) + 20);
+}
+
+test('admits a successor after SIGKILL without waiting for the running job TTL', async () => {
+  const stream = randomUUID();
+  const worker = spawn(
+    process.execPath,
+    [
+      '-e',
+      `
+    const Redis = require('ioredis');
+    const { createGenerationFenceStorage, withGenerationWrites } = require('@librechat/data-schemas');
+    const { GenerationJobManagerClass, RedisJobStore, RedisEventTransport } = require('./dist/index.cjs');
+    const mongoose = require('mongoose');
+    const [url, mongo, id, owner] = process.argv.slice(1);
+    const r = new Redis(url);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({jobStore:new RedisJobStore(r),eventTransport:new RedisEventTransport(r,r.duplicate()),isRedis:true,generationFence:createGenerationFenceStorage(mongoose)});
+    withGenerationWrites(async () => {
+      await mongoose.connect(mongo);
+      const job = await manager.createJob(id,owner,id,{initialMetadata:{generationProtocolVersion:2}});
+      if (!await manager.beginFencedChatProvider(id,job.createdAt,job.metadata.providerExecutionId,undefined,{ttlMs:900,graceMs:100})) process.exit(2);
+      process.send(job.createdAt);
+    }).catch(e => {console.error(e); process.exit(1);});
+  `,
+      redis.url,
+      mongo.getUri(),
+      stream,
+      owner,
+    ],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...process.env, USE_REDIS: 'false' } },
+  );
+  const exited = once(worker, 'exit');
+  try {
+    const [epoch] = await Promise.race([
+      once(worker, 'message'),
+      exited.then(() => {
+        throw new Error('Owner exited before starting its provider');
+      }),
+    ]);
+    expect(worker.kill('SIGKILL')).toBe(true);
+    await expect(exited).resolves.toEqual([null, 'SIGKILL']);
+    const { manager, store } = await replica(directUrl());
+    expect(await store.getJob(stream)).toMatchObject({
+      createdAt: epoch,
+      status: 'running',
+      providerDrained: false,
+    });
+    await waitForLease(stream);
+    const replacement = await manager.createJob(stream, owner, stream, options);
+    expect(replacement.createdAt).toBeGreaterThan(Number(epoch));
+    expect(await redis.admin.ttl(`stream:{${stream}}:job`)).toBeGreaterThan(30);
+  } finally {
+    worker.kill('SIGKILL');
+    await exited;
+  }
+});
+
+test('recovers after an outage outlasts shutdown and rejects the late predecessor save', async () => {
+  const stream = randomUUID();
+  const predecessor = await replica();
+  const successor = await replica(directUrl());
+  const store = createMethods(db);
+  await withGenerationWrites(async () => {
+    const job = await predecessor.manager.createJob(stream, owner, stream, options);
+    const provider = job.metadata.providerExecutionId!;
+    expect(
+      await predecessor.manager.beginFencedChatProvider(
+        stream,
+        job.createdAt,
+        provider,
+        undefined,
+        policy,
+      ),
+    ).toBe(true);
+    const message = {
+      messageId: randomUUID(),
+      conversationId: stream,
+      text: 'first',
+      isCreatedByUser: false,
+    };
+    expect(await store.saveMessage({ userId: owner }, message)).toMatchObject({ text: 'first' });
+    redis.block();
+    await waitUntil(() => predecessor.client.status !== 'ready');
+    await waitUntil(() => job.abortController.signal.aborted);
+    predecessor.manager.prepareForShutdown();
+    await predecessor.manager.destroy({ settlementBudgetMs: 100 });
+    expect(await successor.store.getJob(stream)).toMatchObject({
+      status: 'running',
+      providerDrained: false,
+    });
+    await waitForLease(stream);
+    const replacement = await successor.manager.createJob(stream, owner, stream, options);
+    expect(replacement.createdAt).toBeGreaterThan(job.createdAt);
+    await expect(
+      store.saveMessage({ userId: owner }, { ...message, text: 'late' }),
+    ).resolves.toBeNull();
+    expect(await db.models.Message.findOne({ messageId: message.messageId }).lean()).toMatchObject({
+      text: 'first',
+    });
+  });
+});
+
+test('a live owner renews through an original lease window and cannot be replaced or start twice', async () => {
+  const stream = randomUUID();
+  const first = await replica();
+  const rival = await replica();
+  await withGenerationWrites(async () => {
+    const job = await first.manager.createJob(stream, owner, stream, options);
+    const provider = job.metadata.providerExecutionId!;
+    expect(
+      await first.manager.beginFencedChatProvider(
+        stream,
+        job.createdAt,
+        provider,
+        undefined,
+        policy,
+      ),
+    ).toBe(true);
+    await sleep(policy.ttlMs + policy.graceMs);
+    await expect(rival.manager.createJob(stream, owner, stream, options)).rejects.toMatchObject({
+      code: 'GENERATION_PREDECESSOR_MISMATCH',
+    });
+    expect(await rival.store.beginProviderExecution(stream, job.createdAt, provider)).toBe(false);
+    expect(job.abortController.signal.aborted).toBe(false);
+    expect(await rival.store.getJob(stream)).toMatchObject({
+      createdAt: job.createdAt,
+      status: 'running',
+      providerDrained: false,
+    });
+  });
+});

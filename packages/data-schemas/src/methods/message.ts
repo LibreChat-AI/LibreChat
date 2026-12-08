@@ -1,3 +1,4 @@
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
 import {
   Constants,
@@ -312,6 +313,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           'tenantId',
           '__v',
           'checkpointReservation',
+          'generationWriteEpoch',
           'playgroundEdge',
           'playgroundSequence',
           'playgroundTurn',
@@ -1405,6 +1407,19 @@ export function createMessageMethods(
       return null;
     }
 
+    const fence = getGenerationWrites();
+    const messageId = params.newMessageId ?? params.messageId;
+    let target: string | undefined;
+    if (fence && fence.user === userId && fence.conversationId === conversationId) {
+      if (!messageId || reservation) throw new Error('Unsupported fenced generation message write');
+      target =
+        (await createGenerationFenceStorage(mongoose).reserveMessage(
+          fence,
+          fence.epoch,
+          messageId,
+        )) ?? undefined;
+      if (target == null) return null;
+    }
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const update: Record<string, unknown> = {
@@ -1544,13 +1559,16 @@ export function createMessageMethods(
         const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
-      const identity: FilterQuery<IMessage> = reservation
-        ? {
-            _id: reservation.id,
-            'checkpointReservation.token': reservation.token,
-            'checkpointReservation.until': { $gt: new Date() },
-          }
-        : { messageId: params.messageId, user: userId, ...(claim && { conversationId }) };
+      const identity: FilterQuery<IMessage> =
+        target && fence
+          ? { _id: target, generationWriteEpoch: fence.epoch }
+          : reservation
+            ? {
+                _id: reservation.id,
+                'checkpointReservation.token': reservation.token,
+                'checkpointReservation.until': { $gt: new Date() },
+              }
+            : { messageId: params.messageId, user: userId, ...(claim && { conversationId }) };
       if (metadata?.artifactEdit) identity.playgroundTurn = null;
       else identity.playgroundOrigin = { $ne: true };
       if (reservation?.fresh) {
@@ -1572,7 +1590,14 @@ export function createMessageMethods(
         retentionOnInsert != null ||
         interfaceConfig?.retentionMode === RetentionMode.ALL;
       const claimWrite = claim && (() => claim(scope, { retention, session: deps.saveSession }));
-      if (
+      if (target && (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote')) {
+        const placeholder = `generation-reservation:${target}`;
+        if (snapshot === 'promote') {
+          identity.$or = [{ messageId: placeholder }, { unfinished: true }];
+        } else {
+          identity.messageId = placeholder;
+        }
+      } else if (
         !reservation?.fresh &&
         (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote')
       ) {
@@ -1621,7 +1646,7 @@ export function createMessageMethods(
         identity,
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
-          upsert: !reservation && !snapshot && !artifact,
+          upsert: target == null && !reservation && !snapshot && !artifact,
           claimWrite,
           stampModelOutputOnInsert: !reservation && stampModelOutputOnInsert,
           unsetContextMeta,
@@ -1704,7 +1729,7 @@ export function createMessageMethods(
       return await reconcileSaved(message);
     } catch (err: unknown) {
       if (err instanceof FixedScheduleConflict) throw err;
-      if (reservation && isDuplicateKeyError(err)) return null;
+      if ((reservation || target) && isDuplicateKeyError(err)) return null;
       if (reservation) throw err;
       if (metadata?.snapshot && isDuplicateKeyError(err) && !deps.saveSession) return null;
       if (

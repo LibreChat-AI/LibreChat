@@ -4,6 +4,7 @@ import { agentFadingContextDefinition } from './fading';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,

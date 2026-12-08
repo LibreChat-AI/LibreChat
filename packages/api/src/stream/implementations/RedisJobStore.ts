@@ -43,6 +43,7 @@ import type {
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
+import type { ProviderLease } from '../internal/providerLease';
 import {
   JobCreationSupersededError,
   JobStatusTransitionDeadlineError,
@@ -67,6 +68,7 @@ import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
+import { PROVIDER_LEASE_CLOCK_LUA, RENEW_PROVIDER_LEASE_LUA } from '../internal/providerLease';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
@@ -446,6 +448,7 @@ const REPLACEMENT_RECEIPT_ACK_LUA =
  */
 const JOB_CREATE_LUA =
   SCHEDULE_RETENTION_LUA +
+  PROVIDER_LEASE_CLOCK_LUA +
   'if ARGV[8] ~= "" then local claimRaw = redis.call("GET", KEYS[10]) ' +
   'if not claimRaw then return { "", "", "0", "claim_lost" } end ' +
   'local ok, claim = pcall(cjson.decode, claimRaw) ' +
@@ -502,6 +505,14 @@ const JOB_CREATE_LUA =
   'if redis.call("HGET", KEYS[1], "preserveForScheduleReconcile") == "1" or (observedActive and (replacedTerminalHostActionPending == "1" or replacedDetachedTerminalHostActionPending == "1")) then ' +
   'return { previousUserId or "", previousTenantId or "", "0", "predecessor_mismatch", ' +
   'observedCreatedAt, observedStatus or "", observedConversationId or "", "1", "1" } end ' +
+  'local providerLeaseExpires = tonumber(redis.call("HGET", KEYS[1], "providerLeaseExpiresAt")) ' +
+  'local providerLeaseGrace = tonumber(redis.call("HGET", KEYS[1], "providerLeaseGraceMs")) ' +
+  'local hasLease = replacedProviderDrained == "0" and providerLeaseExpires and providerLeaseGrace ' +
+  'and redis.call("HGET", KEYS[1], "providerLeaseToken") ' +
+  'and redis.call("HGET", KEYS[1], "providerExecutionStartedId") == replacedProviderExecutionId ' +
+  'if hasLease and now < providerLeaseExpires + providerLeaseGrace then ' +
+  'return { previousUserId or "", previousTenantId or "", "0", "predecessor_mismatch", ' +
+  'replacedCreatedAt, replacedStatus, replacedConversationId or "", "1", "1" } end ' +
   'if ARGV[13] == "1" and observedActive then ' +
   'return { previousUserId or "", previousTenantId or "", "0", "predecessor_mismatch", ' +
   'observedCreatedAt, observedStatus or "", observedConversationId or "", "1", "1" } end ' +
@@ -544,6 +555,7 @@ const JOB_CREATE_LUA =
   'or (item.providerExecutionId ~= nil and (type(item.providerExecutionId) ~= "string" ' +
   'or item.providerExecutionId == "" or string.len(item.providerExecutionId) > 128)) ' +
   'or (item.providerDrained ~= nil and type(item.providerDrained) ~= "boolean") ' +
+  'or (item.providerLeaseExpired ~= nil and (item.providerLeaseExpired ~= true or item.providerDrained ~= false)) ' +
   'or ((item.providerExecutionId ~= nil) ~= (item.providerDrained ~= nil)) ' +
   'or (item.completedAt ~= nil and not isSafeEpoch(item.completedAt)) ' +
   'or replacementSeen[tostring(item.createdAt)] then ' +
@@ -572,6 +584,7 @@ const JOB_CREATE_LUA =
   'if replacedProviderAbortReady then replaced.providerAbortReady = replacedProviderAbortReady == "1" end ' +
   'if replacedProviderExecutionId then replaced.providerExecutionId = replacedProviderExecutionId end ' +
   'if replacedProviderDrained then replaced.providerDrained = replacedProviderDrained == "1" end ' +
+  'if hasLease then replaced.providerLeaseExpired = true end ' +
   // The handoff counts its drain bound from this. An unusable value is left
   // out, which only costs the replacement the full wait.
   'local replacedCompletedEpoch = tonumber(replacedCompletedAt or "") ' +
@@ -874,10 +887,16 @@ const RECOVER_SCHEDULE_PROVIDER_OWNER_LUA =
   'redis.call("HSET", KEYS[1], "providerDrained", "1", "error", "Scheduled provider owner termination confirmed", "providerOwnerLossExecutionId", ARGV[2]) return 1';
 
 const PROVIDER_BEGIN_LUA =
+  PROVIDER_LEASE_CLOCK_LUA +
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[2] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerDrained") ~= "1" then return 0 end ' +
+  'if redis.call("HGET", KEYS[1], "providerExecutionStartedId") == ARGV[2] ' +
+  'and (ARGV[4] ~= "" or redis.call("HEXISTS", KEYS[1], "providerLeaseToken") == 1) then return 0 end ' +
+  'if ARGV[4] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseToken", ARGV[4], ' +
+  '"providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5])), "providerLeaseGraceMs", ARGV[6]) ' +
+  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs") end ' +
   'redis.call("HSET", KEYS[1], "providerDrained", "0", "providerExecutionStartedId", ARGV[2]) ' +
   'if ARGV[3] ~= "" then redis.call("HSET", KEYS[1], "providerExecutionOwnerId", ARGV[3]) ' +
   'else redis.call("HDEL", KEYS[1], "providerExecutionOwnerId") end return 1';
@@ -2970,7 +2989,18 @@ export class RedisJobStore implements IJobStoreV2 {
     expectedCreatedAt: number,
     providerExecutionId: string,
     ownerId?: string,
+    lease?: ProviderLease,
   ): Promise<boolean> {
+    if (
+      lease &&
+      (!lease.token ||
+        !Number.isSafeInteger(lease.ttlMs) ||
+        lease.ttlMs < 1 ||
+        !Number.isSafeInteger(lease.graceMs) ||
+        lease.graceMs < 0 ||
+        !Number.isSafeInteger(lease.ttlMs + lease.graceMs))
+    )
+      return false;
     return (
       Number(
         await this.redis.eval(
@@ -2980,6 +3010,30 @@ export class RedisJobStore implements IJobStoreV2 {
           String(expectedCreatedAt),
           providerExecutionId,
           ownerId ?? '',
+          lease?.token ?? '',
+          lease?.ttlMs ?? '',
+          lease?.graceMs ?? '',
+        ),
+      ) === 1
+    );
+  }
+
+  async renewProviderLease(
+    streamId: string,
+    createdAt: number,
+    executionId: string,
+    lease: ProviderLease,
+  ): Promise<boolean> {
+    return (
+      Number(
+        await this.redis.eval(
+          RENEW_PROVIDER_LEASE_LUA,
+          1,
+          KEYS.job(streamId),
+          String(createdAt),
+          executionId,
+          lease.token,
+          lease.ttlMs,
         ),
       ) === 1
     );
@@ -6319,6 +6373,8 @@ export class RedisJobStore implements IJobStoreV2 {
               candidate.providerExecutionId.length === 0 ||
               candidate.providerExecutionId.length > 128)) ||
           (candidate.providerDrained != null && typeof candidate.providerDrained !== 'boolean') ||
+          (candidate.providerLeaseExpired != null &&
+            (candidate.providerLeaseExpired !== true || candidate.providerDrained !== false)) ||
           (candidate.providerExecutionId != null) !== (candidate.providerDrained != null) ||
           (candidate.completedAt != null &&
             (!Number.isSafeInteger(candidate.completedAt) ||
@@ -6351,6 +6407,9 @@ export class RedisJobStore implements IJobStoreV2 {
             value: candidate.providerDrained,
             enumerable: false,
           });
+        }
+        if (candidate.providerLeaseExpired === true) {
+          Object.defineProperty(receipt, 'providerLeaseExpired', { value: true });
         }
         if (candidate.completedAt != null) {
           Object.defineProperty(receipt, 'completedAt', {

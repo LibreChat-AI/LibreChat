@@ -2293,6 +2293,13 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(300_000)
         .default(DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS),
+      /** Enable only once all Redis stream replicas support generation write fencing. */
+      redisGenerationLease: z
+        .object({
+          ttlMs: z.number().int().min(1_000).max(120_000).default(10_000),
+          graceMs: z.number().int().min(0).max(30_000).default(2_000),
+        })
+        .optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),

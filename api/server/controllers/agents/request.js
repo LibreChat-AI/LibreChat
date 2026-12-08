@@ -1,3 +1,4 @@
+const { withGenerationWrites } = require('@librechat/data-schemas');
 const { logger, tenantStorage, createChatExpirationDate } = require('@librechat/data-schemas');
 const { v5: uuidv5 } = require('uuid');
 const {
@@ -29,6 +30,7 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
+  beginChatProviderWithLease,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -2029,7 +2031,14 @@ async function continueRequest({
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    await beginOrdinaryTurn(handoff, finalization.begin);
+    await beginOrdinaryTurn(handoff, () => beginChatProviderWithLease(
+      finalization,
+      GenerationJobManager,
+      req.config?.endpoints?.agents,
+      streamId,
+      jobCreatedAt,
+      providerExecutionId,
+    ));
     const recheckDispatch = dispatch.checkLive();
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
@@ -3825,4 +3834,4 @@ async function continueRequest({
   }
 }
 
-module.exports = ResumableAgentController;
+module.exports = (...args) => withGenerationWrites(() => ResumableAgentController(...args));
