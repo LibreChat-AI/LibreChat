@@ -41,6 +41,7 @@ const {
   createMarkConvoSeenHandler,
   createMarkConvoUnreadHandler,
   createFileExclusionHandler,
+  createCodeApprovalModeHandler,
   createFileExclusionReadHandler,
   createGetConversationHandler,
   createSavedSpecTargetResolver,
@@ -217,6 +218,9 @@ const fileExclusionHandler = createFileExclusionHandler({
 const fileExclusionReadHandler = createFileExclusionReadHandler({
   getConvoExcludedFiles: db.getConvoExcludedFiles,
 });
+const codeApprovalModeHandler = createCodeApprovalModeHandler({
+  changeConvoCodeApprovalMode: db.changeConvoCodeApprovalMode,
+});
 const backgroundTaskPolicy = createBackgroundTaskPolicyMiddleware({ getAppConfig });
 const backgroundTaskIndexHandler = createBackgroundTaskIndexHandler({
   registry: backgroundTaskRegistry,
@@ -333,6 +337,7 @@ router.post('/pull-requests', conversationPullRequestsHandler);
 router.get('/:conversationId/pull-request', conversationPullRequestHandler);
 router.get('/:conversationId/files/exclusion', fileExclusionReadHandler);
 router.post('/:conversationId/files/exclusion', fileExclusionHandler);
+router.post('/:conversationId/code-approval-mode', codeApprovalModeHandler);
 router.get('/:conversationId/background-tasks', backgroundTaskPolicy, backgroundTaskIndexHandler);
 router.post(
   '/:conversationId/background-tasks/cancel',

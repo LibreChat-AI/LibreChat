@@ -71,6 +71,7 @@ import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
+import type { LiveCodeApprovalModeSource } from '~/agents/hitl/byom';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { ScheduledPauseGap } from '~/agents/hitl/admission';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
@@ -97,6 +98,7 @@ import {
   collectAttachedCodeApprovalPolicies,
   createAttachedCodeEnvironmentPolicyHook,
   resolveAttachedCodeApprovalMode,
+  createLiveCodeApprovalMode,
 } from '~/agents/hitl/byom';
 import {
   takesReasoningEffort,
@@ -183,6 +185,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { isUserProvided } from '~/utils/common';
@@ -2457,6 +2460,7 @@ export async function createRun({
   requestBody,
   promptClock,
   codeApprovalMode: requestedCodeApprovalMode,
+  liveCodeApprovalMode,
   user,
   tenantId,
   centralTraceExportEnabled,
@@ -2522,6 +2526,11 @@ export async function createRun({
   /** Trusted chat timestamps, restored from the original turn on resume. */
   promptClock?: PromptClock;
   codeApprovalMode?: CodeApprovalMode;
+  /**
+   * Set for a run its owner follows: a mode they choose while it runs governs the calls gated
+   * after it. Absent, the run keeps `codeApprovalMode` throughout (scheduled and triggered runs).
+   */
+  liveCodeApprovalMode?: LiveCodeApprovalModeSource;
   user?: IUser;
   tenantId?: string;
   /**
@@ -3197,10 +3206,12 @@ export async function createRun({
   const agentsEndpointConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
   const attachedCodeEnvironmentAgentIds = collectAttachedCodeEnvironmentAgentIds(agents);
   const attachedCodeEnvironmentSettings = collectAttachedCodeEnvironmentPolicySettings(agents);
+  const codeApprovalPolicies = collectAttachedCodeApprovalPolicies(agents);
+  const approvalsEnabled = agentsEndpointConfig?.toolApproval?.enabled !== false;
   const codeApprovalMode = resolveAttachedCodeApprovalMode(
     requestedCodeApprovalMode,
-    collectAttachedCodeApprovalPolicies(agents),
-    agentsEndpointConfig?.toolApproval?.enabled !== false,
+    codeApprovalPolicies,
+    approvalsEnabled,
   );
   const approvalExplicitlyDisabled = agentsEndpointConfig?.toolApproval?.enabled === false;
   assertAttachedCodeEnvironmentApprovalSupported({
@@ -3217,6 +3228,18 @@ export async function createRun({
           attachedCodeEnvironmentSettings,
           codeApprovalMode,
           hitlCapable,
+          liveCodeApprovalMode &&
+            createLiveCodeApprovalMode({
+              initial: codeApprovalMode,
+              source: liveCodeApprovalMode,
+              policies: codeApprovalPolicies,
+              approvalsEnabled,
+              onReadError: (error) =>
+                logger.warn(
+                  '[createRun] Could not read the code approval mode; asking instead',
+                  getSafeErrorMetadata(error),
+                ),
+            }),
         )
       : undefined;
 

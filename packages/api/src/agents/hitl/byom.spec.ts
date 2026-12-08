@@ -10,6 +10,9 @@ import {
   collectAttachedCodeRoutePolicies,
   collectAttachedCodeEnvironmentPolicySettings,
   createAttachedCodeEnvironmentPolicyHook,
+  createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
+  createLiveCodeApprovalMode,
   isStatefulCodeEnvironmentToolName,
   markNativeCodeToolApprovalRequests,
   resolveAttachedCodeApprovalMode,
@@ -34,6 +37,109 @@ const fullAccessSettings: AttachedCodeEnvironmentPolicySettings = {
     },
   },
 };
+
+describe('a mode chosen while the run runs', () => {
+  const since = 1_000;
+  const policies = [fullAccessSettings];
+  const live = (
+    read: () => Promise<{ mode?: CodeApprovalMode; changedAt?: number }>,
+    initial: CodeApprovalMode | undefined = 'ask',
+    onReadError?: (error: unknown) => void,
+  ) => createLiveCodeApprovalMode({ initial, source: { since, read }, policies, onReadError });
+
+  test('applies a choice stored after the run started', async () => {
+    await expect(live(async () => ({ mode: 'fullAccess', changedAt: since + 1 }))()).resolves.toBe(
+      'fullAccess',
+    );
+    await expect(
+      live(async () => ({ mode: 'ask', changedAt: since }), 'fullAccess')(),
+    ).resolves.toBe('ask');
+  });
+
+  test("keeps the run's own mode over a choice stored before it, or none", async () => {
+    await expect(
+      live(async () => ({ mode: 'ask', changedAt: since - 1 }), 'fullAccess')(),
+    ).resolves.toBe('fullAccess');
+    await expect(live(async () => ({ mode: 'ask' }), 'fullAccess')()).resolves.toBe('fullAccess');
+  });
+
+  test('asks when the choice cannot be read', async () => {
+    const onReadError = jest.fn();
+    const failure = new Error('unreachable');
+
+    await expect(
+      live(
+        async () => {
+          throw failure;
+        },
+        'fullAccess',
+        onReadError,
+      )(),
+    ).resolves.toBe('ask');
+    expect(onReadError).toHaveBeenCalledWith(failure);
+  });
+
+  test("asks for a choice the run's machines do not permit", async () => {
+    const restricted = createLiveCodeApprovalMode({
+      initial: 'ask',
+      source: { since, read: async () => ({ mode: 'fullAccess', changedAt: since + 1 }) },
+      policies: [{ configSchema: { permissions: {} } }],
+    });
+
+    await expect(restricted()).resolves.toBe('ask');
+  });
+
+  test('reads the choice again for every gated call, and only for gated calls', async () => {
+    const read = jest
+      .fn()
+      .mockResolvedValueOnce({ mode: 'ask' })
+      .mockResolvedValueOnce({ mode: 'fullAccess', changedAt: since + 1 });
+    const settings = new Map([['attached-agent', fullAccessSettings]]);
+    const hook = createAttachedCodeEnvironmentPolicyHook(
+      new Set(settings.keys()),
+      settings,
+      'ask',
+      true,
+      live(read),
+    );
+    const call = (toolName: string) =>
+      hook({ toolName, executingAgentId: 'attached-agent', toolInput: {} } as never, signal);
+
+    await expect(call('bash_tool')).resolves.toMatchObject({ decision: 'ask' });
+    await expect(call('read_file')).resolves.toEqual({});
+    await expect(call('bash_tool')).resolves.toEqual({ decision: 'allow' });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test('is read only for a run its owner follows', async () => {
+    const read = jest.fn();
+    const run = {
+      jobCreatedAt: since,
+      conversationId: 'convo-1',
+      options: { req: { user: { id: 'user-1' } } },
+    };
+
+    expect(createConversationCodeApprovalModeSource({ run, read, follows: false })).toBeUndefined();
+    expect(
+      createConversationCodeApprovalModeSource({
+        run: { ...run, jobCreatedAt: undefined },
+        read,
+        follows: true,
+      }),
+    ).toBeUndefined();
+    const source = createConversationCodeApprovalModeSource({ run, read, follows: true });
+    expect(source?.since).toBe(since);
+    await source?.read();
+    expect(read).toHaveBeenCalledWith('user-1', 'convo-1');
+  });
+
+  test("starts from the generation's job, else the request's turn", () => {
+    const req = { turnStartedAt: since - 5 };
+    expect(getCodeApprovalModeSince({ jobCreatedAt: since, options: { req } })).toBe(since);
+    expect(getCodeApprovalModeSince({ options: { req } })).toBe(since - 5);
+    expect(getCodeApprovalModeSince({})).toBeUndefined();
+  });
+});
 
 describe('full access', () => {
   test('allows native writes and commands while preserving mandatory skill review', async () => {

@@ -30,6 +30,7 @@ const {
   findAskUserQuestionContentIndex,
   computeAgentRequestFingerprint,
   applyInteractiveResumeCodeApproval,
+  isUnattendedRun,
   computeLegacyAgentRequestFingerprint,
   captureAgentCheckpointGeneration,
   deleteAgentCheckpoint,
@@ -2058,6 +2059,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           invokedSkills: job.metadata?.invokedSkills,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
+          // An owner's resume keeps following the mode they choose; an unattended run's does not.
+          followsCodeApprovalMode: !isUnattendedRun(job.metadata),
         });
       if (
         !(await GenerationJobManager.beginProviderExecution(

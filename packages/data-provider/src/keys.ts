@@ -196,6 +196,7 @@ export enum MutationKeys {
   subagentControl = 'subagentControl',
   cancelBackgroundTasks = 'cancelBackgroundTasks',
   setFileExclusion = 'setFileExclusion',
+  setCodeApprovalMode = 'setCodeApprovalMode',
   queueLiveCompaction = 'queueLiveCompaction',
   enqueueAgentQueuedTurn = 'enqueueAgentQueuedTurn',
   cancelAgentQueuedTurn = 'cancelAgentQueuedTurn',

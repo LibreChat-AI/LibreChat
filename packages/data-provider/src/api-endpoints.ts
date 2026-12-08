@@ -264,6 +264,9 @@ export const backgroundTasksCancel = (conversationId: string) =>
 export const fileExclusion = (conversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(conversationId)}/files/exclusion`;
 
+export const codeApprovalMode = (conversationId: string) =>
+  `${conversationsRoot}/${encodeURIComponent(conversationId)}/code-approval-mode`;
+
 export const conversationPullRequest = (conversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(conversationId)}/pull-request`;
 
