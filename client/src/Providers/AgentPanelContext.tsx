@@ -18,6 +18,7 @@ import {
   useLocalize,
 } from '~/hooks';
 import { isMCPServerReadyForAgent } from '~/components/MCP/mcpServerUtils';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
@@ -52,7 +53,8 @@ export function AgentPanelProvider({
    * releases the MCP catalogs ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const workspace = useWorkspace();
-  const panelVisible = workspace || (sidebarExpanded && !location.pathname.startsWith('/insights'));
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');

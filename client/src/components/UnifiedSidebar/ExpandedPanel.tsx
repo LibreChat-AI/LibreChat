@@ -25,6 +25,7 @@ import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { workspacePanel } from '~/components/Workspace/presentation';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -195,7 +196,7 @@ function ExpandedPanel({
   const location = useLocation();
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
   const hasParametersLink = links.some((link) => link.id === 'parameters');
   const hasMcpLink = links.some((link) => link.id === 'mcp-builder');
