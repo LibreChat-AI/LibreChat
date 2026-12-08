@@ -297,11 +297,6 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
       ],
     },
   ],
-  /* The handle lifts as if picked up and the clasp settles under it; it ends at rest. */
-  'briefcase-business': [
-    pose(p(2), ['none', 'translateY(-2px)', 'none']),
-    pose(`${p(1)}, ${p(3)}`, ['none', 'translateY(0.8px)', 'none']),
-  ],
   'folder-plus': [
     pose(':scope > path:not(:first-child)', ['none', 'scale(0.8)', 'none'], '12px 13px'),
   ],
