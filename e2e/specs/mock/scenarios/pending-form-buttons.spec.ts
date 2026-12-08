@@ -147,7 +147,10 @@ test.describe('pending form and confirmation button geometry', () => {
     });
 
     await page.goto('/projects', { timeout: 15_000 });
-    const card = page.locator('article').filter({ hasText: PROJECT_NAME }).first();
+    const card = page
+      .locator('main [role="listitem"] > div')
+      .filter({ hasText: PROJECT_NAME })
+      .first();
     await expect(card).toBeVisible({ timeout: 15_000 });
 
     await card.locator('button[aria-haspopup="menu"]').first().click();
