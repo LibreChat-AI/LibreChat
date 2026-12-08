@@ -1,4 +1,3 @@
-import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
 import {
   Constants,
@@ -24,6 +23,7 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
@@ -1642,25 +1642,44 @@ export function createMessageMethods(
         identity.__v = snapshot.version;
         identity.unfinished = true;
       }
-      const message = await writeMessage(
-        identity,
-        { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
-        {
-          upsert: target == null && !reservation && !snapshot && !artifact,
-          claimWrite,
-          stampModelOutputOnInsert: !reservation && stampModelOutputOnInsert,
-          unsetContextMeta,
-          retentionOnInsert: reservation ? undefined : retentionOnInsert,
-          createdAtOnInsert,
-          unsetPrivateText:
-            metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
-        },
-      );
+      const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
+      const write = (filter: FilterQuery<IMessage>, fresh = false) =>
+        writeMessage(
+          filter,
+          {
+            ...(fresh && {
+              createdAt: createdAtOnInsert ?? new Date(),
+              ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
+              ...retentionOnInsert,
+            }),
+            ...update,
+            userSubmittedPaths,
+            userSubmittedMessageFieldPaths,
+          },
+          {
+            upsert: target == null && !reservation && !snapshot && !artifact,
+            claimWrite,
+            stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
+            unsetContextMeta,
+            retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
+            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            unsetPrivateText:
+              metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
+          },
+        );
 
-      if (message == null) {
-        return message;
-      }
+      const { $or: _snapshotAlternatives, ...freshIdentity } = identity;
+      const message =
+        target && typeof snapshot !== 'object' && !artifact
+          ? ((await write(
+              { ...freshIdentity, messageId: `generation-reservation:${target}` },
+              true,
+            )) ??
+            (identity.messageId ? null : await write({ ...identity, messageId, user: userId })))
+          : await write(identity);
+      if (message == null) return message;
 
+      const fenceFilter = fencedTarget;
       if (metadata?.requireParent) {
         const scope = { user: userId, conversationId };
         let verified = false;
@@ -1672,7 +1691,13 @@ export function createMessageMethods(
           if (!verified) {
             // A retry or concurrent edit may already own a newer revision of this row.
             await Message.deleteOne(
-              { ...scope, _id: message._id, __v: message.get('__v'), updatedAt: message.updatedAt },
+              {
+                ...scope,
+                _id: message._id,
+                ...fenceFilter,
+                __v: message.get('__v'),
+                updatedAt: message.updatedAt,
+              },
               { session: deps.saveSession },
             );
           }
@@ -1701,6 +1726,7 @@ export function createMessageMethods(
         const result = await Message.updateOne(
           {
             _id: message._id,
+            ...fenceFilter,
             expiredAt: null,
             isTemporary: message.isTemporary === true ? true : { $ne: true },
           },
@@ -1719,7 +1745,7 @@ export function createMessageMethods(
           (message.isTemporary === false && message.$isDefault('isTemporary')))
       ) {
         await Message.updateOne(
-          { _id: message._id, isTemporary: { $ne: false } },
+          { _id: message._id, ...fenceFilter, isTemporary: { $ne: false } },
           { $set: { isTemporary: false } },
           { session: deps.saveSession },
         );

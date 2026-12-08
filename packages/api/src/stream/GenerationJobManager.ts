@@ -2323,19 +2323,28 @@ class GenerationJobManagerClass {
     const acknowledged: number[] = [];
     let allReceiptsDelivered = true;
     const hasExpiredLease = receipts.some((receipt) => receipt.providerLeaseExpired === true);
-    if (
-      hasExpiredLease &&
-      (!this.generationFence ||
-        !(await this.generationFence.advance(
-          {
-            user: job.userId,
-            tenantId: job.tenantId,
-            conversationId: job.conversationId ?? fallbackConversationId ?? streamId,
-          },
-          job.createdAt,
-        )))
-    )
-      return false;
+    if (hasExpiredLease) {
+      try {
+        if (
+          !this.generationFence ||
+          !(await this.generationFence.advance(
+            {
+              user: job.userId,
+              tenantId: job.tenantId,
+              conversationId: job.conversationId ?? fallbackConversationId ?? streamId,
+            },
+            job.createdAt,
+          ))
+        )
+          return false;
+      } catch (error) {
+        logger.error(
+          '[GenerationJobManager] Failed to revoke predecessor writes',
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      }
+    }
     for (const receipt of receipts) {
       // A paused run has already released provider ownership. If resume won
       // before this atomic replacement, the receipt status is running and the

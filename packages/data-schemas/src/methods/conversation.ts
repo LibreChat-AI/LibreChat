@@ -1,4 +1,3 @@
-import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { Buffer } from 'node:buffer';
 import {
   RetentionMode,
@@ -63,6 +62,7 @@ import {
   updateChatProjectLastConversationForUser,
 } from './chatProject';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { getTenantId, SYSTEM_TENANT_ID, runAsSystem } from '~/config/tenantContext';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
@@ -922,6 +922,13 @@ export function createConversationMethods(
       }
     }
   }
+  async function generationFilter(user: string, conversationId: string) {
+    const fence = getGenerationWrites();
+    if (!fence || fence.user !== user || fence.conversationId !== conversationId) return {};
+    const id = await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch);
+    return id ? { _id: id, generationWriteEpoch: fence.epoch } : null;
+  }
+
   function getMessageMethods() {
     if (!deps) {
       throw new Error('Message methods not injected into conversation methods');
@@ -2907,15 +2914,39 @@ export function createConversationMethods(
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
         upsert: boolean,
-      ) =>
-        Conversation.findOneAndUpdate(filter, operation, {
-          new: true,
-          upsert: upsert && target == null,
-          includeResultMetadata: true,
-          projection,
-          session: deps?.saveSession,
-          ...timestampOptions,
-        }) as unknown as Promise<ConversationUpdateResult>;
+      ) => {
+        const write = (
+          where: Record<string, unknown>,
+          update: Record<string, unknown>,
+          insert: boolean,
+        ) =>
+          Conversation.findOneAndUpdate(where, update, {
+            new: true,
+            upsert: insert,
+            includeResultMetadata: true,
+            projection,
+            session: deps?.saveSession,
+            ...timestampOptions,
+          }) as unknown as Promise<ConversationUpdateResult>;
+        if (!target) return write(filter, operation, upsert);
+        if (!upsert) return write({ ...filter, conversationId, user: userId }, operation, false);
+        return (async () => {
+          const { $setOnInsert, $set, ...rest } = operation;
+          const fresh = await write(
+            { ...filter, conversationId: `generation-reservation:${target}` },
+            {
+              ...rest,
+              $set: { createdAt: new Date(), ...($setOnInsert as object), ...($set as object) },
+            },
+            false,
+          );
+          if (fresh.value) {
+            fresh.lastErrorObject = { ...fresh.lastErrorObject, updatedExisting: false };
+            return fresh;
+          }
+          return write({ ...filter, conversationId, user: userId }, operation, false);
+        })();
+      };
 
       // Keep the verification next to the upsert, after other awaited write preparation.
       if (strictProject != null) {
@@ -3006,6 +3037,7 @@ export function createConversationMethods(
         );
       }
       const conversation = conversationResult.value;
+      const fenceFilter = target && fence ? { generationWriteEpoch: fence.epoch } : {};
 
       if (!conversation) {
         logger.debug('[saveConvo] Conversation not found, skipping update');
@@ -3039,6 +3071,7 @@ export function createConversationMethods(
         const seeded = await Conversation.updateOne(
           {
             _id: conversation._id,
+            ...fenceFilter,
             codeEnvironmentMode: { $in: [null] },
             $or: [{ codeWorkspaces: { $in: [null] } }, { codeWorkspaces: { $size: 0 } }],
           },
@@ -3070,6 +3103,7 @@ export function createConversationMethods(
         const result = await Conversation.updateOne(
           {
             _id: conversation._id,
+            ...fenceFilter,
             expiredAt: null,
             isTemporary: conversation.isTemporary === true ? true : { $ne: true },
           },
@@ -3090,7 +3124,7 @@ export function createConversationMethods(
           try {
             const stamped = await stampReplyWithCas(
               Conversation,
-              { _id: conversation._id },
+              { _id: conversation._id, ...fenceFilter },
               responseMessageId,
               {
                 lastResponseAt: 1,
@@ -3134,7 +3168,7 @@ export function createConversationMethods(
            reads the two disagreeing as a metadata-only promotion, withholding the reply's
            chime and desktop notification. */
         await Conversation.updateOne(
-          { _id: conversation._id, isTemporary: { $ne: false } },
+          { _id: conversation._id, ...fenceFilter, isTemporary: { $ne: false } },
           { $set: { isTemporary: false } },
           {
             ...(preserveUpdatedAt || replyStampApplied ? { timestamps: false } : {}),
@@ -3210,9 +3244,11 @@ export function createConversationMethods(
     conversationId: string,
     mode: CodeApprovalMode,
   ): Promise<void> {
+    const scope = await generationFilter(user, conversationId);
+    if (!scope) return;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     await Conversation.updateOne(
-      { conversationId, user },
+      { conversationId, user, ...scope },
       { $set: { codeApprovalMode: mode } },
       { timestamps: false },
     );
@@ -3252,10 +3288,13 @@ export function createConversationMethods(
     mode: CodeApprovalMode,
     since: number,
   ): Promise<boolean> {
+    const scope = await generationFilter(user, conversationId);
+    if (!scope) return false;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const result = await Conversation.updateOne(
       {
         conversationId,
+        ...scope,
         user,
         $or: [
           { codeApprovalModeChangedAt: { $exists: false } },
@@ -3392,9 +3431,11 @@ export function createConversationMethods(
       return null;
     }
     try {
+      const scope = await generationFilter(user, conversationId);
+      if (!scope) return null;
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       return await Conversation.findOneAndUpdate(
-        { conversationId, user },
+        { conversationId, user, ...scope },
         { $addToSet: { messages: new mongoose.Types.ObjectId(messageId) } },
         { new: true, timestamps: false },
       ).lean<IConversation>();
@@ -3438,12 +3479,15 @@ export function createConversationMethods(
     if (names.length === 0 || names.length > max) {
       return false;
     }
+    const scope = await generationFilter(user, conversationId);
+    if (!scope) return false;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const result = await withoutMeiliIndexing(
       Conversation.updateOne(
         {
           user,
           conversationId,
+          ...scope,
           $expr: {
             $lte: [
               { $size: { $setUnion: [{ $ifNull: ['$toolApprovalAllows', []] }, names] } },
@@ -5162,10 +5206,12 @@ export function createConversationMethods(
     responseMessageId: string,
   ) {
     try {
+      const scope = await generationFilter(user, conversationId);
+      if (!scope) return null;
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const stamped = await stampReplyWithCas(
         Conversation,
-        { conversationId, user },
+        { conversationId, user, ...scope },
         responseMessageId,
         {
           conversationId: 1,

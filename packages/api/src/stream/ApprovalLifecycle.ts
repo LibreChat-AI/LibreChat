@@ -412,6 +412,9 @@ export class ApprovalLifecycle {
     ) {
       return false;
     }
+    // This generation epoch is reused by resume. Do not let an earlier leased
+    // segment retain Mongo write authority while the resumed segment starts.
+    if (job.providerWritesFenced && job.providerDrained !== true) return false;
     // Do not replace the paused segment until its fixed conversation writers have closed.
     if (
       job.fixedScheduleToken &&

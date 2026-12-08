@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
   ConversationMethods,
   MessageMethods,
@@ -315,12 +315,25 @@ export async function stopGeneration(
           user.id,
           fixed?.conversationId ?? streamId,
           () =>
-            persistStoppedTurn(pending, {
-              input,
-              deps,
-              shouldPruneCheckpoint,
-              checkpointNamespace,
-              checkpointGeneration,
+            withGenerationWrites(() => {
+              const job = pending.jobData;
+              if (job?.providerWritesFenced) {
+                bindGenerationWrites(
+                  {
+                    user: job.userId,
+                    tenantId: job.tenantId,
+                    conversationId: job.conversationId ?? streamId,
+                  },
+                  job.createdAt,
+                );
+              }
+              return persistStoppedTurn(pending, {
+                input,
+                deps,
+                shouldPruneCheckpoint,
+                checkpointNamespace,
+                checkpointGeneration,
+              });
             }),
         );
       if (!fixed) return save();

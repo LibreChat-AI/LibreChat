@@ -31,18 +31,17 @@ afterEach(async () => {
 });
 
 test('revokes both an existing message and an unwritten target before opening admission', async () => {
-  const existing = new mongoose.Types.ObjectId();
-  const unwritten = new mongoose.Types.ObjectId();
-  const successor = new mongoose.Types.ObjectId();
   expect(await fence.advance(scope, 1)).toBe(true);
-  expect(await fence.reserve(scope, 1, existing.toHexString())).toBe(true);
-  expect(await fence.reserve(scope, 1, unwritten.toHexString())).toBe(true);
+  const existing = new mongoose.Types.ObjectId((await fence.reserveMessage(scope, 1, 'existing'))!);
+  const unwritten = new mongoose.Types.ObjectId(
+    (await fence.reserveMessage(scope, 1, 'unwritten'))!,
+  );
   await messages().updateOne({ _id: existing }, { $set: { text: 'partial' } });
 
   expect(await fence.advance(scope, 2)).toBe(true);
-  expect(await fence.reserve(scope, 2, successor.toHexString())).toBe(true);
+  expect(await fence.reserveMessage(scope, 2, 'successor')).not.toBeNull();
   expect(await fence.advance(scope, 1)).toBe(false);
-  expect(await fence.reserve(scope, 1, successor.toHexString())).toBe(false);
+  expect(await fence.reserveMessage(scope, 1, 'successor')).toBeNull();
   for (const id of [existing, unwritten]) {
     const written = await messages().updateOne(
       { _id: id, generationWriteEpoch: 1 },
@@ -55,19 +54,17 @@ test('revokes both an existing message and an unwritten target before opening ad
 });
 
 test('retries a partial revocation without granting either writer admission during it', async () => {
-  const target = new mongoose.Types.ObjectId();
   expect(await fence.advance(scope, 1)).toBe(true);
-  expect(await fence.reserve(scope, 1, target.toHexString())).toBe(true);
+  const target = new mongoose.Types.ObjectId((await fence.reserveMessage(scope, 1, 'target'))!);
 
   // The first takeover committed the lane CAS but exited before touching its targets.
   await lanes().updateOne(
     { _id: JSON.stringify(['tenant', 'owner', 'conversation']) },
     { $set: { epoch: 2, ready: false } },
   );
-  const next = new mongoose.Types.ObjectId().toHexString();
-  expect(await fence.reserve(scope, 1, next)).toBe(false);
-  expect(await fence.reserve(scope, 2, next)).toBe(false);
+  expect(await fence.reserveMessage(scope, 1, 'next')).toBeNull();
+  expect(await fence.reserveMessage(scope, 2, 'next')).toBeNull();
   expect(await fence.advance(scope, 2)).toBe(true);
-  expect(await fence.reserve(scope, 2, next)).toBe(true);
+  expect(await fence.reserveMessage(scope, 2, 'next')).not.toBeNull();
   expect(await messages().findOne({ _id: target })).toMatchObject({ generationWriteEpoch: 2 });
 });

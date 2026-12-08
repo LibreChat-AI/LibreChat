@@ -24,7 +24,6 @@ export interface GenerationFenceStorage {
   /** Retry the same epoch after partial revocation. Older epochs never reopen a lane. */
   advance(scope: Scope, epoch: number): Promise<boolean>;
   /** Call before allowing a writer to address this physical row. */
-  reserve(scope: Scope, epoch: number, target: string): Promise<boolean>;
   reserveConversation(scope: Scope, epoch: number): Promise<string | null>;
   reserveMessage(scope: Scope, epoch: number, messageId: string): Promise<string | null>;
 }
@@ -70,6 +69,18 @@ export function createGenerationFenceStorage(
     return target.generationWriteEpoch === epoch;
   }
 
+  async function revoke(
+    kind: 'messages' | 'conversations',
+    ids: Types.ObjectId[],
+    epoch: number,
+    tenantId?: string,
+  ): Promise<boolean> {
+    for (const id of ids) {
+      if (!(await stamp(id, epoch, tenantId, kind))) return false;
+    }
+    return true;
+  }
+
   return {
     async advance(scope, epoch) {
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid generation epoch');
@@ -91,12 +102,13 @@ export function createGenerationFenceStorage(
       if (lane.ready) return true;
       // Missing rows get content-free tombstones at their reserved _ids. A
       // delayed reservation cannot recreate one below the revoked epoch.
-      for (const target of lane.targets) {
-        if (!(await stamp(target, epoch, scope.tenantId))) return false;
-      }
-      for (const target of lane.conversationTargets ?? []) {
-        if (!(await stamp(target, epoch, scope.tenantId, 'conversations'))) return false;
-      }
+      const revoked = await Promise.all([
+        revoke('messages', lane.targets, epoch, scope.tenantId),
+        revoke('conversations', lane.conversationTargets ?? [], epoch, scope.tenantId),
+      ]);
+      // An enrolled row that does not yet exist must not be recreated by an
+      // already-dispatched reservation after admission opens.
+      if (!revoked.every(Boolean)) return false;
       const result = await collection.updateOne(
         { _id, epoch, ready: false },
         { $set: { ready: true, targets: [], conversationTargets: [], bindings: {} } },
@@ -108,14 +120,6 @@ export function createGenerationFenceStorage(
     reserveConversation: (scope, epoch) => reserveDocument(scope, epoch, 'conversations'),
     reserveMessage: (scope, epoch, messageId) =>
       reserveDocument(scope, epoch, 'messages', messageId),
-    async reserve(scope, epoch, target) {
-      const id = new mongoose.Types.ObjectId(target);
-      const result = await lanes().updateOne(
-        { _id: key(scope), epoch, ready: true },
-        { $addToSet: { targets: id } },
-      );
-      return result.matchedCount === 1 && (await stamp(id, epoch, scope.tenantId));
-    },
   };
 
   async function reserveDocument(
@@ -174,4 +178,12 @@ export function bindGenerationWrites(scope: Scope, epoch: number): void {
 
 export function getGenerationWrites(): (Scope & { epoch: number }) | undefined {
   return writes.getStore()?.fence;
+}
+
+/** Capture only the write scope, not the request's other async contexts. */
+export function captureGenerationWrites<A extends unknown[], R>(
+  operation: (...args: A) => R,
+): (...args: A) => R {
+  const scope = writes.getStore();
+  return scope ? (...args) => writes.run(scope, () => operation(...args)) : operation;
 }

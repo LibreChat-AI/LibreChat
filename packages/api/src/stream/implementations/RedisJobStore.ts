@@ -6302,6 +6302,10 @@ export class RedisJobStore implements IJobStoreV2 {
         data.queuedCompaction === 'closed'
           ? data.queuedCompaction
           : undefined,
+      providerWritesFenced:
+        data.providerLeaseToken && data.providerExecutionStartedId === data.providerExecutionId
+          ? true
+          : undefined,
       providerExecutionStartedId: data.providerExecutionStartedId || undefined,
       providerExecutionOwnerId: data.providerExecutionOwnerId || undefined,
       providerOwnerLossExecutionId: data.providerOwnerLossExecutionId || undefined,

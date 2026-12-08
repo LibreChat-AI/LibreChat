@@ -194,7 +194,9 @@ type Jobs = Pick<
   GenerationJobManagerClass,
   'getJob' | 'getJobStore' | 'beginProviderExecution' | 'completeJob'
 > &
-  Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained'>>;
+  Partial<
+    Pick<GenerationJobManagerClass, 'markProviderExecutionDrained' | 'beginFencedChatProvider'>
+  >;
 
 type Log = Pick<typeof logger, 'warn' | 'error'>;
 type Prune = () => Promise<void>;
@@ -461,9 +463,10 @@ function createResumeExecution(
     },
     beginPublic: (lease) => {
       if (fixed) return;
-      const start = lease
-        ? jobs.beginFencedChatProvider(streamId, job.createdAt, provider, undefined, lease)
-        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
+      const start =
+        lease && jobs.beginFencedChatProvider
+          ? jobs.beginFencedChatProvider(streamId, job.createdAt, provider, undefined, lease)
+          : jobs.beginProviderExecution(streamId, job.createdAt, provider);
       return start.then((ok) => {
         if (!ok)
           throw Object.assign(new Error('Generation stopped before provider resume'), {

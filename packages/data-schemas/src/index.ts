@@ -15,6 +15,7 @@ export { createModels } from './models';
 export {
   createGenerationFenceStorage,
   withGenerationWrites,
+  captureGenerationWrites,
   bindGenerationWrites,
 } from './methods/generationFence';
 export type { GenerationFenceStorage } from './methods/generationFence';

@@ -170,24 +170,63 @@ test('recovers after an outage outlasts shutdown and rejects the late predecesso
       isCreatedByUser: false,
     };
     expect(await store.saveMessage({ userId: owner }, message)).toMatchObject({ text: 'first' });
-    redis.block();
-    await waitUntil(() => predecessor.client.status !== 'ready');
-    await waitUntil(() => job.abortController.signal.aborted);
-    predecessor.manager.prepareForShutdown();
-    await predecessor.manager.destroy({ settlementBudgetMs: 100 });
-    expect(await successor.store.getJob(stream)).toMatchObject({
-      status: 'running',
-      providerDrained: false,
-    });
-    await waitForLease(stream);
-    const replacement = await successor.manager.createJob(stream, owner, stream, options);
-    expect(replacement.createdAt).toBeGreaterThan(job.createdAt);
     await expect(
-      store.saveMessage({ userId: owner }, { ...message, text: 'late' }),
-    ).resolves.toBeNull();
-    expect(await db.models.Message.findOne({ messageId: message.messageId }).lean()).toMatchObject({
-      text: 'first',
+      store.saveConvo(
+        { userId: owner },
+        { conversationId: stream, title: 'first' },
+        { appendMessageIds: [], initialAgentId: 'agent' },
+      ),
+    ).resolves.toMatchObject({ conversationId: stream, title: 'first', initial_agent_id: 'agent' });
+    const collection = db.models.Message.collection;
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
     });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const intercept = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        enter();
+        await held;
+        return findOneAndUpdate(...args);
+      });
+    const late = store.saveMessage({ userId: owner }, { ...message, text: 'late-in-flight' });
+    try {
+      await entered;
+      redis.block();
+      await waitUntil(() => predecessor.client.status !== 'ready');
+      await waitUntil(() => job.abortController.signal.aborted);
+      predecessor.manager.prepareForShutdown();
+      await predecessor.manager.destroy({ settlementBudgetMs: 100 });
+      expect(await successor.store.getJob(stream)).toMatchObject({
+        status: 'running',
+        providerDrained: false,
+      });
+      await waitForLease(stream);
+      const replacement = await successor.manager.createJob(stream, owner, stream, options);
+      expect(replacement.createdAt).toBeGreaterThan(job.createdAt);
+      release();
+      await expect(late).resolves.toBeNull();
+      await expect(
+        store.saveMessage({ userId: owner }, { ...message, text: 'late' }),
+      ).resolves.toBeNull();
+      expect(
+        await db.models.Message.findOne({ messageId: message.messageId }).lean(),
+      ).toMatchObject({
+        text: 'first',
+      });
+      await expect(
+        store.saveConvo({ userId: owner }, { conversationId: stream, title: 'late' }),
+      ).resolves.toBeNull();
+    } finally {
+      release();
+      intercept.mockRestore();
+      await late.catch(() => undefined);
+    }
   });
 });
 
