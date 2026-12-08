@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { ViolationTypes } from 'librechat-data-provider';
 import { fixedOccurrenceToken } from '@librechat/data-schemas';
+import {
+  DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
+  ViolationTypes,
+} from 'librechat-data-provider';
 import type { logger, ScheduleMethods } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -12,6 +15,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
+import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
@@ -170,7 +174,10 @@ interface ResumeExecution {
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
-  beginPublic: () => Promise<void> | undefined;
+  beginPublic: (
+    lease?: false | { ttlMs: number; graceMs: number },
+    recovery?: number,
+  ) => Promise<void> | undefined;
   staleFence: (deps: {
     finalize: () => Promise<boolean>;
     release: () => Promise<void>;
@@ -194,7 +201,9 @@ type Jobs = Pick<
   GenerationJobManagerClass,
   'getJob' | 'getJobStore' | 'beginProviderExecution' | 'completeJob'
 > &
-  Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained'>>;
+  Partial<
+    Pick<GenerationJobManagerClass, 'markProviderExecutionDrained' | 'beginFencedChatProvider'>
+  >;
 
 type Log = Pick<typeof logger, 'warn' | 'error'>;
 type Prune = () => Promise<void>;
@@ -459,9 +468,18 @@ function createResumeExecution(
           if (!ok) throw new Error('Fixed schedule resume ownership changed');
         });
     },
-    beginPublic: () => {
+    beginPublic: (lease, recovery) => {
       if (fixed) return;
-      return jobs.beginProviderExecution(streamId, job.createdAt, provider).then((ok) => {
+      const start = jobs.beginFencedChatProvider
+        ? jobs.beginFencedChatProvider(
+            streamId,
+            job.createdAt,
+            provider,
+            recovery ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
+            lease,
+          )
+        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
+      return start.then((ok) => {
         if (!ok)
           throw Object.assign(new Error('Generation stopped before provider resume'), {
             code: 'RUN_REPLACED',
@@ -603,11 +621,59 @@ export function recordPublicScheduleResumeOutcome(
   if (outcome.scheduleId && !provider) return record(outcome);
 }
 
-export function resumedTerminalOptions(provider?: string): {
+export function resumedTerminalOptions(
+  provider?: string,
+  interruptedProvider?: string,
+): {
   persistencePending: true;
   expectedProviderExecutionId?: string;
 } {
-  return { persistencePending: true, ...(provider && { expectedProviderExecutionId: provider }) };
+  const expected = interruptedProvider ?? provider;
+  return { persistencePending: true, ...(expected && { expectedProviderExecutionId: expected }) };
+}
+
+/** Redis lease cancellation owns partial finalization; a user Stop owns its own FINAL. */
+export function resumedPersistence(
+  signal: AbortSignal,
+  timeoutMs?: number,
+): {
+  interrupted: boolean;
+  status: 'aborted' | 'complete';
+  event: { aborted?: true };
+  expectedProvider: (provider?: string) => string | undefined;
+  read: <T>(operation: () => Promise<T>) => Promise<T>;
+  outcome: (input: Parameters<typeof completedOutcome>[0]) => ResumeOutcome;
+} {
+  const interrupted = isRedisStreamInterrupted(signal);
+  const recovery = interrupted
+    ? { timeoutMs: timeoutMs ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS }
+    : undefined;
+  return {
+    interrupted,
+    status: interrupted ? 'aborted' : 'complete',
+    event: interrupted ? { aborted: true } : {},
+    expectedProvider: (provider) => (interrupted ? provider : undefined),
+    read: (operation) => retryRedisFinalization(recovery, operation),
+    outcome: (input) => (interrupted ? { status: 'interrupted' } : completedOutcome(input)),
+  };
+}
+
+export async function refreshResumedSignal(
+  jobs: Pick<GenerationJobManagerClass, 'getJob'>,
+  job: GenerationJob,
+): Promise<GenerationJob> {
+  if (!isRedisStreamInterrupted(job.abortController.signal)) return job;
+  const current = await jobs.getJob(job.streamId);
+  if (current?.createdAt !== job.createdAt || current.abortController.signal.aborted) {
+    throw Object.assign(new Error('Generation stopped before provider resume'), {
+      code: 'RUN_REPLACED',
+    });
+  }
+  return { ...job, abortController: current.abortController };
+}
+
+export function isResumedUserStop(signal: AbortSignal): boolean {
+  return signal.aborted && !isRedisStreamInterrupted(signal);
 }
 
 export function resumedTerminalOutcome(

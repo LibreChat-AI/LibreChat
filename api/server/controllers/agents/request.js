@@ -1,4 +1,10 @@
-const { logger, tenantStorage, createChatExpirationDate } = require('@librechat/data-schemas');
+const {
+  logger,
+  tenantStorage,
+  createChatExpirationDate,
+  withGenerationWrites,
+  captureGenerationWrites,
+} = require('@librechat/data-schemas');
 const { v5: uuidv5 } = require('uuid');
 const {
   Constants,
@@ -2002,6 +2008,7 @@ async function continueRequest({
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
+      legacyHandoff: handoff != null,
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
@@ -2257,7 +2264,7 @@ async function continueRequest({
           error,
         ),
     });
-    job.emitter.on('allSubscribersLeft', disconnectSnapshots.onDisconnect);
+    job.emitter.on('allSubscribersLeft', captureGenerationWrites(disconnectSnapshots.onDisconnect));
 
     const handoffTurn = createHandoffTurn(
       handoff,
@@ -3825,4 +3832,4 @@ async function continueRequest({
   }
 }
 
-module.exports = ResumableAgentController;
+module.exports = (...args) => withGenerationWrites(() => ResumableAgentController(...args));

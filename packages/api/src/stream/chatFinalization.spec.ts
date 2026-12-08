@@ -1,10 +1,15 @@
 import { createChatFinalization } from './chatFinalization';
 import { REDIS_STREAM_INTERRUPTED } from './redisOutage';
 
-function fixture(redisFinalizationRecoveryTimeoutMs?: number, isRedis = true) {
+function fixture(
+  redisFinalizationRecoveryTimeoutMs?: number,
+  isRedis = true,
+  redisGenerationLease?: false,
+) {
   const jobs = {
     isRedis,
     beginProviderExecution: jest.fn().mockResolvedValue(true),
+    beginFencedChatProvider: jest.fn().mockResolvedValue(true),
     claimTerminalJob: jest.fn().mockResolvedValue({ status: 'aborted' }),
     completeJob: jest.fn().mockImplementation(async (_id, _message, _epoch, options) => {
       await options.beforeErrorPublication();
@@ -20,7 +25,7 @@ function fixture(redisFinalizationRecoveryTimeoutMs?: number, isRedis = true) {
   const req = {};
   const finalization = createChatFinalization({
     jobs,
-    config: { redisFinalizationRecoveryTimeoutMs },
+    config: { redisFinalizationRecoveryTimeoutMs, redisGenerationLease },
     streamId: 'chat',
     createdAt: 1,
     provider: 'provider',
@@ -37,13 +42,20 @@ it.each([
 ])('uses the injected timeout %s (effective %s)', async (timeout, expected) => {
   const { finalization, jobs } = fixture(timeout);
   await finalization.begin();
-  expect(jobs.beginProviderExecution).toHaveBeenCalledWith(
+  expect(jobs.beginFencedChatProvider).toHaveBeenCalledWith(
     'chat',
     1,
     'provider',
-    undefined,
     expected,
+    undefined,
   );
+});
+
+it('uses the legacy provider start when leases are explicitly disabled', async () => {
+  const { finalization, jobs } = fixture(1250, true, false);
+  await finalization.begin();
+  expect(jobs.beginFencedChatProvider).not.toHaveBeenCalled();
+  expect(jobs.beginProviderExecution).toHaveBeenCalledWith('chat', 1, 'provider', undefined, 1250);
 });
 
 it('keeps the non-Redis stop and claim contract', async () => {

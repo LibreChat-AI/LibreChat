@@ -19,6 +19,7 @@ import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     conversationId: {
       type: String,
       required: true,

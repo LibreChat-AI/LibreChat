@@ -250,6 +250,21 @@ describe('stream keepalive interval', () => {
   });
 });
 
+describe('Redis generation lease', () => {
+  it('defaults on, accepts overrides, and supports explicit opt-out', () => {
+    expect(agentsEndpointSchema.parse({}).redisGenerationLease).toEqual({
+      ttlMs: 10000,
+      graceMs: 2000,
+    });
+    expect(
+      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000 } }).redisGenerationLease,
+    ).toEqual({ ttlMs: 5000, graceMs: 2000 });
+    expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
+      false,
+    );
+  });
+});
+
 describe('Redis finalization recovery', () => {
   it.each([
     [undefined, 30_000],

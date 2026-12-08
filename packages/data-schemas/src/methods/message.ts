@@ -23,6 +23,7 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
@@ -312,6 +313,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           'tenantId',
           '__v',
           'checkpointReservation',
+          'generationWriteEpoch',
           'playgroundEdge',
           'playgroundSequence',
           'playgroundTurn',
@@ -403,6 +405,7 @@ async function findOneAndMergeMessageProvenance(
       update: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
     timestamps?: boolean;
+    materializing?: boolean;
     privateMessagePaths?: string;
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
@@ -492,7 +495,10 @@ async function findOneAndMergeMessageProvenance(
         {
           upsert: options.upsert && current == null,
           new: true,
-          timestamps: getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
+          timestamps: options.materializing
+            ? { createdAt: false }
+            : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
+          overwriteImmutable: options.materializing,
           session: options.session,
         },
       );
@@ -1274,6 +1280,7 @@ export function createMessageMethods(
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
       timestamps?: boolean;
+      materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
       claimWrite?: () => Promise<void>;
     },
@@ -1311,7 +1318,10 @@ export function createMessageMethods(
           {
             upsert: options.upsert,
             new: true,
-            timestamps: getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
+            timestamps: options.materializing
+              ? { createdAt: false }
+              : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
+            overwriteImmutable: options.materializing,
             includeResultMetadata: true,
             session: deps.saveSession,
           },
@@ -1334,12 +1344,18 @@ export function createMessageMethods(
   }
 
   /** A late writer may have already chosen a parent while the provider was generating. */
-  async function reconcileSaved(message: IMessage | null | undefined) {
+  async function reconcileSaved(message: IMessage | null | undefined, epoch?: number) {
     if (!message) return message;
     const { user, conversationId, messageId } = message;
     const journal = deletionJournal(mongoose, { user, conversationId });
     const Message = mongoose.models.Message as Model<IMessage>;
-    const scope = { _id: message._id, user, conversationId, messageId };
+    const scope = {
+      _id: message._id,
+      user,
+      conversationId,
+      messageId,
+      ...(epoch != null && { generationWriteEpoch: epoch }),
+    };
     let current: IMessage | null = message;
     while (current) {
       const parentMessageId = current.parentMessageId;
@@ -1405,6 +1421,19 @@ export function createMessageMethods(
       return null;
     }
 
+    const fence = getGenerationWrites();
+    const messageId = params.newMessageId ?? params.messageId;
+    let target: string | undefined;
+    if (fence && fence.user === userId && fence.conversationId === conversationId) {
+      if (!messageId) throw new Error('Missing fenced generation message identity');
+      target =
+        (await createGenerationFenceStorage(mongoose).reserveMessage(
+          fence,
+          fence.epoch,
+          messageId,
+        )) ?? undefined;
+      if (target == null || (reservation && reservation.id.toHexString() !== target)) return null;
+    }
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const update: Record<string, unknown> = {
@@ -1544,13 +1573,25 @@ export function createMessageMethods(
         const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
-      const identity: FilterQuery<IMessage> = reservation
-        ? {
-            _id: reservation.id,
+      let identity: FilterQuery<IMessage>;
+      if (target && fence) {
+        identity = {
+          _id: target,
+          generationWriteEpoch: fence.epoch,
+          ...(reservation && {
             'checkpointReservation.token': reservation.token,
             'checkpointReservation.until': { $gt: new Date() },
-          }
-        : { messageId: params.messageId, user: userId, ...(claim && { conversationId }) };
+          }),
+        };
+      } else if (reservation) {
+        identity = {
+          _id: reservation.id,
+          'checkpointReservation.token': reservation.token,
+          'checkpointReservation.until': { $gt: new Date() },
+        };
+      } else {
+        identity = { messageId: params.messageId, user: userId, ...(claim && { conversationId }) };
+      }
       if (metadata?.artifactEdit) identity.playgroundTurn = null;
       else identity.playgroundOrigin = { $ne: true };
       if (reservation?.fresh) {
@@ -1572,7 +1613,14 @@ export function createMessageMethods(
         retentionOnInsert != null ||
         interfaceConfig?.retentionMode === RetentionMode.ALL;
       const claimWrite = claim && (() => claim(scope, { retention, session: deps.saveSession }));
-      if (
+      if (target && (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote')) {
+        const placeholder = `generation-reservation:${target}`;
+        if (snapshot === 'promote') {
+          identity.$or = [{ messageId: placeholder }, { unfinished: true }];
+        } else {
+          identity.messageId = placeholder;
+        }
+      } else if (
         !reservation?.fresh &&
         (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote')
       ) {
@@ -1617,25 +1665,51 @@ export function createMessageMethods(
         identity.__v = snapshot.version;
         identity.unfinished = true;
       }
-      const message = await writeMessage(
-        identity,
-        { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
-        {
-          upsert: !reservation && !snapshot && !artifact,
-          claimWrite,
-          stampModelOutputOnInsert: !reservation && stampModelOutputOnInsert,
-          unsetContextMeta,
-          retentionOnInsert: reservation ? undefined : retentionOnInsert,
-          createdAtOnInsert,
-          unsetPrivateText:
-            metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
-        },
-      );
+      const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
+      const write = (filter: FilterQuery<IMessage>, fresh = false) =>
+        writeMessage(
+          filter,
+          {
+            ...(fresh && {
+              createdAt: createdAtOnInsert ?? new Date(),
+              ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
+              ...retentionOnInsert,
+            }),
+            ...update,
+            userSubmittedPaths,
+            userSubmittedMessageFieldPaths,
+          },
+          {
+            upsert: target == null && !reservation && !snapshot && !artifact,
+            materializing: fresh,
+            claimWrite,
+            stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
+            unsetContextMeta,
+            retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
+            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            unsetPrivateText:
+              metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
+          },
+        );
 
-      if (message == null) {
-        return message;
+      let message: IMessage | null;
+      if (target && typeof snapshot !== 'object' && !artifact) {
+        const { $or: _snapshotAlternatives, ...freshIdentity } = identity;
+        message = await write(
+          { ...freshIdentity, messageId: `generation-reservation:${target}` },
+          true,
+        );
+        if (message == null && metadata?.insertOnly && !snapshot) {
+          message = await Message.findOne({ ...identity, messageId, user: userId });
+        } else if (message == null && !identity.messageId) {
+          message = await write({ ...identity, messageId, user: userId });
+        }
+      } else {
+        message = await write(identity);
       }
+      if (message == null) return message;
 
+      const fenceFilter = fencedTarget;
       if (metadata?.requireParent) {
         const scope = { user: userId, conversationId };
         let verified = false;
@@ -1647,7 +1721,13 @@ export function createMessageMethods(
           if (!verified) {
             // A retry or concurrent edit may already own a newer revision of this row.
             await Message.deleteOne(
-              { ...scope, _id: message._id, __v: message.get('__v'), updatedAt: message.updatedAt },
+              {
+                ...scope,
+                _id: message._id,
+                ...fenceFilter,
+                __v: message.get('__v'),
+                updatedAt: message.updatedAt,
+              },
               { session: deps.saveSession },
             );
           }
@@ -1676,6 +1756,7 @@ export function createMessageMethods(
         const result = await Message.updateOne(
           {
             _id: message._id,
+            ...fenceFilter,
             expiredAt: null,
             isTemporary: message.isTemporary === true ? true : { $ne: true },
           },
@@ -1694,17 +1775,17 @@ export function createMessageMethods(
           (message.isTemporary === false && message.$isDefault('isTemporary')))
       ) {
         await Message.updateOne(
-          { _id: message._id, isTemporary: { $ne: false } },
+          { _id: message._id, ...fenceFilter, isTemporary: { $ne: false } },
           { $set: { isTemporary: false } },
           { session: deps.saveSession },
         );
         message.isTemporary = false;
       }
 
-      return await reconcileSaved(message);
+      return await reconcileSaved(message, fencedTarget.generationWriteEpoch);
     } catch (err: unknown) {
       if (err instanceof FixedScheduleConflict) throw err;
-      if (reservation && isDuplicateKeyError(err)) return null;
+      if ((reservation || target) && isDuplicateKeyError(err)) return null;
       if (reservation) throw err;
       if (metadata?.snapshot && isDuplicateKeyError(err) && !deps.saveSession) return null;
       if (
@@ -2987,7 +3068,26 @@ export function createMessageMethods(
         Object.prototype.hasOwnProperty.call(update, field),
       );
       const Message = mongoose.models.Message as Model<IMessage>;
-      const identity = { messageId, user: userId };
+      const fence = getGenerationWrites();
+      const scoped = fence?.user === userId ? fence : undefined;
+      const target = scoped
+        ? await createGenerationFenceStorage(mongoose).reserveMessage(
+            scoped,
+            scoped.epoch,
+            messageId,
+          )
+        : undefined;
+      if (target === null) throw new Error('Message not found or user not authorized.');
+      const identity = {
+        messageId,
+        user: userId,
+        ...(target &&
+          scoped && {
+            _id: target,
+            conversationId: scoped.conversationId,
+            generationWriteEpoch: scoped.epoch,
+          }),
+      };
       const changesRetention =
         Object.prototype.hasOwnProperty.call(update, 'expiredAt') ||
         Object.prototype.hasOwnProperty.call(update, 'isTemporary');

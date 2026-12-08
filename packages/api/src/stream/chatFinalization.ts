@@ -13,7 +13,8 @@ type Jobs = Pick<
   | 'claimTerminalJob'
   | 'completeJob'
   | 'markProviderExecutionDrained'
->;
+> &
+  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider'>>;
 
 type Response = { text?: string; content?: unknown; unfinished?: boolean };
 type Content = ReturnType<typeof filterPersistableAbortContent>;
@@ -48,14 +49,18 @@ export function createChatFinalization<T>({
   createdAt,
   provider,
   signal,
+  legacyHandoff,
   failure,
 }: {
   jobs: Jobs;
-  config?: Partial<Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs'>>;
+  config?: Partial<
+    Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs' | 'redisGenerationLease'>
+  >;
   streamId: string;
   createdAt: number;
   provider?: string;
   signal: AbortSignal;
+  legacyHandoff?: boolean;
   failure: Failure<T>;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
@@ -81,9 +86,21 @@ export function createChatFinalization<T>({
       const timeout =
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
-      const started = redis
-        ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
-        : await jobs.beginProviderExecution(streamId, createdAt, provider);
+      const lease = redis ? config?.redisGenerationLease : undefined;
+      let started: boolean | undefined;
+      if (redis && !legacyHandoff && jobs.beginFencedChatProvider && lease !== false) {
+        started = await jobs.beginFencedChatProvider(streamId, createdAt, provider, timeout, lease);
+      } else if (redis) {
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          undefined,
+          timeout,
+        );
+      } else {
+        started = await jobs.beginProviderExecution(streamId, createdAt, provider);
+      }
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',

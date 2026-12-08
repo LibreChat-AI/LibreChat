@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
   ConversationMethods,
   MessageMethods,
@@ -17,6 +17,7 @@ import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
+import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
 import { resolveAbortedTurnPersistence } from './compaction';
@@ -315,12 +316,25 @@ export async function stopGeneration(
           user.id,
           fixed?.conversationId ?? streamId,
           () =>
-            persistStoppedTurn(pending, {
-              input,
-              deps,
-              shouldPruneCheckpoint,
-              checkpointNamespace,
-              checkpointGeneration,
+            withGenerationWrites(() => {
+              const job = pending.jobData;
+              if (job?.providerWritesFenced) {
+                bindGenerationWrites(
+                  {
+                    user: job.userId,
+                    tenantId: job.tenantId,
+                    conversationId: job.conversationId ?? streamId,
+                  },
+                  job.providerWriteEpoch ?? generationWriteEpoch(job.createdAt),
+                );
+              }
+              return persistStoppedTurn(pending, {
+                input,
+                deps,
+                shouldPruneCheckpoint,
+                checkpointNamespace,
+                checkpointGeneration,
+              });
             }),
         );
       if (!fixed) return save();
