@@ -221,6 +221,12 @@ export type FollowedChat = {
    */
   isFollowing: boolean;
   /**
+   * Whether the chat has stopped streaming but is not yet free for the next turn: a turn sent
+   * from here is still being concluded (its stop answered, its rows completed or read back), or
+   * the stored messages are being read back after a run. Until it is over, `canSend` says no.
+   */
+  isSettling: boolean;
+  /**
    * Whether the last attachment left nothing to follow: no generation was running, or its stream
    * dropped and could not be attached again. With `live` set, the run is out of this chat's reach.
    * False until an attachment has been tried, so a caller does not read "not yet" as "never".
@@ -408,6 +414,7 @@ export function useFollowChat({
     isError: false,
   });
   const [following, setFollowing] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [unattached, setUnattached] = useState(false);
   const wasLive = useRef(false);
 
@@ -433,6 +440,17 @@ export function useFollowChat({
     let driving = false;
     /** Reads of the stored rows in flight, each of which replaces the list when it lands. */
     let reads = 0;
+    /** Turns sent from here whose end is still being concluded. */
+    let concluding = 0;
+    /**
+     * Says whether the chat is settling, as `canSend` would refuse a turn for it. A read before the
+     * first load is the load itself, which `isLoading` already says.
+     */
+    const publishSettling = (): void => {
+      if (!stale) {
+        setSettling(concluding > 0 || (loaded && reads > 0));
+      }
+    };
     let serverRows: TMessage[] = [];
     /** The reader's stop in flight, which the turn it ends waits for instead of reattaching. */
     let stopping: Promise<void> | undefined;
@@ -828,6 +846,7 @@ export function useFollowChat({
      */
     const read = async (): Promise<void> => {
       reads += 1;
+      publishSettling();
       try {
         const page = toPage(await host.current.loadMessages());
         if (stale) {
@@ -849,6 +868,7 @@ export function useFollowChat({
         settled();
       } finally {
         reads -= 1;
+        publishSettling();
       }
     };
 
@@ -1320,12 +1340,17 @@ export function useFollowChat({
         return false;
       }
       driving = true;
+      concluding += 1;
+      publishSettling();
       sent = turn;
       attachment = current;
-      void sending.then(
-        () => conclude(turn, current),
-        () => conclude(turn, current),
-      );
+      /** The pane reads as busy until the turn is fully over, not only until its stream ends. */
+      const concluded = (): Promise<void> =>
+        conclude(turn, current).finally(() => {
+          concluding -= 1;
+          publishSettling();
+        });
+      void sending.then(concluded, concluded);
       return true;
     };
 
@@ -1333,6 +1358,7 @@ export function useFollowChat({
     setHistory({ id, hasEarlier: false, isLoading: false, isError: false });
     setLoad({ id, attempt, state: 'loading' });
     setFollowing(false);
+    setSettling(false);
     setUnattached(false);
     void open();
 
@@ -1402,6 +1428,7 @@ export function useFollowChat({
     error,
     isLoading: state === 'loading',
     isFollowing: following && current != null,
+    isSettling: settling && current != null,
     isUnattached: unattached && current != null,
     isLoadError: state === 'error',
     retry,

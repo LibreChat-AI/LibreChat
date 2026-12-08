@@ -53,6 +53,7 @@ const followedChat = (overrides: Partial<FollowedChat> = {}): FollowedChat => ({
   error: undefined,
   isLoading: false,
   isFollowing: false,
+  isSettling: false,
   isUnattached: false,
   isLoadError: false,
   retry: () => undefined,
