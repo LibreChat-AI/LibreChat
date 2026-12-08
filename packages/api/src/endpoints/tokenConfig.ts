@@ -13,7 +13,7 @@ import type { Response } from 'express';
 import type { EndpointTokenConfig, ServerRequest } from '~/types';
 import type { RequestModelsConfigResult } from './config/service';
 import type { TokenomicsDeps } from '~/endpoints/pricing';
-import { getTokenConfigKey } from '~/endpoints/custom/initialize';
+import { getTokenConfigKey, toFreeTokenConfig } from '~/endpoints/custom/initialize';
 import { getGoogleTokenConfig } from '~/endpoints/google/pricing';
 import { buildTokenConfigMap } from '~/endpoints/pricing';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -89,16 +89,19 @@ export async function resolveTokenConfigMap(
     if (!name || !Object.prototype.hasOwnProperty.call(modelsConfig, name)) {
       continue;
     }
+    let resolvedConfig: EndpointTokenConfig | undefined;
     if (endpointConfig.tokenConfig != null) {
-      endpointTokenConfigs[name] = endpointConfig.tokenConfig as EndpointTokenConfig;
-      continue;
+      resolvedConfig = endpointConfig.tokenConfig as EndpointTokenConfig;
+    } else {
+      /** Model fetches and chat initialization both store under this key,
+       *  user-scoped whenever the fetched config can be user-specific */
+      const tokenKey = getTokenConfigKey(endpointConfig, name, userId, tenantId);
+      resolvedConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
     }
-    /** Model fetches and chat initialization both store under this key —
-     *  user-scoped whenever the fetched config can be user-specific */
-    const tokenKey = getTokenConfigKey(endpointConfig, name, userId, tenantId);
-    const cached = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
-    if (cached) {
-      endpointTokenConfigs[name] = cached;
+    if (endpointConfig.freeOfCharge === true) {
+      endpointTokenConfigs[name] = toFreeTokenConfig(resolvedConfig);
+    } else if (resolvedConfig) {
+      endpointTokenConfigs[name] = resolvedConfig;
     }
   }
 

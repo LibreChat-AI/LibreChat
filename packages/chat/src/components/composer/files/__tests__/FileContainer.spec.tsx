@@ -3,9 +3,10 @@
  */
 import React from 'react';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type { TFile } from 'librechat-data-provider';
+import { isTextOverflowing, splitFilename } from '../filename';
 import FileContainer from '../FileContainer';
 
 jest.mock('../kinds', () => ({
@@ -37,18 +38,24 @@ describe('FileContainer chip label', () => {
      * `displayFilename(file.filename)` call here would strip the suffix
      * and turn `report-abc123.pdf` into `report.pdf`. Stripping is now
      * opt-in via `displayName`, so upload chips show the raw name. */
-    render(<FileContainer file={baseFile({ filename: 'report-abc123.pdf' })} />);
-    expect(screen.getByText('report-abc123.pdf')).toBeInTheDocument();
+    const { container } = render(
+      <FileContainer file={baseFile({ filename: 'report-abc123.pdf' })} />,
+    );
+    expect(screen.getByRole('button', { name: 'report-abc123.pdf' })).toBeInTheDocument();
+    expect(container.querySelector('.font-medium')).toHaveTextContent(/^report-abc123\.pdf$/);
+    expect(screen.getByText('report-abc123')).toBeInTheDocument();
+    expect(screen.getByText('.pdf')).toBeInTheDocument();
   });
 
   it('uses `displayName` when supplied (artifact context opts in)', () => {
-    render(
+    const { container } = render(
       <FileContainer
         file={baseFile({ filename: 'archive-deadbe.zip', type: 'application/zip' })}
         displayName="archive.zip"
       />,
     );
-    expect(screen.getByText('archive.zip')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'archive.zip' })).toBeInTheDocument();
+    expect(container.querySelector('.font-medium')).toHaveTextContent(/^archive\.zip$/);
     expect(screen.queryByText(/-deadbe/)).not.toBeInTheDocument();
   });
 
@@ -214,10 +221,9 @@ describe('FileContainer text preview', () => {
     const preview = screen.getByText('The actual clipboard content with a second line');
     expect(preview).toHaveAttribute('title', text);
     expect(preview.textContent).toBe(text);
-    expect(screen.getByRole('button', { name: 'pasted-text.txt' })).toHaveAccessibleDescription(
-      text,
-    );
-    expect(screen.getByText('pasted-text.txt')).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: 'pasted-text.txt' });
+    expect(button).toHaveAccessibleDescription(text);
+    expect(button).toHaveTextContent('pasted-text.txt');
     expect(screen.queryByTestId('file-preview')).not.toBeInTheDocument();
     expect(screen.queryByText('Plain')).not.toBeInTheDocument();
   });
@@ -343,5 +349,163 @@ describe('FileContainer text preview', () => {
 
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
     expect(container.querySelector('svg.spinner')).toBeNull();
+  });
+});
+
+describe('splitFilename and FileContainer overflow presentation', () => {
+  it.each([
+    ['report.pdf', { stem: 'report', extension: '.pdf' }],
+    [
+      'Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf',
+      { stem: 'Q3 Board Deck — FINAL (revised) v12 [approved by legal]', extension: '.pdf' },
+    ],
+    [
+      'Benachrichtigungseinstellungen_Đặng Thị Ngọc Hân_نور الهدى عبد الرحمن.csv',
+      {
+        stem: 'Benachrichtigungseinstellungen_Đặng Thị Ngọc Hân_نور الهدى عبد الرحمن',
+        extension: '.csv',
+      },
+    ],
+    [
+      'quarterly-budget.superlongpathologicalextensionname1234567890',
+      {
+        stem: 'quarterly-budget',
+        extension: '.superlongpathologicalextensionname1234567890',
+      },
+    ],
+    ['.env', { stem: '.env', extension: '' }],
+    ['.gitignore', { stem: '.gitignore', extension: '' }],
+    ['.env.local', { stem: '.env', extension: '.local' }],
+    ['..hidden', { stem: '..hidden', extension: '' }],
+    ['Makefile', { stem: 'Makefile', extension: '' }],
+    ['trailing.', { stem: 'trailing.', extension: '' }],
+    ['Dr. Jane Smith — Contract', { stem: 'Dr. Jane Smith — Contract', extension: '' }],
+    ['', { stem: '', extension: '' }],
+  ])('splits %j into stem and extension', (input, expected) => {
+    expect(splitFilename(input)).toEqual(expected);
+  });
+
+  it('ignores 1px rounding differences when checking overflow', () => {
+    const el = document.createElement('span');
+    Object.defineProperty(el, 'clientWidth', { value: 100, configurable: true });
+    Object.defineProperty(el, 'scrollWidth', { value: 101, configurable: true });
+    expect(isTextOverflowing(el)).toBe(false);
+    Object.defineProperty(el, 'scrollWidth', { value: 120, configurable: true });
+    expect(isTextOverflowing(el)).toBe(true);
+  });
+
+  it('isolates stem inside dir=auto wrapper and LTR extension with bdi, bounds long extensions, and omits native filename title', () => {
+    const filename = 'Benachrichtigungseinstellungen_Đặng Thị Ngọc Hân_نور الهدى عبد الرحمن.csv';
+    const { container } = render(<FileContainer file={baseFile({ filename })} />);
+
+    const targets = container.querySelectorAll('[data-overflow-target]');
+    expect(targets).toHaveLength(2);
+    expect(targets[0].tagName).toBe('SPAN');
+    expect(targets[0]).toHaveTextContent(
+      'Benachrichtigungseinstellungen_Đặng Thị Ngọc Hân_نور الهدى عبد الرحمن',
+    );
+    expect(targets[0].parentElement).toHaveAttribute('dir', 'auto');
+    expect(targets[1].tagName).toBe('BDI');
+    expect(targets[1]).toHaveTextContent('.csv');
+    expect(targets[1]).toHaveAttribute('dir', 'ltr');
+    expect(targets[1].className).toContain('max-w-[45cqi]');
+    expect(targets[1].className).toContain('shrink-0');
+    expect(targets[0].parentElement?.parentElement?.className).toContain('@container');
+    expect(targets[0].parentElement?.parentElement?.className).toContain('w-full');
+    expect(container.querySelector(`[title="${filename}"]`)).toBeNull();
+  });
+
+  it('caps extension width against the available filename column rather than short intrinsic text width', () => {
+    const { container, rerender } = render(
+      <FileContainer file={baseFile({ filename: 'a.json' })} />,
+    );
+    const column = container.querySelector('.\\@container');
+    expect(column).not.toBeNull();
+    expect(column?.className).toContain('w-full');
+    const ext = container.querySelector('bdi');
+    expect(ext).toHaveTextContent('.json');
+    expect(ext?.className).toContain('max-w-[45cqi]');
+    expect(ext?.className).not.toContain('max-w-[45%]');
+
+    rerender(
+      <FileContainer
+        file={baseFile({ filename: 'x.xlsx', type: 'text/plain' })}
+        textPreview="preview snippet"
+      />,
+    );
+    const previewColumn = container.querySelector('.\\@container');
+    expect(previewColumn?.className).toContain('flex-1');
+    expect(container.querySelector('bdi')).toHaveTextContent('.xlsx');
+  });
+
+  it('renders dotfiles and extensionless files in a single dir=auto target without splitting', () => {
+    const { container, rerender } = render(<FileContainer file={baseFile({ filename: '.env' })} />);
+    expect(container.querySelectorAll('[data-overflow-target]')).toHaveLength(1);
+    expect(container.querySelector('[data-overflow-target]')).toHaveTextContent('.env');
+    expect(container.querySelector('bdi')).toBeNull();
+
+    rerender(<FileContainer file={baseFile({ filename: 'Makefile' })} />);
+    expect(container.querySelectorAll('[data-overflow-target]')).toHaveLength(1);
+    expect(container.querySelector('[data-overflow-target]')).toHaveTextContent('Makefile');
+    expect(container.querySelector('bdi')).toBeNull();
+  });
+
+  it('shows TooltipAnchor on hover and keyboard focus only when stem or extension overflows', async () => {
+    jest.useFakeTimers();
+    const settle = (ms: number) =>
+      act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+    try {
+      const filename = 'Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf';
+      const { container } = render(
+        <FileContainer file={baseFile({ filename })} onClick={jest.fn()} />,
+      );
+      const button = screen.getByRole('button', { name: filename });
+      const [stemEl, extEl] = Array.from(container.querySelectorAll('[data-overflow-target]'));
+
+      // Unclipped: neither hover nor keyboard focus shows a tooltip.
+      Object.defineProperty(stemEl, 'clientWidth', { value: 140, configurable: true });
+      Object.defineProperty(stemEl, 'scrollWidth', { value: 140, configurable: true });
+      Object.defineProperty(extEl, 'clientWidth', { value: 30, configurable: true });
+      Object.defineProperty(extEl, 'scrollWidth', { value: 30, configurable: true });
+
+      fireEvent.mouseEnter(button);
+      fireEvent.mouseMove(button, { screenX: 10, screenY: 10 });
+      await settle(600);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => {
+        button.focus();
+      });
+      await settle(100);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      act(() => {
+        button.blur();
+      });
+
+      // Clipped stem: hover shows full filename tooltip.
+      Object.defineProperty(stemEl, 'scrollWidth', { value: 320, configurable: true });
+      fireEvent.mouseLeave(button);
+      fireEvent.mouseEnter(button);
+      fireEvent.mouseMove(button, { screenX: 25, screenY: 10 });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent(filename);
+
+      // Clipped extension with keyboard focus: tooltip shows full filename.
+      fireEvent.mouseLeave(button);
+      Object.defineProperty(stemEl, 'scrollWidth', { value: 140, configurable: true });
+      Object.defineProperty(extEl, 'scrollWidth', { value: 240, configurable: true });
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => {
+        button.focus();
+      });
+      await settle(100);
+      expect(screen.getByRole('tooltip')).toHaveTextContent(filename);
+    } finally {
+      jest.runOnlyPendingTimers();
+      jest.useRealTimers();
+    }
   });
 });

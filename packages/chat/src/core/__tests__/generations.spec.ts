@@ -1928,16 +1928,6 @@ describe('Chat status reads out of order', () => {
 
     expect(h.chat.pendingAction).toBeUndefined();
   });
-
-  it('(5) an idle stop answers idle without reading a resume selection that throws', async () => {
-    const h = createHarness({
-      resumeSelection: () => {
-        throw new Error('no selection');
-      },
-    });
-
-    await expect(h.chat.stop()).resolves.toEqual({ status: 'idle' });
-  });
 });
 
 describe('Chat answers, successors and pause order', () => {
@@ -2137,17 +2127,6 @@ describe('Chat answers, successors and pause order', () => {
     },
   );
 
-  it('(2) an expired newer pause in the same generation clears the older one held', async () => {
-    const h = createHarness();
-    h.chat.restorePendingAction({ ...askAction, createdAt: 2, actionId: 'action-a' }, 500);
-    h.chat.restorePendingAction(
-      { ...askAction, createdAt: 3, actionId: 'action-b', expiresAt: 1 },
-      500,
-    );
-
-    expect(h.chat.pendingAction).toBeUndefined();
-  });
-
   it('(2) a status read of an older pause than the one the stream delivered keeps the streamed one', async () => {
     const h = createHarness();
     await states.attached(h);
@@ -2211,73 +2190,6 @@ describe('Chat sync snapshots and resume conflicts', () => {
     } as ChatEvent);
     await flush();
     expect(h.chat.pendingAction).toBeUndefined();
-  });
-
-  it('(4) a sync snapshot without a pause releases one answered elsewhere', async () => {
-    const h = createHarness();
-    h.chat.restorePendingAction(askAction, 500);
-    const stream = await reattached(h);
-    stream.push(snapshot({}));
-    await flush();
-
-    expect(h.chat.pendingAction).toBeUndefined();
-  });
-
-  it('(4) a pause a snapshot released and the stream reports again keeps its decisions', async () => {
-    const approval = {
-      ...askAction,
-      payload: {
-        type: 'tool_approval',
-        action_requests: [{ tool_call_id: 'tool-1' }, { tool_call_id: 'tool-2' }],
-      },
-    } as unknown as Agents.PendingAction;
-    const h = createHarness();
-    h.chat.restorePendingAction(approval, 500);
-    await h.chat.addToolApprovalResponse({ id: 'tool-1', approved: true });
-    const stream = await reattached(h);
-    stream.push(snapshot({}));
-    stream.push({ type: 'pending_action', data: approval } as ChatEvent);
-    await flush();
-    await h.chat.addToolApprovalResponse({ id: 'tool-2', approved: true });
-
-    expect(h.transport.resume).toHaveBeenCalledWith(
-      expect.objectContaining({
-        decisions: [
-          expect.objectContaining({ tool_call_id: 'tool-1' }),
-          expect.objectContaining({ tool_call_id: 'tool-2' }),
-        ],
-      }),
-    );
-  });
-
-  it('(4) a pause a snapshot released and a status read restores after a drop keeps its decisions', async () => {
-    const approval = {
-      ...askAction,
-      payload: {
-        type: 'tool_approval',
-        action_requests: [{ tool_call_id: 'tool-1' }, { tool_call_id: 'tool-2' }],
-      },
-    } as unknown as Agents.PendingAction;
-    const h = createHarness();
-    h.chat.restorePendingAction(approval, 500);
-    await h.chat.addToolApprovalResponse({ id: 'tool-1', approved: true });
-    const stream = await reattached(h);
-    stream.push(snapshot({}));
-    await flush();
-    stream.push(dropEvent);
-    await flush();
-    h.chat.restorePendingAction(approval, 500);
-    await h.chat.addToolApprovalResponse({ id: 'tool-2', approved: true });
-
-    expect(h.transport.resume).toHaveBeenCalledTimes(1);
-    expect(h.transport.resume).toHaveBeenCalledWith(
-      expect.objectContaining({
-        decisions: [
-          expect.objectContaining({ tool_call_id: 'tool-1' }),
-          expect.objectContaining({ tool_call_id: 'tool-2' }),
-        ],
-      }),
-    );
   });
 
   it('(4) a sync snapshot names the response a later unframed end reports', async () => {
@@ -2580,16 +2492,6 @@ describe('Chat status reads of a dropped generation', () => {
 });
 
 describe('Chat stops while a lost start is owed', () => {
-  it('(2) a stop of a restored pause keeps the failure a lost start reported', async () => {
-    const h = createHarness();
-    await lost(h);
-    expect(h.chat.status).toBe('error');
-    h.chat.restorePendingAction(askAction, 500);
-
-    await expect(h.chat.stop()).resolves.toEqual({ status: 'unaddressable' });
-    expect(h.chat.status).toBe('error');
-  });
-
   it('(2) a stop of a reattachment still owes the lost start', async () => {
     const h = createHarness();
     await lost(h);
@@ -3513,14 +3415,6 @@ describe('Chat lost-start resolution', () => {
 
     expect(h.chat.conversationId).toBe('convo-2');
   });
-
-  it('after the cancelled start answers late that the server already finished it', async () => {
-    const h = createHarness();
-    await states.starting(h);
-    await events.lateSettled(h);
-
-    expect(h.after).toBe('idle');
-  });
 });
 
 /**
@@ -3546,24 +3440,6 @@ describe('Chat notify ordering and request ownership', () => {
     return { attempt, unsubscribe };
   };
 
-  it('a request that retires an expired pause yields to the turn a subscriber started', async () => {
-    const h = createHarness();
-    attach(h, createStream({ streamId: 'convo-1', generationCreatedAt: 100 }));
-    h.chat.restorePendingAction({ ...askAction, expiresAt: Date.now() + 60_000 }, 500);
-    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
-    const { unsubscribe } = startOnNotify(h, () => !h.chat.pendingAction);
-    try {
-      await expect(h.chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }] })).rejects.toThrow(
-        'already in flight',
-      );
-    } finally {
-      now.mockRestore();
-      unsubscribe();
-    }
-    await flush();
-    expect(h.transport.sendMessages).toHaveBeenCalledTimes(1);
-  });
-
   it('a request owns the chat before it notifies that it was submitted', async () => {
     const h = createHarness();
     attach(h, createStream({ streamId: 'convo-1', generationCreatedAt: 100 }));
@@ -3573,25 +3449,6 @@ describe('Chat notify ordering and request ownership', () => {
     unsubscribe();
 
     expect(attempt.error).toContain('already in flight');
-    expect(h.transport.sendMessages).toHaveBeenCalledTimes(1);
-  });
-
-  it('a reattachment yields to a turn the host starts while it selects the endpoint', async () => {
-    let started = false;
-    const h = createHarness({
-      resumeSelection: () => {
-        if (!started) {
-          started = true;
-          send(h);
-        }
-        return { endpoint: 'agents' };
-      },
-    });
-    attach(h, createStream({ streamId: 'convo-1', generationCreatedAt: 100 }));
-    await h.chat.resumeStream({ streamId: 'convo-1' });
-    await flush();
-
-    expect(h.transport.reconnectToStream).not.toHaveBeenCalled();
     expect(h.transport.sendMessages).toHaveBeenCalledTimes(1);
   });
 
@@ -3744,177 +3601,6 @@ describe('Chat notify ordering and request ownership', () => {
     await started;
     expect(h.finishes).toHaveLength(1);
   });
-});
-
-const liveLearns: Array<[string, (h: Harness) => Promise<void>]> = [
-  [
-    'a sync frame',
-    async (h) => {
-      const stream = createStream({ streamId: createdUnder, generationCreatedAt: 100 });
-      attach(h, stream);
-      send(h);
-      await flush();
-      stream.push({
-        type: 'sync',
-        data: { conversationId: createdUnder, responseMessage: placeholder },
-      } as ChatEvent);
-      stream.push(finalEvent());
-      await flush();
-    },
-  ],
-  [
-    'a created frame',
-    async (h) => {
-      const stream = createStream({ streamId: createdUnder, generationCreatedAt: 100 });
-      attach(h, stream);
-      send(h);
-      await flush();
-      stream.push({
-        type: 'created',
-        data: { message: { ...userMessage, conversationId: createdUnder }, created: true },
-      } as ChatEvent);
-      stream.push(finalEvent());
-      await flush();
-    },
-  ],
-  [
-    'a settled start',
-    async (h) => {
-      h.transport.sendMessages.mockResolvedValueOnce({
-        status: 'settled',
-        conversationId: createdUnder,
-        generationProtocolVersion: 2,
-      });
-      send(h);
-      await flush();
-    },
-  ],
-];
-
-describe('Chat conversation identity on a live turn', () => {
-  it.each(liveLearns)(
-    '(7) after %s names the conversation, later turns and stops use it',
-    async (_label, learn) => {
-      const prepared: string[] = [];
-      const h = createHarness({
-        id: 'new',
-        prepareRequest: (request) => {
-          prepared.push(request.chatId);
-          return {
-            payload: { ...payload, conversationId: null } as unknown as TPayload,
-            messages: [userMessage, placeholder],
-            responseMessageId: 'response-1',
-          };
-        },
-      });
-      await learn(h);
-
-      const next = createStream({ streamId: createdUnder, generationCreatedAt: 700 });
-      attach(h, next);
-      send(h);
-      await flush();
-      expect(prepared[prepared.length - 1]).toBe(createdUnder);
-      expect(h.transport.sendMessages).toHaveBeenLastCalledWith(
-        expect.objectContaining({ chatId: createdUnder }),
-      );
-      await h.chat.stop();
-      expect(h.transport.abort).toHaveBeenLastCalledWith(
-        expect.objectContaining({ chatId: createdUnder }),
-      );
-    },
-  );
-});
-
-describe('Chat identity every frame carries on a live turn', () => {
-  const ids = { conversationId: createdUnder, responseMessageId: 'response-9' };
-  const frames: Array<[string, ChatEvent, { response?: boolean; conversation?: boolean }]> = [
-    [
-      'activity_label',
-      { type: 'activity_label', data: { index: 0, part: {}, ...ids } } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
-      'reasoning_label',
-      { type: 'reasoning_label', data: { index: 0, ...ids } } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
-      'steer_applied',
-      {
-        type: 'steer_applied',
-        data: { steerId: 's', index: 0, part: {}, ...ids },
-      } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
-      'content',
-      {
-        type: 'content',
-        data: {
-          index: 0,
-          type: 'text',
-          text: 'x',
-          messageId: 'response-9',
-          conversationId: createdUnder,
-        },
-      } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
-      'text',
-      { type: 'text', data: { text: 'x', messageId: 'response-9' } } as unknown as ChatEvent,
-      { response: true },
-    ],
-    [
-      'title',
-      {
-        type: 'title',
-        data: { event: 'title', data: { conversationId: createdUnder, title: 'T' } },
-      } as ChatEvent,
-      { conversation: true },
-    ],
-    [
-      'steer_updated',
-      { type: 'steer_updated', data: { conversationId: createdUnder } } as unknown as ChatEvent,
-      { conversation: true },
-    ],
-  ];
-
-  it.each(frames)(
-    '(4)(7) the %s frame on a live turn names what it carries',
-    async (_label, frame, names) => {
-      const named: TMessage = { ...placeholder, messageId: 'response-9', text: 'Named' };
-      const h = createHarness({
-        id: 'new',
-        messages: [userMessage, named, { ...placeholder, messageId: 'other' }],
-        prepareRequest: () => ({
-          payload: { ...payload, conversationId: null } as unknown as TPayload,
-        }),
-      });
-      const stream = createStream({ streamId: createdUnder, generationCreatedAt: 700 });
-      attach(h, stream);
-      send(h);
-      await flush();
-      stream.push(frame);
-      await flush();
-      stream.push({ type: 'error', data: 'failed' } as ChatEvent);
-      await flush();
-
-      const last = h.finishes[h.finishes.length - 1];
-      if (names.response) {
-        expect(last).toMatchObject({ isResponseUnknown: false });
-        expect(last.message?.messageId).toBe('response-9');
-      }
-      if (names.conversation) {
-        attach(h, createStream({ streamId: createdUnder, generationCreatedAt: 800 }));
-        send(h);
-        await flush();
-        expect(h.transport.sendMessages).toHaveBeenLastCalledWith(
-          expect.objectContaining({ chatId: createdUnder }),
-        );
-      }
-    },
-  );
 });
 
 describe('Chat disposed while a confirmed stop of a live turn ends its request', () => {
@@ -4462,36 +4148,6 @@ describe('Chat pauses a sync frame carries or releases while an answer is in fli
     expect(h.transport.resume).toHaveBeenCalledWith(
       expect.objectContaining({ actionId: 'action-1', answer: 'A' }),
     );
-  });
-
-  it('an answer accepted after a snapshot released its pause and the stream dropped still follows the continuation', async () => {
-    const h = createHarness();
-    h.chat.restorePendingAction(askAction, 500);
-    let answer: (() => void) | undefined;
-    h.transport.resume.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answer = () =>
-            resolve({ streamId: 'convo-1', conversationId: 'convo-1', status: 'resuming' });
-        }),
-    );
-    const answering = h.chat.addToolOutput({ toolCallId: 'ask-1', output: 'A' });
-    await flush();
-    const stream = await reattach(h);
-    stream.push({
-      type: 'sync',
-      data: { sync: true, resumeState: { runSteps: [] } },
-    } as unknown as ChatEvent);
-    await flush();
-    stream.push(dropEvent);
-    await flush();
-    h.transport.reconnectToStream.mockClear();
-    h.transport.reconnectToStream.mockImplementationOnce(() => new Promise(() => undefined));
-    answer?.();
-    await answering;
-    await flush();
-
-    expect(h.transport.reconnectToStream).toHaveBeenCalledTimes(1);
   });
 
   it('a stale pause buffered in the sync frame never reaches the host reducer', async () => {

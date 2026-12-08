@@ -212,6 +212,89 @@ describe('resolveTokenConfigMap', () => {
     expect(map.MyProxy['custom-model'].prompt).toBeUndefined();
     expect(map.MyProxy['custom-model'].completion).toBeUndefined();
   });
+
+  it('reports zero rates for freeOfCharge custom endpoints while preserving context windows', async () => {
+    const appConfig = appConfigWith([
+      {
+        name: 'LocalOllama',
+        freeOfCharge: true,
+        tokenConfig: { 'local-model': { prompt: 5, completion: 15, context: 65536 } },
+      },
+    ]);
+
+    const map = await resolveTokenConfigMap(
+      {
+        appConfig,
+        modelsConfig: { LocalOllama: ['local-model', 'gpt-4o'] },
+        userId: 'user-1',
+      },
+      deps,
+    );
+
+    expect(map.LocalOllama['local-model']).toEqual({
+      context: 65536,
+      prompt: 0,
+      completion: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+    });
+    expect(map.LocalOllama['gpt-4o']).toMatchObject({
+      prompt: 0,
+      completion: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+    });
+    expect(map.LocalOllama['gpt-4o'].context).toBeGreaterThan(100000);
+  });
+
+  it('omits pricing for freeOfCharge endpoints when contextCost is disabled', async () => {
+    const appConfig = appConfigWith([{ name: 'LocalOllama', freeOfCharge: true }], false);
+
+    const map = await resolveTokenConfigMap(
+      {
+        appConfig,
+        modelsConfig: { LocalOllama: ['gpt-4o'] },
+        userId: 'user-1',
+      },
+      deps,
+    );
+
+    expect(map.LocalOllama['gpt-4o'].context).toBeGreaterThan(100000);
+    expect(map.LocalOllama['gpt-4o'].prompt).toBeUndefined();
+    expect(map.LocalOllama['gpt-4o'].completion).toBeUndefined();
+  });
+
+  it('preserves cached context windows without mutating the cache for freeOfCharge endpoints', async () => {
+    const cached = { 'cached-model': { prompt: 3, completion: 9, context: 24000 } };
+    mockCacheGet.mockResolvedValue(cached);
+    const appConfig = appConfigWith([
+      { name: 'FreeProxy', freeOfCharge: true, models: { fetch: true } },
+    ]);
+
+    const map = await resolveTokenConfigMap(
+      {
+        appConfig,
+        modelsConfig: { FreeProxy: ['cached-model', 'unlisted-model'] },
+        userId: 'user-1',
+      },
+      deps,
+    );
+
+    expect(map.FreeProxy['cached-model']).toEqual({
+      context: 24000,
+      prompt: 0,
+      completion: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+    });
+    expect(map.FreeProxy['unlisted-model']).toEqual({
+      prompt: 0,
+      completion: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+    });
+    expect(cached['cached-model']).toEqual({ prompt: 3, completion: 9, context: 24000 });
+  });
 });
 
 describe('scoped token config controller', () => {

@@ -1,3 +1,4 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { EventActivityOutcome } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
 import type { EventLogRecord } from '~/models/eventLog';
@@ -37,7 +38,7 @@ export type EventLogDecision =
   | (EventLogDraft & { outcome: 'skipped'; reason: string; rule?: number });
 
 /** How a claimed event ended up: queued under a delivery key, a replay, or not queued. */
-export interface EventLogSettlement {
+interface RoutedEventSettlement {
   key: string;
   outcome: Extract<EventActivityOutcome, 'queued' | 'duplicate' | 'failed'>;
   delivery?: string;
@@ -45,6 +46,10 @@ export interface EventLogSettlement {
   /** Whether what was queued started a conversation or continued one, once that is known. */
   mode?: 'start' | 'continue';
 }
+
+export type EventLogSettlement =
+  | RoutedEventSettlement
+  | { key: string; outcome: 'skipped'; delivery: string };
 
 /** One entry as an owner's read is handed it. */
 export type EventLogEntry = Omit<EventLogRecord, 'user' | 'tenantId' | 'expiresAt'> & {
@@ -75,6 +80,8 @@ export type EventLogs = {
    * so an event that once continued a chat cannot start another when it is delivered again.
    */
   decide: (decisions: readonly EventLogDecision[]) => Promise<Set<string>>;
+  /** Records an accepted manual delivery once, independently of its execution outcome. */
+  recordManual: (draft: EventLogDraft, delivery: string) => Promise<void>;
   /** Writes how each claimed event ended up, in one round trip. */
   settle: (settlements: readonly EventLogSettlement[]) => Promise<void>;
   /**
@@ -197,32 +204,60 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     return handled;
   }
 
+  async function recordManual(draft: EventLogDraft, delivery: string): Promise<void> {
+    await indexed();
+    await within(draft.tenantId ?? null, async () => {
+      try {
+        await Model.updateOne(
+          { key: draft.key, tenantId: draft.tenantId ?? null },
+          { $setOnInsert: { ...stored(draft), outcome: 'queued', mode: 'start', delivery } },
+          { upsert: true },
+        );
+      } catch (error) {
+        // The same delivery can be reclaimed while an earlier write is in flight.
+        if ((error as { code?: number })?.code !== DUPLICATE_KEY) throw error;
+      }
+    });
+  }
+
   async function settle(settlements: readonly EventLogSettlement[]): Promise<void> {
     if (settlements.length === 0) return;
     // A key names one entry wherever it is, so this is written as the system.
     await runAsSystem(async () => {
       await tenantSafeBulkWrite(
         Model,
-        settlements.map(({ key, outcome, delivery, reason, mode }) => ({
-          updateOne: {
-            // Queued takes over from whatever a racing or earlier settlement wrote; anything
-            // else settles only an entry still pending.
-            filter:
-              outcome === 'queued'
-                ? { key, outcome: { $ne: 'queued' } }
-                : { key, outcome: 'pending' },
-            update: {
-              $set: {
-                outcome,
-                ...(delivery != null && { delivery }),
-                ...(reason != null && { reason }),
-                ...(mode != null && { mode }),
+        settlements.map((settlement) => {
+          const { key, outcome, delivery } = settlement;
+          if (outcome === 'skipped') {
+            return {
+              updateOne: {
+                filter: { key, delivery, type: MANUAL_SUBSCRIPTION_EVENT, outcome: 'queued' },
+                update: { $set: { outcome } },
               },
-              // A queued run supersedes why an earlier settlement said it was not queued.
-              ...(outcome === 'queued' && { $unset: { reason: 1, rule: 1 } }),
+            };
+          }
+          const { reason, mode } = settlement;
+          return {
+            updateOne: {
+              // Queued takes over from whatever a racing or earlier settlement wrote; anything
+              // else settles only an entry still pending.
+              filter:
+                outcome === 'queued'
+                  ? { key, outcome: { $ne: 'queued' } }
+                  : { key, outcome: 'pending' },
+              update: {
+                $set: {
+                  outcome,
+                  ...(delivery != null && { delivery }),
+                  ...(reason != null && { reason }),
+                  ...(mode != null && { mode }),
+                },
+                // A queued run supersedes why an earlier settlement said it was not queued.
+                ...(outcome === 'queued' && { $unset: { reason: 1, rule: 1 } }),
+              },
             },
-          },
-        })),
+          };
+        }),
         { ordered: false },
       );
     });
@@ -238,6 +273,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
       'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
         : {
+            ...tenantPartitionFilter('eventLog.list'),
             ...(scope.subscription != null && { subscription: scope.subscription }),
             ...(scope.owner != null && { user: scope.owner }),
           };
@@ -265,7 +301,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     await Model.deleteMany({ subscription, user: owner });
   }
 
-  return { decide, settle, list, forget };
+  return { decide, recordManual, settle, list, forget };
 }
 
 /** Runs a write inside one tenant, or as the system for a tenantless subscription's entries. */

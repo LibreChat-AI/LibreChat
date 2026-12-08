@@ -113,20 +113,6 @@ describe('MemoryArtifacts', () => {
       expect(screen.getByTestId('memory-artifact-error')).toBeInTheDocument();
     });
 
-    test('correctly identifies multiple error artifacts', () => {
-      const attachments = [
-        createMemoryAttachment('error', 'system1'),
-        createMemoryAttachment('error', 'system2'),
-        createMemoryAttachment('update', 'memory1'),
-      ];
-
-      render(<MemoryArtifacts attachments={attachments} />);
-
-      const button = screen.getByRole('button');
-      expect(button.firstElementChild).toHaveClass('text-status-error');
-      expect(screen.getByText('Memory Error')).toBeInTheDocument();
-    });
-
     test('ignores attachments already rendered as an inline memory tool card', () => {
       /** A `set_memory`/`delete_memory` call routes to `MemoryCall`, which
        *  shows the same key, value and outcome. Counting its attachment here

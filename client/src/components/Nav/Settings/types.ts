@@ -53,6 +53,7 @@ export interface SettingsContextValue {
   allowNameChange: boolean;
   allowEmailChange: boolean;
   passkeyLoginEnabled: boolean;
+  hasEventConnections: boolean;
   hasPullRequestConnect: boolean;
   isTwoFactorPolicyProvider: boolean;
   twoFactorEnabled: boolean;

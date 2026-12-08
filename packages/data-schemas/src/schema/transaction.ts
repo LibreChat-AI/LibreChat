@@ -65,4 +65,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
   },
 );
 
+// Bounded candidate pages for owner-scoped session inspection.
+transactionSchema.index({ user: 1, tenantId: 1, conversationId: 1, _id: -1 });
+
 export default transactionSchema;

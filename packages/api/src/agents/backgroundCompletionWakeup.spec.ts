@@ -116,6 +116,29 @@ describe('background tool completion wakeups', () => {
     jest.useRealTimers();
   });
 
+  it('leaves the result unclaimed when the target would create a persisted fork', async () => {
+    const { methods } = resolverMethods();
+    const branch = await methods.getMessages();
+    methods.getMessages.mockResolvedValueOnce([
+      ...branch,
+      {
+        messageId: 'user-only',
+        parentMessageId: 'response-1',
+        isCreatedByUser: true,
+        createdAt: new Date(NOW),
+      },
+    ]);
+    const resolve = createBackgroundToolCompletionWakeupResolver({
+      methods: methods as never,
+      getGenerationJob: async () => null,
+      getGenerationEpoch: async () => 123,
+    });
+    await expect(resolve(await envelope(), { idempotencyKey: 'delivery-1' })).resolves.toEqual({
+      status: 'settled',
+    });
+    expect(methods.claimBackgroundToolResults).not.toHaveBeenCalled();
+  });
+
   it('admits v3 receipts only when the deployment rollout gate is enabled', async () => {
     const enqueue = jest.fn<
       ReturnType<EnqueueBackgroundToolCompletion>,
@@ -801,6 +824,7 @@ describe('background tool completion wakeups', () => {
     const resolve = createBackgroundToolCompletionWakeupResolver({
       methods: methods as never,
       getGenerationJob: async () => ({ status: 'running' }),
+      getSettleMs: () => 10_000,
     });
 
     await expect(resolve(await envelope(), { idempotencyKey: 'delivery-1' })).rejects.toMatchObject(

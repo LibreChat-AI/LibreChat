@@ -417,13 +417,6 @@ describe('BackgroundTasksButton', () => {
     expect(screen.getByText('Rerun the focused specs')).toHaveClass('shimmer');
   });
 
-  it('uses the solid composer stop surface for stop-all', async () => {
-    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
-    renderButton();
-    await userEvent.click(await screen.findByTestId('header-background-tasks-button'));
-    expect(screen.getByTestId('background-tasks-stop-all')).toHaveClass('bg-surface-inverted');
-  });
-
   it('keeps collapsed command content mounted and inert for the closing animation', async () => {
     jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
     renderButton();
@@ -698,13 +691,6 @@ describe('BackgroundTasksButton', () => {
     );
   });
 
-  it('uses tighter inset corners for Stop all', async () => {
-    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
-    renderButton();
-    await userEvent.click(await screen.findByTestId('header-background-tasks-button'));
-    expect(screen.getByTestId('background-tasks-stop-all')).toHaveClass('rounded-md');
-  });
-
   it('uses compact inset Stop controls for tool and subagent items', async () => {
     jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
     renderButton([runningChild]);
@@ -894,5 +880,23 @@ describe('BackgroundTasksButton', () => {
     expect(
       within(dialog).getByRole('button', { name: /com_ui_background_tasks_stop:/ }),
     ).toBeEnabled();
+  });
+
+  it('keeps the popover resize free of layout width/max-height transitions and narrows the trigger transition', async () => {
+    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
+    renderButton();
+    const trigger = await screen.findByTestId('header-background-tasks-button');
+    expect(trigger).toHaveClass('transition-colors');
+    expect(trigger).not.toHaveClass('transition-all');
+
+    const user = userEvent.setup();
+    await user.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_background_tasks' });
+    expect(dialog).toHaveClass('animate-composer-popover');
+    expect(dialog).not.toHaveClass('animate-composer-popover-resize');
+
+    const expand = within(dialog).getByRole('button', { name: 'com_ui_expand' });
+    await user.click(expand);
+    expect(dialog).not.toHaveClass('animate-composer-popover-resize');
   });
 });

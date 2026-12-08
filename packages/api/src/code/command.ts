@@ -29,6 +29,7 @@ import {
   WORKSPACE_QUEUE_MAX_WAIT_MS,
 } from './workspace';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
+import { unknownArguments, unknownArgumentsMessage } from './arguments';
 
 const DEFAULT_OUTPUT_BYTES = 256 * 1024;
 
@@ -274,7 +275,7 @@ export function resolveAttachedWorkspaceRequestTimeoutMs(
  */
 const linkedWorktreeWorkingDirectorySchema: BoundedWorkingDirectorySchema = {
   ...attachedWorkingDirectorySchema,
-  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.`,
+  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Use create_worktree and remove_worktree when available so siblings can keep running. Git maintenance and shell-based worktree lifecycle calls still require checkout-wide admission.`,
 };
 
 export function buildAttachedWorkspaceBashSchema(
@@ -578,6 +579,12 @@ export function createAttachedWorkspaceBashTool({
     });
   }
   const actions = defaultCanExecute ? (environment?.actions ?? []) : [];
+  /** The selectors this tool checks itself stay accepted even where the schema omits them. */
+  const parameters = new Set([
+    ...Object.keys(schema.properties ?? {}),
+    'workspace',
+    'environmentAction',
+  ]);
   const bashTool = tool(
     async (
       rawInput: {
@@ -591,6 +598,10 @@ export function createAttachedWorkspaceBashTool({
       },
       config,
     ): Promise<[string, Record<string, never>]> => {
+      const unknown = unknownArguments(rawInput, parameters);
+      if (unknown.length > 0) {
+        throw new Error(unknownArgumentsMessage(BashExecutionToolDefinition.name, unknown));
+      }
       const target =
         rawInput.workspace == null || rawInput.workspace === workspaceId
           ? undefined

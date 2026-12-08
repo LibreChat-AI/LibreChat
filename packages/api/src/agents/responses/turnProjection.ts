@@ -24,7 +24,7 @@ export function projectCanonicalResponseTurn(
   if (!receipt.turnJSON) return undefined; // Failures before turn preparation have no history to materialize.
   const intent = JSON.parse(receipt.turnJSON) as ResponseTurnIntent;
   if (
-    intent.version !== 1 ||
+    (intent.version !== 1 && intent.version !== 2) ||
     intent.context.userId !== record.userId ||
     intent.conversation.conversationId !== record.conversationId ||
     intent.conversation.agent_id !== record.agentId ||
@@ -34,7 +34,7 @@ export function projectCanonicalResponseTurn(
   )
     throw new Error('Response turn projection identity changed');
   const request = JSON.parse(record.requestJSON);
-  const inputs = convertInputToMessages(request.input);
+  const inputs = convertInputToMessages(request.input, intent.version);
   if (
     (!record.resume && inputs.length !== intent.inputs.length) ||
     (record.resume && intent.inputs.length !== 0)

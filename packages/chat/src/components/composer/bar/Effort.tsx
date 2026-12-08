@@ -1,16 +1,6 @@
 import { memo, useRef, useMemo, useState, useEffect, useCallback } from 'react';
-import { CircleHelp } from 'lucide-react';
 import { Constants, reasoningOverrideSchema } from 'librechat-data-provider';
-import {
-  Button,
-  HoverCard,
-  IconButton,
-  HoverCardTrigger,
-  HoverCardContent,
-  HoverCardPortal,
-  useLocalize,
-  cn,
-} from '@librechat/client';
+import { Button, ESide, InfoHoverCard, useLocalize, cn } from '@librechat/client';
 import type { SettingDefinition, TConversation, TReasoningOverride } from 'librechat-data-provider';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import useReducedMotion from '../../../react/motion';
@@ -121,6 +111,8 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
   /** Ref drives the gesture (pointermove fires before a state flush would land);
    *  the state only feeds styling. */
   const draggingRef = useRef(false);
+  /** The pointer that owns the gesture, so a second finger or button cannot take it over. */
+  const pointerIdRef = useRef<number | null>(null);
   /** One per stop, so an arrow key can move focus along with the selection. */
   const stopRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -206,6 +198,11 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
     (value: string) => resolveEffortLabel(setting, value, localize),
     [setting, localize],
   );
+  const activeUngradedValue =
+    current != null && UNGRADED_VALUES.has(current) ? current : ungradedValue;
+  const ungradedLabel =
+    activeUngradedValue != null ? label(activeUngradedValue) : localize('com_ui_auto');
+
   /**
    * Nearest stop to a pointer position, so a sweep snaps rather than drifts.
    *
@@ -329,6 +326,13 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
         dir="ltr"
         style={{ height: THUMB_ACTIVE }}
         onPointerDown={(e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) {
+            return;
+          }
+          if (draggingRef.current && pointerIdRef.current !== e.pointerId) {
+            return;
+          }
+          pointerIdRef.current = e.pointerId;
           /* Capture keeps the sweep alive past the track's edges. It throws for
              pointers the element never saw, which must not abort the gesture. */
           try {
@@ -341,11 +345,14 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           selectFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
-          if (draggingRef.current) {
+          if (draggingRef.current && pointerIdRef.current === e.pointerId) {
             selectFromPointer(e.clientX);
           }
         }}
         onPointerUp={(e) => {
+          if (!draggingRef.current || pointerIdRef.current !== e.pointerId) {
+            return;
+          }
           try {
             e.currentTarget.releasePointerCapture(e.pointerId);
           } catch {
@@ -355,7 +362,16 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           setDragging(false);
           settle();
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(e) => {
+          if (!draggingRef.current || pointerIdRef.current !== e.pointerId) {
+            return;
+          }
+          /* A canceled gesture must not still commit the stop it was heading for. */
+          if (frameRef.current != null) {
+            cancelAnimationFrame(frameRef.current);
+            frameRef.current = null;
+          }
+          pendingRef.current = null;
           draggingRef.current = false;
           setDragging(false);
           settle();
@@ -408,20 +424,29 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           />
         </span>
 
-        {/* Drawn in the ungraded mode too: they show the rail has positions to
-            pick, so it does not read as an empty bar. */}
-        {levels.map((value, index) => (
+        {!isUngraded &&
+          levels.map((value, index) => (
+            <span
+              key={`stop-${value}`}
+              aria-hidden="true"
+              style={{ left: centerOf(index) }}
+              className={cn(
+                'absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 transition-colors',
+                index < activeIndex ? 'bg-surface-fixed' : 'bg-text-secondary',
+              )}
+            />
+          ))}
+
+        {/* The ungraded mode has no position on the track, so the rail names it
+            outright rather than looking broken. */}
+        {isUngraded && (
           <span
-            key={`stop-${value}`}
             aria-hidden="true"
-            data-testid="composer-thinking-stop"
-            style={{ left: centerOf(index) }}
-            className={cn(
-              'absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 transition-colors',
-              index < activeIndex ? 'bg-surface-fixed' : 'bg-text-secondary',
-            )}
-          />
-        ))}
+            className="text-text-secondary pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-medium tracking-wide uppercase"
+          >
+            {ungradedLabel}
+          </span>
+        )}
 
         {/* Always mounted: unmounting it on the way into the ungraded mode pulled
             the cover off the fill mid-fade. It holds still until the fill has
@@ -529,21 +554,11 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
               </Button>
             )}
             {descriptionText != null && descriptionText !== '' && (
-              <HoverCard openDelay={200}>
-                <HoverCardTrigger asChild>
-                  {/* A button rather than a bare span: this is the only place
-                      the provider's own explanation of the parameter appears,
-                      and hovering was the only way to reach it. */}
-                  <IconButton label={localize('com_ui_more_info')} size="xs">
-                    <CircleHelp className="text-text-secondary h-3.5 w-3.5" aria-hidden="true" />
-                  </IconButton>
-                </HoverCardTrigger>
-                <HoverCardPortal>
-                  <HoverCardContent side="top" className="w-72">
-                    <span className="text-sm">{descriptionText}</span>
-                  </HoverCardContent>
-                </HoverCardPortal>
-              </HoverCard>
+              <InfoHoverCard
+                side={ESide.Top}
+                text={descriptionText}
+                label={localize('com_ui_more_info')}
+              />
             )}
           </span>
         </div>

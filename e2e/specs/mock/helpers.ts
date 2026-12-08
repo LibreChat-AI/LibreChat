@@ -84,6 +84,19 @@ export async function selectMockEndpoint(page: Page, endpoint: MockEndpoint) {
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
 }
 
+/**
+ * Keeps this page's queued rows in the tab. A durable row keeps its server order and its
+ * own sending, so reordering and holding are local-row interactions; an older server's
+ * unsupported reply to the enqueue is what keeps a row local.
+ */
+export async function keepQueueLocal(page: Page) {
+  await page.route(/\/api\/agents\/chat\/queued-turns(\/v\d+)?$/, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 404, json: {} })
+      : route.fallback(),
+  );
+}
+
 /** Open the model selector and choose a configured model spec by label. */
 export async function selectModelSpec(page: Page, label: string) {
   const trigger = modelSelectorTrigger(page);

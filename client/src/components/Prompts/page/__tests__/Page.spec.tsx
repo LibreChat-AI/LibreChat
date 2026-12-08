@@ -78,7 +78,7 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('../Settings', () => ({
   __esModule: true,
-  default: () => <div data-testid="settings" />,
+  default: ({ action }: { action?: React.ReactNode }) => <div data-testid="settings">{action}</div>,
 }));
 jest.mock('../Menu', () => ({ __esModule: true, default: () => <div data-testid="menu" /> }));
 jest.mock('../Preview', () => ({ __esModule: true, default: () => null }));
@@ -97,7 +97,7 @@ function mount(onLeave = jest.fn()) {
   render(
     <MemoryRouter>
       <PromptsHostContext.Provider value={{ alwaysMakeProd: mockAlwaysMakeProd }}>
-        <PromptPage promptId="g1" onLeave={onLeave} />
+        <PromptPage promptId="g1" onLeave={onLeave} onOpen={jest.fn()} />
       </PromptsHostContext.Provider>
     </MemoryRouter>,
   );
@@ -130,11 +130,35 @@ describe('PromptPage', () => {
     expect(screen.getByTestId('settings')).toBeInTheDocument();
   });
 
-  it('puts the version history in its own pane', () => {
+  it('puts the version history in its own pane and toggles inert/history state', async () => {
+    localStorage.removeItem('promptHistoryOpen');
     mount();
     const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
     expect(within(pane).getAllByRole('button', { name: /^com_ui_version_var/ })).toHaveLength(2);
     expect(within(pane).getByText('com_ui_live')).toBeInTheDocument();
+    expect(pane).not.toHaveAttribute('inert');
+
+    const root = pane.closest('[data-prompt-page]');
+    expect(root).toHaveAttribute('data-history', 'beside');
+    expect(root).toHaveAttribute('data-history-state', 'open');
+
+    const hideButton = screen.getByRole('button', {
+      name: 'com_ui_prompt_version_history_hide',
+    });
+    expect(hideButton).toHaveAttribute('aria-expanded', 'true');
+
+    await userEvent.click(hideButton);
+    expect(root).toHaveAttribute('data-history-state', 'closed');
+    expect(pane).toHaveAttribute('inert');
+
+    const showButton = screen.getByRole('button', {
+      name: 'com_ui_prompt_version_history_show',
+    });
+    expect(showButton).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(showButton);
+    expect(root).toHaveAttribute('data-history-state', 'open');
+    expect(pane).not.toHaveAttribute('inert');
   });
 
   it('saves a changed text as a new version and only the group fields that changed', async () => {

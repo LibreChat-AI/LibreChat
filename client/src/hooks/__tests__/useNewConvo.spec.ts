@@ -4,7 +4,13 @@ import { renderHook, act } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StreamHostProvider, useEventHandlers } from '@librechat/chat/react';
-import { Constants, LocalStorageKeys, EModelEndpoint } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  PermissionBits,
+  LocalStorageKeys,
+  EModelEndpoint,
+} from 'librechat-data-provider';
 import type {
   EventSubmission,
   TConversation,
@@ -125,6 +131,8 @@ jest.mock('~/utils', () => ({
     mockSelectionTests ? jest.requireActual('~/utils/localStorage').getLocalStorageItems() : {},
   getDefaultModelSpec: (...args) =>
     mockSelectionTests ? jest.requireActual('~/utils/endpoints').getDefaultModelSpec(...args) : {},
+  getPinnedNewChatPreset: (...args) =>
+    jest.requireActual('~/utils/endpoints').getPinnedNewChatPreset(...args),
   getDefaultEndpoint: (...args) =>
     mockSelectionTests
       ? jest.requireActual('~/utils/getDefaultEndpoint').default(...args)
@@ -2232,6 +2240,134 @@ describe('remembered New Chat identity', () => {
       });
       expect(selected.spec).toBeFalsy();
       expect(selected.model).toBe('explicit-model');
+    });
+  });
+
+  describe('pinned preset on new chat', () => {
+    const pinned = {
+      presetId: 'pinned-1',
+      title: 'Pinned',
+      defaultPreset: true,
+      endpoint: EModelEndpoint.openAI,
+      model: 'gpt-large',
+      spec: 'large-chat',
+    } as TPreset;
+
+    beforeEach(() => {
+      mockDefaultPreset = pinned;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+    });
+
+    it('starts a bare new chat from the pinned preset before a prioritized default spec', async () => {
+      const selected = await open();
+      expect(selected.spec).toBe('large-chat');
+      expect(selected.model).toBe('gpt-large');
+      expect(selected.disableParams).toBe(true);
+    });
+
+    it('keeps an explicit preset over the pin', async () => {
+      const selected = await open(0, {
+        preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast', spec: 'fast-chat' },
+      });
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
+    });
+
+    it('keeps a template that names a model on the same endpoint over the pin', async () => {
+      mockStartup = {
+        ...mockStartup,
+        modelSpecs: { ...mockStartup.modelSpecs, prioritize: false },
+      } as Partial<TStartupConfig>;
+      const selected = await open(0, {
+        template: { endpoint: EModelEndpoint.openAI, model: 'explicit-model' },
+      });
+      expect(selected.spec).toBeFalsy();
+      expect(selected.model).toBe('explicit-model');
+    });
+
+    it('does not apply a spec-less pin when specs are enforced without a default spec', async () => {
+      mockDefaultPreset = { ...pinned, spec: null };
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          enforce: true,
+          prioritize: false,
+          list: [
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const selected = await open();
+      expect(selected.model).not.toBe('gpt-large');
+      expect(selected.disableParams).not.toBe(true);
+    });
+
+    it('falls back to the default spec when the complete VIEW catalog confirms the pinned agent is unavailable', async () => {
+      const client = new QueryClient();
+      client.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+        pages: [{ object: 'list', data: [{ id: 'agent_other' }], has_more: false }],
+        pageParams: [undefined],
+      });
+      mockDefaultPreset = {
+        presetId: 'pinned-agent',
+        title: 'Support Pin',
+        defaultPreset: true,
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent_removed',
+        spec: 'support',
+      } as TPreset;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'support',
+              label: 'Support',
+              preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent_removed' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const wrapper = ({ children }: { children: React.ReactNode }) =>
+        React.createElement(QueryClientProvider, { client }, children);
+      const hook = renderHook(() => useNewConvo(0), { wrapper });
+      await act(async () => hook.result.current.newConversation({ disableFocus: true }));
+      const selected = mockSetConversation.mock.calls.at(-1)?.[0] as TConversation;
+
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
+      expect(selected.disableParams).not.toBe(true);
     });
   });
 });

@@ -2417,14 +2417,15 @@ describe('runCheckBackgroundTask (singleton)', () => {
     );
   });
 
-  it('reports ISO dispatch and settlement stamps with the elapsed span', async () => {
+  it('keeps poll and message timings fixed through claims and code harvest bookkeeping', async () => {
     const nowSpy = jest.spyOn(Date, 'now');
     try {
+      const scope = { userId: 'timing_user', conversationId: 'timing_convo' };
+      const { userId, conversationId } = scope;
       const created = backgroundTaskRegistry.create({
-        userId: 'timing_user',
-        conversationId: 'timing_convo',
+        ...scope,
         toolCallId: 'call_timing',
-        toolName: 'search_mcp_docs',
+        toolName: 'execute_code',
       });
       if ('atCapacity' in created) {
         throw new Error('unexpected capacity');
@@ -2432,15 +2433,11 @@ describe('runCheckBackgroundTask (singleton)', () => {
       /** The dispatch stamp is monotonic per process, so it is whatever the registry
        * assigned rather than the clock at this instant; drive the clock from it. */
       const dispatchedAt = created.task.createdAt;
+      const taskId = created.task.id;
+      const args = { background_task_id: taskId };
 
       nowSpy.mockReturnValue(dispatchedAt + 90_000);
-      const running = JSON.parse(
-        await runCheckBackgroundTask({
-          userId: 'timing_user',
-          conversationId: 'timing_convo',
-          args: { background_task_id: created.task.id },
-        }),
-      );
+      const running = JSON.parse(await runCheckBackgroundTask({ ...scope, args }));
       expect(running).toMatchObject({
         status: 'running',
         started_at: new Date(dispatchedAt).toISOString(),
@@ -2450,42 +2447,84 @@ describe('runCheckBackgroundTask (singleton)', () => {
       expect(running.settled_at).toBeUndefined();
 
       nowSpy.mockReturnValue(dispatchedAt + 120_000);
-      backgroundTaskRegistry.complete('timing_user', 'timing_convo', created.task.id, {
+      backgroundTaskRegistry.complete(userId, conversationId, taskId, {
         content: 'RESULT',
+        harvestStarted: true,
+      });
+      const settledAt = new Date(dispatchedAt + 120_000);
+      const timings = {
+        started_at: new Date(dispatchedAt).toISOString(),
+        settled_at: settledAt.toISOString(),
+        elapsed_ms: 120_000,
+      };
+
+      nowSpy.mockReturnValue(dispatchedAt + 300_000);
+      backgroundTaskRegistry.markCompletionWakeup(userId, conversationId, taskId);
+      const claim = { kind: 'wakeup' as const, claimId: 'timing-wakeup' };
+      expect(backgroundTaskRegistry.claimResult(userId, conversationId, taskId, claim)).toBe(
+        'acquired',
+      );
+      expect(JSON.parse(await runCheckBackgroundTask({ ...scope, args }))).toMatchObject({
+        status: 'completed',
+        ...timings,
       });
 
       nowSpy.mockReturnValue(dispatchedAt + 600_000);
-      const settled = JSON.parse(
-        await runCheckBackgroundTask({
-          userId: 'timing_user',
-          conversationId: 'timing_convo',
-          args: { background_task_id: created.task.id },
-        }),
+      backgroundTaskRegistry.releaseResultClaim(userId, conversationId, taskId, claim);
+      backgroundTaskRegistry.finishHarvest(userId, conversationId, taskId, [{ file_id: 'f1' }]);
+      expect(getBackgroundCodeDelivery({ ...scope, args })?.backgroundTask?.settledAt).toEqual(
+        settledAt,
       );
-      /** The span freezes at settlement instead of growing with every later poll. */
-      expect(settled).toMatchObject({
-        status: 'completed',
-        started_at: new Date(dispatchedAt).toISOString(),
-        settled_at: new Date(dispatchedAt + 120_000).toISOString(),
-        elapsed_ms: 120_000,
-      });
-
-      const listed = JSON.parse(
-        await runCheckBackgroundTask({
-          userId: 'timing_user',
-          conversationId: 'timing_convo',
-          args: {},
-        }),
-      );
-      expect(listed.tasks[0]).toMatchObject({
-        started_at: new Date(dispatchedAt).toISOString(),
-        settled_at: new Date(dispatchedAt + 120_000).toISOString(),
-        elapsed_ms: 120_000,
-      });
+      backgroundTaskRegistry.revokeHarvest(userId, conversationId, taskId);
+      expect(created.task.updatedAt).toBe(dispatchedAt + 600_000);
+      expect(JSON.parse(await runCheckBackgroundTask({ ...scope, args }))).toMatchObject(timings);
+      const listed = JSON.parse(await runCheckBackgroundTask({ ...scope, args: {} }));
+      expect(listed.tasks[0]).toMatchObject(timings);
     } finally {
       nowSpy.mockRestore();
     }
   });
+
+  it.each(['failed', 'cancelled', 'blocked', 'completed then blocked'] as const)(
+    'freezes the first terminal transition for a %s task even if the clock regresses',
+    async (outcome) => {
+      const userId = 'terminal-timing-user';
+      const conversationId = outcome;
+      const created = backgroundTaskRegistry.create({
+        userId,
+        conversationId,
+        toolCallId: 'terminal-timing-call',
+        toolName: 'execute_code',
+      });
+      if ('atCapacity' in created) throw new Error('unexpected capacity');
+      const { id, createdAt } = created.task;
+      const now = jest.spyOn(Date, 'now').mockReturnValue(createdAt - 1);
+      if (outcome === 'failed') {
+        backgroundTaskRegistry.fail(userId, conversationId, id, 'failed');
+      } else if (outcome === 'cancelled') {
+        backgroundTaskRegistry.cancel(userId, conversationId, id, 'cancelled');
+      } else if (outcome === 'blocked') {
+        backgroundTaskRegistry.blockArtifact(userId, conversationId, id, 'blocked');
+      } else {
+        backgroundTaskRegistry.complete(userId, conversationId, id, { content: 'done' });
+      }
+
+      now.mockReturnValue(createdAt + 10_000);
+      if (outcome === 'completed then blocked') {
+        backgroundTaskRegistry.blockArtifact(userId, conversationId, id, 'blocked');
+      }
+      backgroundTaskRegistry.markCompletionPersistenceFinished(userId, conversationId, id);
+      const result = JSON.parse(
+        await runCheckBackgroundTask({ userId, conversationId, args: { background_task_id: id } }),
+      );
+      expect(result).toMatchObject({
+        status: outcome === 'cancelled' ? 'cancelled' : 'error',
+        started_at: new Date(createdAt).toISOString(),
+        settled_at: new Date(createdAt).toISOString(),
+        elapsed_ms: 0,
+      });
+    },
+  );
 
   it('lets a later-generation poll collect a receipt without inheriting an abandoned local claim', async () => {
     const created = backgroundTaskRegistry.create({
@@ -2742,8 +2781,10 @@ describe('runCheckBackgroundTask (singleton)', () => {
   it.each([
     { status: 'completed' as const, field: 'result', output: 'RECOVERED RESULT' },
     { status: 'error' as const, field: 'error', output: 'RECOVERED FAILURE' },
-  ])('recovers a durable $status receipt after process-local state is lost', async (terminal) => {
-    const settledAt = new Date('2026-09-22T09:00:00.000Z');
+    { status: 'cancelled' as const, field: 'error', output: 'RECOVERED CANCELLATION' },
+    { status: 'completed' as const, field: 'result', output: 'LEGACY RESULT', legacy: true },
+  ])('recovers a durable $status receipt ($output)', async (terminal) => {
+    const settledAt = terminal.legacy ? undefined : new Date('2026-09-22T09:00:00.000Z');
     const claimBackgroundToolResult = jest.fn(async () => ({
       status: 'acquired' as const,
       messageId: 'response-recovered',
@@ -2754,7 +2795,7 @@ describe('runCheckBackgroundTask (singleton)', () => {
           toolName: 'slow_tool',
           status: terminal.status,
           output: terminal.output,
-          settledAt,
+          ...(settledAt == null ? {} : { settledAt }),
         },
       ],
     }));
@@ -2774,9 +2815,9 @@ describe('runCheckBackgroundTask (singleton)', () => {
       status: terminal.status,
       background_task_id: 'task-recovered',
       [terminal.field]: terminal.output,
-      /** The receipt records settlement only, so a recovered poll reports no span. */
-      settled_at: settledAt.toISOString(),
     });
+    /** Legacy receipts may not carry a timestamp at all; neither format records dispatch. */
+    expect(result.settled_at).toBe(settledAt?.toISOString());
     expect(result.started_at).toBeUndefined();
     expect(result.elapsed_ms).toBeUndefined();
     expect(claimBackgroundToolResult).toHaveBeenCalledWith(

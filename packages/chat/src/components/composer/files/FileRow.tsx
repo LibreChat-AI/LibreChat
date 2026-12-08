@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isSvgMimeType } from 'librechat-data-provider';
 import { useLocalize, useToastContext } from '@librechat/client';
 import type { Dispatch, ReactNode, FC, SetStateAction } from 'react';
 import type { EToolResources } from 'librechat-data-provider';
@@ -104,7 +105,7 @@ export default function FileRow({
               }
               deleteFile({ file, setFiles });
             };
-            const isImage = file.type?.startsWith('image') ?? false;
+            const isImage = (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
             const isPastedText = isPastedTextFile?.(file) === true;
             const textPreview = isPastedText
               ? (file.pastedText ?? file.textPreview ?? file.text)

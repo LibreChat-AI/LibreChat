@@ -354,4 +354,192 @@ describe('ComposerPalette', () => {
       ).toBeInTheDocument();
     });
   });
+
+  describe('truncated entry descriptions', () => {
+    const LONG_DESCRIPTION =
+      'Allows searching the university website, directory, and course catalog across departments';
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      act(() => {
+        jest.runOnlyPendingTimers();
+      });
+      jest.useRealTimers();
+    });
+
+    const settle = (ms: number) =>
+      act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    const setOverflow = (el: HTMLElement, truncated: boolean) => {
+      Object.defineProperty(el, 'clientWidth', { value: 200, configurable: true });
+      Object.defineProperty(el, 'scrollWidth', {
+        value: truncated ? 420 : 120,
+        configurable: true,
+      });
+      Object.defineProperty(el, 'clientHeight', { value: 16, configurable: true });
+      Object.defineProperty(el, 'scrollHeight', { value: 16, configurable: true });
+    };
+
+    it('reveals truncated descriptions on hover without adding a tab stop or swallowing clicks', async () => {
+      const onSelect = jest.fn();
+      renderPalette({
+        canAttach: false,
+        entries: [
+          entry({
+            key: 'mcp:uni-search',
+            itemType: 'mcp',
+            section: 'mcp',
+            label: 'Uni Search',
+            description: LONG_DESCRIPTION,
+            onSelect,
+          }),
+        ],
+      });
+
+      const desc = screen.getByText(LONG_DESCRIPTION);
+      expect(desc).not.toHaveAttribute('tabindex');
+
+      setOverflow(desc, false);
+      fireEvent.mouseEnter(desc);
+      fireEvent.mouseMove(desc, { screenX: 20, screenY: 20 });
+      await settle(1000);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      fireEvent.mouseLeave(desc);
+      setOverflow(desc, true);
+      fireEvent.mouseEnter(desc);
+      fireEvent.mouseMove(desc, { screenX: 40, screenY: 40 });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent(LONG_DESCRIPTION);
+
+      fireEvent.click(desc);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+    });
+
+    it('wraps descriptions to two lines with taller rows on mobile viewports', () => {
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = jest.fn((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      try {
+        renderPalette({
+          canAttach: false,
+          entries: [
+            entry({
+              key: 'mcp:uni-search',
+              itemType: 'mcp',
+              section: 'mcp',
+              label: 'Uni Search',
+              description: LONG_DESCRIPTION,
+            }),
+          ],
+        });
+
+        const desc = screen.getByText(LONG_DESCRIPTION);
+        expect(desc).toHaveClass('line-clamp-2', 'whitespace-normal');
+        expect(desc.closest('[role="row"]')).toHaveStyle({ height: '62px' });
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+  });
+
+  describe('upload disclosure collapse interruption and reduced motion', () => {
+    const multiAttachHost = hostWith({
+      ...emptyPaletteSources(),
+      attachEntries: [
+        {
+          id: 'local:provider',
+          label: 'Upload to Provider',
+          primary: true,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+        {
+          id: 'local:search',
+          label: 'Upload for File Search',
+          primary: false,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+      ],
+    });
+
+    const originalMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+      jest.useRealTimers();
+    });
+
+    it('cancels an in-flight collapse when reopened before the row fade finishes', () => {
+      jest.useFakeTimers();
+      renderPalette({}, multiAttachHost);
+
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      // Begin collapsing (110ms fade-out)
+      fireEvent.click(moreRow());
+      const departingRow = document.querySelector('[data-row-key="local:search"]');
+      expect(departingRow).toHaveClass('animate-composer-palette-row-out');
+
+      // Interrupt mid-collapse to reopen
+      act(() => {
+        jest.advanceTimersByTime(40);
+      });
+      fireEvent.click(moreRow());
+
+      // Advance well past the original 110ms collapse timer
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+      expect(document.querySelector('[data-row-key="local:search"]')).not.toHaveClass(
+        'animate-composer-palette-row-out',
+      );
+      expect(document.querySelector('.composer-palette-rows')).toBeNull();
+      expect(document.querySelector('.composer-palette-instant')).toBeNull();
+    });
+
+    it('collapses secondary upload options immediately under prefers-reduced-motion', () => {
+      window.matchMedia = jest.fn((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      renderPalette({}, multiAttachHost);
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+      expect(document.querySelector('.animate-composer-palette-row-out')).toBeNull();
+    });
+  });
 });

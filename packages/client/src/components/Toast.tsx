@@ -79,7 +79,7 @@ export function Toast(): JSX.Element {
           {persistent && (
             <RadixToast.Close
               aria-label={localize('com_ui_close')}
-              className="ms-2 inline-flex shrink-0 grow-0 items-center justify-center self-center rounded-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-current focus-visible:outline-hidden"
+              className="ms-2 inline-flex shrink-0 grow-0 items-center justify-center self-center rounded-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-current focus-visible:outline-hidden motion-reduce:transition-none"
             >
               <X className="h-4 w-4" strokeWidth={3} />
             </RadixToast.Close>

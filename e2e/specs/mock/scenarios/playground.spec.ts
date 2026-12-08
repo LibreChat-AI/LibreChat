@@ -129,7 +129,7 @@ test('playground keeps a draft when another tab deletes its anchor @scenario:pla
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toHaveCount(0);
   await expect(
-    messagesView(page).getByText('Keep this text', { exact: true }).first(),
+    messagesView(page).locator('.message-render').getByText('Keep this text', { exact: true }),
   ).toBeVisible();
 });
 
@@ -199,6 +199,49 @@ for (const [action, endpoint] of [
     await dialog.getByRole('button', { name: 'Discard and exit' }).click();
     await expect.poll(() => requests.length).toBe(1);
     await expect(page).not.toHaveURL(address);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`late playground eligibility does not move conversation actions at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await open(page);
+
+    const { promise, resolve } = Promise.withResolvers<void>();
+    await page.route('**/api/messages/playground/*', async (route) => {
+      await promise;
+      await route.fulfill({ json: { revision: null, covered: [], manual: [], shared: [] } });
+    });
+    try {
+      await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
+      const exportItem = page.getByRole('menuitem', { name: 'Export', exact: true });
+      const menu = page.getByRole('menu').filter({ has: exportItem });
+      const playground = menu.getByRole('menuitemcheckbox', { name: 'Playground mode' });
+      const actions = menu.locator('[role^="menuitem"]:not(#conversation-playground):visible');
+      const positions = () =>
+        actions.evaluateAll((items) =>
+          items.map((item) => {
+            const { x, y, width, height } = item.getBoundingClientRect();
+            return { x, y, width, height };
+          }),
+        );
+      await expect(menu).toHaveCSS('opacity', '1');
+      await expect(exportItem).toBeVisible();
+      await expect(playground).toHaveCount(0);
+      const before = await positions();
+      const target = (await exportItem.boundingBox())!;
+
+      resolve();
+      await expect(playground).toBeEnabled();
+      expect(await positions()).toEqual(before);
+      await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+      await expect(page.getByRole('dialog', { name: 'Export conversation' })).toBeVisible();
+    } finally {
+      resolve();
+    }
   });
 }
 
@@ -399,7 +442,10 @@ test('an added turn is deleted from the hover row like any other @scenario:playg
   const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('A scratch note');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(messagesView(page).getByText('A scratch note', { exact: true })).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('A scratch note', { exact: true }),
+  ).toBeVisible();
   const deleted = page.waitForRequest(
     (request) => request.method() === 'DELETE' && request.url().includes('/api/messages/'),
   );
@@ -432,7 +478,10 @@ test('the keyboard adds a turn from the gap and deletes it from the row @scenari
   await expect(editor.getByRole('textbox')).toBeFocused();
   await page.keyboard.type('Typed with the keyboard');
   await page.keyboard.press('Control+Enter');
-  await expect(messagesView(page).getByText('Typed with the keyboard')).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Typed with the keyboard'),
+  ).toBeVisible();
   await expect(messagesView(page).locator('[id^="playground-add-"]').nth(2)).toBeFocused();
   const row = messagesView(page).locator('.message-render').nth(2);
   await row.getByRole('button', { name: 'Delete message' }).focus();
@@ -480,12 +529,29 @@ test('the add control hides again after Save once the pointer leaves @scenario:p
   const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('Pointer note');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(messagesView(page).getByText('Pointer note', { exact: true })).toBeVisible();
   await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Pointer note', { exact: true }),
+  ).toBeVisible();
   await page.mouse.move(2, 2);
   for (const control of await messagesView(page).locator('[id^="playground-add-"]').all()) {
     await expect(control.locator('xpath=..')).toHaveCSS('opacity', '0');
   }
+});
+
+test('clicking Save while the add editor is revealing still submits @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await open(page);
+  await enterPlayground(page);
+  await messagesView(page).locator('[id^="playground-add-"]').first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  await editor.getByRole('textbox').fill('Mid-reveal note');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click({ delay: 60 });
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Mid-reveal note', { exact: true }),
+  ).toBeVisible();
 });
 
 test('the keyboard gets the add control back after Escape and sees it @scenario:playground-ui-keyboard', async ({

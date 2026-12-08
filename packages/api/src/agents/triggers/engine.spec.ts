@@ -9,6 +9,7 @@ import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } f
 import { createAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerDispatchError } from './dispatch';
 import { AgentTriggerExecutionError } from './host';
+import { settlingCompletion } from './settle';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -124,6 +125,26 @@ describe('createAgentTriggerDeliveryEngine', () => {
       expect.objectContaining({
         availableAt: new Date(START.getTime() + expectedDelayMs),
       }),
+    );
+    expect(store.retry).not.toHaveBeenCalled();
+  });
+
+  it('schedules a completion settle at its exact deadline, below the polling floor', async () => {
+    const store = storeWith();
+    const deadline = new Date(START.getTime() + 75);
+    const engine = createAgentTriggerDeliveryEngine(
+      {
+        store,
+        now: () => START,
+        dispatch: async () => {
+          throw settlingCompletion(deadline);
+        },
+      },
+      { concurrency: 1 },
+    );
+    await engine.runTick();
+    expect(store.defer).toHaveBeenCalledWith(
+      expect.objectContaining({ availableAt: deadline, completionSettleUntil: deadline }),
     );
     expect(store.retry).not.toHaveBeenCalled();
   });

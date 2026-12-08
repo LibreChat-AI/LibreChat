@@ -1,8 +1,49 @@
 const fs = require('fs');
 const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const { rejectClusteredAgentEvents } = require('@librechat/api');
 
 describe('Experimental server configuration', () => {
   const source = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+  it('reports clustered Automations as unsupported without mounting event ingress or arming schedules', () => {
+    const eventGuard = source.indexOf(
+      "app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);",
+    );
+    expect(source).toContain("app.locals.automationsUnavailable = 'clustered';");
+    expect(eventGuard).toBeGreaterThan(-1);
+    expect(eventGuard).toBeLessThan(source.indexOf("app.use('/api/agents', routes.agents);"));
+    expect(source).not.toMatch(
+      /routes\.(?:events|ingress|adminEvents)\b|initializeScheduleEngine\(/,
+    );
+  });
+
+  it('refuses event setup and ingress without falling through to agent routes', async () => {
+    const app = express();
+    const authenticate = (req, res, next) =>
+      req.get('Authorization') === 'Bearer signed-in' ? next() : res.sendStatus(401);
+    const agents = jest.fn((_req, res) => res.sendStatus(200));
+    app.use('/api/agents/events', authenticate, rejectClusteredAgentEvents);
+    app.use('/api/agents', agents);
+
+    const [anonymous, setup, ingress] = await Promise.all([
+      request(app).post('/api/agents/events/in/github'),
+      request(app).get('/api/agents/events/setup/access').set('Authorization', 'Bearer signed-in'),
+      request(app)
+        .post('/api/agents/events/in/github/source')
+        .set('Authorization', 'Bearer signed-in'),
+    ]);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).not.toHaveProperty('code');
+    for (const response of [setup, ingress]) {
+      expect(response.status).toBe(501);
+      expect(response.body).toMatchObject({ code: 'AGENT_EVENTS_NOT_SUPPORTED' });
+      expect(response.headers['retry-after']).toBeUndefined();
+    }
+    expect(agents).not.toHaveBeenCalled();
+    await request(app).get('/api/agents/agent-1').expect(200);
+  });
 
   it('configures HTTP timeouts for each cluster worker server', () => {
     const listenIndex = source.indexOf('const server = app.listen');
@@ -188,5 +229,23 @@ describe('Experimental server configuration', () => {
       "app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);",
     );
     expect(source).toContain("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
+  });
+
+  it('warms the durable agent checkpointer before reporting readiness in both server entries', () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const call = 'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);';
+
+    for (const [name, contents, readyMarker] of [
+      ['index.js', standard, 'serverReady = true;'],
+      ['experimental.js', source, 'readiness.markReady();'],
+    ]) {
+      const triggerIndex = contents.indexOf('await initializeAgentTriggerService({');
+      const checkpointerIndex = contents.indexOf(call);
+      const readyIndex = contents.indexOf(readyMarker);
+
+      expect([name, triggerIndex > -1]).toEqual([name, true]);
+      expect([name, checkpointerIndex > triggerIndex]).toEqual([name, true]);
+      expect([name, readyIndex > checkpointerIndex]).toEqual([name, true]);
+    }
   });
 });

@@ -206,7 +206,7 @@ export default function VariableForm({
                       />
                       <label
                         htmlFor={`fields.${index}.value`}
-                        className="text-text-secondary peer-focus:text-text-primary absolute inset-s-3 top-0 text-sm transition-all duration-200 peer-focus:inset-s-1 peer-focus:-top-6 peer-focus:text-xs peer-[:not(:placeholder-shown)]:inset-s-1 peer-[:not(:placeholder-shown)]:-top-6 peer-[:not(:placeholder-shown)]:text-xs"
+                        className="text-text-secondary peer-focus:text-text-primary dir-rtl:origin-top-right dir-rtl:peer-focus:translate-x-2 dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-2 duration-theme-normal transition-float-label absolute inset-s-3 top-0 origin-top-left text-sm ease-out peer-focus:-translate-x-2 peer-focus:-translate-y-6 peer-focus:scale-85 peer-[:not(:placeholder-shown)]:-translate-x-2 peer-[:not(:placeholder-shown)]:-translate-y-6 peer-[:not(:placeholder-shown)]:scale-85 motion-reduce:transition-none"
                       >
                         {field.config.variable}
                       </label>

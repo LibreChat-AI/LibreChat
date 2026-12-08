@@ -1,7 +1,8 @@
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
+import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -11,7 +12,6 @@ import {
   ArrowUpDown,
   Check,
   Folder,
-  Info,
   MoreHorizontal,
   NotebookPen,
   Pencil,
@@ -22,11 +22,11 @@ import {
   Button,
   DropdownPopup,
   EmptyState,
+  InfoHoverCard,
   ResizableHandleAlt,
   ResizablePanel,
   ResizablePanelGroup,
   Spinner,
-  TooltipAnchor,
 } from '@librechat/client';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import {
@@ -35,6 +35,7 @@ import {
   useProjectQuery,
 } from '~/data-provider';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { formatProjectCount, getProjectErrorStatus } from './format';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
 import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
@@ -44,6 +45,7 @@ import ProjectDeleteDialog from './ProjectDeleteDialog';
 import ProjectResources from './ProjectResources';
 import ProjectChatList from './ProjectChatList';
 import { clearMessagesCache } from '~/utils';
+import { ErrorCard } from '~/components/ui';
 import ProjectEditor from './ProjectEditor';
 import store from '~/store';
 
@@ -71,6 +73,8 @@ const DETAILS_PANEL_HANDLE_ALLOWANCE = 1;
 
 export default function ProjectWorkspace() {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n?.language || undefined;
   const run = useSetAtom(runPlaygroundAction);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -91,7 +95,14 @@ export default function ProjectWorkspace() {
   const descriptionButtonRef = useRef<HTMLButtonElement>(null);
   const deleteMenuRef = useRef<HTMLButtonElement>(null);
   const instructionsButtonRef = useRef<HTMLButtonElement>(null);
-  const { data: project, isLoading: isProjectLoading } = useProjectQuery(projectId);
+  const {
+    data: project,
+    isLoading: isProjectLoading,
+    isError: isProjectError,
+    error: projectError,
+    isFetching: isProjectFetching,
+    refetch: refetchProject,
+  } = useProjectQuery(projectId);
   const { data: startupConfig } = useGetStartupConfig();
   const isRagEnabled = startupConfig?.ragEnabled === true;
   /** A limit of 0 turns the field off for the deployment: no editor, and nothing shown. */
@@ -159,8 +170,11 @@ export default function ProjectWorkspace() {
   const {
     data,
     fetchNextPage,
+    isFetching: isConversationsFetching,
     isFetchingNextPage,
     isLoading: isConversationsLoading,
+    isError: isConversationsError,
+    refetch: refetchConversations,
   } = useConversationsInfiniteQuery(
     {
       projectId: activeProjectId,
@@ -173,6 +187,29 @@ export default function ProjectWorkspace() {
       cacheTime: 300000,
     },
   );
+
+  const chatsScopeKey = `${activeProjectId ?? ''}\u0000${sortBy}`;
+  const [failedChatPageKeys, setFailedChatPageKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const chatsPageInFlightRef = useRef(false);
+  const chatsNextPageFailed = failedChatPageKeys.has(chatsScopeKey);
+
+  useEffect(() => {
+    if (
+      !isConversationsError ||
+      (isConversationsFetching && !chatsPageInFlightRef.current && !isFetchingNextPage)
+    ) {
+      setFailedChatPageKeys((previous) => {
+        if (!previous.has(chatsScopeKey)) {
+          return previous;
+        }
+        const next = new Set(previous);
+        next.delete(chatsScopeKey);
+        return next;
+      });
+    }
+  }, [chatsScopeKey, isConversationsError, isConversationsFetching, isFetchingNextPage]);
 
   const conversations = useMemo(
     () => data?.pages.flatMap((page) => page.conversations) ?? [],
@@ -188,6 +225,40 @@ export default function ProjectWorkspace() {
     return lastPage.nextCursor !== null;
   }, [data?.pages]);
 
+  const loadMoreChats = useCallback(() => {
+    if (!hasNextPage || isConversationsFetching) {
+      return;
+    }
+    const requestKey = chatsScopeKey;
+    chatsPageInFlightRef.current = true;
+    void fetchNextPage({ cancelRefetch: false })
+      .then((result) => {
+        setFailedChatPageKeys((previous) => {
+          if (result.isError === previous.has(requestKey)) {
+            return previous;
+          }
+          const next = new Set(previous);
+          if (result.isError) {
+            next.add(requestKey);
+          } else {
+            next.delete(requestKey);
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        chatsPageInFlightRef.current = false;
+      });
+  }, [chatsScopeKey, fetchNextPage, hasNextPage, isConversationsFetching]);
+
+  const handleRetryChats = useCallback(() => {
+    if (conversations.length > 0 && chatsNextPageFailed) {
+      loadMoreChats();
+      return;
+    }
+    void refetchConversations();
+  }, [chatsNextPageFailed, conversations.length, loadMoreChats, refetchConversations]);
+
   const startProjectChat = useCallback(() => {
     if (!activeProjectId) {
       return;
@@ -200,7 +271,7 @@ export default function ProjectWorkspace() {
     });
   }, [run, activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
 
-  if (isProjectLoading) {
+  if (isProjectLoading && !isProjectError) {
     return (
       <div className="bg-surface-primary-alt text-text-primary flex h-full items-center justify-center">
         <Spinner />
@@ -209,6 +280,39 @@ export default function ProjectWorkspace() {
   }
 
   if (!project) {
+    const projectErrorStatus = isProjectError ? getProjectErrorStatus(projectError) : undefined;
+    if (isProjectError && projectErrorStatus !== 404) {
+      return (
+        <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center px-4 sm:px-6">
+          <div className="w-full max-w-md">
+            <ErrorCard
+              message={
+                projectErrorStatus === 403
+                  ? localize('com_ui_projects_permission_error')
+                  : localize('com_ui_project_load_error')
+              }
+              action={{
+                label: localize('com_ui_retry'),
+                onClick: () => void refetchProject(),
+                disabled: isProjectFetching,
+                'aria-busy': isProjectFetching,
+              }}
+              actions={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate('/projects')}
+                >
+                  {localize('com_ui_all_projects')}
+                </Button>
+              }
+            />
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="bg-surface-primary-alt flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
         <p className="text-text-secondary text-sm">{localize('com_ui_project_not_found')}</p>
@@ -274,19 +378,9 @@ export default function ProjectWorkspace() {
           <h2 id="project-instructions-heading" className="text-text-primary text-sm font-semibold">
             {localize('com_ui_project_instructions')}
           </h2>
-          <TooltipAnchor
-            description={localize('com_ui_project_instructions_future_turns')}
-            render={
-              <Button
-                type="button"
-                variant="section-action"
-                size="icon-xs"
-                className="relative shrink-0 after:absolute after:-inset-1.5"
-                aria-label={localize('com_ui_project_instructions_info')}
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
+          <InfoHoverCard
+            text={localize('com_ui_project_instructions_future_turns')}
+            label={localize('com_ui_project_instructions_info')}
           />
         </div>
         <Button
@@ -333,7 +427,9 @@ export default function ProjectWorkspace() {
           className="text-text-primary flex items-baseline gap-2 text-sm font-semibold"
         >
           {localize('com_ui_chats')}
-          <span className="text-text-secondary tabular-nums">{project.conversationCount}</span>
+          <span className="text-text-secondary tabular-nums">
+            {formatProjectCount(project.conversationCount, locale)}
+          </span>
         </h2>
         <DropdownPopup
           portal={true}
@@ -370,9 +466,12 @@ export default function ProjectWorkspace() {
         isLoading={isConversationsLoading}
         isFetchingNextPage={isFetchingNextPage}
         hasNextPage={hasNextPage}
+        isError={isConversationsError}
+        isRetrying={isConversationsFetching}
         sortBy={sortBy}
         emptyLabel={localize('com_ui_no_project_chats')}
-        loadMore={() => fetchNextPage()}
+        loadMore={loadMoreChats}
+        onRetry={handleRetryChats}
       />
     </section>
   );

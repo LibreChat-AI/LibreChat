@@ -33,6 +33,7 @@ jest.mock(
       getOpenIDBearerAudiences: jest.requireActual('@librechat/api').getOpenIDBearerAudiences,
       getOpenIDAppAccessToken: jest.requireActual('@librechat/api').getOpenIDAppAccessToken,
       createLogoutUser: jest.requireActual('@librechat/api').createLogoutUser,
+      createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
@@ -124,7 +125,8 @@ jest.mock('~/models', () => ({
   findToken: jest.fn(),
   createUser: jest.fn(),
   updateUser: jest.fn(),
-  countUsers: jest.fn(),
+  countUsersForBootstrap: jest.fn(),
+  withUserBootstrapLock: jest.fn((operation) => operation(jest.fn().mockResolvedValue(undefined))),
   getUserById: jest.fn(),
   findSession: jest.fn(),
   createToken: jest.fn(),
@@ -173,7 +175,8 @@ let findToken;
 let createUser;
 let updateUser;
 let deleteUserById;
-let countUsers;
+let countUsersForBootstrap;
+let withUserBootstrapLock;
 let getUserById;
 let generateToken;
 let generateRefreshToken;
@@ -220,7 +223,8 @@ jest.isolateModules(() => {
     createUser,
     updateUser,
     deleteUserById,
-    countUsers,
+    countUsersForBootstrap,
+    withUserBootstrapLock,
     getUserById,
     generateToken,
     generateRefreshToken,
@@ -790,7 +794,7 @@ describe('registerUser', () => {
       registration: { allowedDomains: [] },
     });
     findUser.mockResolvedValue(null);
-    countUsers.mockResolvedValue(1);
+    countUsersForBootstrap.mockResolvedValue(1);
     createUser.mockResolvedValue({ _id: 'new-user-id' });
     updateUser.mockResolvedValue({ _id: 'new-user-id' });
   });
@@ -1929,7 +1933,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
       balance: undefined,
     });
     findUser.mockResolvedValue(null);
-    countUsers.mockResolvedValue(0);
+    countUsersForBootstrap.mockResolvedValue(0);
   });
 
   it('should resolve the pre-auth config so admin-panel overrides on the __base__ principal apply', async () => {
@@ -1963,7 +1967,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
 
     await registerUser(validUser);
 
-    expect(countUsers).not.toHaveBeenCalled();
+    expect(countUsersForBootstrap).not.toHaveBeenCalled();
     expect(createUser).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'USER' }),
       undefined,
@@ -1978,13 +1982,24 @@ describe('registerUser - allowedDomains admin-panel override', () => {
 
     await registerUser(validUser);
 
-    expect(countUsers).toHaveBeenCalledTimes(1);
+    expect(countUsersForBootstrap).toHaveBeenCalledTimes(2);
     expect(createUser).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'ADMIN' }),
       undefined,
       expect.any(Boolean),
       true,
     );
+  });
+
+  it('passes deployment bootstrap wait limits to the shared lease', async () => {
+    const bootstrap = { waitMs: 20_000, indexBuildWaitMs: 10_000 };
+    getAppConfig.mockResolvedValue({ registration: { bootstrap } });
+    createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
+
+    const result = await registerUser(validUser);
+
+    expect(result.status).toBe(200);
+    expect(withUserBootstrapLock).toHaveBeenCalledWith(expect.any(Function), bootstrap);
   });
 
   describe('the config of the role the account is created with', () => {
@@ -1997,7 +2012,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     };
 
     beforeEach(() => {
-      countUsers.mockResolvedValue(1);
+      countUsersForBootstrap.mockResolvedValue(1);
       resolveAppConfigForUser.mockImplementation(
         async (_getAppConfig, { role }) => roleConfigs[role],
       );
@@ -2029,7 +2044,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     });
 
     it("creates the deployment's first account under the ADMIN role's config", async () => {
-      countUsers.mockResolvedValue(0);
+      countUsersForBootstrap.mockResolvedValue(0);
       createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
 
       const result = await registerUser(validUser);

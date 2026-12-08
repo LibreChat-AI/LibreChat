@@ -17,6 +17,8 @@ export type EventOrigin = {
   url?: string;
   /** How many events the turn answers, when a window gathered more than this one. */
   count?: number;
+  /** True when the turn covers more than the root event's item. */
+  mixed?: boolean;
   /** When the event happened, as the provider dated it (ISO 8601). */
   at: string;
   /** The subscription the turn ran under. */
@@ -51,7 +53,7 @@ export function parseEventOrigin(
   const item = numbered ? `${detail.repo}#${detail.number}` : detail.item;
   if (item == null) return null;
   const url = web(detail.url);
-  const more = Array.isArray(detail.more) ? detail.more.length : 0;
+  const more = Array.isArray(detail.more) ? detail.more : [];
   return {
     type: trigger.event.type,
     item,
@@ -60,7 +62,8 @@ export function parseEventOrigin(
     at: trigger.event.occurredAt,
     subscription: trigger.subject.id,
     ...(url != null && { url }),
-    ...(more > 0 && { count: more + 1 }),
+    ...(more.length > 0 && { count: more.length + 1 }),
+    ...(more.some((event) => event?.number != null || event?.item != null) && { mixed: true }),
   };
 }
 
