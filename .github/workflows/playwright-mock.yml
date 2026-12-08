@@ -756,7 +756,7 @@ jobs:
           # This invocation starts a fresh MongoDB. Do not reuse cached role IDs from earlier steps.
           E2E_REDIS_KEY_PREFIX: LibreChatE2E-ProtectedRestart-${{ github.run_id }}-${{ github.run_attempt }}
           E2E_REPLICA_DIAGNOSTIC: 'true'
-        run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts
+        run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts --retries=0
 
       # Debugging aids that no job downloads: non-fatal and bounded, as the note on the
       # e2e_shards uploads explains.
