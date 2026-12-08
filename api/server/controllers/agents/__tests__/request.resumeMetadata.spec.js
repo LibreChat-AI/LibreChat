@@ -261,6 +261,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
   sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
+  publishHandoffTerminal: jest.requireActual('@librechat/api').publishHandoffTerminal,
   checkHandoffRequest: (...args) =>
     jest.requireActual('@librechat/api').checkHandoffRequest(...args),
   createHandoffTurn: (...args) => jest.requireActual('@librechat/api').createHandoffTurn(...args),
