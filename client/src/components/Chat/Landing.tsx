@@ -41,7 +41,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { conversation } = useChatContext();
   const agentsMap = useAgentsMapContext();
   const assistantMap = useAssistantsMapContext();
-  const { data: startupConfig } = useGetStartupConfig();
+  const { data: startupConfig, isError: startupFailed } = useGetStartupConfig();
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { user } = useAuthContext();
   const localize = useLocalize();
@@ -86,8 +86,12 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? resolveLocalizedString(modelSpec.description, lang, '')
       : '';
   const isGreetingHeading = startupConfig?.interface?.landingHeading === 'greeting';
+  /** `customWelcome` and `landingHeading` reach the client only with the authenticated startup
+   * config, so the welcome waits for it instead of painting the defaults that answer replaces.
+   * A failed request releases it, so the screen still greets. */
+  const awaitingConfig = startupConfig == null && !startupFailed;
   /** Greeting mode drops the entity icon: the header selector already shows it. */
-  const showIcon = isTemporary || !isGreetingHeading;
+  const showIcon = isTemporary || (!awaitingConfig && !isGreetingHeading);
   const name = isTemporary || isGreetingHeading ? '' : (entity?.name ?? brandedSpecLabel);
   const description = isTemporary
     ? localize('com_ui_temporary_description')
@@ -162,9 +166,11 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? customWelcome.replace(/{{user.name}}/g, user.name)
       : customWelcome;
 
+  const defaultGreeting = awaitingConfig ? '' : scheduledGreeting;
+
   const greetingText = isTemporary
     ? localize('com_ui_temporary')
-    : (resolvedWelcome ?? scheduledGreeting);
+    : (resolvedWelcome ?? defaultGreeting);
 
   return (
     <div
