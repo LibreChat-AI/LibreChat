@@ -10,6 +10,8 @@ let mockAgentsMap: Record<string, any> | undefined;
 let mockAssistantMap: Record<string, any> | undefined;
 let mockInterfaceConfig: Record<string, unknown> = {};
 let mockModelSpec: Record<string, unknown> | undefined;
+/** The startup query's state when a test needs it before the config answers or after it fails. */
+let mockStartupQuery: { data?: Record<string, unknown>; isError?: boolean } | undefined;
 
 jest.mock('@react-spring/web', () => ({
   easings: {
@@ -42,7 +44,7 @@ jest.mock('~/Providers', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { interface: mockInterfaceConfig } }),
+  useGetStartupConfig: () => mockStartupQuery ?? { data: { interface: mockInterfaceConfig } },
   useGetEndpointsQuery: () => ({ data: {} }),
 }));
 
@@ -343,5 +345,34 @@ describe('Landing heading', () => {
 
     expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
     expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
+  });
+});
+
+describe('Landing before the startup config answers', () => {
+  beforeEach(() => {
+    mockConversation = null;
+    mockAgentsMap = undefined;
+    mockModelSpec = undefined;
+  });
+
+  afterEach(() => {
+    mockStartupQuery = undefined;
+  });
+
+  it('draws no greeting or icon until the config answers, so the default never flashes', () => {
+    mockStartupQuery = {};
+
+    renderLanding();
+
+    expect(screen.queryByText('Welcome')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+  });
+
+  it('greets with the default greeting when the config fails to load', () => {
+    mockStartupQuery = { isError: true };
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome')).toBeInTheDocument();
   });
 });
