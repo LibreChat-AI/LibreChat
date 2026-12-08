@@ -42,6 +42,10 @@ type Fixture = { data?: { daily?: unknown[]; latest?: Record<string, unknown> } 
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { insightsEnabled: true }, isLoading: false }),
+  useInsightsAccessQuery: () => ({
+    data: { access: true, scopes: ['agents'] },
+    isFetched: true,
+  }),
   useInsightsQuery: (params: TInsightsConversationsParams) => {
     const result = mockUseInsightsQuery(params) as Fixture;
     return {

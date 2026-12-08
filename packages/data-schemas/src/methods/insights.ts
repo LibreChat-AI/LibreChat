@@ -345,6 +345,7 @@ function scopedTransactions(
   match: Record<string, unknown>,
   scope: InsightsScope,
   agentIds: string[],
+  tenantId?: string,
 ): PipelineStage[] {
   if (scope !== 'agents') {
     return [{ $match: match }];
@@ -372,6 +373,7 @@ function scopedTransactions(
     },
     {
       $match: {
+        ...joinedTenantMatch(tenantId),
         insightsOwnerMatches: true,
         'insightsConversation.isTemporary': { $ne: true },
         $or: [
@@ -610,6 +612,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
           { ...tenant, tokenType: { $in: ['prompt', 'completion'] }, createdAt: both },
           scope,
           agentIds,
+          options.tenantId,
         ),
         {
           $group: {

@@ -7,6 +7,7 @@ import {
   FilterInput,
   InfoHoverCard,
   MultiSelect,
+  Radio,
   Spinner,
   TooltipAnchor,
 } from '@librechat/client';
@@ -24,8 +25,9 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
-  useGetStartupConfig,
   useInsightsQuery,
+  useGetStartupConfig,
+  useInsightsAccessQuery,
   useInsightsConversationsQuery,
 } from '~/data-provider';
 import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
@@ -797,13 +799,15 @@ export default function InsightsView() {
     () => [...new Set(urlSearchParams.getAll('agentIds').filter(Boolean))].sort(),
     [urlSearchParams],
   );
+  const access = useInsightsAccessQuery(user?.id, { enabled: !!user && insightsFeatureEnabled });
+  /** A viewer who may read the whole deployment chooses between it and the agents. */
+  const canReadAll = access.data?.scopes?.includes('all') === true;
+  const scope = canReadAll && urlSearchParams.get('scope') !== 'agents' ? 'all' : 'agents';
   const insightsParams = useMemo<TInsightsParams>(() => {
-    /** This page reads agents, as it always has; the whole deployment arrives with the
-     *  redesigned page. */
     const params: TInsightsParams = {
-      scope: 'agents',
+      scope,
       timeZone,
-      ...(selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
+      ...(scope === 'agents' && selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
     };
     if (customDateRange) {
       return {
@@ -814,13 +818,13 @@ export default function InsightsView() {
       };
     }
     return { ...params, range };
-  }, [customDateRange, range, selectedAgentIds, timeZone]);
+  }, [customDateRange, range, scope, selectedAgentIds, timeZone]);
   const displayDateRange = useMemo(
     () => customDateRange ?? getShortcutDateRange(range),
     [customDateRange, range],
   );
   const insights = useInsightsQuery(insightsParams, {
-    enabled: !!user && insightsFeatureEnabled,
+    enabled: !!user && insightsFeatureEnabled && access.isFetched,
     retry: false,
   });
   const latest = useInsightsConversationsQuery(
@@ -986,7 +990,29 @@ export default function InsightsView() {
           <h1 className="text-base font-semibold">{localize('com_insights_title')}</h1>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2 md:flex-nowrap">
-          {data && (
+          {canReadAll && (
+            <Radio
+              size="sm"
+              value={scope}
+              onChange={(value) => {
+                const nextParams = new URLSearchParams(urlSearchParams);
+                nextParams.delete('agentIds');
+                if (value === 'agents') {
+                  nextParams.set('scope', 'agents');
+                } else {
+                  nextParams.delete('scope');
+                }
+                setUrlSearchParams(nextParams, { replace: true });
+                setPage(1);
+              }}
+              aria-label={localize('com_insights_scope')}
+              options={[
+                { value: 'all', label: localize('com_insights_scope_all') },
+                { value: 'agents', label: localize('com_insights_scope_agents') },
+              ]}
+            />
+          )}
+          {data && scope === 'agents' && (
             <MultiSelect
               placeholder={localize('com_ui_agents')}
               items={agentItems}

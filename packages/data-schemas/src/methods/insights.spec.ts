@@ -723,6 +723,47 @@ describe('Insights methods', () => {
     ]);
   });
 
+  it("charges an agent only for spend in its own tenant's conversations", async () => {
+    const user = new mongoose.Types.ObjectId();
+    const at = new Date();
+    await mongoose.models.Conversation.collection.insertMany([
+      {
+        conversationId: 'shared',
+        tenantId: 'tenant-a',
+        user: user.toString(),
+        agent_id: 'agent-x',
+        createdAt: at,
+        ...written(),
+      },
+      {
+        conversationId: 'shared',
+        tenantId: 'tenant-b',
+        user: user.toString(),
+        agent_id: 'agent-a',
+        createdAt: at,
+        ...written(),
+      },
+    ]);
+    await mongoose.models.Transaction.collection.insertOne({
+      user,
+      tenantId: 'tenant-a',
+      conversationId: 'shared',
+      model: 'gpt-4.1',
+      tokenType: 'completion',
+      rawAmount: -100,
+      tokenValue: -1000,
+      createdAt: at,
+    });
+
+    const result = await createScopedInsightsMethods().getInsights({
+      tenantId: 'tenant-a',
+      range: '7d',
+    });
+
+    expect(result.summary.totalCost).toBeNull();
+    expect(result.models).toEqual([]);
+  });
+
   it('shows the first prompt of a conversation even when it predates the window', async () => {
     const user = new mongoose.Types.ObjectId().toString();
     await fixtures.conversations.insertOne({
