@@ -2061,7 +2061,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           agents: [client.options?.agent, ...(client.agentConfigs?.values() ?? [])],
           approvalsEnabled:
             req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
-          triggered: Boolean(scheduleId || job.metadata?.agentEventSuspension),
+          run: job.metadata,
           persist: !client.skipSaveConvo,
           userId,
           conversationId,
