@@ -165,7 +165,7 @@ const prepareCodeOutputForInspection = async ({
   bridgeWorkerId,
   executionRouteKey,
 }) => {
-  const { fileSizeLimit } = getCodeOutputFileSettings(req);
+  const { endpointFileConfig, fileSizeLimit } = getCodeOutputFileSettings(req);
   const transportLimit =
     Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.min(maxBytes, fileSizeLimit) : fileSizeLimit;
   const buffer = await downloadCodeOutputBuffer({
@@ -183,6 +183,7 @@ const prepareCodeOutputForInspection = async ({
     name,
     session_id,
     buffer,
+    maxCount: endpointFileConfig.fileLimit,
     codeApiBaseUrl,
     executionProfile,
     executionRouteKey,
@@ -196,6 +197,7 @@ const prepareCodeOutputForInspection = async ({
     classify: classifyCodeArtifact,
     extractRawText: extractCodeArtifactRawText,
     extractInspectionText: extractCodeArtifactInspectionText,
+    metafileLimits: req.config?.fileConfig?.pptxMetafile,
   });
 };
 
@@ -306,12 +308,13 @@ const finalizePreview = async ({
   category,
   file_id,
   previewRevision,
+  officeHtmlOptions,
 }) => {
   let text = null;
   let previewError;
   try {
     text = await withTimeout(
-      extractCodeArtifactText(buffer, leafName, mimeType, category),
+      extractCodeArtifactText(buffer, leafName, mimeType, category, officeHtmlOptions),
       PREVIEW_FINALIZE_TIMEOUT_MS,
       `Preview extraction exceeded ${PREVIEW_FINALIZE_TIMEOUT_MS}ms`,
     );

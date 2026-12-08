@@ -89,6 +89,19 @@ describe('classifyErrorText', () => {
     });
   });
 
+  it('reads a bare content-filter block by its `error` marker', () => {
+    const body = {
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+    };
+    expect(classifyErrorText(getStreamStartFailureText(body))).toEqual({
+      kind: 'payload',
+      json: body,
+      payload: body,
+      code: ErrorTypes.CONTENT_FILTER_BLOCK,
+    });
+  });
+
   it('preserves the localized admission code through a refused chat start', () => {
     const body = {
       code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
@@ -105,6 +118,35 @@ describe('classifyErrorText', () => {
     );
   });
 
+  it.each([
+    [
+      'a start the subscription refused, as the chat route stores it',
+      {
+        status: 403,
+        code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED,
+        error: 'subscription_run_refused: binding_mismatch',
+      },
+    ],
+    ['a resume the subscription refused', { type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED }],
+  ])('reads %s as the one code that has its own sentence', (_name, body) => {
+    const failure = classifyErrorText(JSON.stringify(body));
+    expect(failure).toMatchObject({ kind: 'payload', code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_subscription_run_refused',
+    );
+  });
+
+  it('has no sentence for the MCP status a refused run used to be stored under', () => {
+    for (const code of [
+      'mcp_reauth_required',
+      'mcp_configuration_missing',
+      'mcp_permission_denied',
+      'mcp_unavailable',
+    ]) {
+      expect(errorCopyKey(code)).toBeUndefined();
+    }
+  });
+
   it('reports a payload with no code at all', () => {
     expect(classifyErrorText('{"message":"no code"}')).toEqual({
       kind: 'payload',
@@ -119,6 +161,10 @@ describe('errorCopyKey', () => {
   it('gives the one sentence a code renders as', () => {
     expect(errorCopyKey(ErrorTypes.MODERATION)).toBe('com_error_moderation');
     expect(errorCopyKey(ViolationTypes.BAN)).toBe('com_error_ban');
+    expect(errorCopyKey(ErrorTypes.MODEL_TOOL_CALL_FAILED)).toBe(
+      'com_error_model_tool_call_failed',
+    );
+    expect(errorCopyKey(ErrorTypes.MODEL_NO_ANSWER)).toBe('com_error_model_no_answer');
   });
 
   it('has no copy for a code with a renderer of its own, or for an inherited name', () => {

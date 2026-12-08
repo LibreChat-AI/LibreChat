@@ -4,6 +4,7 @@ import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import { getTenantId, tenantStorage, createMethods, createModels } from '@librechat/data-schemas';
 import type { IUser, AppConfig, UserRecord } from '@librechat/data-schemas';
 import type { LoginUserResolution } from './provision';
+import { withBootstrapRole } from './bootstrap';
 import { provisionSocialUser } from './social';
 import { createUserOnce } from './provision';
 import { provisionSamlUser } from './saml';
@@ -30,6 +31,7 @@ beforeEach(async () => {
   getAppConfig.mockReset().mockResolvedValue(baseConfig);
   await mongoose.connection.dropDatabase();
   await User.syncIndexes();
+  await mongoose.models.ResourceLock.syncIndexes();
 });
 
 function findBalanceByUser(userId: string) {
@@ -335,6 +337,23 @@ describe('provisionSamlUser', () => {
     });
   }
 
+  it('preserves a chosen name while updating the directory username in one write', async () => {
+    const existing = await User.create({
+      email,
+      provider: 'saml',
+      name: 'Chosen',
+      nameUserSet: true,
+    });
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      const result = await samlLogin(existing.toObject());
+      expect(result.user).toMatchObject({ name: 'Chosen', username: 'saml-user', samlId: nameID });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
   it("claims the account a concurrent first login created with this login's profile", async () => {
     const winner = await samlLogin(null);
 
@@ -381,7 +400,8 @@ describe('provisionLdapUser', () => {
       ...admission,
       appConfig: baseConfig,
       findUser: methods.findUser,
-      countUsers: () => methods.countUsers(),
+      countUsersForBootstrap: () => methods.countUsersForBootstrap(),
+      withUserBootstrapLock: methods.withUserBootstrapLock,
       createUserIfAbsent: methods.createUserIfAbsent,
       findBalanceByUser,
     });
@@ -392,6 +412,27 @@ describe('provisionLdapUser', () => {
 
     expect(result.user).toEqual(expect.objectContaining({ ldapId, role: SystemRoles.ADMIN }));
     expect(getAppConfig).toHaveBeenCalledWith(roleConfigRead(SystemRoles.ADMIN));
+  });
+
+  it('assigns bootstrap ADMIN to one of two concurrent first registrations', async () => {
+    const peer = new mongoose.Mongoose();
+    await peer.connect(mongoServer.getUri(), { autoIndex: false });
+    try {
+      createModels(peer);
+      const other = createMethods(peer);
+      const results = await Promise.all([
+        ldapLogin(null),
+        withBootstrapRole(
+          { empty: true, count: other.countUsersForBootstrap, lock: other.withUserBootstrapLock },
+          (role) => other.createUser({ email: 'first-local@example.com', role }),
+        ),
+      ]);
+      expect(results[0].user).not.toBeNull();
+      const users = await User.find().select('role').lean();
+      expect(users.map((user) => user.role).sort()).toEqual([SystemRoles.ADMIN, SystemRoles.USER]);
+    } finally {
+      await peer.disconnect();
+    }
   });
 
   it("refuses a later first login the USER role's domain list excludes, creating nothing", async () => {

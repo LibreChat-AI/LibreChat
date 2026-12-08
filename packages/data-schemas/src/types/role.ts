@@ -104,11 +104,17 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
     };
+    [PermissionTypes.PROJECTS]?: {
+      [Permissions.USE]?: boolean;
+      [Permissions.CREATE]?: boolean;
+    };
     [PermissionTypes.AGENT_EVENTS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
     };
   };
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations?: string[];
   tenantId?: string;
 }
 

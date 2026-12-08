@@ -9,14 +9,17 @@
  * without a live provider or a standalone HTTP mock server: responses are decided
  * from the conversation and the agents' advertised tools.
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const sharp = require('sharp');
-const { FakeChatModel } = require('@librechat/agents');
+const { Calculator, FakeChatModel } = require('@librechat/agents');
 const { ChatGenerationChunk } = require('@langchain/core/outputs');
 const { AIMessageChunk } = require('@langchain/core/messages');
 const { tryBindReplay } = require('./model-replay');
 const { runFileDeliveryResponses } = require('./run-files-model');
 const { createRunFileLifecycleResponses } = require('./run-files-lifecycle-model');
 const subagentHistory = require('../fixtures/subagent-history.cjs');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const runFileLifecycle = createRunFileLifecycleResponses({
   findLastToolMessage,
@@ -180,6 +183,7 @@ const SUBAGENT_CHILD_MARKER = 'E2E_SUBAGENT_CHILD:';
 const SUBAGENT_COPY_MARKER = 'E2E_SUBAGENT_COPY:';
 const SUBAGENT_CHAIN_MARKER = 'E2E_SUBAGENT_CHAIN:';
 const SUBAGENT_RELAY_MARKER = 'E2E_SUBAGENT_RELAY:';
+const FOREGROUND_SUBAGENT_ACTIVITY_MARKER = 'E2E_FOREGROUND_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
@@ -2452,7 +2456,7 @@ function subagentResultResponses(text) {
 
       const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
-        response: '',
+        response: marker.label === 'oauth-reconnect' ? 'Checking specialist access.' : '',
         toolCalls: [
           {
             id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
@@ -2859,7 +2863,11 @@ function runFileVersionsResponses(text) {
 }
 
 function parseSubagentActivityMarker(text) {
-  const value = getMarkerValue(text, SUBAGENT_ACTIVITY_MARKER);
+  const foreground = text.includes(FOREGROUND_SUBAGENT_ACTIVITY_MARKER);
+  const value = getMarkerValue(
+    text,
+    foreground ? FOREGROUND_SUBAGENT_ACTIVITY_MARKER : SUBAGENT_ACTIVITY_MARKER,
+  );
   const separator = value.indexOf(':');
   if (separator <= 0 || separator === value.length - 1) {
     return null;
@@ -2872,6 +2880,7 @@ function parseSubagentActivityMarker(text) {
 
   return {
     childIds,
+    foreground,
     label: value.slice(separator + 1),
   };
 }
@@ -2882,6 +2891,7 @@ function subagentActivityResponses(text) {
     return null;
   }
 
+  const mode = marker.foreground ? 'foreground' : 'detached';
   return {
     responses: [''],
     sleep: 50,
@@ -2900,7 +2910,7 @@ function subagentActivityResponses(text) {
           (_, phase) => `child-${index + 1}-phase-${phase + 1}`,
         ).join(' ');
         return {
-          response: `E2E detached child ${index + 1} activity ${marker.label} ${progress} E2E detached child ${index + 1} complete ${marker.label}`,
+          response: `E2E ${mode} child ${index + 1} activity ${marker.label} ${progress} E2E ${mode} child ${index + 1} complete ${marker.label}`,
         };
       }
 
@@ -2911,7 +2921,7 @@ function subagentActivityResponses(text) {
           message.tool_call_id.startsWith('call_e2e_subagent_activity_'),
       );
       if (backgroundTaskResults.length >= marker.childIds.length) {
-        return { response: `E2E detached subagents dispatched ${marker.label}` };
+        return { response: `E2E ${mode} subagents dispatched ${marker.label}` };
       }
 
       return {
@@ -2920,9 +2930,10 @@ function subagentActivityResponses(text) {
           id: `call_e2e_subagent_activity_${marker.label}_${index + 1}`,
           name: 'subagent',
           args: {
+            ...(marker.foreground ? { intent: `Inspect child ${index + 1}` } : {}),
             description: `${SUBAGENT_ACTIVITY_CHILD_MARKER}${marker.label}:${index + 1}`,
             subagent_type: childId,
-            run_in_background: true,
+            ...(marker.foreground ? {} : { run_in_background: true }),
           },
           type: 'tool_call',
         })),
@@ -4469,6 +4480,21 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   return { responses: [MOCK_REPLY] };
 }
 
+const calculatorAudits = new Map();
+
+function observeCalculator(prompt, input) {
+  if (calculatorAudits.size === 0) {
+    const call = Calculator.prototype._call;
+    Calculator.prototype._call = function (input) {
+      const audit = calculatorAudits.get(input);
+      if (audit) fs.appendFileSync(audit, 'call\n');
+      return call.call(this, input);
+    };
+  }
+  const filename = `${prompt.replaceAll(':', '-')}.calls`;
+  calculatorAudits.set(input, path.resolve(__dirname, '../.generated', filename));
+}
+
 /** @type {import('@librechat/api').TestRunHook} */
 module.exports = function fakeModelHook(run, context) {
   const graph = run?.Graph;
@@ -4478,8 +4504,18 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  // This scenario exercises the native provider boundary; its endpoint runs locally.
-  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
+  // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
+  if (
+    text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
+    (graph.providerTextProtection || /^E2E_ASSISTANT_OUTPUT: withhold [a-f0-9-]+$/.test(text))
+  ) {
+    return;
+  }
+  const input = calculatorInput(text);
+  if (input != null) {
+    observeCalculator(text, input);
+    return;
+  }
   /** Recorded-session replay outranks marker routing: a conversation whose
    * prompt matches a fixture's next recorded invocation streams that recording
    * through the real pipeline instead of a scripted mock response. */

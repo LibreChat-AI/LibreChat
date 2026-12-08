@@ -49,8 +49,10 @@
       "packages/chat/src/components/",
       "packages/client/src/components/"
     ],
+    "client/src/lib/assets/__tests__/inlineRecovery.spec.ts": ["client/index.html"],
     "client/src/lib/assets/__tests__/recovery.spec.tsx": ["client/index.html"],
     "client/src/style.spec.ts": [
+      "client/src/mobile.css",
       "client/src/style.css",
       "client/tailwind.config.cjs",
       "packages/client/src/theme/",
@@ -69,15 +71,26 @@
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
     ],
+    "packages/api/src/agents/events/boundary.spec.ts": [
+      "packages/api/src/admin/connections.ts",
+      "packages/api/src/agents/events/"
+    ],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
     "packages/api/src/code/setup/bridge.spec.ts": ["vendor/code/"],
+    "packages/api/src/files/documents/crud.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/html.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/mcp/__tests__/sandbox.test.ts": ["client/public/mcp-sandbox.html"],
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
+    "packages/client/src/components/AnimatedTabs.spec.tsx": [
+      "packages/client/src/components/AnimatedTabs.css"
+    ],
+    "packages/client/src/components/ChoiceCards.spec.tsx": [
+      "packages/client/src/components/ChoiceCards.css"
+    ],
     "packages/client/src/components/Progress.spec.tsx": ["packages/client/src/theme/tokens.css"],
     "packages/client/src/components/SegmentedMeter.spec.tsx": [
       "packages/client/src/theme/tokens.css"
@@ -109,6 +122,10 @@
       "packages/chat/src/components/parts/Reasoning.tsx",
       "packages/chat/src/components/parts/Thinking.tsx",
       "packages/chat/src/components/parts/WebSearch.tsx"
+    ],
+    "packages/client/src/theme/fonts.spec.ts": [
+      "packages/client/src/theme/fonts.css",
+      "packages/client/src/theme/fonts/"
     ],
     "packages/client/src/theme/primitives.spec.ts": [
       "eslint-suppressions.json",

@@ -1,14 +1,14 @@
 import { logger } from '@librechat/data-schemas';
-import type { App, AppConfig, AppFailure, Attempt, GitHubErrorCode } from './github/app';
 import type { EventsConfigSource, RedeliverSettings } from './settings';
-import type { PullRequestFetch } from '~/pulls/shared';
+import type { Attempt, Outage, Redelivery, Refusal } from './provider';
+import type { Providers } from './providers';
 import { eventSettings, redeliverSettings } from './settings';
 import { isTopologySafeToArm } from '~/schedules/topology';
-import { GitHubError, createApp } from './github/app';
+import { ProviderError } from './provider';
 
 /**
- * Pages of the app's deliveries one pass reads: 5,000 attempts, newest first. A busier app has
- * its newest 5,000 examined each pass, which is where a new failure appears.
+ * Pages of a provider's deliveries one pass reads: 5,000 attempts, newest first. A busier app
+ * has its newest 5,000 examined each pass, which is where a new failure appears.
  */
 const PAGES = 50;
 /** The first pass follows a start by this long, so a restart recovers what it missed soon. */
@@ -22,14 +22,15 @@ export interface Rule extends Pick<RedeliverSettings, 'intervalMs' | 'lookbackMs
   now: number;
 }
 
-/** How one pass ended, and how many redeliveries GitHub accepted in it. */
+/** How one pass ended, and how many redeliveries the providers accepted in it. */
 export interface Pass {
   asked: number;
   /**
    * `done` when it ran to its end, `follower` on a replica that does not lead, `off` while
-   * the job has nothing to work with; otherwise the code GitHub stopped it with.
+   * the job has nothing to work with; otherwise the code a provider stopped it with, the
+   * first one's where several did.
    */
-  end: 'done' | 'follower' | 'off' | AppFailure | GitHubErrorCode;
+  end: 'done' | 'follower' | 'off' | Refusal | Outage;
 }
 
 /** The job's controls: one pass on demand, and its start and stop. */
@@ -45,14 +46,29 @@ export interface RedeliverDeps {
   getAppConfig: (options: { baseOnly: true }) => Promise<EventsConfigSource | null | undefined>;
   /** Where the config's environment variable references are resolved. */
   env: Readonly<Record<string, string | undefined>>;
-  /** The deployment's HTTP client. */
-  fetch: PullRequestFetch;
+  /** The providers that can be asked to redeliver, opened for this job. */
+  providers: Pick<Providers, 'list'>;
   /** Whether this replica is the one that does the deployment's periodic work right now. */
   leads: () => Promise<boolean>;
   /** Whether the deployment's replicas coordinate at all, as the scheduler requires. */
   canArm?: () => boolean;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
+}
+
+/** What the job remembers of one provider between passes. */
+interface Memory {
+  /** Attempts already asked for, by when, so the same one is never asked for twice. */
+  asked: Map<string, number>;
+  /** Until when the provider asked not to be asked. */
+  resume: number;
+}
+
+/** One provider a pass asks, with what the job remembers of it. */
+interface Asked {
+  title: string;
+  redelivery: Redelivery;
+  kept: Memory;
 }
 
 interface Event {
@@ -62,8 +78,19 @@ interface Event {
   taken: boolean;
 }
 
+/** Orders two ids written as decimal digits without leading zeros, as the numbers they are. */
+function compare(a: string, b: string): number {
+  if (a.length !== b.length) {
+    return a.length - b.length;
+  }
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
 function before(a: Attempt, b: Attempt): boolean {
-  return a.at < b.at || (a.at === b.at && a.id < b.id);
+  return a.at < b.at || (a.at === b.at && compare(a.id, b.id) < 0);
 }
 
 /**
@@ -81,16 +108,16 @@ function rest(tries: number, intervalMs: number): number {
 }
 
 /**
- * The attempts worth asking GitHub to make again, oldest event first, one per event. Every
+ * The attempts worth asking a provider to make again, oldest event first, one per event. Every
  * rule reads the listing alone, so nothing is stored:
  * - attempts are grouped by the event's guid, which redeliveries share;
  * - an event any attempt delivered (2xx) is finished, whatever came after;
  * - its newest attempt must be a failure of the receiver, see `failed`;
- * - its first attempt must be GitHub's own and inside the lookback, so every later attempt
+ * - its first attempt must be the provider's own and inside the lookback, so every later attempt
  *   is in the listing too and the count below is whole;
  * - it has been asked for fewer than `attempts` times, and has rested since the last.
  */
-export function pick(items: Iterable<Attempt>, rule: Rule): number[] {
+export function pick(items: Iterable<Attempt>, rule: Rule): string[] {
   const events = new Map<string, Event>();
   for (const item of items) {
     const taken = item.status >= 200 && item.status < 300;
@@ -123,60 +150,66 @@ export function pick(items: Iterable<Attempt>, rule: Rule): number[] {
     }
     due.push(event);
   }
-  due.sort((a, b) => a.first.at - b.first.at || a.first.id - b.first.id);
+  due.sort((a, b) => a.first.at - b.first.at || compare(a.first.id, b.first.id));
   return due.map((event) => event.last.id);
 }
 
 /**
- * The job that asks GitHub to send again what the webhook failed to take: GitHub never
- * retries a delivery on its own. Each pass lists the app's recent deliveries once and asks
- * for the failed ones; the copies come back through the signed webhook like any delivery, and
- * one whose event already ran is absorbed there as a duplicate of the same body.
+ * The job that asks a provider to send again what the webhook failed to take, for each
+ * provider that can be asked: GitHub never retries a delivery on its own. Each pass lists the
+ * provider's recent deliveries once and asks for the failed ones; the copies come back through
+ * the signed webhook like any delivery, and one whose event already ran is absorbed there as a
+ * duplicate of the same body.
  *
- * Built without timers. `initialize` starts it only while events are on, the app is
- * configured and the job is not turned off; `stop`, which the host registers for shutdown,
- * ends it and waits for a pass under way. GitHub refusing or failing ends a pass with a code
- * in the log and nothing else: no reply, address, guid or error text.
+ * Built without timers. `initialize` starts it only while events are on, a provider that can
+ * be asked is configured and the job is not turned off; `stop`, which the host registers for
+ * shutdown, ends it and waits for a pass under way. A provider refusing or failing ends its
+ * pass with a code in the log and nothing else: no reply, address, guid or error text.
  */
 export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
   const now = deps.now ?? Date.now;
   const canArm = deps.canArm ?? isTopologySafeToArm;
-  /** Attempts already asked for, by when, so the same one is never asked for twice. */
-  const asked = new Map<number, number>();
-  let held: { config: AppConfig; app: App } | null = null;
+  /** What the job remembers of each provider it asks, by the provider's name. */
+  const memory = new Map<string, Memory>();
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | undefined;
   let started = false;
   let stopped = false;
-  /** Until when GitHub asked not to be asked. */
-  let resume = 0;
 
-  /** One client per app configuration, so its key is loaded once. */
-  function appFor(config: AppConfig): App {
-    const same =
-      held != null &&
-      held.config.id === config.id &&
-      held.config.key === config.key &&
-      held.config.host === config.host &&
-      held.config.timeoutMs === config.timeoutMs;
-    if (held == null || !same) {
-      held = { config, app: createApp(config, { fetch: deps.fetch, now }) };
+  function remembered(name: string): Memory {
+    let kept = memory.get(name);
+    if (kept == null) {
+      kept = { asked: new Map(), resume: 0 };
+      memory.set(name, kept);
     }
-    return held.app;
+    return kept;
   }
 
-  /** What the job works with, or `null` while events, the app or the job itself is off. */
-  async function read(): Promise<{ app: App; rule: RedeliverSettings } | null> {
+  /**
+   * What the job works with, or `null` while events, the job itself, or every provider that
+   * can be asked is off.
+   */
+  async function read(): Promise<{ sources: Asked[]; rule: RedeliverSettings } | null> {
     const config = (await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events;
-    const github = eventSettings(config, deps.env)?.github;
+    const settings = eventSettings(config, deps.env);
     const rule = redeliverSettings(config);
-    if (github == null || !rule.enabled) {
+    if (settings == null || !rule.enabled) {
       return null;
     }
-    return { app: appFor(github.app), rule };
+    const sources: Asked[] = [];
+    for (const { provider, source } of deps.providers.list(settings)) {
+      if (source.redelivery != null) {
+        sources.push({
+          title: provider.title,
+          redelivery: source.redelivery,
+          kept: remembered(provider.name),
+        });
+      }
+    }
+    return sources.length === 0 ? null : { sources, rule };
   }
 
-  function remember(id: number, at: number): void {
+  function remember({ asked }: Memory, id: string, at: number): void {
     asked.delete(id);
     if (asked.size >= MEMORY) {
       for (const oldest of asked.keys()) {
@@ -188,7 +221,7 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
   }
 
   /** Drops what was asked before `since`: an event that old is no longer asked for. */
-  function forget(since: number): void {
+  function forget({ asked }: Memory, since: number): void {
     for (const [id, at] of asked) {
       if (at >= since) {
         break;
@@ -197,24 +230,25 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     }
   }
 
-  function halt(code: AppFailure | GitHubErrorCode, count: number, waitMs?: number): Pass {
+  function halt(kept: Memory, code: Refusal | Outage, count: number, waitMs?: number): Pass {
     if (waitMs != null) {
-      resume = now() + waitMs;
+      kept.resume = now() + waitMs;
     }
-    logger.warn('[events] redelivery pass stopped', { code });
+    // The plain console prints the message and request context only, so the code goes in both.
+    logger.warn(`[events] redelivery pass stopped: ${code}`, { code });
     return { asked: count, end: code };
   }
 
-  async function work(app: App, rule: RedeliverSettings): Promise<Pass> {
+  async function work({ title, redelivery, kept }: Asked, rule: RedeliverSettings): Promise<Pass> {
     const start = now();
     const since = start - rule.lookbackMs;
-    const seen = new Map<number, Attempt>();
+    const seen = new Map<string, Attempt>();
     let cursor: string | undefined;
     let whole = false;
     for (let page = 0; page < PAGES && !stopped && !whole; page++) {
-      const reply = await app.deliveries(cursor);
+      const reply = await redelivery.deliveries(cursor);
       if (!reply.ok) {
-        return halt(reply.error.code, 0, reply.error.retryAfterMs);
+        return halt(kept, reply.error.code, 0, reply.error.retryAfterMs);
       }
       let oldest = Infinity;
       for (const item of reply.value.items) {
@@ -227,24 +261,24 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     if (!whole && !stopped) {
       logger.warn('[events] redelivery listing stopped at its page bound', { pages: PAGES });
     }
-    forget(since);
-    const due = pick(seen.values(), { ...rule, now: start }).filter((id) => !asked.has(id));
+    forget(kept, since);
+    const due = pick(seen.values(), { ...rule, now: start }).filter((id) => !kept.asked.has(id));
     let count = 0;
     for (const id of due.slice(0, rule.perPass)) {
       if (stopped) {
         break;
       }
-      const reply = await app.redeliver(id);
+      const reply = await redelivery.redeliver(id);
       if (!reply.ok) {
-        return halt(reply.error.code, count, reply.error.retryAfterMs);
+        return halt(kept, reply.error.code, count, reply.error.retryAfterMs);
       }
-      remember(id, start);
+      remember(kept, id, start);
       if (reply.value) {
         count += 1;
       }
     }
     if (due.length > 0) {
-      logger.info('[events] asked GitHub to redeliver failed deliveries', {
+      logger.info(`[events] asked ${title} to redeliver failed deliveries`, {
         failed: due.length,
         asked: count,
       });
@@ -260,14 +294,27 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     if (set == null) {
       return { asked: 0, end: 'off' };
     }
-    if (now() < resume) {
+    // Each provider is asked on its own: one that refuses or is down does not hold up the next.
+    const total: Pass = { asked: 0, end: 'done' };
+    for (const source of set.sources) {
+      const ended = await one(source, set.rule);
+      total.asked += ended.asked;
+      if (total.end === 'done') {
+        total.end = ended.end;
+      }
+    }
+    return total;
+  }
+
+  async function one(source: Asked, rule: RedeliverSettings): Promise<Pass> {
+    if (now() < source.kept.resume) {
       return { asked: 0, end: 'limited' };
     }
     try {
-      return await work(set.app, set.rule);
+      return await work(source, rule);
     } catch (error) {
-      if (error instanceof GitHubError) {
-        return halt(error.code, 0);
+      if (error instanceof ProviderError) {
+        return halt(source.kept, error.code, 0);
       }
       throw error;
     }

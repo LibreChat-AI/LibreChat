@@ -5,12 +5,14 @@ import {
   APPROVAL_ERROR,
   APPROVAL_REASON,
   APPROVAL_EXPIRED,
+  APPROVAL_PROMPT_MARKER,
   BATCH_APPROVAL_PROMPT_MARKER,
   REWRITTEN_APPROVAL_PROMPT_MARKER,
   RESTRICTED_APPROVAL_PROMPT_MARKER,
   uniqueLabel,
   approvalCard,
   approvalCards,
+  composerApprovalPanel,
   isResumeRequest,
   collapseComposerApproval,
   clearApprovalInvocations,
@@ -20,7 +22,7 @@ import {
   expectApprovalInvocationCount,
   expectCompletedApprovalToolOutput,
 } from './approvals.helpers';
-import { NEW_CHAT_PATH, getAccessToken, messagesView, requestJson } from './helpers';
+import { NEW_CHAT_PATH, getAccessToken, messagesView, requestJson, sendMessage } from './helpers';
 import { cleanupAgent } from './agents.helpers';
 import { unroute } from './fixtures';
 
@@ -32,15 +34,19 @@ async function expectSavedApproval(
 ) {
   const token = await getAccessToken(page);
   type Message = { content?: Array<{ tool_call?: { id?: string; approval?: typeof expected } }> };
-  const messages = await requestJson<Message[]>(page, {
-    path: `/api/messages/${encodeURIComponent(conversationId)}`,
-    token,
-  });
-  const call = messages
-    .flatMap((message) => message.content ?? [])
-    .find((part) => part.tool_call?.id === callId)?.tool_call;
-  expect(call?.approval).toMatchObject(expected);
-  expect(call?.approval?.reason).toBe(expected.reason);
+  // The streamed tool result can arrive before the saved message is updated.
+  await expect
+    .poll(async () => {
+      const messages = await requestJson<Message[]>(page, {
+        path: `/api/messages/${encodeURIComponent(conversationId)}`,
+        token,
+      });
+      const approval = messages
+        .flatMap((message) => message.content ?? [])
+        .find((part) => part.tool_call?.id === callId)?.tool_call?.approval;
+      return approval && { decision: approval.decision, reason: approval.reason };
+    })
+    .toEqual({ decision: expected.decision, reason: expected.reason });
 }
 
 test.describe('tool approvals', () => {
@@ -445,6 +451,145 @@ test.describe('tool approvals', () => {
     }
   });
 
+  test('opens composer approval when the first stream reconnects without CREATED @scenario:approval-reconnect-without-created', async ({
+    page,
+  }) => {
+    test.setTimeout(120000);
+    const label = uniqueLabel();
+    const callId = `call_e2e_approval_${label}`;
+    const value = `original-${label}`;
+    const gate = Promise.withResolvers<void>();
+    const isStream = (url: URL) => url.pathname.startsWith('/api/agents/chat/stream/');
+    const resumeStream = (url: URL) => isStream(url) && url.searchParams.has('resume');
+    let agentId: string | undefined;
+    let disconnected = false;
+    let resumeRequests = 0;
+    clearApprovalInvocations(value);
+
+    try {
+      agentId = await createAndSelectApprovalAgent(page);
+      const token = await getAccessToken(page);
+      page.on('request', (request) => {
+        if (isResumeRequest(request)) resumeRequests++;
+      });
+      await page.route(
+        (url) => isStream(url) && !resumeStream(url),
+        async (route) => {
+          disconnected = true;
+          await route.abort('connectionreset');
+        },
+        { times: 1 },
+      );
+      await page.route(resumeStream, async (route) => {
+        await gate.promise;
+        await route.continue();
+      });
+
+      const start = await sendMessage(page, `${APPROVAL_PROMPT_MARKER}${label}`);
+      expect(start.ok()).toBeTruthy();
+      const { conversationId, generationCreatedAt } = (await start.json()) as {
+        conversationId: string;
+        generationCreatedAt: number;
+      };
+      expect(conversationId).toBeTruthy();
+      expect(generationCreatedAt).toEqual(expect.any(Number));
+      await expect(page).toHaveURL(`/c/${conversationId}`);
+
+      // Keep the real reconnect behind the persisted pause, so its SYNC carries the action.
+      // This status read is only a barrier; the app does not consume its response.
+      // While pause persistence is in flight (`terminalPersistencePending`), the route answers
+      // 503 `SERVER_NOT_READY` with `Retry-After` until the paused state is durable.
+      type PauseStatus = { createdAt: number; pendingAction?: { actionId: string } };
+      const statusPath = `/api/agents/chat/status/${encodeURIComponent(conversationId)}`;
+      const readStatus = () =>
+        page.evaluate(
+          async ({ path, accessToken }) => {
+            const response = await fetch(path, {
+              credentials: 'include',
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+            const text = await response.text();
+            let json: unknown = null;
+            try {
+              json = text ? JSON.parse(text) : null;
+            } catch {
+              json = null;
+            }
+            return { ok: response.ok, status: response.status, text, json };
+          },
+          { path: statusPath, accessToken: token },
+        );
+      let paused: PauseStatus | undefined;
+      await expect
+        .poll(async () => {
+          const result = await readStatus();
+          if (
+            result.status === 503 &&
+            (result.json as { code?: unknown } | null)?.code === 'SERVER_NOT_READY'
+          ) {
+            return undefined;
+          }
+          if (!result.ok) {
+            throw new Error(
+              `Expected GET ${statusPath} to return 2xx, got ${result.status}: ${result.text}`,
+            );
+          }
+          const body = result.json as PauseStatus;
+          if (body.pendingAction?.actionId) {
+            paused = body;
+          }
+          return body.pendingAction?.actionId;
+        })
+        .toBeTruthy();
+      expect(paused?.createdAt).toBe(generationCreatedAt);
+      const attached = page.waitForResponse((response) => resumeStream(new URL(response.url())));
+      gate.resolve();
+      const reattach = await attached;
+      expect(disconnected).toBe(true);
+      expect(reattach.ok()).toBeTruthy();
+      const url = new URL(reattach.url());
+      expect(url.pathname).toBe(`/api/agents/chat/stream/${conversationId}`);
+      expect(url.searchParams.get('generationCreatedAt')).toBe(String(generationCreatedAt));
+
+      const panel = composerApprovalPanel(page);
+      const card = approvalCard(page, callId).and(
+        page.locator(':not(#pending-tool-approval-panel *)'),
+      );
+      await expect(card).toBeVisible();
+      await expect(card).toContainText(APPROVAL_REASON);
+      await expect(panel).toBeVisible();
+      await expect(panel.getByTestId('tool-approval')).toHaveAttribute('data-tool-call-id', callId);
+      await expect(panel).toContainText(value);
+      await expectApprovalInvocationCount(value, 0);
+      await panel.getByRole('button', { name: 'Approve', exact: true }).click();
+      const { body } = await submitAndCapture(
+        page,
+        panel.getByRole('button', { name: 'Continue' }),
+      );
+      expect(body).toMatchObject({
+        actionId: paused?.pendingAction?.actionId,
+        conversationId,
+        generationCreatedAt,
+        decisions: [{ decision: 'approve', tool_call_id: callId }],
+      });
+      await expectCompletedApprovalToolOutput(
+        page,
+        callId,
+        `E2E approval probe executed: ${value}`,
+      );
+      await expectApprovalInvocationCount(value, 1);
+      expect(resumeRequests).toBe(1);
+      await expect(approvalCards(page)).toHaveCount(0);
+      await expect(panel).toHaveCount(0);
+      await expect(page.getByTestId('pending-tool-approval-button')).toHaveCount(0);
+    } finally {
+      gate.resolve();
+      await unroute(page, resumeStream);
+      clearApprovalInvocations(value);
+      await cleanupAgent(page, agentId);
+    }
+  });
+
   test('rehydrates a paused approval and its completed result across reloads', async ({ page }) => {
     test.setTimeout(120000);
     const label = uniqueLabel();
@@ -539,7 +684,7 @@ test.describe('tool approvals', () => {
       await expect(approvalCards(page)).toHaveCount(0);
     } finally {
       if (statusHandler) {
-        await page.unroute('**/api/agents/chat/status/**', statusHandler);
+        await unroute(page, '**/api/agents/chat/status/**', statusHandler);
       }
       clearApprovalInvocations(originalValue);
       await cleanupAgent(page, agentId);

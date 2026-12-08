@@ -6,7 +6,27 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, AgentSubagentGraph } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getResumeContentInspection, getResumeAgentSnapshot } from './inspection';
+import {
+  getResumeContentInspection,
+  getResumeAgentSnapshot,
+  getDynamicToolContexts,
+} from './inspection';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
+
+it('collects tool text without classifying cached agent instructions as file text', () => {
+  expect(
+    getDynamicToolContexts([
+      { dynamicToolContextMap: { [AGENT_TEMPORAL_INSTRUCTIONS_KEY]: 'Cached instructions' } },
+      {
+        dynamicToolContextMap: {
+          [AGENT_TEMPORAL_INSTRUCTIONS_KEY]: 'Other instructions',
+          queued_code_files: 'Queued files',
+          execute_code: 'Execution context',
+        },
+      },
+    ]),
+  ).toEqual(['Queued files\nExecution context']);
+});
 
 const strictExtractedTextConfig = {
   filters: {

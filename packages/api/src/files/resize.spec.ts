@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { resizeImageToFit, createImageToolArtifact, getImageAttachmentContent } from './resize';
+import { MODEL_ONLY_ARTIFACT_KEY, isModelOnlyArtifact } from '~/agents/tools';
 
 /** Fills a raw RGB buffer with incompressible noise so the encoded PNG stays large. */
 function randomRawBuffer(width: number, height: number, channels: 3 | 4 = 3): Buffer {
@@ -132,6 +133,27 @@ describe('generated image artifacts', () => {
     const content = [{ type: 'text' as const, text: 'legacy' }];
     expect(getImageAttachmentContent({ content })).toBe(content);
     expect(getImageAttachmentContent({})).toEqual([]);
+  });
+
+  it('skips model-only image artifacts while preserving unmarked attachments', () => {
+    const image = [{ type: 'image_url' as const, image_url: { url: 'data:image/png;base64,abc' } }];
+    expect(getImageAttachmentContent({ [MODEL_ONLY_ARTIFACT_KEY]: true, content: image })).toEqual(
+      [],
+    );
+    expect(
+      getImageAttachmentContent({
+        [MODEL_ONLY_ARTIFACT_KEY]: true,
+        content: image,
+        imageAttachments: image,
+      }),
+    ).toEqual([]);
+    expect(getImageAttachmentContent({ [MODEL_ONLY_ARTIFACT_KEY]: false, content: image })).toBe(
+      image,
+    );
+    expect(isModelOnlyArtifact({ [MODEL_ONLY_ARTIFACT_KEY]: true })).toBe(true);
+    expect(isModelOnlyArtifact({ [MODEL_ONLY_ARTIFACT_KEY]: 'true' })).toBe(false);
+    expect(isModelOnlyArtifact(null)).toBe(false);
+    expect(isModelOnlyArtifact(undefined)).toBe(false);
   });
 
   it('rejects invalid generated image bytes before model delivery', async () => {

@@ -8,7 +8,8 @@
     "test": "cross-env NODE_ENV=test jest",
     "b:test": "NODE_ENV=test bun jest",
     "test:ci": "jest --ci --logHeapUsage",
-    "recover-skill-upload": "node ./recover-skill-upload.js"
+    "recover-skill-upload": "node ./recover-skill-upload.js",
+    "recover-file-embeddings": "node ./recover-file-embeddings.js"
   },
   "repository": {
     "type": "git",
@@ -40,7 +41,7 @@
     "@azure/storage-blob": "^12.30.0",
     "@google/genai": "^2.8.0",
     "@keyv/redis": "5.1.6",
-    "@librechat/agents": "^4.2.16",
+    "@librechat/agents": "^4.2.26",
     "@librechat/api": "*",
     "@librechat/data-schemas": "*",
     "@microsoft/microsoft-graph-client": "^3.0.7",
@@ -68,8 +69,9 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dedent": "^1.5.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "dotenv": "^16.0.3",
+    "emf-converter": "4.8.7",
     "eventsource": "^3.0.2",
     "express": "^5.2.1",
     "express-mongo-sanitize": "^2.2.0",
@@ -100,7 +102,7 @@
     "mime": "^3.0.0",
     "module-alias": "^2.2.3",
     "mongodb": "^6.14.2",
-    "mongoose": "^8.24.9",
+    "mongoose": "^8.24.12",
     "multer": "^2.5.0",
     "nanoid": "^3.3.18",
     "node-fetch": "^2.7.0",

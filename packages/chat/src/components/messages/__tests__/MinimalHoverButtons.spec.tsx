@@ -23,6 +23,17 @@ function renderWithCopy(useMessageCopy: (input: MessageCopyInput) => MessageCopy
 }
 
 describe('MinimalHoverButtons', () => {
+  it('exposes the read-only agent deletion reason without allowing a delete', () => {
+    render(
+      <MessagesHostProvider host={createMessagesHost({})}>
+        <MinimalHoverButtons message={message} agentThread />
+      </MessagesHostProvider>,
+    );
+    const action = screen.getByRole('button', { name: 'Delete message' });
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(action);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
   it.each([false, true])(
     'only exposes usage for model search results, user=%s',
     (isCreatedByUser) => {

@@ -5,6 +5,7 @@ import {
   getDirectDispatcher,
   getEnvProxyDispatcher,
   getHttpsProxyAgent,
+  getOutboundDispatcher,
   getProxyDispatcher,
   getProxyEnvConfig,
   getProxyUrlForUrl,
@@ -245,6 +246,15 @@ describe('proxy helpers', () => {
       noProxy: undefined,
     });
     expect(MockProxyAgent).not.toHaveBeenCalled();
+  });
+
+  it('routes getOutboundDispatcher through the env proxy when configured, otherwise direct', () => {
+    const options = { headersTimeout: 1_800_000, bodyTimeout: 1_800_000 };
+
+    expect(getOutboundDispatcher(options)).toBe(getDirectDispatcher(options));
+
+    process.env.PROXY = 'http://outbound-proxy:8080';
+    expect(getOutboundDispatcher(options)).toBe(getEnvProxyDispatcher(options));
   });
 
   it('matches NO_PROXY wildcard, domains, host ports, and whitespace separators', () => {

@@ -1,5 +1,5 @@
 import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
-import type { IScheduleRun } from './schedule';
+import type { FixedSchedulePause, IScheduleRun } from './schedule';
 
 /**
  * What one run is found by: who it acts for and the delivery that started it. A run's own
@@ -29,6 +29,7 @@ export type TriggerRun = {
   tenantId?: string;
   status: ScheduleRunStatus;
   conversationId?: string;
+  manualAdmitted?: boolean;
   /** Absent on a run recorded before the field was; `null` for a run filed under no project. */
   chatProjectId?: string | null;
   mcp?: ScheduleMCPOutcome[];
@@ -42,6 +43,9 @@ export type TriggerRun = {
   abortPersistedAt?: Date;
   /** When the generation job running the run was created, on a subscription's row. */
   jobCreatedAt?: Date;
+  stopItem?: string;
+  /** How posting the run's answer back went, on a subscription's row that replies. */
+  reply?: { state: 'sending' | 'sent' | 'failed'; code?: string };
 };
 
 /** A ref to a schedule's run, which always names a row: its schedule and the event's time. */
@@ -159,6 +163,7 @@ export type TriggerRunPause = Replay &
   Held & {
     conversationId?: string;
     checkpointNamespace?: string;
+    fixed?: FixedSchedulePause;
   };
 
 /** The row of a run that never starts: its columns as given, with the skip it is recorded as. */
@@ -189,6 +194,7 @@ export type TriggerRunOrigin = {
  * receipt on the row after the write.
  */
 export type TriggerRunSettlement = TriggerRunOrigin & {
+  fixedSchedule?: boolean;
   status: TriggerRunEnd;
   error?: string;
   mcp?: ScheduleMCPOutcome[];

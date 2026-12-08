@@ -196,6 +196,29 @@ describe('MessagesView default thread', () => {
     expect(body).toHaveClass('whitespace-pre-wrap');
   });
 
+  it('draws a wake-up turn with the package’s card when the host names none', () => {
+    const payload = [
+      {
+        background_task_id: 'bg-1',
+        tool_call_id: 'call-1',
+        tool: 'bash_tool',
+        status: 'completed',
+        result: 'done',
+      },
+    ];
+    const wakeup = message('u2', 'a1', {
+      text: `A background tool task has finished. Continue using its durable result below.\n${JSON.stringify(payload)}`,
+    });
+    renderThread(
+      { messages: [message('u1', ROOT), message('a1', 'u1'), wakeup] },
+      createHost({ renderWakeup: undefined }),
+    );
+    expect(
+      within(row('u2')).getByRole('button', { name: 'Background task finished' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(row('u2')).not.toHaveTextContent('durable result');
+  });
+
   it('renders the recursive tree when the flat thread is off', () => {
     renderThread({
       flatThread: false,

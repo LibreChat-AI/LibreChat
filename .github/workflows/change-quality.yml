@@ -1,6 +1,6 @@
 name: Change Quality
 run-name: >-
-  ${{ github.event_name == 'issue_comment' && format('Quality PR #{0} request {1}', github.event.issue.number, github.event.comment.id) || format('Change Quality {0}', github.ref_name) }}
+  ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/quality') && format('Quality PR #{0} request {1}', github.event.issue.number, github.event.comment.id) || format('Change Quality {0}', github.ref_name) }}
 
 on:
   merge_group:
@@ -40,16 +40,6 @@ on:
         description: Report scopes (all or comma-separated data-schemas,api,server)
         default: all
         type: string
-      check:
-        description: Checks to run
-        default: both
-        type: choice
-        options: [risk, mutation, both]
-      static:
-        description: Include static mutants
-        default: 'off'
-        type: choice
-        options: ['on', 'off']
 
 permissions:
   contents: read
@@ -93,8 +83,6 @@ jobs:
       head: ${{ steps.request.outputs.head }}
       base: ${{ steps.request.outputs.base }}
       scope: ${{ steps.request.outputs.scope }}
-      check: ${{ steps.request.outputs.check }}
-      static: ${{ steps.request.outputs.static }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -146,8 +134,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       reports: ${{ steps.select.outputs.reports }}
-      mutationWorkspaces: ${{ steps.select.outputs.mutationWorkspaces }}
-      hasMutations: ${{ steps.select.outputs.hasMutations }}
       hasChanges: ${{ steps.select.outputs.hasChanges }}
       postgresChanged: ${{ steps.postgres.outputs.changed }}
     steps:
@@ -163,13 +149,14 @@ jobs:
         if: github.event_name == 'issue_comment'
         run: |
           git fetch --no-tags origin "$QUALITY_BASE" "$QUALITY_HEAD"
+      # The merge decision is change risk only. Mutation testing runs in mutation.yml: after merge
+      # on dev, or as an advisory PR sample that never holds this workflow.
       - name: Select workspaces
         id: select
         if: github.event_name != 'pull_request'
         env:
           QUALITY_SCOPE: ${{ needs.request.outputs.scope || inputs.scope || 'all' }}
-          QUALITY_CHECK: ${{ needs.request.outputs.check || inputs.check || 'both' }}
-        run: node scripts/quality/changes.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD" --scope "$QUALITY_SCOPE" --check "${QUALITY_CHECK:-both}"
+        run: node scripts/quality/changes.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD" --scope "$QUALITY_SCOPE" --check risk
 
       - name: Select PostgreSQL schema and lifecycle changes
         id: postgres
@@ -216,12 +203,11 @@ jobs:
       - run: npx --no-install jest --config config/jest.config.js --runTestsByPath config/__tests__/delete-user.recovery.spec.js --coverage=false --runInBand
 
   reports:
-    name: ${{ matrix.task.check == 'risk' && 'Change risk' || format('Mutation testing {0}/4', matrix.task.shard) }} (${{ matrix.workspace }})
+    name: Change risk (${{ matrix.workspace }})
     needs: [request, select, verify]
     if: always() && needs.select.result == 'success' && needs.verify.result == 'success' && needs.select.outputs.hasChanges == 'true'
     runs-on: ubuntu-latest
-    # Whole edited database functions can produce thousands of mutation cases.
-    timeout-minutes: ${{ matrix.task.check == 'mutation' && 240 || 45 }}
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: source
@@ -251,9 +237,6 @@ jobs:
     env:
       QUALITY_BASE: ${{ needs.request.outputs.base || github.event.pull_request.base.sha || inputs.base || 'origin/dev' }}
       QUALITY_HEAD: ${{ needs.request.outputs.head || github.event.pull_request.head.sha || github.sha }}
-      QUALITY_STATIC: ${{ needs.request.outputs.static || inputs.static || 'off' }}
-      # Wall-clock budget for one mutation shard's Stryker run; run.mts validates and defaults it.
-      QUALITY_MUTATION_BUDGET_MINUTES: ${{ vars.QUALITY_MUTATION_BUDGET_MINUTES }}
       # Wall-clock budget for the api/+risk source-alias pass; run.mts validates and defaults it.
       QUALITY_ALIAS_BUDGET_MINUTES: ${{ vars.QUALITY_ALIAS_BUDGET_MINUTES }}
       PG_TEST_URL: postgresql://postgres@127.0.0.1:5432/postgres
@@ -273,7 +256,7 @@ jobs:
           path: tooling
           persist-credentials: false
       - name: Start Redis cluster for API coverage
-        if: matrix.workspace == 'api' && matrix.task.check == 'risk'
+        if: matrix.workspace == 'api'
         working-directory: tooling/redis-config
         timeout-minutes: 5
         run: |
@@ -299,7 +282,7 @@ jobs:
             source/package-lock.json
             tooling/package-lock.json
       - name: Provision Redis tools for API coverage
-        if: matrix.workspace == 'api' && matrix.task.check == 'risk'
+        if: matrix.workspace == 'api'
         timeout-minutes: 8
         uses: ./tooling/.github/actions/redis-binaries
       - run: npm ci
@@ -322,101 +305,37 @@ jobs:
       - name: Generate advisory report
         env:
           QUALITY_WORKSPACE: ${{ matrix.workspace }}
-          QUALITY_CHECK: ${{ matrix.task.check }}
-          QUALITY_SHARD: ${{ matrix.task.shard }}
-          # The api/+risk run also executes api/'s specs against packages/api/src (coverage.mts's
+          # The api/ run also executes api/'s specs against packages/api/src (coverage.mts's
           # cross-workspace evidence) through the @librechat/api barrel, which related-test
           # selection reaches broadly; instrument and run more suites than the job default budgets.
-          NODE_OPTIONS: ${{ matrix.workspace == 'api' && matrix.task.check == 'risk' && '--max-old-space-size=8192' || '--max-old-space-size=6144' }}
-        run: |
-          args=()
-          if [ "$QUALITY_CHECK" = mutation ]; then
-            args+=(--shard "$QUALITY_SHARD")
-          fi
-          node ../tooling/scripts/quality/run.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD" \
-            --workspace "$QUALITY_WORKSPACE" --check "$QUALITY_CHECK" --static "${QUALITY_STATIC:-off}" "${args[@]}"
-      # Internal: read by the mutation and quality report jobs, never linked from the comment.
+          NODE_OPTIONS: ${{ matrix.workspace == 'api' && '--max-old-space-size=8192' || '--max-old-space-size=6144' }}
+        run: >-
+          node ../tooling/scripts/quality/run.mts --base "$QUALITY_BASE" --head "$QUALITY_HEAD"
+          --workspace "$QUALITY_WORKSPACE" --check risk
+      # Internal: read by the quality report job, never linked from the comment.
       # Quality decisions require the combined report, so upload failures remain blocking.
       - name: Upload reports
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v6
         with:
-          name: quality-internal-${{ matrix.task.check }}-${{ matrix.workspace }}-${{ env.QUALITY_HEAD }}${{ matrix.task.check == 'mutation' && format('-shard-{0}', matrix.task.shard) || '' }}
-          path: source/coverage/changes/${{ matrix.workspace }}/${{ matrix.task.check }}${{ matrix.task.check == 'mutation' && format('-{0}', matrix.task.shard) || '' }}/
+          name: quality-internal-risk-${{ matrix.workspace }}-${{ env.QUALITY_HEAD }}
+          path: source/coverage/changes/${{ matrix.workspace }}/risk/
           if-no-files-found: warn
           retention-days: 1
           overwrite: true
 
       - name: Stop Redis cluster
-        if: always() && matrix.workspace == 'api' && matrix.task.check == 'risk'
+        if: always() && matrix.workspace == 'api'
         run: docker rm -f quality-redis-cluster || true
-
-  mutation-summary:
-    name: Mutation report (${{ matrix.workspace }})
-    needs: [request, select, reports]
-    env:
-      QUALITY_HEAD: ${{ needs.request.outputs.head || github.event.pull_request.head.sha || github.sha }}
-      QUALITY_BASE: ${{ needs.request.outputs.base || github.event.pull_request.base.sha || '' }}
-      QUALITY_REPOSITORY: ${{ github.repository }}
-      # 0 for a workflow_dispatch run with no pull request to report against.
-      QUALITY_PR: ${{ github.event.pull_request.number || github.event.issue.number || 0 }}
-    # Combine only shards that ran. When verification fails or the run is cancelled, the shard
-    # jobs are skipped or cancelled, so there is nothing to combine and the summary is skipped.
-    if: >-
-      always() && needs.select.outputs.hasMutations == 'true' &&
-      (needs.reports.result == 'success' || needs.reports.result == 'failure')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        workspace: ${{ fromJSON(needs.select.outputs.mutationWorkspaces) }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '24.22.3'
-          cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v6
-        with:
-          pattern: quality-internal-mutation-${{ matrix.workspace }}-${{ env.QUALITY_HEAD }}-shard-*
-          path: coverage/shards
-      - name: Verify and combine mutation results
-        env:
-          QUALITY_WORKSPACE: ${{ matrix.workspace }}
-        run: >-
-          node scripts/quality/merge.mts --directory coverage/shards
-          --workspace "$QUALITY_WORKSPACE"
-          --head "$QUALITY_HEAD"
-          --prefix "quality-internal-mutation-$QUALITY_WORKSPACE-$QUALITY_HEAD-"
-          --repository "$QUALITY_REPOSITORY"
-          --pr "$QUALITY_PR"
-          --base "$QUALITY_BASE"
-      # Internal: the quality report job reads this; a budget-incomplete run (a distinct,
-      # non-zero exit) still reaches this step via always().
-      - uses: actions/upload-artifact@v6
-        if: always()
-        timeout-minutes: 3
-        with:
-          name: quality-internal-mutation-${{ matrix.workspace }}-${{ env.QUALITY_HEAD }}
-          path: coverage/changes/${{ matrix.workspace }}/mutation/
-          if-no-files-found: warn
-          retention-days: 1
-          overwrite: true
 
   report:
     name: Quality report
-    needs: [request, select, reports, mutation-summary]
+    needs: [request, select, reports]
     # Not one of the gate's report jobs: a failure here fails the workflow conclusion instead.
     if: >-
       always() && needs.select.result == 'success' && needs.select.outputs.hasChanges == 'true' &&
-      (needs.reports.result == 'success' || needs.reports.result == 'failure') &&
-      needs.mutation-summary.result != 'cancelled'
+      (needs.reports.result == 'success' || needs.reports.result == 'failure')
     env:
       QUALITY_HEAD: ${{ needs.request.outputs.head || github.event.pull_request.head.sha || github.sha }}
       QUALITY_BASE: ${{ needs.request.outputs.base || github.event.pull_request.base.sha || '' }}
@@ -453,11 +372,6 @@ jobs:
         with:
           pattern: quality-internal-risk-server-${{ env.QUALITY_HEAD }}
           path: coverage/internal/quality-internal-risk-server-${{ env.QUALITY_HEAD }}
-      - name: Download mutation report (data-schemas)
-        uses: actions/download-artifact@v6
-        with:
-          pattern: quality-internal-mutation-data-schemas-${{ env.QUALITY_HEAD }}
-          path: coverage/internal/quality-internal-mutation-data-schemas-${{ env.QUALITY_HEAD }}
       - name: Bundle the quality report
         env:
           QUALITY_REPORTS: ${{ needs.select.outputs.reports }}

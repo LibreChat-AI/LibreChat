@@ -20,6 +20,22 @@ export interface WatchBounds {
 }
 
 /**
+ * The watch a subscription makes for the conversation the first event of a group starts: the
+ * owner and tenant are the subscription's, `item` is the group's key, and `origin` is the
+ * delivery that starts it.
+ */
+export type WatchClaimDraft = WatchDraft & Pick<Watch, 'user' | 'tenantId'> & { origin: string };
+
+/**
+ * `won` is true when this call made the claim, so its delivery starts the conversation; false
+ * when the subscription already held one on the item that has not ended, which is returned.
+ */
+export interface WatchClaim {
+  won: boolean;
+  value: Watch;
+}
+
+/**
  * `created` is false when the conversation already followed the item; its watch then lasts
  * from now again. `limit`: the conversation already follows as many items as it may.
  */
@@ -48,6 +64,35 @@ export type Watches = {
     items: readonly string[],
     now?: Date,
   ) => Promise<Watch[]>;
+  /**
+   * How many watches on a connection have not ended, every owner's. Like `following`, it reads
+   * the connection's own tenant whatever scope the caller is in.
+   */
+  count: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<number>;
+  /**
+   * The labels of the watches on a connection that have not ended, such as `owner/repo#123`:
+   * where a token connection's webhooks must keep delivering. Like `count`, it reads the
+   * connection's own tenant whatever scope the caller is in.
+   */
+  labels: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<string[]>;
+  /**
+   * Claims a group key (the draft's `item`) for a subscription that groups its runs: at most
+   * one claim on a key per subscription has not ended, on any server, so two events with a new
+   * key arriving together start one conversation. A claim that has ended is replaced. Like
+   * `following`, it writes in the draft's own tenant whatever scope the caller is in.
+   */
+  claim: (draft: WatchClaimDraft, ttlMs: number, now?: Date) => Promise<WatchClaim>;
+  /**
+   * Marks a claim's start as queued. A claim is pending from when it is made until then, and a
+   * turn continuing its conversation meanwhile is queued apart from the start, which it could
+   * otherwise come before and hold back. Writes whatever scope the caller is in, like `claim`.
+   */
+  publish: (id: string) => Promise<void>;
+  /**
+   * Gives up a claim whose start was never queued, so the next event with its key claims
+   * afresh. A published claim is never removed here. Writes whatever scope the caller is in.
+   */
+  release: (id: string) => Promise<void>;
 };
 
 function view(row: WatchRecord): Watch {
@@ -62,6 +107,8 @@ function view(row: WatchRecord): Watch {
     item: row.item,
     label: row.label,
     ...(row.url != null && { url: row.url }),
+    ...(row.origin != null && { origin: row.origin }),
+    ...(row.pending === true && { pending: true }),
     createdAt: new Date(row.createdAt).toISOString(),
     expiresAt: new Date(row.expiresAt).toISOString(),
   };
@@ -80,15 +127,28 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
    * An owner's watch on one item in one conversation, renewed to last from `now`. It takes the
    * binding the caller just checked: the subscription, connection and agent that allow it now,
    * which can differ from the ones that allowed it first.
+   *
+   * A group's claim on the item, renewed under its own subscription, is renewed in place and
+   * stays the claim. Renewed under another, it becomes that subscription's watch like any other,
+   * no longer a claim: the agent asked to follow the item here through that subscription, and a
+   * claim moved to it could collide with the claim it holds elsewhere. Its own subscription has
+   * then given the item up, and its next event about it claims afresh.
    */
   async function renew(owner: string, draft: WatchDraft, expiresAt: Date, now: Date) {
+    const mine = {
+      user: owner,
+      conversationId: draft.conversationId,
+      item: draft.item,
+      expiresAt: { $gt: now },
+    };
+    const claimed = await Model.findOneAndUpdate(
+      { ...mine, origin: { $type: 'string' }, subscription: draft.subscription },
+      { $set: { expiresAt } },
+      { new: true },
+    ).lean<WatchRecord>();
+    if (claimed != null) return claimed;
     return Model.findOneAndUpdate(
-      {
-        user: owner,
-        conversationId: draft.conversationId,
-        item: draft.item,
-        expiresAt: { $gt: now },
-      },
+      mine,
       {
         $set: {
           expiresAt,
@@ -98,6 +158,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           label: draft.label,
           ...(draft.url != null && { url: draft.url }),
         },
+        $unset: { origin: 1, pending: 1 },
       },
       { new: true },
     ).lean<WatchRecord>();
@@ -201,5 +262,103 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
-  return { add, get, list, remove, drop, following };
+  async function labels(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+    now = new Date(),
+  ): Promise<string[]> {
+    return runAsSystem(async () => {
+      const found = await Model.distinct('label', {
+        connection: connection.id,
+        expiresAt: { $gt: now },
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Watch labels')),
+      });
+      return found.filter((label): label is string => typeof label === 'string');
+    });
+  }
+
+  async function count(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+    now = new Date(),
+  ): Promise<number> {
+    return runAsSystem(() =>
+      Model.countDocuments({
+        connection: connection.id,
+        expiresAt: { $gt: now },
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Watch count')),
+      }),
+    );
+  }
+
+  async function claim(
+    draft: WatchClaimDraft,
+    ttlMs: number,
+    now = new Date(),
+  ): Promise<WatchClaim> {
+    await indexed();
+    // The write names its tenant itself: a delivery arrives before any tenant is in scope, so
+    // the filter of a tenantless claim is made inside the system scope too, as `following`'s is.
+    return runAsSystem(async () => {
+      const held = {
+        subscription: draft.subscription,
+        item: draft.item,
+        origin: { $type: 'string' },
+        ...(draft.tenantId ? { tenantId: draft.tenantId } : tenantPartitionFilter('Watch claim')),
+      };
+      // Two tries: the second follows the removal of a claim that had ended but that the TTL
+      // monitor had not removed yet, which still held the item.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const doc = await Model.create({
+            id: `watch_${randomUUID()}`,
+            user: draft.user,
+            ...(draft.tenantId != null && { tenantId: draft.tenantId }),
+            conversationId: draft.conversationId,
+            agentId: draft.agentId,
+            subscription: draft.subscription,
+            connection: draft.connection,
+            item: draft.item,
+            // The conversation is new, so it holds no other watch yet.
+            slot: 0,
+            label: draft.label,
+            ...(draft.url != null && { url: draft.url }),
+            origin: draft.origin,
+            // Until its start is queued: see `publish`.
+            pending: true,
+            expiresAt: new Date(now.getTime() + ttlMs),
+          });
+          return { won: true, value: view(doc.toObject()) };
+        } catch (error) {
+          if (!duplicate(error)) throw error;
+        }
+        const existing = await Model.findOne(held).lean<WatchRecord>();
+        if (existing != null && existing.expiresAt > now) {
+          return { won: false, value: view(existing) };
+        }
+        if (existing != null) {
+          await Model.deleteOne({ id: existing.id, expiresAt: { $lte: now } });
+        }
+      }
+      throw new Error('An item could not be claimed for a subscription');
+    });
+  }
+
+  // Each query runs inside the system scope: a Mongoose query is lazy, and one returned from
+  // the callback would run only once awaited outside it, under no tenant.
+  async function publish(id: string): Promise<void> {
+    await runAsSystem(async () => {
+      await Model.updateOne({ id, pending: true }, { $unset: { pending: 1 } }).exec();
+    });
+  }
+
+  async function release(id: string): Promise<void> {
+    await runAsSystem(async () => {
+      await Model.deleteOne({ id, pending: true }).exec();
+    });
+  }
+
+  return { add, get, list, remove, drop, following, count, labels, claim, publish, release };
 }

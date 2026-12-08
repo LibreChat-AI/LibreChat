@@ -12,6 +12,8 @@ const {
   logOpenIdRequestBody,
   findOpenIDUser,
   getOpenIdEmail,
+  getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding,
   getOpenIdIssuer,
   createOpenIDUser,
   getBalanceConfig,
@@ -35,7 +37,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const {
   findUser,
-  updateUser,
+  updateProviderUser: updateUser,
   findRolesByNames,
   findBalanceByUser,
   recordAuditEntry,
@@ -665,12 +667,15 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     ...claims,
   };
 
-  if (tokenset.access_token) {
-    const providerUserinfo = await getUserInfo(openidConfig, tokenset.access_token, claims.sub);
-    Object.assign(userinfo, providerUserinfo);
-  }
+  const providerUserinfo = tokenset.access_token
+    ? await getUserInfo(openidConfig, tokenset.access_token, claims.sub)
+    : undefined;
+  Object.assign(userinfo, providerUserinfo);
 
-  const email = getOpenIdEmail(userinfo);
+  const { email, emailVerified } = getOpenIdEmailEvidence(userinfo, 'openidStrategy', [
+    providerUserinfo,
+    claims,
+  ]);
   const openidIssuer = getOpenIdIssuer(claims, openidConfig);
 
   const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
@@ -683,7 +688,8 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   const lookup = {
     findUser,
-    email: email,
+    email,
+    emailVerified,
     openidId: claims.sub || userinfo.sub,
     openidIssuer,
     idOnTheSource: claims.oid || userinfo.oid,
@@ -779,12 +785,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
   }
 
   const profile = {
-    openidId: userinfo.sub,
+    openidId: lookup.openidId,
     openidIssuer,
     username,
     name: fullName,
     email,
-    emailVerified: userinfo.email_verified || false,
+    emailVerified,
     idOnTheSource: userinfo.oid,
   };
 
@@ -830,6 +836,10 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
       );
       throw new Error('Email domain not allowed');
     }
+  }
+
+  if (!(await confirmOpenIdEmailBinding(result, lookup.openidId, openidIssuer, updateUser))) {
+    throw new Error(ErrorTypes.AUTH_FAILED);
   }
 
   if (!!userinfo && userinfo.picture && !user.avatar?.includes('manual=true')) {

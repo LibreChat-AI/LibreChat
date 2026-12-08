@@ -1,6 +1,6 @@
 import { useState, memo, useRef, useCallback, useId, useMemo } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Ellipsis, Eye, SquarePen, Trash, EarthIcon, User } from 'lucide-react';
 import {
   Label,
@@ -25,13 +25,13 @@ import {
 import { useLocalize, useAuthContext, useSubmitMessage, usePromptContentResolver } from '~/hooks';
 import { useRecordPromptUsage, useDeletePromptGroup } from '~/data-provider';
 import useChatScopedRequest from '~/hooks/Prompts/useChatScopedRequest';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLiveAnnouncer, useChatContext } from '~/Providers';
 import PromptSourceBadge from '../display/PromptSourceBadge';
 import VariableDialog from '../dialogs/VariableDialog';
 import PreviewPrompt from '../dialogs/PreviewPrompt';
 import CategoryIcon from '../utils/CategoryIcon';
-
-const PROMPT_PATH = '/prompts';
+import { promptHref } from '../utils/links';
 
 function ChatGroupItem({
   group,
@@ -43,8 +43,10 @@ function ChatGroupItem({
   permissionBits?: number;
 }) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const navigate = useNavigate();
-  const params = useParams();
+  const { search } = useLocation();
+  const [params] = useSearchParams();
   const { user } = useAuthContext();
   const { submitPrompt } = useSubmitMessage();
   const recordUsage = useRecordPromptUsage();
@@ -84,9 +86,6 @@ function ChatGroupItem({
         message: localize('com_ui_prompt_deleted_group', { 0: group.name }),
         isStatus: true,
       });
-      if (!isChatRoute && params.promptId === group._id) {
-        navigate(PROMPT_PATH, { replace: true });
-      }
     },
     onError: (error) => {
       showToast({
@@ -105,7 +104,7 @@ function ChatGroupItem({
 
   const onCardClick = useCallback(async () => {
     if (!isChatRoute) {
-      navigate(`${PROMPT_PATH}/${group._id}`, { replace: true });
+      navigate(promptHref(false, group._id ?? '', search), { replace: true });
       return;
     }
 
@@ -155,6 +154,7 @@ function ChatGroupItem({
     recordUsage,
     isChatRoute,
     navigate,
+    search,
     isResolving,
     isExternal,
     resolvePromptContent,
@@ -189,7 +189,7 @@ function ChatGroupItem({
     if (canEdit) {
       items.push({
         label: localize('com_ui_edit'),
-        onClick: () => navigate(`${PROMPT_PATH}/${group._id}`),
+        onClick: () => navigate(promptHref(false, group._id ?? '', search), { replace: true }),
         icon: <SquarePen className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       });
     }
@@ -201,14 +201,15 @@ function ChatGroupItem({
       });
     }
     return items;
-  }, [localize, canEdit, canDelete, group._id, navigate]);
+  }, [localize, canEdit, canDelete, group._id, navigate, search]);
 
   return (
     <>
       <div
         className={cn(
           'group relative mb-0.5 rounded-lg bg-transparent',
-          !isChatRoute && params.promptId === group._id
+          workspace && 'border-border-light mb-0 rounded-none border-b py-2',
+          params.get('promptId') === group._id
             ? 'bg-surface-nav-selected'
             : 'hover:bg-surface-nav-hover',
         )}

@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
-import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from 'librechat-data-provider';
 import { hashToken, REFRESH_TOKEN_ROTATED, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
+import {
+  AUTH_SESSION_CHECK_UNAVAILABLE,
+  TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
+} from 'librechat-data-provider';
 import type { ISession, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { TwoFactorConfigReader, TokenIssuance, TwoFactorAccount } from './twoFactor';
@@ -44,7 +47,7 @@ type RefreshUser = Pick<
   | 'credentialsChangedAt'
 >;
 
-type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens'> & {
+type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens' | 'authMethod'> & {
   _id: UserIdentifier;
 };
 type SessionDeletionResult = { deletedCount?: number };
@@ -183,16 +186,20 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
       return res.status(200).send('Refresh token not provided');
     }
 
+    /** Set once this response has removed the session; a later failure cannot leave it to retry. */
+    let ended = false;
     try {
-      const payload = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET ?? '');
+      const secret = process.env.JWT_REFRESH_SECRET;
+      if (!secret) throw new Error('JWT refresh secret is not configured');
+      const payload = jwt.verify(refreshToken, secret);
       if (typeof payload === 'string' || typeof payload.id !== 'string') {
-        throw new Error('Invalid refresh token payload');
+        throw new jwt.JsonWebTokenError('Invalid refresh token payload');
       }
       const userId = payload.id;
       const user = await deps.getUserById(userId, deps.userProjection);
       if (!user) {
         clearSessionHintCookie(res);
-        return res.status(401).redirect('/login');
+        return res.status(401).send({ message: EXPIRED_REFRESH_MESSAGE });
       }
 
       const credential: TokenIssuance = {
@@ -222,6 +229,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         if (requiresEnrollment(user)) {
           const config = await readTwoFactorConfig(deps.getAppConfig);
           await deps.deleteSession({ sessionId: session._id.toString() });
+          ended = true;
           res.clearCookie('refreshToken');
           clearSessionHintCookie(res);
           deps.clearCloudFrontCookies(res, {
@@ -230,7 +238,12 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
             storageRegion: user.storageRegion,
           });
           /** The setup token outranks the refresh credential that bought it. */
-          const tempToken = mintSetupToken(userId, process.env.JWT_SECRET ?? '', config);
+          const tempToken = mintSetupToken(
+            userId,
+            process.env.JWT_SECRET ?? '',
+            config,
+            session.authMethod,
+          );
           if (await isCredentialRetired(userId, credential)) {
             return withdrawSession(res, user, userId);
           }
@@ -256,7 +269,10 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
           }
           const retired = await recheckMintedCredential(
             () => isCredentialRetired(userId, credential),
-            () => revokeSession(res, user, userId),
+            () => {
+              ended = true;
+              return revokeSession(res, user, userId);
+            },
           );
           if (retired) {
             return withdrawSession(res, user, userId);
@@ -269,13 +285,22 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         return res.status(403).send('No session found');
       }
       if (typeof payload.exp === 'number' && payload.exp < Date.now() / 1000) {
-        return res.status(403).redirect('/login');
+        return res.status(403).send({ message: EXPIRED_REFRESH_MESSAGE });
       }
       return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
     } catch (error) {
-      deps.error('[refreshController] Invalid refresh token:', error);
-      clearSessionHintCookie(res);
-      return res.status(403).send('Invalid refresh token');
+      if (error instanceof jwt.JsonWebTokenError) {
+        deps.error('[refreshController] Invalid refresh token:', error);
+        clearSessionHintCookie(res);
+        return res.status(403).send('Invalid refresh token');
+      }
+      if (ended) {
+        deps.error('[refreshController] Session ended before the check could complete:', error);
+        clearSessionHintCookie(res);
+        return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
+      }
+      deps.error('[refreshController] Session check unavailable:', error);
+      return res.status(503).send({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
     }
   };
 }

@@ -4,6 +4,8 @@ import type { IAgentEventActorReconciliation } from './convo';
 export type AgentTriggerDeliveryStatus =
   | 'staging'
   | 'capability_staging'
+  /** A join-only delivery being published; a status older publishers never select. */
+  | 'joining'
   | 'batched'
   | 'pending'
   | 'capability_pending'
@@ -23,7 +25,12 @@ export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 = 'agent_queued_turn
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 = 'agent_queued_turn_v2';
 /** v3 workers prove a promoted steer's ownership before running its turn. */
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 = 'agent_queued_turn_v3';
+/** v4 workers run a model-only chat's turn from its frozen ephemeral run. */
+export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 = 'agent_queued_turn_v4';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 = 'responses_background_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 = 'subscription_manual_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 = 'fixed_schedule_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 = 'subscription_manual_v2';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 = 'responses_resume_v1';
 export const AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS: number = 64 * 1024;
 export type AgentTriggerDeliveryOutcome = 'succeeded' | 'retry' | 'dead';
@@ -129,6 +136,7 @@ export interface IAgentTriggerDelivery {
   capabilityStatus?: 'publishing' | 'pending' | 'leased' | 'dead';
   /** Canonical claim ordering timestamp. Old rows omit it and sort first. */
   claimAvailableAt?: Date;
+  completionSettleUntil?: Date;
   capabilityLeaseBy?: string;
   capabilityLeaseUntil?: Date;
   capabilityClaimToken?: string;
@@ -157,6 +165,12 @@ export interface IAgentTriggerDelivery {
   coalesceKey?: string;
   coalesceFrom?: Date;
   coalesceUntil?: Date;
+  /**
+   * Join an open batch on the lane or be dropped: publication puts this delivery into the
+   * lane tail's batch when the batch has not fired and its window is open, and otherwise
+   * removes the staged row instead of queuing it as a turn of its own.
+   */
+  joinOnly?: boolean;
   batchSize?: number;
   batchBytes?: number;
   batchMemberIds?: Types.ObjectId[];

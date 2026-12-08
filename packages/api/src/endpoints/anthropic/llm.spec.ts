@@ -290,19 +290,6 @@ describe('getLLMConfig', () => {
     expect(result.llmConfig).toHaveProperty('maxTokens', 2048);
   });
 
-  it('should handle promptCache setting', () => {
-    const result = getLLMConfig('test-api-key', {
-      modelOptions: {
-        model: 'claude-3-5-sonnet',
-        promptCache: true,
-      },
-    });
-
-    // We're not checking specific header values since that depends on the actual helper function
-    // Just verifying that the promptCache setting is processed
-    expect(result.llmConfig).toBeDefined();
-  });
-
   it('should include topK and topP for Claude-3.7 models when thinking is not enabled', () => {
     // Test with thinking explicitly set to null/undefined
     const result = getLLMConfig('test-api-key', {

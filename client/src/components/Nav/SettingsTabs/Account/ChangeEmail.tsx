@@ -80,7 +80,9 @@ export default function ChangeEmail() {
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <Label id="change-email-label">{localize('com_ui_settings_label_change_email')}</Label>
+          <Label variant="row" id="change-email-label">
+            {localize('com_ui_settings_label_change_email')}
+          </Label>
           <p className="text-text-secondary truncate text-xs">{user?.email}</p>
         </div>
         <OGDialogTrigger asChild>

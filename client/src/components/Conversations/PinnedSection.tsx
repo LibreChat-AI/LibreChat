@@ -26,6 +26,7 @@ import {
 } from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -704,17 +705,17 @@ const PinnedSection = ({
     [pinDropRef],
   );
 
-  /* The section renders while either half is present or still resolving, and
-   * drops out only once both are definitively empty. A live conversation drag
-   * keeps it mounted as a drop target even when empty. */
-  if (naturalEntries.length === 0 && !favoritesData.isLoading && !draggingConversation) {
+  /* Keep the section unmounted until at least one pinned item exists or a live
+   * conversation drag needs the drop target, so zero-pin accounts never paint
+   * an 82px skeleton header only to collapse it once favorites resolve empty. */
+  if (naturalEntries.length === 0 && !draggingConversation) {
     return null;
   }
 
   return (
     <div
       ref={setSectionRef}
-      className="flex flex-col px-3 pt-3 text-sm"
+      className="group/section flex flex-col px-3 pt-3 text-sm"
       role="region"
       /** The focus handoff after an unpin must act only on rows in this list:
        *  `ConversationsSection` is also a labelled region and an ancestor of
@@ -735,13 +736,16 @@ const PinnedSection = ({
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_pinned')}</span>
-          <ChevronDown
-            className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
-              isExpanded ? '' : '-rotate-90',
-            )}
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
             aria-hidden="true"
-          />
+            className={cn(
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+              isExpanded ? '' : '-rotate-90 rtl:rotate-90',
+            )}
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
       </div>
 

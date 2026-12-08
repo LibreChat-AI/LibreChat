@@ -5,6 +5,7 @@ import {
 import {
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
   InvalidAvailableProjectFilesCursorError,
+  ChatProjectError,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   parseAvailableProjectFilesCursor,
   logger,
@@ -17,6 +18,7 @@ import type {
   AvailableProjectFilesResult,
   ChatProjectMethods,
   ChatProjectSortBy,
+  ChatProjectErrorCode,
   ChatProjectSortDirection,
   CreateChatProjectInput,
   UpdateChatProjectInput,
@@ -33,6 +35,14 @@ const PROJECT_NOT_FOUND = 'Project not found';
 const CONVERSATION_NOT_FOUND = 'Conversation not found';
 const PROJECT_FILE_UNAVAILABLE = 'Project file unavailable';
 const PROJECT_FILE_LIMIT_REACHED = 'Project file limit reached';
+/** The status each `projects` refusal answers with; the client maps the code to its copy. */
+const PROJECT_REFUSAL_STATUS: Record<ChatProjectErrorCode, number> = {
+  CHAT_PROJECT_LIMIT: 409,
+  CHAT_PROJECT_FILES_OFF: 403,
+  CHAT_PROJECT_FILE_TOO_LARGE: 400,
+  CHAT_PROJECT_FILE_TYPE: 400,
+  CHAT_PROJECT_STORAGE_LIMIT: 409,
+};
 
 const PROJECT_SORT_FIELDS = new Set<ChatProjectSortBy>(['name', 'createdAt', 'lastConversationAt']);
 
@@ -112,8 +122,24 @@ const instructionValidationError = (
   if (typeof value !== 'string') {
     return 'instructions must be a string';
   }
+  if (maxInstructionsLength === 0 && value.trim() !== '') {
+    return 'project instructions are turned off';
+  }
   if (value.length > maxInstructionsLength) {
     return `instructions must be at most ${maxInstructionsLength} characters`;
+  }
+  return null;
+};
+const descriptionValidationError = (
+  description: string,
+  maxDescriptionLength: number,
+): string | null => {
+  const length = description.trim().length;
+  if (maxDescriptionLength === 0 && length > 0) {
+    return 'project descriptions are turned off';
+  }
+  if (length > maxDescriptionLength) {
+    return `description must be at most ${maxDescriptionLength} characters`;
   }
   return null;
 };
@@ -135,8 +161,9 @@ const createProjectInput = (
   const description = typeof req.body?.description === 'string' ? req.body.description : '';
   /* Refuse an over-long description rather than storing a silently shortened one, the way
    * instructions already answer. */
-  if (description.trim().length > maxDescriptionLength) {
-    return { error: `description must be at most ${maxDescriptionLength} characters` };
+  const descriptionError = descriptionValidationError(description, maxDescriptionLength);
+  if (descriptionError) {
+    return { error: descriptionError };
   }
 
   return {
@@ -194,6 +221,9 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       );
       return res.status(201).json(project);
     } catch (error) {
+      if (error instanceof ChatProjectError && error.code === 'CHAT_PROJECT_LIMIT') {
+        return res.status(409).json({ error: error.message, code: error.code });
+      }
       logger.error('[projects] Error creating project', error);
       return res.status(500).json({ error: 'Error creating project' });
     }
@@ -265,10 +295,9 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       const description = typeof req.body.description === 'string' ? req.body.description : '';
       const maxDescriptionLength =
         req.config?.projects?.maxDescriptionLength ?? MAX_CHAT_PROJECT_DESCRIPTION_LENGTH;
-      if (description.trim().length > maxDescriptionLength) {
-        return res
-          .status(400)
-          .json({ error: `description must be at most ${maxDescriptionLength} characters` });
+      const descriptionError = descriptionValidationError(description, maxDescriptionLength);
+      if (descriptionError) {
+        return res.status(400).json({ error: descriptionError });
       }
       input.description = description;
     }
@@ -407,6 +436,17 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       }
       if (error instanceof Error && error.message === PROJECT_FILE_LIMIT_REACHED) {
         return res.status(409).json({ error: PROJECT_FILE_LIMIT_REACHED });
+      }
+      if (error instanceof ChatProjectError) {
+        return res
+          .status(PROJECT_REFUSAL_STATUS[error.code])
+          .json({ error: error.message, code: error.code });
+      }
+      if (error instanceof Error && error.message === CHAT_PROJECT_CONFLICT) {
+        return res.status(409).json({
+          message: 'Project was changed by another session',
+          code: 'CHAT_PROJECT_CONFLICT',
+        });
       }
       logger.error('[projects] Error adding project file', error);
       return res.status(500).json({ error: 'Error adding project file' });

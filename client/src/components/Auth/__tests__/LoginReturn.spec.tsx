@@ -151,3 +151,101 @@ it('shows inline terms before redirecting on modal-acceptance deployments @scena
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
   expect(window.location.pathname).toBe('/librechat/oauth/openid');
 });
+
+it('falls back to OpenIDIcon on auto-redirect image error, recovers on source change, and keeps the img mounted for the same URL', () => {
+  const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'Northwind SSO',
+    openidImageUrl: 'https://cdn.example.com/oidc-broken.png',
+  };
+
+  const { rerender } = render(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+
+  expect(window.location.pathname).toBe('/librechat/oauth/openid');
+  const openidLink = screen.getByTestId('openid');
+  const img = openidLink.querySelector('img');
+  expect(img).toHaveAttribute('src', 'https://cdn.example.com/oidc-broken.png');
+  expect(img).toHaveAttribute('alt', '');
+  expect(img).toHaveAttribute('aria-hidden', 'true');
+  expect(img).toHaveClass('h-5', 'w-5', 'shrink-0', 'object-contain');
+
+  // Same URL across parent re-render keeps the img DOM node mounted without reloading
+  mockConfig = { ...mockConfig };
+  rerender(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(openidLink.querySelector('img')).toBe(img);
+
+  // Broken image switches cleanly to OpenIDIcon while preserving link href and accessible name
+  fireEvent.error(img as HTMLImageElement);
+  expect(openidLink.querySelector('img')).toBeNull();
+  expect(openidLink.querySelector('svg#openid')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Northwind SSO' })).toHaveAttribute(
+    'href',
+    'http://localhost:3080/librechat/oauth/openid',
+  );
+
+  // Changing openidImageUrl clears fallback immediately and mounts the new image
+  mockConfig = {
+    ...mockConfig,
+    openidImageUrl: 'https://cdn.example.com/oidc-v2.png',
+  };
+  rerender(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(openidLink.querySelector('img')).toHaveAttribute(
+    'src',
+    'https://cdn.example.com/oidc-v2.png',
+  );
+  expect(openidLink.querySelector('svg#openid')).toBeNull();
+
+  // Returning to the earlier URL retries rather than staying stuck on the prior error
+  mockConfig = {
+    ...mockConfig,
+    openidImageUrl: 'https://cdn.example.com/oidc-broken.png',
+  };
+  rerender(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(openidLink.querySelector('img')).toHaveAttribute(
+    'src',
+    'https://cdn.example.com/oidc-broken.png',
+  );
+
+  logSpy.mockRestore();
+});
+
+it('falls back directly to OpenIDIcon when auto-redirect openidImageUrl is blank or uses an unsafe scheme', () => {
+  const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'Northwind SSO',
+    openidImageUrl: 'javascript:alert(1)',
+  };
+
+  render(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+
+  const openidLink = screen.getByTestId('openid');
+  expect(openidLink.querySelector('img')).toBeNull();
+  expect(openidLink.querySelector('svg#openid')).toBeInTheDocument();
+  logSpy.mockRestore();
+});

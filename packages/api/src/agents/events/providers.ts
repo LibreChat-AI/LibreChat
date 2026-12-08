@@ -1,12 +1,18 @@
-import type { AgentEventType } from 'librechat-data-provider';
-import type { EventConfig, Provider, Source, SourceDeps, Env } from './provider';
+import type { AgentEventType, ProviderDescriptor } from 'librechat-data-provider';
+import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
+import type { WebhookSettings } from './webhook/settings';
+import type { LinearSettings } from './linear/settings';
 import type { GitHubSettings } from './github/settings';
 import type { Entry } from './occurrence';
+import { webhook } from './webhook/provider';
 import { github } from './github/provider';
+import { linear } from './linear/provider';
 
 /** Each listed provider's block of the events config, once resolved. */
 export interface ProviderSettings {
   github: GitHubSettings;
+  webhook: WebhookSettings;
+  linear: LinearSettings;
 }
 
 /** Providers by the path segment their deliveries are posted to; `M` maps each to its settings. */
@@ -18,19 +24,34 @@ export type Resolved<M = ProviderSettings> = { readonly [K in keyof M]: M[K] | n
 /** What the code knows of a provider that does not depend on how a deployment configured it. */
 export type Described = Omit<Provider, 'reference' | 'settings' | 'key' | 'open'>;
 
-/**
- * Every provider there is. This file is the one place a provider is listed, and the only one
- * outside a provider's folder that imports from it: everything else reaches a provider through
- * `Provider` and `Source`.
- */
-export const providers: Listed<ProviderSettings> = { github };
+/** The API registers Events capabilities, without importing gateway implementations. */
+const descriptors = {
+  github: { name: 'github', events: github },
+  linear: { name: 'linear', events: linear },
+  webhook: { name: 'webhook', events: webhook },
+} satisfies {
+  [K in keyof ProviderSettings]: ProviderDescriptor<K, Provider<ProviderSettings[K]>> & {
+    events: Provider<ProviderSettings[K]>;
+  };
+};
+
+const events = {
+  github: descriptors.github.events,
+  linear: descriptors.linear.events,
+  webhook: descriptors.webhook.events,
+};
+export const providers: Listed<ProviderSettings> = events;
 
 /**
  * The fixed list of events an agent can be subscribed to, by stored id: every provider's own
  * list, together. The compiler holds it to every stored type, so one no provider lists does
  * not build.
  */
-export const entries: Readonly<Record<AgentEventType, Entry>> = { ...github.entries };
+export const entries: Readonly<Record<AgentEventType, Entry>> = {
+  ...events.github.entries,
+  ...events.webhook.entries,
+  ...events.linear.entries,
+};
 
 function has<M>(listed: Listed<M>, name: PropertyKey): name is keyof M {
   return Object.prototype.hasOwnProperty.call(listed, name);
@@ -43,11 +64,17 @@ export function describe(name: string): Described | undefined {
 
 /** Resolves every listed provider's block of `endpoints.agents.events` against the environment. */
 export function resolveProviders(config: Partial<EventConfig>, env: Env): Resolved {
-  return { github: providers.github.settings(config, env) };
+  return {
+    github: providers.github.settings(config, env),
+    webhook: providers.webhook.settings(config, env),
+    linear: providers.linear.settings(config, env),
+  };
 }
 
 /** The providers a deployment can ask, each opened with the settings that resolved for it. */
 export interface Providers<M = ProviderSettings> {
+  /** Every listed provider, configured or not, in the order they are listed. */
+  all: readonly Described[];
   /** A provider by name, whether or not this deployment configured it; `undefined` if none. */
   describe(name: string): Described | undefined;
   /**
@@ -57,6 +84,19 @@ export interface Providers<M = ProviderSettings> {
   get(name: string, resolved: Resolved<M>): Source | null | undefined;
   /** Every provider these settings configure, in the order they are listed. */
   list(resolved: Resolved<M>): Array<{ provider: Described; source: Source }>;
+  /**
+   * Reads what a person or an agent wrote as an item a conversation can follow, by the first
+   * provider that takes it; `null` when none does. `watch` is absent while that provider is
+   * not configured, so the item reads but nothing can be followed.
+   */
+  refer(input: string, resolved: Resolved<M>): Referred | null;
+}
+
+/** An item a person or an agent named, and the means to follow it when there is one. */
+export interface Referred {
+  /** The item the one way it is shown and matched, such as `owner/name#123`. */
+  reference: string;
+  watch?: Watching;
 }
 
 /**
@@ -83,7 +123,26 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
     return source;
   }
 
+  function refer<K extends keyof M>(
+    name: K,
+    input: string,
+    resolved: Resolved<M>,
+  ): Referred | null {
+    const reference = listed[name].reference?.(input, resolved[name]) ?? null;
+    if (reference == null) {
+      return null;
+    }
+    const watch = open(name, resolved)?.watch;
+    return { reference, ...(watch && { watch }) };
+  }
+
+  const all: Described[] = [];
+  for (const name of Object.keys(listed)) {
+    if (has(listed, name)) all.push(listed[name]);
+  }
+
   return {
+    all,
     describe: (name) => (has(listed, name) ? listed[name] : undefined),
     get: (name, resolved) => (has(listed, name) ? open(name, resolved) : undefined),
     list(resolved) {
@@ -94,6 +153,13 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
         if (source != null) found.push({ provider: listed[name], source });
       }
       return found;
+    },
+    refer(input, resolved) {
+      for (const name of Object.keys(listed)) {
+        const referred = has(listed, name) ? refer(name, input, resolved) : null;
+        if (referred != null) return referred;
+      }
+      return null;
     },
   };
 }

@@ -97,7 +97,12 @@ test.describe('context usage gauge', () => {
     await expect(popover.getByTestId('token-usage-all-branches')).toHaveCount(0);
     await page.keyboard.press('Escape');
 
-    await page.getByTestId('message-usage-button').last().click();
+    await page
+      .locator('.message-render')
+      .last()
+      .getByRole('button', { name: 'More options' })
+      .click();
+    await page.getByTestId('message-usage-button').click();
     const turn = page.getByTestId('message-turn-usage');
     await expect(turn.getByRole('heading', { name: 'Turn usage' })).toBeVisible();
     await expect(turn.getByText('Input (uncached)')).toBeVisible();
@@ -347,7 +352,7 @@ test.describe('context usage gauge', () => {
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(dialog).toHaveCSS('opacity', '1');
-    await expect(dialog).toHaveCSS('transition-duration', '0.36s, 0.36s');
+    await expect(dialog).toHaveCSS('transition-duration', '0.18s, 0.18s');
     await disclosure.focus();
     await page.keyboard.press('Space');
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
@@ -356,6 +361,15 @@ test.describe('context usage gauge', () => {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
     await expect(totals.getByText('Cache write', { exact: true })).toBeVisible();
 
+    // Expanding the totals moves the anchored popover while its height animates.
+    await dialog.evaluate(async (element) => {
+      await Promise.allSettled(
+        element
+          .getAnimations({ subtree: true })
+          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map((animation) => animation.finished),
+      );
+    });
     await details.getByText('Messages', { exact: true }).hover();
     await expect(details.getByText('Tool calls', { exact: true }).locator('..')).toHaveCSS(
       'opacity',

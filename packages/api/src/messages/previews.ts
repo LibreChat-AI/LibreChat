@@ -764,6 +764,13 @@ export function previewToolCall<T extends StoredToolCall>(
     next.args = argsPreview.args;
     next.argsTruncated = true;
     next.argsLength = argsPreview.length;
+    if (toolCall.name === Constants.SUBAGENT) {
+      const args =
+        typeof toolCall.args === 'string' ? parseJsonContainer(toolCall.args) : toolCall.args;
+      if (isObject(args) && 'run_in_background' in args && args.run_in_background === true) {
+        next.subagentBackgroundRequested = true;
+      }
+    }
   }
   if (omitSubagentContent) {
     delete next.subagent_content;

@@ -87,7 +87,7 @@ async function expectAuthorOnlyAnnounced(row: Locator, name?: string) {
 }
 
 const sectionHeading = (page: Page, name: string) =>
-  page.getByRole('button', { name, exact: true }).first();
+  page.getByRole('button', { name, exact: true }).and(page.locator('[aria-expanded]')).first();
 
 const textLeft = (page: Page, selector: string, text: string) =>
   page.evaluate(
@@ -343,7 +343,7 @@ test.describe('sidebar', () => {
       for (const heading of ['Projects', 'Chats']) {
         await expect
           .poll(async () => {
-            const left = await textLeft(page, 'button > span', heading);
+            const left = await textLeft(page, 'nav button > span', heading);
             return Math.abs((left ?? 0) - (await dateLeft()));
           })
           .toBeLessThan(1);
@@ -360,9 +360,7 @@ test.describe('sidebar', () => {
     const rail = page.getByTestId('nav-panel-memories');
     await rail.click();
     await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    const filter = page
-      .getByPlaceholder('Filter memories...')
-      .or(page.getByLabel('Filter memories...'));
+    const filter = page.getByPlaceholder('Search memories').or(page.getByLabel('Search memories'));
     await expect(filter.first()).toBeVisible();
 
     await page.getByTestId('nav-agents-marketplace-button').click();

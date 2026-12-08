@@ -584,13 +584,13 @@ jobs:
             KEEP="${KEEP# }"
             if [ -z "$KEEP" ]; then
               echo "no selected test file exists at HEAD (stale selection); running FULL"
-              npm run test:ci -- --shard=${{ matrix.shard }}/2 $JEST_JSON
+              npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/2 $JEST_JSON
             else
               echo "codegraph: $(echo $KEEP | wc -w) selected test files (safe mode)"
-              npm run test:ci -- --shard=${{ matrix.shard }}/2 --passWithNoTests --runTestsByPath $KEEP $JEST_JSON
+              npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/2 --passWithNoTests --runTestsByPath $KEEP $JEST_JSON
             fi
           else
-            npm run test:ci -- --shard=${{ matrix.shard }}/2 $JEST_JSON
+            npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/2 $JEST_JSON
           fi
         working-directory: client
       # Per-test results keyed by head SHA (run.head_sha), for the codegraph test-evidence feed.

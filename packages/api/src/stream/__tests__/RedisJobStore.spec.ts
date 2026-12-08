@@ -32,8 +32,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function jobHashFromCreationCall(call: unknown[]): Record<string, string> {
   const keyCount = Number(call[1]);
-  // JOB_CREATE_LUA receives thirteen scalar arguments before its HSET pairs.
-  const fields = call.slice(15 + keyCount);
+  // JOB_CREATE_LUA receives fourteen scalar arguments before its HSET pairs.
+  const fields = call.slice(16 + keyCount);
   const hash = Object.fromEntries(
     Array.from({ length: fields.length / 2 }, (_, index) => [
       String(fields[index * 2]),
@@ -346,6 +346,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       agentEventDeliveryKey: 'completion-delivery-1',
       agentEventInvocationKey: 'original-delivery-1',
@@ -378,6 +379,7 @@ describe('RedisJobStore', () => {
       authoredSkills: [
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ],
+      invokedSkills: ['earlier-skill', 'another-skill'],
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',
@@ -421,6 +423,8 @@ describe('RedisJobStore', () => {
      * degrading to ordinary steering in every Redis deployment.
      */
     expect(job.preemptCapable).toBe(true);
+    /** A resume primes these again; dropped on read, the branch's earlier skills lose their files. */
+    expect(job.invokedSkills).toEqual(['earlier-skill', 'another-skill']);
     /** The abort paths read this flag from a reloaded job, so it has to
      *  survive the Redis round trip for a stopped compaction to be stamped. */
     expect(job.compact).toBe(true);
@@ -467,6 +471,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduleMCPCompletion: {
@@ -538,6 +543,7 @@ describe('RedisJobStore', () => {
       isTemporary: '0',
       isNewConversation: '0',
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduledFor: '2026-08-17T12:00:00.000Z',
@@ -628,6 +634,33 @@ describe('RedisJobStore', () => {
 
     await expect(store.getJob('stream-detached-terminal')).resolves.toMatchObject({
       agentEventDetachedTerminalEvidence: evidence,
+    });
+  });
+
+  it('round-trips the exact prompt anchor on a different job facade', async () => {
+    const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+    const evalJobCreation = jest
+      .fn()
+      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+    const store = new RedisJobStore({
+      isCluster: true,
+      eval: evalJobCreation,
+      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+      sadd: jest.fn().mockResolvedValue(1),
+      srem: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(1),
+    } as unknown as Cluster);
+
+    await store.createJob('stream-anchor', 'user-1', 'conversation-1', undefined, {
+      conversationCreatedAt,
+    });
+
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const peer = new GenerationJobManagerClass();
+    peer.configure({ jobStore: store, eventTransport: new InMemoryEventTransport() });
+    await expect(peer.getJob('stream-anchor')).resolves.toMatchObject({
+      metadata: { conversationCreatedAt },
     });
   });
 

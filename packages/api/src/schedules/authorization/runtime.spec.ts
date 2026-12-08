@@ -9,11 +9,15 @@ import {
   createScheduleExecutionContext,
 } from '~/agents/authority/context';
 import { executionFixture, allowOffered, readTool } from '~/agents/authority/execution.helper';
+import { scheduleSubject, scheduleExecution, scheduleWorkspaceAdmission } from './subject';
 import { bindRunGrantInvocation, narrowGrantedTools } from '~/agents/authority/execution';
 import { createMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
+import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import { createAgentTriggerExecutionHost } from '~/agents/triggers/host';
 import { initializeWithAuthority } from '~/agents/authority/host';
+import { grantWorkspaceDigest } from '~/agents/authority/service';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
-import { scheduleSubject, scheduleExecution } from './subject';
+import { resolveRunConversation } from '~/agents/conversation';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createScheduleMCPRuntimeHost } from './runtime';
 import { captureScheduleFireContext } from '../trigger';
@@ -100,11 +104,11 @@ async function setup() {
     async (_scheduleId: string, _scheduledFor: string | Date): Promise<ScheduleMCPOutcome[]> => [],
   );
   /** The same, found by the conversation an occurrence started. */
-  const getScheduleConversationMCP = jest.fn(
+  const getScheduleConversationOrigin = jest.fn(
     async (
       _scope: Pick<typeof fixture.identity, 'scheduleId' | 'ownerId' | 'tenantId'>,
       _conversationId: string,
-    ): Promise<ScheduleMCPOutcome[]> => [],
+    ): Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null> => null,
   );
   const getScheduleMCPCompletionState = jest.fn(async () => ({
     identity: fixture.identity,
@@ -118,7 +122,7 @@ async function setup() {
     methods: {
       getScheduleById,
       getScheduleRunMCP,
-      getScheduleConversationMCP,
+      getScheduleConversationOrigin,
     },
     findUser,
     getRoleByName,
@@ -200,7 +204,7 @@ async function setup() {
     getAppConfig,
     getScheduleById,
     getScheduleRunMCP,
-    getScheduleConversationMCP,
+    getScheduleConversationOrigin,
     getScheduleMCPCompletionState,
     servers,
     setCandidates: (names: string[]) => {
@@ -252,6 +256,236 @@ describe("a tenant's schedule whose run calls an MCP tool", () => {
       failure: { reason: 'binding_mismatch' },
     });
   });
+});
+
+describe('rooted schedule initialization', () => {
+  const defaults = [{ environmentId: 'personal', workspaceId: 'default' }];
+  const saved = [{ environmentId: 'personal', workspaceId: 'saved' }];
+
+  async function worker({
+    enabled = true,
+    revision = 0,
+    grant = true,
+    cleared = false,
+    dispatch,
+  }: {
+    enabled?: boolean;
+    revision?: number;
+    grant?: boolean;
+    cleared?: boolean;
+    dispatch?: { attempt: number; requeued?: boolean };
+  } = {}) {
+    const f = await setup();
+    f.snapshot.enabled = enabled;
+    f.snapshot.configRevision = revision;
+    f.snapshot.codeWorkspaces = cleared ? null : defaults;
+    f.snapshot.enrollment = {
+      ...f.snapshot.enrollment!,
+      version: 2,
+      workspaceDigest: grantWorkspaceDigest(defaults),
+      scheduleRevision: revision,
+      tools: [{ agentId: 'root', tools: grant ? ['execute_code'] : ['web_search'] }],
+    };
+    const req = {
+      ...f.req,
+      body: {
+        ...f.req.body,
+        agentTrigger: {
+          ...f.req.body.agentTrigger,
+          metadata: {
+            manual: true,
+            configRevision: 0,
+            ...(!cleared || !dispatch ? { workspaceDefaults: true } : {}),
+          },
+        },
+      },
+    };
+    if (dispatch) {
+      const host = createAgentTriggerExecutionHost({
+        getBaseUrl: () => 'https://chat.example',
+        mintToken: async () => 'test-token',
+        fetch: async (_url, init) => {
+          req.body = JSON.parse(String(init?.body));
+          return Response.json({
+            streamId: 'chat',
+            conversationId: 'chat',
+            generationCreatedAt: 1,
+            status: 'started',
+          });
+        },
+      });
+      await host.dispatch(
+        {
+          mode: 'fire',
+          version: 1,
+          requestId: 'request',
+          deliveryId: 'delivery',
+          receivedAt: 1000,
+          input: 'Run the schedule',
+          principal: { userId: f.user.id, tenantId: f.user.tenantId },
+          target: { agentId: 'root' },
+          event: { id: 'delivery', ...req.body.agentTrigger.event },
+          run: { conversationId: 'chat', metadata: req.body.agentTrigger.metadata },
+        },
+        dispatch,
+      );
+      captureScheduleFireContext(req);
+    }
+    jest.mocked(f.storage.readRunGrant).mockClear();
+    await f.host.prepare({ req, context: f.context });
+    const getAppConfig = jest.fn(async () => config);
+    const readDecision = jest.fn();
+    const loadConversation = jest.fn();
+    const readRetryDecision = jest.fn(async (conversationId: string) => ({
+      conversationId,
+      codeEnvironmentMode: 'attached' as const,
+      codeWorkspaces: saved,
+    }));
+    const config: AppConfig = {
+      ...f.config,
+      endpoints: {
+        agents: {
+          statefulCodeSessions: {
+            allowedEnvironments: ['conversation'],
+            environments: [
+              {
+                id: 'personal',
+                name: 'Personal',
+                type: 'attached',
+                owner: 'deployment',
+                baseURL: 'https://code.example',
+                pairing: {
+                  workerId: 'worker',
+                  tokenEnv: 'SCHEDULE_TEST_BRIDGE',
+                  allowPrincipalWorkers: false,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const load = (stored?: typeof saved | null) => {
+      if (dispatch) {
+        return resolveRunConversation({
+          request: { body: { conversationId: 'chat' }, resolvedConversation: null },
+          conversationId: 'chat',
+          loadConversation,
+        });
+      }
+      if (stored === undefined) return;
+      return {
+        conversationId: 'chat',
+        codeEnvironmentMode: stored ? ('attached' as const) : ('without_attached' as const),
+        codeWorkspaces: stored ?? undefined,
+      };
+    };
+    const run = async (stored?: typeof saved | null) =>
+      resolveAdmittedCodeEnvironmentDecision({
+        appConfig: config,
+        conversationId: 'chat',
+        conversation: await load(stored),
+        requestedSelections: defaults,
+        schedule: scheduleWorkspaceAdmission(req, scheduleExecution(f.context), {
+          userId: f.user.id,
+          getAppConfig,
+          codeExecutionAvailable: true,
+          statefulSessionsAvailable: true,
+          readRetryDecision,
+        }),
+        readDecision,
+      });
+    return { f, req, run, getAppConfig, readDecision, readRetryDecision, loadConversation };
+  }
+
+  it.each([{ enabled: false }, { revision: 1 }, { grant: false }])(
+    'refuses a rooted attempt before capability I/O with %j',
+    async (options) => {
+      const { run, getAppConfig } = await worker(options);
+      await expect(run(saved)).rejects.toBeInstanceOf(RunGrantPolicyError);
+      expect(getAppConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not silently drop defaults removed after enqueue', async () => {
+    const { run, getAppConfig } = await worker({ revision: 1, cleared: true });
+    await expect(run()).rejects.toBeInstanceOf(RunGrantPolicyError);
+    expect(getAppConfig).not.toHaveBeenCalled();
+  });
+
+  it('does no extra reads for a sealed rootless retry of a paused schedule', async () => {
+    const { f, run, getAppConfig, readDecision } = await worker({ enabled: false });
+    await expect(run(null)).resolves.toMatchObject({ decision: { mode: 'without_attached' } });
+    expect(getAppConfig).not.toHaveBeenCalled();
+    expect(readDecision).not.toHaveBeenCalled();
+    expect(f.storage.readRunGrant).toHaveBeenCalledTimes(1);
+    expect(f.getScheduleById).toHaveBeenCalledTimes(1);
+    expect(f.getScheduleConversationOrigin).not.toHaveBeenCalled();
+  });
+
+  it('does not read a saved decision for a fresh rootless trigger', async () => {
+    const { run, req, loadConversation, readDecision, readRetryDecision, getAppConfig } =
+      await worker({ cleared: true, dispatch: { attempt: 1 } });
+    expect(req.body).toMatchObject({ newConversationId: 'chat' });
+    expect(req.body).not.toHaveProperty('conversationId');
+    await expect(run()).resolves.toMatchObject({ decision: { mode: 'without_attached' } });
+    expect(loadConversation).not.toHaveBeenCalled();
+    expect(readDecision).not.toHaveBeenCalled();
+    expect(readRetryDecision).not.toHaveBeenCalled();
+    expect(getAppConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([{ attempt: 2 }, { attempt: 1, requeued: true }])(
+    'validates saved roots rather than defaults after redispatch with %j',
+    async (dispatch) => {
+      const { run, req, loadConversation, readDecision, readRetryDecision } = await worker({
+        dispatch,
+      });
+      expect(req.body).toMatchObject({
+        newConversationId: 'chat',
+        agentTrigger: { scheduleRetry: true },
+      });
+      expect(req.body).not.toHaveProperty('conversationId');
+      let workspaceId = 'saved';
+      const previous = process.env.SCHEDULE_TEST_BRIDGE;
+      process.env.SCHEDULE_TEST_BRIDGE = 'test-credential';
+      const advertised = () =>
+        new Response(
+          JSON.stringify({
+            protocolVersion: 1,
+            workerId: 'worker',
+            online: true,
+            ready: true,
+            leaseExpiresInMs: 45_000,
+            capabilities: {
+              sandboxProfile: 'native-srt',
+              runtimes: ['bash'],
+              workspaceTools: {
+                protocolVersion: 1,
+                operations: ['read_file'],
+                workspaces: [{ id: workspaceId }],
+              },
+            },
+          }),
+        );
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async () => advertised());
+      try {
+        await expect(run()).resolves.toMatchObject({
+          decision: { mode: 'attached', codeWorkspaces: saved },
+        });
+        expect(readRetryDecision).toHaveBeenCalledTimes(1);
+        expect(readRetryDecision).toHaveBeenCalledWith('chat');
+        workspaceId = 'default';
+        await expect(run()).rejects.toMatchObject({ reason: 'missing' });
+        expect(readRetryDecision).toHaveBeenCalledTimes(2);
+        expect(loadConversation).not.toHaveBeenCalled();
+        expect(readDecision).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.SCHEDULE_TEST_BRIDGE;
+        else process.env.SCHEDULE_TEST_BRIDGE = previous;
+      }
+    },
+  );
 });
 
 it('uses the same real enrollment policy at readiness, root, and child invocation', async () => {
@@ -430,11 +664,11 @@ describe('a turn that reports on a task a scheduled run started', () => {
       f.snapshot.enrollment = null;
       f.row.mcpConsent = undefined;
     }
-    f.getScheduleConversationMCP.mockResolvedValue(wentWithout('warehouse'));
+    f.getScheduleConversationOrigin.mockResolvedValue({ mcp: wentWithout('warehouse') });
     const req: ReturnType<typeof completionRequest> & Marked = completionRequest(f);
     const keys = ['query_mcp_warehouse', 'post_mcp_ledger'];
     await f.host.prepare({ req, context: getMCPRequestContext(req)! });
-    expect(f.getScheduleConversationMCP).toHaveBeenCalledWith(
+    expect(f.getScheduleConversationOrigin).toHaveBeenCalledWith(
       expect.objectContaining({
         scheduleId: f.identity.scheduleId,
         ownerId: f.identity.ownerId,
@@ -446,6 +680,40 @@ describe('a turn that reports on a task a scheduled run started', () => {
     expect(req._scheduleCheckedServers).toEqual(['warehouse', 'ledger']);
     expect(narrowGrantedTools(req, 'root', keys)).not.toContain('query_mcp_warehouse');
   });
+
+  it.each([false, true])(
+    'fences completion workspace access by origin revision (resumed: %s)',
+    async (resumed) => {
+      const f = await setup();
+      const revision = 7;
+      f.snapshot.configRevision = revision;
+      f.snapshot.enrollment = {
+        ...f.snapshot.enrollment!,
+        scheduleRevision: revision,
+        tools: [{ agentId: 'root', tools: ['execute_code'] }],
+      };
+      const req = completionRequest(f);
+      const restoredJob = resumed
+        ? { scheduleMCPCompletion: f.identity, conversationId: req.body.conversationId }
+        : undefined;
+      const check = async (originRevision: number) => {
+        f.getScheduleConversationOrigin.mockResolvedValue({ mcp: [], revision: originRevision });
+        const context = createMCPRequestContext();
+        await f.host.prepare({ req, context, restoredJob });
+        return scheduleExecution(context)?.scheduleWorkspace;
+      };
+
+      const current = await check(revision);
+      expect(current?.check).toBeDefined();
+      expect(() => current?.check()).not.toThrow();
+      const stale = await check(revision - 1);
+      expect(() => stale?.check()).toThrow(
+        expect.objectContaining({
+          failure: expect.objectContaining({ reason: 'binding_mismatch' }),
+        }),
+      );
+    },
+  );
 
   it('loads what it would have without that record: the grant alone decides', async () => {
     const f = await setup();
@@ -459,7 +727,7 @@ describe('a turn that reports on a task a scheduled run started', () => {
 
   it('reads the conversation from the saved job when the turn is resumed, not from the request', async () => {
     const f = await setup();
-    f.getScheduleConversationMCP.mockResolvedValue(wentWithout('warehouse'));
+    f.getScheduleConversationOrigin.mockResolvedValue({ mcp: wentWithout('warehouse') });
     const req: Marked & { user: typeof f.user; body: Record<string, unknown> } = {
       user: f.user,
       body: { conversationId: 'another-conversation' },
@@ -469,8 +737,8 @@ describe('a turn that reports on a task a scheduled run started', () => {
       context: f.context,
       restoredJob: { scheduleMCPCompletion: f.identity, conversationId: 'occurrence-conversation' },
     });
-    expect(f.getScheduleConversationMCP).toHaveBeenCalledTimes(1);
-    expect(f.getScheduleConversationMCP).toHaveBeenCalledWith(
+    expect(f.getScheduleConversationOrigin).toHaveBeenCalledTimes(1);
+    expect(f.getScheduleConversationOrigin).toHaveBeenCalledWith(
       expect.objectContaining({ scheduleId: f.identity.scheduleId }),
       'occurrence-conversation',
     );
@@ -534,7 +802,7 @@ describe('a turn that reports on a task a scheduled run started', () => {
   it('reads no run for a turn whose task no schedule started', async () => {
     const f = await setup();
     await f.host.prepare({ req: completionRequest(f, false), context: f.context });
-    expect(f.getScheduleConversationMCP).not.toHaveBeenCalled();
+    expect(f.getScheduleConversationOrigin).not.toHaveBeenCalled();
   });
 });
 
@@ -1600,7 +1868,7 @@ describe('a schedule its owner never authorized', () => {
     expect(String(failure)).not.toContain('PRIVATE');
   });
 
-  it('asks once per run, and not at all for a run that calls no MCP tool', async () => {
+  it('rechecks each call across the cutoff and leaves unused runs alone', async () => {
     const f = await unauthorized();
     f.setDeadline(1001);
     const context = createMCPRequestContext();
@@ -1618,11 +1886,9 @@ describe('a schedule its owner never authorized', () => {
         toolName: 'query',
         loadTools: async () => ({ tools: [readTool], complete: true }),
       });
-    await use();
-    const reads = f.findUser.mock.calls.length;
-    expect(reads).toBeGreaterThan(0);
-    await use();
-    expect(f.findUser).toHaveBeenCalledTimes(reads);
+    await expect(use()).resolves.toBeUndefined();
+    jest.mocked(Date.now).mockReturnValue(1001);
+    await expect(use()).rejects.toMatchObject(missing);
   });
 
   it('does not treat a failed lookup as permission, and looks again on the next call', async () => {

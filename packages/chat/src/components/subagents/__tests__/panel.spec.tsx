@@ -895,6 +895,53 @@ describe('SubagentThreadPanel', () => {
     expect(screen.getByTestId('conversation-turn')).not.toHaveAttribute('data-briefing');
   });
 
+  it('keeps the selected stream occurrence when storage compacts a reused tool-call id', () => {
+    mockUseSubagentThreadQuery.mockReturnValue({ isLoading: false, isError: false });
+    const selected: ActiveSubagentPanel = {
+      ...selection,
+      durable: undefined,
+      partIndex: 3,
+      progressPartIndex: 3,
+      initialProgress: 0,
+      isSubmitting: true,
+    };
+    const root = (partIndex: number) => (
+      <Root
+        seed={(jotai) => {
+          for (const [index, text] of [
+            [1, 'Another child with the reused call id.'],
+            [3, 'Buffered work from the selected child.'],
+          ] as const) {
+            jotai.set(
+              subagentProgressByToolCallId(
+                subagentProgressKey(selected.parentMessageId, selected.toolCallId, index),
+              ),
+              {
+                subagentRunId: String(index),
+                subagentType: 'researcher',
+                status: 'message_delta',
+                contentParts: [{ type: ContentTypes.TEXT, text }],
+                aggregatorState: initSubagentAggregatorState(),
+                tickerState: initSubagentTickerState(),
+                coverage: 'suffix',
+              },
+            );
+          }
+        }}
+      >
+        <SubagentThreadPanel selection={{ ...selected, partIndex }} />
+      </Root>
+    );
+    const { rerender } = render(root(3));
+    expect(screen.getByText('Buffered work from the selected child.')).toBeInTheDocument();
+    rerender(root(1));
+
+    expect(screen.getByText('Buffered work from the selected child.')).toBeInTheDocument();
+    expect(screen.queryByText('Another child with the reused call id.')).not.toBeInTheDocument();
+    expect(mockApprovalProviderMounted).toHaveBeenCalledTimes(1);
+    expect(mockApprovalProviderUnmounted).not.toHaveBeenCalled();
+  });
+
   it('names a call still being written by the saved agent its requested type is', () => {
     mockUseSubagentThreadQuery.mockReturnValue({ isLoading: false, isError: false });
     const { container } = render(
@@ -4883,6 +4930,8 @@ describe('SubagentThreadPanel', () => {
       error: undefined,
       isLoading: false,
       isFollowing: false,
+      isSettling: false,
+      isRunning: false,
       isUnattached: false,
       isLoadError: false,
       retry: jest.fn(),

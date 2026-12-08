@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import type { FilePage, FileTrashResult, TFile, TrashedFile } from 'librechat-data-provider';
+import type { FileListPage, FileTrashResult, TFile, TrashPage } from 'librechat-data-provider';
 import type { InfiniteData } from '@tanstack/react-query';
 
 export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purgeFile') {
@@ -32,20 +32,35 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
       const excluded = new Set(changed);
       if (action === 'trashFile') {
         client.setQueriesData<TFile[]>([QueryKeys.files], (files) =>
-          files?.filter((file) => !excluded.has(file.file_id)),
+          Array.isArray(files) ? files.filter((file) => !excluded.has(file.file_id)) : files,
         );
+        client.setQueriesData<InfiniteData<FileListPage>>([QueryKeys.filesPage], (data) => {
+          if (!data?.pages) return data;
+          let removedCount = 0;
+          const pages = data.pages.map((page) => {
+            const nextFiles = page.files.filter((file) => !excluded.has(file.file_id));
+            removedCount += page.files.length - nextFiles.length;
+            return { ...page, files: nextFiles };
+          });
+          if (removedCount > 0 && pages[0]?.total != null) {
+            pages[0] = { ...pages[0], total: Math.max(0, pages[0].total - removedCount) };
+          }
+          return { ...data, pages };
+        });
       } else {
-        client.setQueryData<InfiniteData<FilePage<TrashedFile>>>(
-          [QueryKeys.trashedFiles],
-          (data) =>
-            data && {
-              ...data,
-              pages: data.pages.map((page) => ({
-                ...page,
-                files: page.files.filter((file) => !excluded.has(file.file_id)),
-              })),
-            },
-        );
+        client.setQueryData<InfiniteData<TrashPage>>([QueryKeys.trashedFiles], (data) => {
+          if (!data?.pages) return data;
+          let removedCount = 0;
+          const pages = data.pages.map((page) => {
+            const nextFiles = page.files.filter((file) => !excluded.has(file.file_id));
+            removedCount += page.files.length - nextFiles.length;
+            return { ...page, files: nextFiles };
+          });
+          if (removedCount > 0 && pages[0]?.total != null) {
+            pages[0] = { ...pages[0], total: Math.max(0, pages[0].total - removedCount) };
+          }
+          return { ...data, pages };
+        });
       }
     },
     onSettled: () => {
@@ -54,6 +69,7 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
       void Promise.all(
         [
           QueryKeys.files,
+          QueryKeys.filesPage,
           QueryKeys.fileCatalog,
           QueryKeys.trashedFiles,
           QueryKeys.messages,

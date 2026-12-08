@@ -124,6 +124,11 @@ export function createRoleMethods(
     flags: Record<string, boolean>,
     options?: { id?: string; seed?: Record<string, boolean> },
   ) => Promise<IRole | null>;
+  markRoleMigration: (
+    roleName: string,
+    migration: string,
+    options?: { id?: string; expected?: Record<string, Record<string, boolean>> },
+  ) => Promise<boolean>;
   updateAccessPermissions: (
     roleName: string,
     permissionsUpdate: Record<string, Record<string, boolean>>,
@@ -507,6 +512,35 @@ export function createRoleMethods(
       await cache.set(scopedCacheKey(roleName), null);
     }
     return role;
+  }
+
+  /**
+   * Records on the role named `roleName`, as {@link updateRoleByName} matches it, that the
+   * one-time `migration` has been applied, so later starts skip it. With `options.expected`, the
+   * marker is recorded only while the stored flags hold those values: a correction whose write
+   * did not land stays unmarked and runs again on the next start. Invalidates the cached role.
+   * Returns whether a role matched, that is whether the role now carries the marker.
+   */
+  async function markRoleMigration(
+    roleName: string,
+    migration: string,
+    options?: { id?: string; expected?: Record<string, Record<string, boolean>> },
+  ): Promise<boolean> {
+    const filter: Record<string, unknown> = {
+      ...roleDocumentFilter(roleName, 'markRoleMigration', options?.id),
+    };
+    for (const [permissionType, flags] of Object.entries(options?.expected ?? {})) {
+      for (const [flag, value] of Object.entries(flags)) {
+        filter[`permissions.${permissionType}.${flag}`] = value;
+      }
+    }
+    const Role = mongoose.models.Role;
+    const result = await Role.updateOne(filter, { $addToSet: { migrations: migration } });
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    if (cache) {
+      await cache.set(scopedCacheKey(roleName), null);
+    }
+    return result.matchedCount > 0;
   }
 
   /**
@@ -1543,6 +1577,7 @@ export function createRoleMethods(
     findRolesByNames,
     updateRoleByName,
     setRolePermissions,
+    markRoleMigration,
     updateAccessPermissions,
     createRoleByName,
     deleteRoleByName,

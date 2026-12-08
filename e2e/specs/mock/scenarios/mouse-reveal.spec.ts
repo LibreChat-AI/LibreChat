@@ -85,7 +85,7 @@ test("an open fork menu holds an earlier reply's actions visible after the point
     .filter({ hasText: `E2E reply ${label}-second` })
     .last();
   const copy = row.getByTestId('copy-response-button');
-  const fork = row.getByRole('button', { name: 'Open Fork Menu' });
+  const fork = row.getByRole('button', { name: 'More options' });
 
   await page.mouse.move(0, 0);
   await expect.poll(() => paintedOpacity(copy)).toBe(0);
@@ -94,7 +94,7 @@ test("an open fork menu holds an earlier reply's actions visible after the point
 
   await row.hover();
   await fork.click();
-  await expect(page.getByRole('dialog', { name: 'Fork conversation' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Fork', exact: true })).toBeVisible();
   await page.mouse.move(0, 0);
   /** The open menu lights its trigger and keeps every action in the row opaque. */
   await expect.poll(() => paintedOpacity(copy)).toBe(1);

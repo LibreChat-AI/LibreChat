@@ -1,5 +1,6 @@
 import type {
   IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
@@ -18,6 +19,13 @@ import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
 import type { ServerSentEvent } from './events';
+
+/** The insert intent only. Owner, tenant, agent, and subscription come from the same job. */
+export interface EventProjectBinding {
+  id: string | null;
+  conversationId: string;
+  revision: number;
+}
 
 export interface GenerationJobMetadata {
   userId: string;
@@ -43,6 +51,11 @@ export interface GenerationJobMetadata {
   /** Exact normalized MCP placeholder identity for this turn. Persisted so HITL
    * resume does not reconstruct a different parent or overridden conversation. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** Authorized first insert for a subscription delivery, absent on legacy jobs. */
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact HITL message-filter fields embedded at those assistant-message paths. */
@@ -65,6 +78,9 @@ export interface GenerationJobMetadata {
   isTemporary?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
@@ -97,6 +113,8 @@ export interface GenerationJobMetadata {
    * occurrence attached to the exact generation that owns it. */
   scheduleId?: string;
   scheduledFor?: string;
+  /** Server-only authority for this occurrence’s fixed destination. */
+  fixedScheduleToken?: string;
   scheduleConfigRevision?: number;
   scheduleManual?: boolean;
   /** Original schedule root for a legacy completion, never occurrence bookkeeping. */
@@ -117,12 +135,19 @@ export interface GenerationJobMetadata {
    */
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name. A resume primes their
+   * files again (with the paused turn's own) without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
   /** See `SerializableJobData.preemptCapable`. */
   preemptCapable?: boolean;
   /** See `SerializableJobData.steerQuotesCapable`. */

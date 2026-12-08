@@ -1,5 +1,8 @@
 import {
+  mbToBytes,
   FileContext,
+  projectFilesEnabled,
+  convertStringsToRegex,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
   MAX_CHAT_PROJECT_NAME_LENGTH,
@@ -10,7 +13,9 @@ import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { createIndexesWithRetry } from '~/utils/retry';
 import { escapeRegExp } from '~/utils/string';
+import { holdFiles } from './fileHolds';
 import logger from '~/config/winston';
 
 export type ChatProjectSortBy = 'name' | 'createdAt' | 'lastConversationAt';
@@ -95,8 +100,45 @@ type ProjectCursor = {
 };
 export type ChatProjectLimits = Pick<
   TChatProjectsConfig,
-  'maxFiles' | 'maxInstructionsLength' | 'maxDescriptionLength'
+  'maxFiles' | 'maxInstructionsLength' | 'maxDescriptionLength' | 'maxProjectsPerUser' | 'files'
 >;
+
+export type ChatProjectErrorCode =
+  | 'CHAT_PROJECT_LIMIT'
+  | 'CHAT_PROJECT_FILES_OFF'
+  | 'CHAT_PROJECT_FILE_TOO_LARGE'
+  | 'CHAT_PROJECT_FILE_TYPE'
+  | 'CHAT_PROJECT_STORAGE_LIMIT';
+
+/** A project write refused by a `projects` limit; `code` is the stable contract callers match. */
+export class ChatProjectError extends Error {
+  readonly code: ChatProjectErrorCode;
+  constructor(code: ChatProjectErrorCode, message: string) {
+    super(message);
+    this.name = 'ChatProjectError';
+    this.code = code;
+  }
+}
+
+const projectLimitReached = () =>
+  new ChatProjectError('CHAT_PROJECT_LIMIT', 'Project limit reached');
+
+/** Refusals `addChatProjectFile` reports for `projects.files` and `maxFiles: 0`. */
+const projectFileRefusal = {
+  off: () => new ChatProjectError('CHAT_PROJECT_FILES_OFF', 'Project files are turned off'),
+  tooLarge: () => new ChatProjectError('CHAT_PROJECT_FILE_TOO_LARGE', 'Project file too large'),
+  type: () => new ChatProjectError('CHAT_PROJECT_FILE_TYPE', 'Project file type not allowed'),
+  storage: () =>
+    new ChatProjectError('CHAT_PROJECT_STORAGE_LIMIT', 'Project storage limit reached'),
+};
+
+const DUPLICATE_KEY = 11000;
+
+/** A duplicate-key error on the per-user slot index, which a concurrent capped create caused. */
+function isSlotConflict(error: unknown): boolean {
+  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
+  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
+}
 
 type ProjectStatsSnapshot = Pick<
   IChatProject,
@@ -382,6 +424,21 @@ export async function updateChatProjectLastConversationForUser(
 }
 
 export function createChatProjectMethods(mongoose: typeof import('mongoose')): ChatProjectMethods {
+  let slotIndex: Promise<void> | null = null;
+  /** The cap is only atomic with the slot index in place, and `MONGO_AUTO_INDEX=false` never
+   *  builds it, so a capped create builds it first (once per process). */
+  function ensureSlotIndex(): Promise<void> {
+    if (!slotIndex) {
+      slotIndex = createIndexesWithRetry(
+        mongoose.models.ChatProject as Model<IChatProjectDocument>,
+      ).catch((error) => {
+        slotIndex = null;
+        throw error;
+      });
+    }
+    return slotIndex;
+  }
+
   async function createChatProject(
     user: string,
     input: CreateChatProjectInput,
@@ -393,14 +450,50 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       throw new Error('Project name is required');
     }
 
-    const project = await ChatProject.create({
+    const fields = {
       ...sanitized,
       user,
       conversationCount: 0,
       lastConversationAt: null,
       lastConversationId: null,
-    });
-    return project.toObject() as IChatProject;
+    };
+    const cap = limits?.maxProjectsPerUser;
+    if (cap == null) {
+      const project = await ChatProject.create(fields);
+      return project.toObject() as IChatProject;
+    }
+    await ensureSlotIndex();
+    /* Every project counts against the cap, including ones created before it was set (which
+     * hold no slot); the slot index is what makes two concurrent creates unable to share the
+     * last place. Each collision moves to a distinct slot, so cap + 1 attempts suffice. */
+    for (let attempt = 0; attempt <= cap; attempt++) {
+      /* Reading `cap` rows is enough: below the cap that is every project, and at the cap it is
+       * already enough to refuse, however many projects predate it. */
+      const owned = await ChatProject.find({ user })
+        .select('slot')
+        .limit(cap)
+        .lean<{ slot?: number }[]>();
+      if (owned.length >= cap) {
+        throw projectLimitReached();
+      }
+      const taken = new Set(owned.map((project) => project.slot));
+      let slot = 0;
+      while (taken.has(slot)) {
+        slot++;
+      }
+      if (slot >= cap) {
+        throw projectLimitReached();
+      }
+      try {
+        const project = await ChatProject.create({ ...fields, slot });
+        return project.toObject() as IChatProject;
+      } catch (error) {
+        if (!isSlotConflict(error)) {
+          throw error;
+        }
+      }
+    }
+    throw projectLimitReached();
   }
 
   async function getChatProject(user: string, projectId: string): Promise<IChatProject | null> {
@@ -548,8 +641,12 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     projectId: string,
     fileId: string,
     limits?: Partial<ChatProjectLimits>,
+    attempt = 1,
   ): Promise<IChatProject | null> {
     const { maxFiles } = resolveChatProjectLimits(limits);
+    if (!projectFilesEnabled(limits)) {
+      throw projectFileRefusal.off();
+    }
     const project = await getChatProject(user, projectId);
     if (!project) {
       return null;
@@ -574,10 +671,42 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         { $or: [{ expiredAt: null }, { expiredAt: { $gt: new Date() } }] },
       ],
     })
-      .select('_id file_id expiresAt temp_file_id')
+      .select('_id file_id expiresAt temp_file_id bytes type')
       .lean();
     if (!file) {
       throw new Error('Project file unavailable');
+    }
+    const fileLimits = limits?.files;
+    if (fileLimits?.fileSizeLimit != null && file.bytes > mbToBytes(fileLimits.fileSizeLimit)) {
+      throw projectFileRefusal.tooLarge();
+    }
+    if (
+      fileLimits?.supportedMimeTypes != null &&
+      !convertStringsToRegex(fileLimits.supportedMimeTypes).some((pattern) =>
+        pattern.test(file.type ?? ''),
+      )
+    ) {
+      throw projectFileRefusal.type();
+    }
+    /* A storage cap is checked against the files attached at this revision, and the attach
+     * below only lands while the project is still at it, so concurrent attaches cannot pass
+     * the cap together; one that lost the race reads the project again. */
+    /* Every capped write carries the revision guard, an attach of an already attached file
+     * included: if that file is removed and another added meanwhile, the revision moves and the
+     * retry checks the storage again instead of adding the file back unchecked. */
+    const capsStorage = fileLimits?.totalSizeLimit != null;
+    if (capsStorage && !alreadyAttached) {
+      const attached = await File.find({
+        file_id: { $in: project.file_ids ?? [] },
+        user,
+        tenantId: project.tenantId ?? null,
+      })
+        .select('bytes')
+        .lean<{ bytes?: number }[]>();
+      const used = attached.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+      if (used + file.bytes > mbToBytes(fileLimits.totalSizeLimit as number)) {
+        throw projectFileRefusal.storage();
+      }
     }
 
     const released = await File.updateOne(
@@ -604,16 +733,18 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     };
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const detach = () =>
+      ChatProject.updateOne(
+        { _id: project._id, user, file_ids: fileId },
+        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+      );
     /** A file deleted between the release and the attach has already run its project
      *  cleanup, so the reference added after it would dangle; take it back out. */
     const dropIfFileDeleted = async (attached: IChatProject): Promise<IChatProject> => {
       if (await File.exists({ _id: file._id })) {
         return attached;
       }
-      await ChatProject.updateOne(
-        { _id: project._id, user, file_ids: fileId },
-        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
-      );
+      await detach();
       throw new Error('Project file unavailable');
     };
     try {
@@ -623,11 +754,21 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
           user,
           file_ids: { $ne: fileId },
           [`file_ids.${maxFiles - 1}`]: { $exists: false },
+          ...(capsStorage && { contextRevision: project.contextRevision ?? 0 }),
         },
         { $addToSet: { file_ids: fileId }, $inc: { contextRevision: 1 } },
         { new: true, runValidators: true },
       ).lean<IChatProject>();
       if (updated) {
+        /** The project keeps the file for as long as it lives. Only an attach that won the slot
+         *  holds it, so a refused one leaves the file's retention as it found it, and the file was
+         *  admitted as not yet expired, so no sweep can claim it before this write. */
+        try {
+          await holdFiles(mongoose, [fileId], { user, tenantId: project.tenantId }, {});
+        } catch (error) {
+          await detach();
+          throw error;
+        }
         return await dropIfFileDeleted(updated);
       }
       const current = await getChatProject(user, projectId);
@@ -637,6 +778,15 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       await restoreTemporaryHold();
       if (!current) {
         return null;
+      }
+      if (capsStorage && (current.contextRevision ?? 0) !== (project.contextRevision ?? 0)) {
+        /* Each lost race means another attach or removal landed, and a project holds at most
+         * maxFiles files, so maxFiles + 1 rounds outlast any burst of competing attaches;
+         * the bound follows maxFiles rather than adding a setting of its own. */
+        if (attempt > maxFiles) {
+          throw new Error(CHAT_PROJECT_CONFLICT);
+        }
+        return await addChatProjectFile(user, projectId, fileId, limits, attempt + 1);
       }
     } catch (error) {
       await restoreTemporaryHold();

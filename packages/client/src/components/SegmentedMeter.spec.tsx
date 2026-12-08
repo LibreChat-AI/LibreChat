@@ -107,19 +107,6 @@ describe('SegmentedMeter', () => {
     children().forEach((child) => expect(child).toHaveClass('opacity-40'));
   });
 
-  it('hatches without changing the slot, and reads the stripe from the theme', () => {
-    renderMeter();
-
-    const [, solid, hatched] = children();
-
-    expect(hatched).toHaveClass('bg-series-2');
-    expect(solid.style.backgroundImage).toBe('');
-    expect(hatched.style.backgroundImage).toContain('repeating-linear-gradient');
-    expect(hatched.style.backgroundImage).toContain('var(--surface-tertiary)');
-    /** A literal colour here would not follow a theme swap. */
-    expect(hatched.style.backgroundImage).not.toMatch(/#[0-9a-f]{3,8}/i);
-  });
-
   it('wraps slots past the end of the scale instead of rendering untinted', () => {
     renderMeter({
       segments: [
@@ -140,25 +127,18 @@ describe('SegmentedMeter', () => {
     expect(meter).toHaveAttribute('aria-valuenow', '75');
     children().forEach((child) => expect(child).toHaveAttribute('aria-hidden', 'true'));
   });
-});
 
-describe('MeterSwatch', () => {
-  it('paints the same treatment as the segment it keys', () => {
-    render(
-      <>
-        <MeterSwatch segment={{ slot: 1, outlined: true }} data-testid="outlined" />
-        <MeterSwatch segment={{ slot: 2, hatched: true }} data-testid="hatched" />
-        <MeterSwatch segment={{ slot: 3 }} data-testid="plain" />
-      </>,
-    );
+  it('transitions only compositor-friendly opacity and honors reduced motion', () => {
+    renderMeter();
 
-    expect(screen.getByTestId('outlined')).toHaveClass('bg-series-1/25', 'ring-series-1');
-    expect(screen.getByTestId('hatched')).toHaveClass('bg-series-2');
-    expect(screen.getByTestId('hatched').style.backgroundImage).toContain(
-      'var(--surface-tertiary)',
-    );
-    expect(screen.getByTestId('plain')).toHaveClass('bg-series-3');
-    expect(screen.getByTestId('plain').style.backgroundImage).toBe('');
+    children().forEach((child) => {
+      expect(child).toHaveClass(
+        'transition-opacity',
+        'duration-150',
+        'motion-reduce:transition-none',
+      );
+      expect(child).not.toHaveClass('transition-[width,opacity]');
+    });
   });
 });
 

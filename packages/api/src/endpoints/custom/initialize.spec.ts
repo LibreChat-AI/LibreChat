@@ -43,7 +43,7 @@ jest.mock('~/app/config', () => ({
   getCustomEndpointConfig: (...args: unknown[]) => mockGetCustomEndpointConfig(...args),
 }));
 
-import { getTokenConfigKey, initializeCustom } from './initialize';
+import { getTokenConfigKey, initializeCustom, toFreeTokenConfig } from './initialize';
 import { SCOPED_TOKEN_CONFIG_KEY_PREFIX } from '../keys';
 
 function createParams(overrides: {
@@ -359,13 +359,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     userBaseURL?: string;
     headers?: Record<string, string>;
     tenantId?: string;
+    fetchTimeoutMs?: number;
   }): BaseInitializeParams {
     const { apiKey = 'sk-test-key', baseURL = 'https://openrouter.ai/api/v1' } = overrides;
 
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey,
       baseURL,
-      models: { fetch: true },
+      models: { fetch: true, fetchTimeoutMs: overrides.fetchTimeoutMs },
       headers: overrides.headers,
       provider: overrides.provider,
     });
@@ -406,6 +407,22 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       expect.objectContaining({
         provider: EModelEndpoint.anthropic,
         baseURL: 'https://api.anthropic.com',
+      }),
+    );
+  });
+
+  it('forwards models.fetchTimeoutMs to fetchModels during token-config discovery', async () => {
+    await initializeCustom(
+      createTokenConfigParams({
+        baseURL: 'https://openrouter.ai/api/v1',
+        fetchTimeoutMs: 20000,
+      }),
+    );
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'openrouter',
+        timeout: 20000,
       }),
     );
   });
@@ -574,6 +591,247 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       write: 1.8,
       write1h: 2.9,
       read: 0.3,
+    });
+  });
+
+  it('sets wildcard zero rates without context when freeOfCharge is true', async () => {
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'ollama',
+      baseURL: 'http://localhost:11434/v1',
+      models: { default: ['llama3'] },
+      freeOfCharge: true,
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: {},
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'LocalOllama',
+      model_parameters: { model: 'llama3' },
+      db: {
+        getUserKeyValues: jest.fn(),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(fetchModels).not.toHaveBeenCalled();
+    expect(result.endpointTokenConfig).toEqual({
+      '*': {
+        prompt: 0,
+        completion: 0,
+        write: 0,
+        read: 0,
+        write1h: 0,
+        write12h: 0,
+        cacheWrite: 0,
+        cacheRead: 0,
+        cacheWrite1h: 0,
+      },
+    });
+    expect(result.endpointTokenConfig?.['*']).not.toHaveProperty('context');
+  });
+
+  it('preserves static tokenConfig context limits while zeroing rates when freeOfCharge is true', async () => {
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'ollama',
+      baseURL: 'http://localhost:11434/v1',
+      models: { fetch: true },
+      freeOfCharge: true,
+      tokenConfig: {
+        'llama3-custom': { prompt: 1, completion: 2, context: 131072 },
+      },
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: {},
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'openrouter',
+      model_parameters: { model: 'llama3-custom' },
+      db: {
+        getUserKeyValues: jest.fn(),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(fetchModels).not.toHaveBeenCalled();
+    expect(result.endpointTokenConfig?.['llama3-custom']).toEqual({
+      prompt: 0,
+      completion: 0,
+      write: 0,
+      read: 0,
+      write1h: 0,
+      write12h: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+      cacheWrite1h: 0,
+      context: 131072,
+    });
+    expect(result.endpointTokenConfig?.['*']).toMatchObject({ prompt: 0, completion: 0 });
+    expect(result.endpointTokenConfig?.['*']).not.toHaveProperty('context');
+  });
+
+  it('preserves cached fetched context limits without mutating cache when freeOfCharge is true', async () => {
+    const cached = {
+      'openai/gpt-4o': { prompt: 2.5, completion: 10, context: 128000 },
+    };
+    const { tokenConfigCache } = jest.requireMock('~/cache');
+    tokenConfigCache.mockReturnValueOnce({
+      get: jest.fn().mockResolvedValue(cached),
+    });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://openrouter.ai/api/v1',
+      models: { fetch: true },
+      freeOfCharge: true,
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: {},
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'openrouter',
+      model_parameters: { model: 'openai/gpt-4o' },
+      db: {
+        getUserKeyValues: jest.fn(),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(result.endpointTokenConfig?.['openai/gpt-4o']).toMatchObject({
+      prompt: 0,
+      completion: 0,
+      context: 128000,
+    });
+    expect(result.endpointTokenConfig?.['*']).toMatchObject({ prompt: 0, completion: 0 });
+    expect(cached['openai/gpt-4o']).toEqual({ prompt: 2.5, completion: 10, context: 128000 });
+  });
+
+  it('applies freeOfCharge to native Anthropic custom endpoints', async () => {
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://anthropic-proxy.example.com',
+      provider: EModelEndpoint.anthropic,
+      freeOfCharge: true,
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: { conversationId: 'convo-1' },
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'Claude-Free',
+      model_parameters: { model: 'claude-sonnet-4-5' },
+      db: {
+        getUserKeyValues: jest.fn(),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(result.endpointTokenConfig?.['*']).toMatchObject({
+      prompt: 0,
+      completion: 0,
+      write: 0,
+      read: 0,
+      write1h: 0,
+      write12h: 0,
+    });
+  });
+
+  it('drops wildcard context and omits context-less entries in toFreeTokenConfig', () => {
+    const result = toFreeTokenConfig({
+      '*': { prompt: 1, completion: 2, context: 4096 },
+      'no-context': { prompt: 3, completion: 6 },
+      'with-context': { prompt: 3, completion: 6, context: 64000 },
+    });
+
+    expect(result['*']).not.toHaveProperty('context');
+    expect(result['no-context']).toBeUndefined();
+    expect(result['with-context']).toMatchObject({ prompt: 0, completion: 0, context: 64000 });
+  });
+
+  it('applies freeOfCharge when API key and base URL are user-provided', async () => {
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: AuthType.USER_PROVIDED,
+      baseURL: AuthType.USER_PROVIDED,
+      models: { default: ['llama3'] },
+      freeOfCharge: true,
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: { key: '2099-01-01' },
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'UserOllama',
+      model_parameters: { model: 'llama3' },
+      db: {
+        getUserKeyValues: jest.fn().mockResolvedValue({
+          apiKey: 'sk-user-key',
+          baseURL: 'https://user-ollama.example.com/v1',
+        }),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(result.endpointTokenConfig?.['*']).toMatchObject({ prompt: 0, completion: 0 });
+    expect(result.endpointTokenConfig?.['*']).not.toHaveProperty('context');
+  });
+
+  it('still applies wildcard zero rates on a FetchTokenConfig endpoint when fetch yields no cached config', async () => {
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://openrouter.ai/api/v1',
+      models: { fetch: true },
+      freeOfCharge: true,
+    });
+
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1', email: 'user@example.com' },
+        body: {},
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'openrouter',
+      model_parameters: { model: 'openai/gpt-4o' },
+      db: {
+        getUserKeyValues: jest.fn(),
+      } as unknown as BaseInitializeParams['db'],
+    };
+
+    const result = (await initializeCustom(params)) as {
+      endpointTokenConfig?: Record<string, Record<string, number>>;
+    };
+
+    expect(fetchModels).toHaveBeenCalled();
+    expect(result.endpointTokenConfig?.['*']).toMatchObject({
+      prompt: 0,
+      completion: 0,
+      write: 0,
+      read: 0,
     });
   });
 });

@@ -6,6 +6,7 @@ import Mermaid, { MermaidErrorBoundary } from '~/components/Messages/Content/Mer
 import CodeBlock from '~/components/Messages/Content/CodeBlock';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { setAppMarkdownSlots } from './Parts/slots';
+import LogLink from './Parts/LogLink';
 
 type BlockProps = Omit<MarkdownCodeBlockProps, 'executable'>;
 
@@ -19,6 +20,7 @@ function ExecutableCodeBlock(props: BlockProps) {
 }
 
 setAppMarkdownSlots({
+  renderFileLink: ({ children, ...props }) => <LogLink {...props}>{children}</LogLink>,
   renderCodeBlock: ({ executable, ...props }) =>
     executable ? (
       <ExecutableCodeBlock {...props} />

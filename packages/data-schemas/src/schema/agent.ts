@@ -108,6 +108,7 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: String,
     },
     code_workspace_id: { type: String },
+    code_additional_workspace_ids: { type: [String], default: undefined },
     code_environment_ids: { type: [String], default: undefined },
     repositoryInstructions: { type: String, enum: ['prefer', 'defer', 'off'] },
     instructionsPrompt: {
@@ -262,5 +263,8 @@ agentSchema.index(
     partialFilterExpression: { code_environment_ids: { $exists: true } },
   },
 );
+
+// Bounded candidate pages for owner-scoped session inspection.
+agentSchema.index({ tenantId: 1, _id: -1 });
 
 export default agentSchema;

@@ -41,6 +41,7 @@ const {
   createMarkConvoSeenHandler,
   createMarkConvoUnreadHandler,
   createFileExclusionHandler,
+  createCodeApprovalModeHandler,
   createFileExclusionReadHandler,
   createGetConversationHandler,
   createSavedSpecTargetResolver,
@@ -75,6 +76,7 @@ const { importConversations } = require('~/server/utils/import');
 const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
+const { titleTasks, titleStreamHandler } = require('~/server/services/Endpoints/agents/titles');
 const {
   pendingBackgroundToolCompletions,
 } = require('~/server/services/Endpoints/agents/backgroundCompletion');
@@ -216,6 +218,9 @@ const fileExclusionHandler = createFileExclusionHandler({
 const fileExclusionReadHandler = createFileExclusionReadHandler({
   getConvoExcludedFiles: db.getConvoExcludedFiles,
 });
+const codeApprovalModeHandler = createCodeApprovalModeHandler({
+  changeConvoCodeApprovalMode: db.changeConvoCodeApprovalMode,
+});
 const backgroundTaskPolicy = createBackgroundTaskPolicyMiddleware({ getAppConfig });
 const backgroundTaskIndexHandler = createBackgroundTaskIndexHandler({
   registry: backgroundTaskRegistry,
@@ -332,6 +337,7 @@ router.post('/pull-requests', conversationPullRequestsHandler);
 router.get('/:conversationId/pull-request', conversationPullRequestHandler);
 router.get('/:conversationId/files/exclusion', fileExclusionReadHandler);
 router.post('/:conversationId/files/exclusion', fileExclusionHandler);
+router.post('/:conversationId/code-approval-mode', codeApprovalModeHandler);
 router.get('/:conversationId/background-tasks', backgroundTaskPolicy, backgroundTaskIndexHandler);
 router.post(
   '/:conversationId/background-tasks/cancel',
@@ -348,7 +354,7 @@ router.get('/:parentConversationId/subagents/:threadId', subagentThreadViewHandl
 router.get(
   '/:conversationId',
   createGetConversationHandler({
-    getConvo: db.getConvo,
+    getConvo: db.getConvoForDisplay,
     jobs: GenerationJobManager,
     logger,
     resolveTarget: createSavedSpecTargetResolver({
@@ -358,6 +364,8 @@ router.get(
     }),
   }),
 );
+
+router.get('/:conversationId/title/stream', titleStreamHandler);
 
 router.get(
   '/gen_title/:conversationId',
@@ -612,6 +620,10 @@ router.delete('/', configMiddleware, async (req, res) => {
           await checkpointDeletion.remember(conversationIds);
         },
       });
+      /** A late title can never recreate the row; this stops the attempt and its listeners. */
+      await titleTasks
+        .cancel({ userId: req.user.id, tenantId, conversationId: filter.conversationId })
+        .catch((error) => logger.warn('[DELETE /convos] Failed to cancel pending title', error));
     } else {
       /** An empty filter deletes every conversation this owner has, so it runs behind
        * the same admission fence as `DELETE /all` rather than a bare drain. */

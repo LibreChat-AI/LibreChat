@@ -4779,6 +4779,86 @@ describe('createAdminConfigHandlers', () => {
       expect(res.body).toEqual({ error: 'Failed to reload config' });
       expect(recordAuditEntry).not.toHaveBeenCalled();
     });
+
+    it('applies interface permissions after the file loaded, before answering', async () => {
+      const order: string[] = [];
+      const reloadConfigCaches = jest.fn(async () => {
+        order.push('reload');
+        return { cleared: true, loaded: { ok: true }, broadcast: 'sent' } as ConfigReloadReport;
+      });
+      const syncInterfacePermissions = jest.fn(async () => {
+        order.push('sync');
+      });
+      const { handlers } = createHandlers({ reloadConfigCaches, syncInterfacePermissions });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq({ user: admin }), res);
+
+      expect(order).toEqual(['reload', 'sync']);
+      expect(res.statusCode).toBe(200);
+    });
+
+    it('applies interface permissions on this instance when only the broadcast failed', async () => {
+      const syncInterfacePermissions = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest
+          .fn()
+          .mockResolvedValue({ cleared: true, loaded: { ok: true }, broadcast: 'failed' }),
+        syncInterfacePermissions,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(syncInterfacePermissions).toHaveBeenCalledTimes(1);
+      expect(res.statusCode).toBe(503);
+    });
+
+    it('leaves the roles alone when librechat.yaml did not load', async () => {
+      const syncInterfacePermissions = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest.fn().mockResolvedValue({
+          cleared: true,
+          loaded: { ok: false, error: { code: 'CONFIG_INVALID', issues: [] } },
+          broadcast: 'skipped',
+        }),
+        syncInterfacePermissions,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(res.statusCode).toBe(422);
+      expect(syncInterfacePermissions).not.toHaveBeenCalled();
+    });
+
+    it('answers 500 CONFIG_RELOAD_FAILED without echoing the failure when applying permissions fails', async () => {
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const { handlers } = createHandlers({
+        reloadConfigCaches: jest
+          .fn()
+          .mockResolvedValue({ cleared: true, loaded: { ok: true }, broadcast: 'sent' }),
+        syncInterfacePermissions: jest
+          .fn()
+          .mockRejectedValue(new Error('mongodb://user:secret@host refused')),
+        recordAuditEntry,
+      });
+      const res = mockRes();
+
+      await handlers.reloadConfig(mockReq(), res);
+
+      expect(res.statusCode).toBe(500);
+      expect(res.body).toEqual({ error: 'Failed to reload config', code: 'CONFIG_RELOAD_FAILED' });
+      expect(JSON.stringify(res.body)).not.toContain('secret');
+      expect(recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'config.reloaded',
+          outcome: 'failure',
+          target,
+          metadata: { code: 'CONFIG_RELOAD_FAILED', broadcast: 'sent' },
+        }),
+      );
+    });
   });
 
   describe('updateConfigPriority', () => {

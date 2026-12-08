@@ -1,67 +1,208 @@
-import React, { useState } from 'react';
-import { Button } from '@librechat/client';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Button, useMediaQuery } from '@librechat/client';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import type { UIResource } from 'librechat-data-provider';
 import UIResourceRenderer, { isSupportedUIResource } from '~/components/MCPUIResource/Renderer';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { cn, handleUIAction } from '~/utils';
+import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 interface UIResourceCarouselProps {
   uiResources: UIResource[];
 }
 
+type RtlScrollType = 'negative' | 'reverse' | 'default';
+
+const CARD_HEIGHT = 360;
+const CARD_WIDTH = 230;
+const SCROLL_LEFT_TOLERANCE = 1;
+const SCROLL_RIGHT_TOLERANCE = 10;
+
+const EDGE_FADE_BASE_CLASS =
+  'from-surface-primary pointer-events-none absolute top-0 z-10 h-full w-12 to-transparent transition-opacity duration-theme-fast ease-out motion-reduce:transition-none sm:w-24';
+
+const NAV_BUTTON_BASE_CLASS = 'absolute top-1/2 z-20 -translate-y-1/2';
+
+let cachedRtlScrollType: RtlScrollType | null = null;
+
+/**
+ * Detects how the current browser encodes `scrollLeft` in RTL containers:
+ * - `negative` (modern spec: 0 at right start, `-maxScroll` at left end)
+ * - `reverse` (legacy Edge/IE: 0 at right start, `+maxScroll` at left end)
+ * - `default` (legacy WebKit: `+maxScroll` at right start, 0 at left end)
+ */
+export function detectRtlScrollType(): RtlScrollType {
+  if (cachedRtlScrollType != null) {
+    return cachedRtlScrollType;
+  }
+  if (typeof document === 'undefined' || !document.body) {
+    return 'negative';
+  }
+  const probe = document.createElement('div');
+  probe.dir = 'rtl';
+  probe.style.cssText =
+    'width:4px;height:1px;overflow:scroll;position:fixed;top:-9999px;visibility:hidden;';
+  const content = document.createElement('div');
+  content.style.cssText = 'width:8px;height:1px;';
+  probe.appendChild(content);
+  document.body.appendChild(probe);
+
+  let type: RtlScrollType = 'negative';
+  try {
+    if (probe.scrollWidth > probe.clientWidth) {
+      if (probe.scrollLeft > 0) {
+        type = 'default';
+      } else {
+        probe.scrollLeft = 1;
+        type = probe.scrollLeft === 0 ? 'negative' : 'reverse';
+      }
+      cachedRtlScrollType = type;
+    }
+  } catch {
+    type = 'negative';
+  } finally {
+    probe.remove();
+  }
+  return type;
+}
+
+/** Normalizes horizontal scroll position to physical distance from the left edge (`[0, maxScroll]`). */
+function getDistanceFromLeft(
+  container: HTMLElement,
+  maxScroll: number,
+  isRtl: boolean,
+  rtlType: RtlScrollType,
+): number {
+  const { scrollLeft } = container;
+  let raw: number;
+  if (!isRtl) {
+    raw = scrollLeft;
+  } else if (scrollLeft < 0) {
+    raw = maxScroll + scrollLeft;
+  } else if (rtlType === 'reverse') {
+    raw = maxScroll - scrollLeft;
+  } else if (rtlType === 'default' || scrollLeft > SCROLL_LEFT_TOLERANCE) {
+    raw = scrollLeft;
+  } else {
+    raw = maxScroll + scrollLeft;
+  }
+  return Math.max(0, Math.min(maxScroll, raw));
+}
+
 const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiResources }) => {
   const localize = useLocalize();
+  const { legacyHtmlEnabled } = useMCPAppsPolicy();
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(true);
-  const [isContainerHovered, setIsContainerHovered] = useState(false);
-  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const leftButtonRef = useRef<HTMLButtonElement>(null);
+  const rightButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<'left' | 'right' | null>(null);
   const ask = useMessagePartsHost().useMessagesAsk();
-  const supportedUIResources = React.useMemo(
+  const supportedUIResources = useMemo(
     () => uiResources.filter(isSupportedUIResource),
     [uiResources],
   );
 
-  const handleScroll = React.useCallback(() => {
-    if (!scrollContainerRef.current) return;
-
+  const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
-    const { scrollLeft, scrollWidth, clientWidth } = container;
-    /** In RTL `scrollLeft` is 0 at the right edge and negative toward the left; normalize to the offset from the left edge. */
-    const maxScroll = scrollWidth - clientWidth;
-    const fromLeft =
-      getComputedStyle(container).direction === 'rtl' ? maxScroll + scrollLeft : scrollLeft;
-    setShowLeftArrow(fromLeft > 0);
-    setShowRightArrow(fromLeft < maxScroll - 10);
-  }, []);
-
-  const scroll = React.useCallback((direction: 'left' | 'right') => {
-    if (!scrollContainerRef.current) return;
-
-    const viewportWidth = scrollContainerRef.current.clientWidth;
-    const scrollAmount = Math.floor(viewportWidth * 0.9);
-    const currentScroll = scrollContainerRef.current.scrollLeft;
-    const newScroll =
-      direction === 'left' ? currentScroll - scrollAmount : currentScroll + scrollAmount;
-
-    scrollContainerRef.current.scrollTo({
-      left: newScroll,
-      behavior: 'smooth',
-    });
-  }, []);
-
-  React.useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (container) {
-      container.addEventListener('scroll', handleScroll);
-      handleScroll();
-      return () => container.removeEventListener('scroll', handleScroll);
+    if (!container) {
+      return;
     }
-  }, [handleScroll, supportedUIResources.length]);
 
-  if (supportedUIResources.length === 0) {
+    const { scrollWidth, clientWidth } = container;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const isRtl = getComputedStyle(container).direction === 'rtl';
+    const rtlType = isRtl ? detectRtlScrollType() : 'negative';
+    const fromLeft = getDistanceFromLeft(container, maxScroll, isRtl, rtlType);
+
+    const hasOverflow = maxScroll > SCROLL_LEFT_TOLERANCE;
+    const nextShowLeft = hasOverflow && fromLeft > SCROLL_LEFT_TOLERANCE;
+    const nextShowRight = hasOverflow && fromLeft < maxScroll - SCROLL_RIGHT_TOLERANCE;
+
+    if (!nextShowLeft && document.activeElement === leftButtonRef.current) {
+      pendingFocusRef.current = 'right';
+    } else if (!nextShowRight && document.activeElement === rightButtonRef.current) {
+      pendingFocusRef.current = 'left';
+    }
+
+    setShowLeftArrow(nextShowLeft);
+    setShowRightArrow(nextShowRight);
+  }, []);
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (target == null) {
+      return;
+    }
+    pendingFocusRef.current = null;
+    const button = target === 'left' ? leftButtonRef.current : rightButtonRef.current;
+    if (button) {
+      button.focus({ preventScroll: true });
+      return;
+    }
+    const fallback = target === 'left' ? rightButtonRef.current : leftButtonRef.current;
+    if (fallback) {
+      fallback.focus({ preventScroll: true });
+      return;
+    }
+    scrollContainerRef.current?.focus({ preventScroll: true });
+  }, [showLeftArrow, showRightArrow]);
+
+  const scroll = useCallback(
+    (direction: 'left' | 'right') => {
+      const container = scrollContainerRef.current;
+      if (!container) {
+        return;
+      }
+
+      const viewportWidth = container.clientWidth;
+      const scrollAmount = Math.floor(viewportWidth * 0.9);
+      const currentScroll = container.scrollLeft;
+      const isRtl = getComputedStyle(container).direction === 'rtl';
+      const isReverseRtl = isRtl && detectRtlScrollType() === 'reverse';
+      const delta = direction === 'left' ? -scrollAmount : scrollAmount;
+      const newScroll = isReverseRtl ? currentScroll - delta : currentScroll + delta;
+
+      container.scrollTo({
+        left: newScroll,
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
+    },
+    [prefersReducedMotion],
+  );
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll();
+
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(handleScroll);
+      observer.observe(container);
+    } else {
+      window.addEventListener('resize', handleScroll);
+    }
+
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      if (observer) {
+        observer.disconnect();
+      } else {
+        window.removeEventListener('resize', handleScroll);
+      }
+    };
+  }, [handleScroll, legacyHtmlEnabled, supportedUIResources.length]);
+
+  if (!legacyHtmlEnabled || supportedUIResources.length === 0) {
     return null;
   }
 
@@ -69,7 +210,7 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
     return (
       <UIResourceRenderer
         resource={supportedUIResources[0]}
-        onUIAction={async (result) => handleUIAction(result, ask)}
+        onSubmit={ask}
         htmlProps={{
           autoResizeIframe: { width: true, height: true },
         }}
@@ -77,32 +218,35 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
     );
   }
 
+  const isScrollable = showLeftArrow || showRightArrow;
+
   return (
-    <div
-      className={cn('relative mb-4 pt-3', NAV_CLEARANCE.edge)}
-      onMouseEnter={() => setIsContainerHovered(true)}
-      onMouseLeave={() => setIsContainerHovered(false)}
-    >
+    <div className={cn('group/carousel relative mb-4 pt-3', NAV_CLEARANCE.edge)}>
       <div
-        className={`from-surface-primary pointer-events-none absolute top-0 left-0 z-10 h-full w-24 bg-gradient-to-r to-transparent transition-opacity duration-500 ease-in-out ${
-          showLeftArrow ? 'opacity-100' : 'opacity-0'
-        }`}
+        aria-hidden="true"
+        className={cn(
+          EDGE_FADE_BASE_CLASS,
+          'left-0 bg-gradient-to-r',
+          showLeftArrow ? 'opacity-100' : 'opacity-0',
+        )}
       />
 
       <div
-        className={`from-surface-primary pointer-events-none absolute top-0 right-0 z-10 h-full w-24 bg-gradient-to-l to-transparent transition-opacity duration-500 ease-in-out ${
-          showRightArrow ? 'opacity-100' : 'opacity-0'
-        }`}
+        aria-hidden="true"
+        className={cn(
+          EDGE_FADE_BASE_CLASS,
+          'right-0 bg-gradient-to-l',
+          showRightArrow ? 'opacity-100' : 'opacity-0',
+        )}
       />
 
       {showLeftArrow && (
         <Button
+          ref={leftButtonRef}
+          type="button"
           variant="carousel-nav"
           onClick={() => scroll('left')}
-          className={cn(
-            'absolute top-1/2 left-2 z-20 -translate-y-1/2 transition-all duration-200 hover:scale-110 active:scale-95',
-            isContainerHovered ? 'opacity-100' : 'pointer-events-none opacity-0',
-          )}
+          className={cn(NAV_BUTTON_BASE_CLASS, 'left-2')}
           aria-label={localize('com_ui_scroll_left')}
         >
           <ChevronLeft className="h-5 w-5" />
@@ -111,44 +255,38 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
 
       <div
         ref={scrollContainerRef}
-        className="hide-scrollbar flex gap-4 overflow-x-auto scroll-smooth"
+        tabIndex={isScrollable ? 0 : -1}
+        className="hide-scrollbar focus-visible:ring-text-primary flex gap-4 overflow-x-auto rounded-lg focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden motion-safe:scroll-smooth"
       >
-        {supportedUIResources.map((uiResource, index) => {
-          const height = 360;
-          const width = 230;
-
-          return (
-            <div
-              key={index}
-              className="animate-in fade-in-0 slide-in-from-bottom-5 shrink-0 transform-gpu transition-all duration-300 ease-out"
-              style={{
-                width: `${width}px`,
-                minHeight: `${height}px`,
-                animationDelay: `${index * 100}ms`,
-              }}
-            >
-              <div className="flex h-full flex-col">
-                <UIResourceRenderer
-                  resource={uiResource}
-                  onUIAction={async (result) => handleUIAction(result, ask)}
-                  htmlProps={{
-                    autoResizeIframe: { width: true, height: true },
-                  }}
-                />
-              </div>
+        {supportedUIResources.map((uiResource, index) => (
+          <div
+            key={`${uiResource.resourceId ?? uiResource.uri ?? 'resource'}-${index}`}
+            className="shrink-0"
+            style={{
+              width: `${CARD_WIDTH}px`,
+              minHeight: `${CARD_HEIGHT}px`,
+            }}
+          >
+            <div className="flex h-full flex-col">
+              <UIResourceRenderer
+                resource={uiResource}
+                onSubmit={ask}
+                htmlProps={{
+                  autoResizeIframe: { width: true, height: true },
+                }}
+              />
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
 
       {showRightArrow && (
         <Button
+          ref={rightButtonRef}
+          type="button"
           variant="carousel-nav"
           onClick={() => scroll('right')}
-          className={cn(
-            'absolute top-1/2 right-2 z-20 -translate-y-1/2 transition-all duration-200 hover:scale-110 active:scale-95',
-            isContainerHovered ? 'opacity-100' : 'pointer-events-none opacity-0',
-          )}
+          className={cn(NAV_BUTTON_BASE_CLASS, 'right-2')}
           aria-label={localize('com_ui_scroll_right')}
         >
           <ChevronRight className="h-5 w-5" />

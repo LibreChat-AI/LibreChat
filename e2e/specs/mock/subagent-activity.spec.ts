@@ -6,9 +6,15 @@ import {
   getAccessToken,
   conversationRow,
   MOCK_REPLY_TEXT,
+  sendMessage,
   sendMessageAndWaitForCompletion,
 } from './helpers';
-import { cleanupAgent, uniqueAgentName } from './agents.helpers';
+import {
+  cleanupAgent,
+  uniqueAgentName,
+  waitForConversationId,
+  waitForDetachedSubagentsToSettle,
+} from './agents.helpers';
 import { openChatHistory } from './scenarios/sidebar';
 import { ACTIVITY_PATH, createAgent, childActivityPanel, selectAgent } from './subagents.helpers';
 
@@ -66,6 +72,7 @@ test.describe('detached subagent activity', () => {
     ];
     const parentName = uniqueAgentName('E2E Activity Parent');
     const createdAgentIds: string[] = [];
+    let parentConversationId: string | null = null;
     const activityRequests: string[] = [];
     /** The thread each generation stream was opened for, and each read of a thread's messages. */
     const streamAttaches: string[] = [];
@@ -108,6 +115,7 @@ test.describe('detached subagent activity', () => {
         `${DETACHED_ACTIVITY_MARKER}${children.map((child) => child.id).join(',')}:${label}`,
       );
       expect(response.ok()).toBeTruthy();
+      parentConversationId = await waitForConversationId(page);
 
       await page.getByRole('button', { name: 'Ran 2 agents' }).click();
       const cards = page.locator('[data-subagent-tool-call^="call_e2e_subagent_activity_"]');
@@ -198,8 +206,12 @@ test.describe('detached subagent activity', () => {
         await expect(conversationRows.filter({ hasText: `Subagent: ${child.id}` })).toHaveCount(0);
       }
     } finally {
-      for (const agentId of createdAgentIds.reverse()) {
-        await cleanupAgent(page, agentId);
+      try {
+        await waitForDetachedSubagentsToSettle(page, parentConversationId);
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
       }
     }
   });
@@ -211,6 +223,7 @@ test.describe('detached subagent activity', () => {
     const childNames = [uniqueAgentName('E2E Rail Child A'), uniqueAgentName('E2E Rail Child B')];
     const parentName = uniqueAgentName('E2E Rail Parent');
     const createdAgentIds: string[] = [];
+    let parentConversationId: string | null = null;
 
     try {
       await page.goto('/c/new');
@@ -239,6 +252,7 @@ test.describe('detached subagent activity', () => {
         `${DETACHED_ACTIVITY_MARKER}${children.map((child) => child.id).join(',')}:${label}`,
       );
       expect(response.ok()).toBeTruthy();
+      parentConversationId = await waitForConversationId(page);
 
       /** The children outlive the parent's turn. The control counts them from the header, and
        *  the rail shows itself for them. */
@@ -298,6 +312,76 @@ test.describe('detached subagent activity', () => {
       await expect(rail).toHaveCount(0);
       await expect(toggle).toBeFocused();
     } finally {
+      try {
+        await waitForDetachedSubagentsToSettle(page, parentConversationId);
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
+      }
+    }
+  });
+
+  test('lists foreground subagents while running, after completion and after reload', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const label = 'foreground-rail';
+    const childNames = [uniqueAgentName('E2E Foreground A'), uniqueAgentName('E2E Foreground B')];
+    const createdAgentIds: string[] = [];
+
+    try {
+      await page.goto('/c/new');
+      const token = await getAccessToken(page);
+      const children: AgentDetail[] = [];
+      for (const name of childNames) {
+        const child = await createAgent(page, token, name);
+        children.push(child);
+        createdAgentIds.push(child.id);
+      }
+      const parent = await createAgent(page, token, uniqueAgentName('E2E Foreground Parent'), {
+        enabled: true,
+        allowSelf: false,
+        agent_ids: createdAgentIds.slice(),
+      });
+      createdAgentIds.push(parent.id);
+      await selectAgent(page, parent.name);
+      const response = await sendMessage(
+        page,
+        `E2E_FOREGROUND_SUBAGENT_ACTIVITY:${children.map((child) => child.id).join(',')}:${label}`,
+      );
+      expect(response.ok()).toBeTruthy();
+
+      const toggle = page.getByTestId('header-background-tasks-button');
+      const rail = page.getByRole('complementary', { name: 'Session' });
+      const rows = rail.getByTestId('session-row');
+      await expect(rail).toBeVisible({ timeout: 30_000 });
+      await expect(rows).toHaveCount(2);
+      await expect(rail.getByTestId('session-row-live').first()).toBeVisible();
+      await expect(rail.getByTestId('session-stop-all')).toHaveCount(0);
+
+      // Some providers reuse an intent across a parallel tool-call batch.
+      await expect(rows.filter({ hasText: childNames[1] })).toHaveCount(1);
+      const open = rows
+        .filter({ hasText: childNames[0] })
+        .getByRole('button', { name: /^Open subagent/ });
+      await open.click();
+      const panel = childActivityPanel(page);
+      await expect(panel).toBeVisible();
+      await expect(open).toHaveAttribute('aria-current', 'true');
+      const childAnswer = `E2E foreground child 1 complete ${label}`;
+      await expect(panel.getByText(childAnswer, { exact: false })).toBeVisible({ timeout: 30_000 });
+      await expect(rows.filter({ hasText: 'Completed' })).toHaveCount(2);
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
+
+      await page.reload();
+      await expect(toggle).toHaveAccessibleName('Session');
+      await expect(rail).toHaveCount(0);
+      await toggle.click();
+      await expect(rows.filter({ hasText: 'Completed' })).toHaveCount(2);
+      await open.click();
+      await expect(panel.getByText(childAnswer, { exact: false })).toBeVisible({ timeout: 30_000 });
+    } finally {
       for (const agentId of createdAgentIds.reverse()) {
         await cleanupAgent(page, agentId);
       }
@@ -312,6 +396,7 @@ test.describe('detached subagent activity', () => {
     const childNames = [uniqueAgentName('E2E Paged Child A'), uniqueAgentName('E2E Paged Child B')];
     const parentName = uniqueAgentName('E2E Paged Parent');
     const createdAgentIds: string[] = [];
+    let parentConversationId: string | null = null;
     const cursor = '2026-01-01T00:00:00.000Z|64d4f005d73ef522e1f48818';
     /** The cursors the page asked the thread's messages with, `null` for its newest page. */
     const asked: Array<string | null> = [];
@@ -338,6 +423,7 @@ test.describe('detached subagent activity', () => {
         `${DETACHED_ACTIVITY_MARKER}${children.map((child) => child.id).join(',')}:${label}`,
       );
       expect(response.ok()).toBeTruthy();
+      parentConversationId = await waitForConversationId(page);
 
       /** Both children run to their end, so the thread is read from storage alone. */
       await page.getByRole('button', { name: 'Ran 2 agents' }).click();
@@ -397,8 +483,12 @@ test.describe('detached subagent activity', () => {
       expect(asked.filter((value) => value != null)).toEqual([cursor]);
       await expect(panel).toContainText(`E2E detached child 1 complete ${label}`);
     } finally {
-      for (const agentId of createdAgentIds.reverse()) {
-        await cleanupAgent(page, agentId);
+      try {
+        await waitForDetachedSubagentsToSettle(page, parentConversationId);
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
       }
     }
   });
@@ -416,6 +506,7 @@ test.describe('detached subagent activity', () => {
       ];
       const parentName = uniqueAgentName('E2E Side Chat Parent');
       const createdAgentIds: string[] = [];
+      let parentConversationId: string | null = null;
       let releaseAgent: () => void = () => undefined;
       const agentReady = new Promise<void>((resolve) => {
         releaseAgent = resolve;
@@ -458,6 +549,7 @@ test.describe('detached subagent activity', () => {
           `${DETACHED_ACTIVITY_MARKER}${children.map((child) => child.id).join(',')}:${label}`,
         );
         expect(response.ok()).toBeTruthy();
+        parentConversationId = await waitForConversationId(page);
         /** The path, not the whole address: the app drops the agent query once the turn is in. */
         const parentPath = new URL(page.url()).pathname;
 
@@ -595,8 +687,12 @@ test.describe('detached subagent activity', () => {
         await expect(main).toContainText('And then?');
       } finally {
         releaseAgent();
-        for (const agentId of createdAgentIds.reverse()) {
-          await cleanupAgent(page, agentId);
+        try {
+          await waitForDetachedSubagentsToSettle(page, parentConversationId);
+        } finally {
+          for (const agentId of createdAgentIds.reverse()) {
+            await cleanupAgent(page, agentId);
+          }
         }
       }
     });

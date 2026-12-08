@@ -1,4 +1,7 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { AttachedCodeEnvironmentPolicySettings } from './byom';
+import type { GenerationJobMetadata } from '~/types/stream';
 import {
   assertAttachedCodeEnvironmentApprovalSupported,
   buildAttachedCodeEnvironmentAdmissionHooks,
@@ -7,12 +10,21 @@ import {
   collectAttachedCodeRoutePolicies,
   collectAttachedCodeEnvironmentPolicySettings,
   createAttachedCodeEnvironmentPolicyHook,
+  createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
+  createLiveCodeApprovalMode,
   isStatefulCodeEnvironmentToolName,
   markNativeCodeToolApprovalRequests,
   resolveAttachedCodeApprovalMode,
   resolvePersistedCodeApprovalMode,
+  resolveInteractiveResumeApprovalMode,
+  applyInteractiveResumeCodeApproval,
   getCodeApprovalPreservedFields,
+  isUnattendedRun,
 } from './byom';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { canAgentGraphPause } from './admission';
 
 const signal = new AbortController().signal;
@@ -25,6 +37,109 @@ const fullAccessSettings: AttachedCodeEnvironmentPolicySettings = {
     },
   },
 };
+
+describe('a mode chosen while the run runs', () => {
+  const since = 1_000;
+  const policies = [fullAccessSettings];
+  const live = (
+    read: () => Promise<{ mode?: CodeApprovalMode; changedAt?: number }>,
+    initial: CodeApprovalMode | undefined = 'ask',
+    onReadError?: (error: unknown) => void,
+  ) => createLiveCodeApprovalMode({ initial, source: { since, read }, policies, onReadError });
+
+  test('applies a choice stored after the run started', async () => {
+    await expect(live(async () => ({ mode: 'fullAccess', changedAt: since + 1 }))()).resolves.toBe(
+      'fullAccess',
+    );
+    await expect(
+      live(async () => ({ mode: 'ask', changedAt: since }), 'fullAccess')(),
+    ).resolves.toBe('ask');
+  });
+
+  test("keeps the run's own mode over a choice stored before it, or none", async () => {
+    await expect(
+      live(async () => ({ mode: 'ask', changedAt: since - 1 }), 'fullAccess')(),
+    ).resolves.toBe('fullAccess');
+    await expect(live(async () => ({ mode: 'ask' }), 'fullAccess')()).resolves.toBe('fullAccess');
+  });
+
+  test('asks when the choice cannot be read', async () => {
+    const onReadError = jest.fn();
+    const failure = new Error('unreachable');
+
+    await expect(
+      live(
+        async () => {
+          throw failure;
+        },
+        'fullAccess',
+        onReadError,
+      )(),
+    ).resolves.toBe('ask');
+    expect(onReadError).toHaveBeenCalledWith(failure);
+  });
+
+  test("asks for a choice the run's machines do not permit", async () => {
+    const restricted = createLiveCodeApprovalMode({
+      initial: 'ask',
+      source: { since, read: async () => ({ mode: 'fullAccess', changedAt: since + 1 }) },
+      policies: [{ configSchema: { permissions: {} } }],
+    });
+
+    await expect(restricted()).resolves.toBe('ask');
+  });
+
+  test('reads the choice again for every gated call, and only for gated calls', async () => {
+    const read = jest
+      .fn()
+      .mockResolvedValueOnce({ mode: 'ask' })
+      .mockResolvedValueOnce({ mode: 'fullAccess', changedAt: since + 1 });
+    const settings = new Map([['attached-agent', fullAccessSettings]]);
+    const hook = createAttachedCodeEnvironmentPolicyHook(
+      new Set(settings.keys()),
+      settings,
+      'ask',
+      true,
+      live(read),
+    );
+    const call = (toolName: string) =>
+      hook({ toolName, executingAgentId: 'attached-agent', toolInput: {} } as never, signal);
+
+    await expect(call('bash_tool')).resolves.toMatchObject({ decision: 'ask' });
+    await expect(call('read_file')).resolves.toEqual({});
+    await expect(call('bash_tool')).resolves.toEqual({ decision: 'allow' });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test('is read only for a run its owner follows', async () => {
+    const read = jest.fn();
+    const run = {
+      jobCreatedAt: since,
+      conversationId: 'convo-1',
+      options: { req: { user: { id: 'user-1' } } },
+    };
+
+    expect(createConversationCodeApprovalModeSource({ run, read, follows: false })).toBeUndefined();
+    expect(
+      createConversationCodeApprovalModeSource({
+        run: { ...run, jobCreatedAt: undefined },
+        read,
+        follows: true,
+      }),
+    ).toBeUndefined();
+    const source = createConversationCodeApprovalModeSource({ run, read, follows: true });
+    expect(source?.since).toBe(since);
+    await source?.read();
+    expect(read).toHaveBeenCalledWith('user-1', 'convo-1');
+  });
+
+  test("starts from the generation's job, else the request's turn", () => {
+    const req = { turnStartedAt: since - 5 };
+    expect(getCodeApprovalModeSince({ jobCreatedAt: since, options: { req } })).toBe(since);
+    expect(getCodeApprovalModeSince({ options: { req } })).toBe(since - 5);
+    expect(getCodeApprovalModeSince({})).toBeUndefined();
+  });
+});
 
 describe('full access', () => {
   test('allows native writes and commands while preserving mandatory skill review', async () => {
@@ -479,6 +594,40 @@ describe('buildAttachedCodeEnvironmentAdmissionHooks', () => {
       }),
     ).toBe(true);
   });
+
+  test.each([
+    ['deny', 'ask', 'deny'],
+    ['allow', 'deny', 'deny'],
+    ['allow', 'ask', 'ask'],
+    ['ask', 'allow', 'ask'],
+    ['allow', 'allow', 'allow'],
+  ] as const)(
+    'worktree lifecycle combines file %s and command %s as %s',
+    async (file, command, decision) => {
+      const agent = 'attached-agent';
+      const settings = new Map<string, AttachedCodeEnvironmentPolicySettings>([
+        [
+          agent,
+          {
+            configSchema: {
+              permissions: {
+                fileWrite: { allowed: ['allow', 'ask', 'deny'], default: file },
+                commandExecution: { allowed: ['allow', 'ask', 'deny'], default: command },
+              },
+            },
+            worktreeLifecycleAvailable: true,
+          },
+        ],
+      ]);
+      const hook = createAttachedCodeEnvironmentPolicyHook(new Set([agent]), settings);
+      await expect(
+        hook(
+          { toolName: 'remove_worktree', executingAgentId: agent } as never,
+          new AbortController().signal,
+        ),
+      ).resolves.toMatchObject({ decision });
+    },
+  );
 
   test('scopes BYOM pause capability to the attached agent that can ask', () => {
     const attachedIds = new Set(['attached-agent']);
@@ -1016,6 +1165,167 @@ describe('approval mode without attached targets', () => {
       resolvePersistedCodeApprovalMode({ requested: 'ask', policies: [], approvalsEnabled: false }),
     ).toBeUndefined();
     expect(getCodeApprovalPreservedFields([], false)).toEqual([]);
+  });
+
+  test('accepts an interactive choice only when the attached policies still permit it', () => {
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'fullAccess',
+        policies: [fullAccessSettings],
+      }),
+    ).toBe('fullAccess');
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'fullAccess',
+        policies: [restrictedSettings],
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveInteractiveResumeApprovalMode({ requested: 'fullAccess', policies: [] }),
+    ).toBeUndefined();
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'invalid',
+        policies: [fullAccessSettings],
+      }),
+    ).toBeUndefined();
+  });
+
+  describe('interactive resume of a saved run', () => {
+    let jobs: GenerationJobManagerClass;
+    beforeEach(() => {
+      jobs = new GenerationJobManagerClass();
+      jobs.configure({
+        jobStore: new InMemoryJobStore(),
+        eventTransport: new InMemoryEventTransport(),
+        isRedis: false,
+      });
+      jobs.initialize();
+    });
+    afterEach(async () => jobs.destroy());
+
+    const delivery = {
+      key: 'delivery-1',
+      event: { id: 'event-1', type: 'review.submitted', occurredAt: 1000 },
+    };
+
+    /** Saves a paused job's metadata and reads it back as the resume route does. */
+    const savedRun = async (metadata: Partial<GenerationJobMetadata>) => {
+      await jobs.createJob('conversation', 'owner', 'conversation', {
+        initialMetadata: { endpoint: 'agents', agent_id: 'agent', ...metadata },
+      });
+      const job = await jobs.getJob('conversation');
+      if (!job) throw new Error('job was not saved');
+      return job.metadata;
+    };
+
+    const resume = async (
+      run: GenerationJobMetadata,
+      persist = true,
+    ): Promise<{ mode?: CodeApprovalMode; writes: unknown[][] }> => {
+      const body: { codeApprovalMode?: CodeApprovalMode } = { codeApprovalMode: 'ask' };
+      const setConvoCodeApprovalMode = jest.fn().mockResolvedValue(undefined);
+      await applyInteractiveResumeCodeApproval(
+        {
+          requested: 'fullAccess',
+          body,
+          agents: [
+            {
+              id: 'agent',
+              codeExecutionContext: {
+                environmentType: 'attached',
+                codeEnvironmentConfigSchema: fullAccessSettings.configSchema,
+              },
+            },
+          ],
+          approvalsEnabled: true,
+          run,
+          persist,
+          userId: 'owner',
+          conversationId: 'conversation',
+        },
+        { setConvoCodeApprovalMode, onPersistenceError: jest.fn() },
+      );
+      return { mode: body.codeApprovalMode, writes: setConvoCodeApprovalMode.mock.calls };
+    };
+
+    test('an ordinary interactive run takes the owner choice and saves it', async () => {
+      const run = await savedRun({});
+      expect(isUnattendedRun(run)).toBe(false);
+      await expect(resume(run)).resolves.toEqual({
+        mode: 'fullAccess',
+        writes: [['owner', 'conversation', 'fullAccess']],
+      });
+    });
+
+    test('a temporary interactive run takes the owner choice without saving it', async () => {
+      await expect(resume(await savedRun({}), false)).resolves.toEqual({
+        mode: 'fullAccess',
+        writes: [],
+      });
+    });
+
+    test.each<[string, Partial<GenerationJobMetadata>]>([
+      [
+        'a subscription run without a schedule',
+        { trigger: { subject: { kind: 'subscription', id: 'subscription-1' }, delivery } },
+      ],
+      [
+        'a manual subscription run',
+        {
+          trigger: {
+            subject: { kind: 'subscription', id: 'subscription-1' },
+            delivery: {
+              ...delivery,
+              event: { ...delivery.event, type: MANUAL_SUBSCRIPTION_EVENT },
+            },
+          },
+        },
+      ],
+      ['an API key run', { trigger: { subject: { kind: 'key', id: 'key-1' }, delivery } }],
+      [
+        'a turn reporting background work of a subscription run',
+        {
+          trigger: {
+            subject: { kind: 'subscription', id: 'subscription-1' },
+            delivery,
+            origin: { agentId: 'agent', delivery },
+          },
+        },
+      ],
+      ['a server-made delivery with no subject', { trigger: { delivery } }],
+      [
+        'a scheduled run',
+        {
+          scheduleId: 'schedule-1',
+          scheduledFor: '2026-08-17T12:00:00.000Z',
+          trigger: { subject: { kind: 'schedule', id: 'schedule-1' }, delivery },
+        },
+      ],
+      ['a legacy scheduled run saved before its trigger', { scheduleId: 'schedule-1' }],
+      [
+        'a legacy completion of a scheduled run',
+        {
+          scheduleMCPCompletion: {
+            scheduleId: 'schedule-1',
+            ownerId: 'owner',
+            tenantId: null,
+            agentId: 'agent',
+            invocationMode: 'delegated',
+          },
+        },
+      ],
+      [
+        'an event actor suspension',
+        { agentEventSuspension: { version: 1, suspensionId: 'suspension-1', attempt: 0 } },
+      ],
+      ['an event actor delivery', { agentEventDeliveryKey: 'delivery-1' }],
+      ['an event actor detached completion', { agentEventInvocationKey: 'invocation-1' }],
+    ])('%s keeps the mode it started with', async (_name, metadata) => {
+      const run = await savedRun(metadata);
+      expect(isUnattendedRun(run)).toBe(true);
+      await expect(resume(run)).resolves.toEqual({ mode: 'ask', writes: [] });
+    });
   });
 
   describe('persisted mode', () => {

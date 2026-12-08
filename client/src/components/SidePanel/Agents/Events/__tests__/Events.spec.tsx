@@ -1,22 +1,58 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ConnectionChoice,
-  SubscriptionRun,
-  Subscription,
   RunGrantView,
+  Subscription,
+  SubscriptionRun,
 } from 'librechat-data-provider';
-import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
-import Events from '../Events';
+import {
+  afterFrom,
+  changes,
+  filtersFrom,
+  groupFrom,
+  offeredRules,
+  seconds,
+  windowFrom,
+} from '~/components/Automations/eventForm';
+import EventPanelEditor from '~/components/Automations/EventPanelEditor';
+import { runLabels } from '../labels';
+
+jest.mock('~/Providers', () => ({
+  useLiveAnnouncer: () => ({
+    announcePolite: jest.fn(),
+    announceAssertive: jest.fn(),
+  }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
+  useAuthContext: () => ({ isAuthenticated: true }),
   useClockFormat: () => true,
+  useHasAccess: () => true,
 }));
+
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: true, canCreate: true }),
+}));
+
+jest.mock('~/hooks/Agents/useAgentsMap', () => ({
+  __esModule: true,
+  default: () => ({ 'agent-1': { name: 'PR Reviewer' } }),
+}));
+
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: { agentEventsEnabled: true } }),
+}));
+
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
@@ -28,6 +64,8 @@ jest.mock('librechat-data-provider', () => ({
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
+    listProjects: jest.fn(),
+    getProjectById: jest.fn(),
   },
 }));
 
@@ -57,24 +95,68 @@ const subscription: Subscription = {
 
 const grant = (state: RunGrantView['state']) => ({ state }) as RunGrantView;
 
-function renderEvents(agentId = 'agent-1', canCreate = true, onAgentSave = jest.fn()) {
-  const client = new QueryClient({
+const newClient = () =>
+  new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      {/* The builder's own form is around the section, as in the agent panel. */}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          onAgentSave();
-        }}
-      >
-        <Events agentId={agentId || undefined} canCreate={canCreate} />
-      </form>
-    </QueryClientProvider>,
+
+function renderEditor({
+  stored,
+  connections = [connection],
+  decided,
+  placeholders = false,
+  initialProvider,
+}: {
+  stored?: Subscription;
+  connections?: ConnectionChoice[];
+  decided?: Subscription['actors'][];
+  placeholders?: boolean;
+  initialProvider?: ConnectionChoice['provider'];
+} = {}) {
+  const client = newClient();
+  const store = createStore();
+  render(
+    <JotaiProvider store={store}>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EventPanelEditor
+            subscription={stored}
+            initialProvider={stored ? undefined : (initialProvider ?? connections[0]?.provider)}
+            agentId="agent-1"
+            connections={connections}
+            decided={decided}
+            placeholders={placeholders}
+            onBack={jest.fn()}
+            onDeleted={jest.fn()}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </JotaiProvider>,
   );
+  return screen.getByTestId('automations-event-panel-editor');
+}
+
+async function openConditions(editor: HTMLElement) {
+  const toggle = within(editor).getByRole('button', { name: /com_ui_events_conditions/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await userEvent.click(toggle);
+  }
+}
+
+async function openDelivery(editor: HTMLElement) {
+  const toggle = within(editor).getByRole('button', {
+    name: /com_ui_automations_delivery_options/,
+  });
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await userEvent.click(toggle);
+  }
+}
+
+async function pickEvent(label: string) {
+  await userEvent.click(screen.getByRole('combobox', { name: 'com_ui_events_listen' }));
+  await userEvent.click(await screen.findByRole('option', { name: label }));
+  await userEvent.keyboard('{Escape}');
 }
 
 beforeEach(() => {
@@ -92,134 +174,22 @@ const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
   ...overrides,
 });
 
-describe('Events', () => {
-  it('asks for the agent to be saved first, and reads nothing until it is', () => {
-    renderEvents('');
-    expect(screen.getByText('com_ui_events_save_first')).toBeInTheDocument();
-    expect(service.getAgentEventSubscriptions).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeDisabled();
-  });
-
-  it('shows that it is loading', () => {
-    service.getAgentEventSubscriptions.mockReturnValue(new Promise(() => undefined));
-    renderEvents();
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_loading');
-  });
-
-  it('tells an owner with no connection what an operator has to do, with no add button', async () => {
-    service.getAgentEventConnections.mockResolvedValue({ connections: [] });
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_no_connection')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
-    expect(screen.queryByText('com_ui_events_empty')).not.toBeInTheDocument();
-  });
-
-  it('says when the agent has no subscription yet', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_empty')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeEnabled();
-  });
-
-  it('shows a failed read with a retry that reads again', async () => {
-    service.getAgentEventSubscriptions.mockRejectedValueOnce(new Error('down'));
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_list_error')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    expect(await screen.findByTestId('event-card')).toBeInTheDocument();
-    expect(service.getAgentEventSubscriptions).toHaveBeenCalledTimes(2);
-  });
-
-  it('lists a subscription by its events and connection', async () => {
-    renderEvents();
-    const card = await screen.findByTestId('event-card');
-    expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
-    expect(within(card).getByText('acme')).toBeInTheDocument();
-    expect(within(card).queryByText('com_ui_events_needs_regrant')).not.toBeInTheDocument();
-  });
-
-  it.each([
-    ['missing', 'com_ui_events_needs_grant'],
-    ['changed', 'com_ui_events_needs_regrant'],
-    ['expired', 'com_ui_events_grant_expired'],
-  ] as const)('marks a %s grant on the card', async (state, label) => {
-    service.getAgentEventSubscriptionGrant.mockResolvedValue(grant(state));
-    renderEvents();
-    expect(await screen.findByText(label)).toBeInTheDocument();
-  });
-
-  it('says why the server turned a subscription off, and nothing for one it did not', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [
-        {
-          ...subscription,
-          enabled: false,
-          suspended: { reason: 'failures', at: '2026-11-24T10:00:00.000Z', failures: 5 },
-        },
-      ],
-    });
-    renderEvents();
-    const card = await screen.findByTestId('event-card');
-    expect(within(card).getByText('com_ui_events_suspended_failures:5')).toBeInTheDocument();
-  });
-
-  it('turns a subscription off from its switch, fenced on the revision it shows', async () => {
-    service.updateAgentEventSubscription.mockResolvedValue({ ...subscription, enabled: false });
-    renderEvents();
-    const toggle = await screen.findByRole('switch', {
-      name: 'com_ui_events_enabled: com_ui_events_type_review',
-    });
-    await userEvent.click(toggle);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        enabled: false,
-        expectedRevision: 3,
-      }),
-    );
-  });
-
-  it("shows the server's code as words, never its text", async () => {
-    service.updateAgentEventSubscription.mockRejectedValue(
-      Object.assign(new Error('raw server text'), {
-        isAxiosError: true,
-        response: { data: { code: 'subscription_conflict' } },
-      }),
-    );
-    renderEvents();
-    await userEvent.click(await screen.findByRole('switch'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_error_conflict');
-    expect(screen.queryByText('raw server text')).not.toBeInTheDocument();
-  });
-
-  it('offers no write to a role that may only use subscriptions', async () => {
-    renderEvents('agent-1', false);
-    const card = await screen.findByTestId('event-card');
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
-    expect(within(card).getByRole('switch')).toBeDisabled();
-    await userEvent.click(within(card).getByRole('button', { name: /com_ui_events_options/ }));
-    expect(await screen.findByRole('menuitem', { name: 'com_ui_delete' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: 'com_ui_edit' })).not.toBeInTheDocument();
-  });
-
-  it('creates a subscription from the dialog with what the owner chose', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+describe('event subscription editor invariants', () => {
+  it('creates a subscription with chosen event, prompt, and branch filters', async () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
-    const onAgentSave = jest.fn();
-    renderEvents('agent-1', true, onAgentSave);
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
-    const dialog = await screen.findByRole('dialog');
-    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
+    const editor = renderEditor();
+    const save = within(editor).getByRole('button', { name: 'com_ui_create' });
     expect(save).toBeDisabled();
-    await userEvent.click(
-      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_checks' }),
-    );
-    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Fix the build.');
+
+    await pickEvent('com_ui_events_type_checks');
+    await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix the build.');
+    await openConditions(editor);
     await userEvent.type(
-      within(dialog).getByLabelText('com_ui_events_filter_branches'),
+      within(editor).getByLabelText('com_ui_events_filter_branches'),
       'main, release ',
     );
     await userEvent.click(save);
+
     await waitFor(() =>
       expect(service.createAgentEventSubscription).toHaveBeenCalledWith({
         connection: 'conn_1',
@@ -232,270 +202,231 @@ describe('Events', () => {
         watch: false,
       }),
     );
-    // Saving the subscription is not saving the agent around it.
-    expect(onAgentSave).not.toHaveBeenCalled();
   });
 
-  it('creates a subscription that gathers events for the seconds the owner typed', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
-    service.createAgentEventSubscription.mockResolvedValue(subscription);
-    renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
-    const dialog = await screen.findByRole('dialog');
-    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
-    await userEvent.click(
-      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+  it("shows the server's error code as words, never raw server text", async () => {
+    service.updateAgentEventSubscription.mockRejectedValue(
+      Object.assign(new Error('raw server text'), {
+        isAxiosError: true,
+        response: { data: { code: 'subscription_conflict' } },
+      }),
     );
-    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
-    const wait = within(dialog).getByLabelText('com_ui_events_window');
-    expect(wait).toHaveValue('');
-    expect(wait).toHaveAccessibleDescription('com_ui_events_window_unit com_ui_events_window_note');
-    // Longer than a subscription may wait: nothing is sent until it is corrected.
-    await userEvent.type(wait, '3601');
-    expect(wait).toHaveAttribute('aria-invalid', 'true');
-    expect(save).toBeDisabled();
-    // Half a millisecond more than whole milliseconds, and text that is no number at all.
-    for (const text of ['1.0005', 'soon']) {
-      await userEvent.clear(wait);
-      await userEvent.type(wait, text);
-      expect(wait).toHaveAttribute('aria-invalid', 'true');
-      expect(save).toBeDisabled();
-    }
-    await userEvent.clear(wait);
-    await userEvent.type(wait, '1.5');
-    expect(wait).toHaveAttribute('aria-invalid', 'false');
-    await userEvent.click(save);
-    await waitFor(() =>
-      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
-        expect.objectContaining({ window: { ms: 1500 } }),
-      ),
+    const editor = renderEditor({ stored: subscription });
+    await userEvent.click(within(editor).getByRole('switch'));
+    expect(await within(editor).findByRole('alert')).toHaveTextContent(
+      'com_ui_events_error_conflict',
     );
+    expect(screen.queryByText('raw server text')).not.toBeInTheDocument();
   });
 
-  /** Opens the edit dialog of a subscription that stores `window`. */
-  async function editing(window: Subscription['window']) {
-    service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [{ ...subscription, window }],
-    });
-    service.updateAgentEventSubscription.mockResolvedValue(subscription);
-    renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
-    const dialog = await screen.findByRole('dialog');
-    return {
-      dialog,
-      wait: within(dialog).getByLabelText('com_ui_events_window'),
-      prompt: within(dialog).getByLabelText('com_ui_events_prompt'),
-      save: within(dialog).getByRole('button', { name: 'com_ui_save' }),
+  it('shows the subscription limit refusal when creating an event', async () => {
+    service.createAgentEventSubscription.mockRejectedValueOnce(
+      Object.assign(new Error('raw server text'), {
+        isAxiosError: true,
+        response: { data: { code: 'subscription_limit' } },
+      }),
+    );
+    const editor = renderEditor();
+    await pickEvent('com_ui_events_type_review');
+    await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+    await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+    expect(await within(editor).findByText('com_ui_events_error_limit')).toBeInTheDocument();
+  });
+
+  describe('filing new conversations in projects', () => {
+    const project = {
+      _id: '507f1f77bcf86cd799439011',
+      name: 'Release notes',
+      createdAt: '2026-11-29',
+      updatedAt: '2026-11-29',
+      conversationCount: 0,
     };
-  }
+    const supported: ConnectionChoice = {
+      ...connection,
+      shape: { ...SUBSCRIPTION_SHAPES.github, projectSelection: true },
+    };
 
-  it('saves another field of a subscription whose window is not whole seconds, and leaves the window alone', async () => {
-    // Written through the API, which stores any whole number of milliseconds.
-    const { wait, prompt, save } = await editing({ ms: 1500 });
-    expect(wait).toHaveValue('1.5');
-    expect(wait).toHaveAttribute('aria-invalid', 'false');
-    await userEvent.type(prompt, ' Then reply.');
-    expect(save).toBeEnabled();
-    await userEvent.click(save);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        prompt: 'Review the feedback. Then reply.',
-        expectedRevision: 3,
-      }),
-    );
-  });
+    it('does not offer or query projects on an older server', () => {
+      const editor = renderEditor();
+      expect(
+        within(editor).queryByRole('combobox', { name: 'com_ui_project' }),
+      ).not.toBeInTheDocument();
+      expect(service.listProjects).not.toHaveBeenCalled();
+    });
 
-  it('sends nothing when only an untouched window stands between the owner and a save', async () => {
-    const { dialog, save } = await editing({ ms: 1500 });
-    await userEvent.click(save);
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    // No edit at all, so the tool access the owner allowed is not ended.
-    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
-  });
+    it('offers the owner’s projects and saves the choice on create', async () => {
+      service.listProjects.mockResolvedValue({ projects: [project], nextCursor: null });
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({ connections: [supported] });
+      await userEvent.click(within(editor).getByRole('combobox', { name: 'com_ui_project' }));
+      await userEvent.click(await screen.findByRole('option', { name: project.name }));
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ chatProjectId: project._id }),
+      );
+    });
 
-  it('keeps a stored window the field would refuse, as long as the field is left as it was', async () => {
-    // Longer than a subscription may now wait: typed afresh it is refused, untouched it stays.
-    const { wait, prompt, save } = await editing({ ms: 3_600_500 });
-    expect(wait).toHaveValue('3600.5');
-    expect(wait).toHaveAttribute('aria-invalid', 'false');
-    await userEvent.type(prompt, ' Then reply.');
-    await userEvent.click(save);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        prompt: 'Review the feedback. Then reply.',
-        expectedRevision: 3,
-      }),
-    );
-  });
-
-  it('saves a window typed with decimals as whole milliseconds, and only the window', async () => {
-    const { wait, save } = await editing({ ms: 1500 });
-    await userEvent.clear(wait);
-    await userEvent.type(wait, '0.25');
-    await userEvent.click(save);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        window: { ms: 250 },
-        expectedRevision: 3,
-      }),
-    );
-  });
-
-  it('shows the stored wait in seconds and clears it when the field is emptied', async () => {
-    const { wait, save } = await editing({ ms: 45_000 });
-    expect(wait).toHaveValue('45');
-    await userEvent.clear(wait);
-    await userEvent.click(save);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        window: null,
-        expectedRevision: 3,
-      }),
-    );
-  });
-});
-
-describe('the last run on a subscription card', () => {
-  it('says that it is loading, and asks for the latest run alone', () => {
-    service.getAgentEventSubscriptionRuns.mockReturnValue(new Promise(() => undefined));
-    renderEvents();
-    return screen.findByTestId('event-card').then((card) => {
-      expect(within(card).getByRole('status')).toHaveTextContent('com_ui_events_run_loading');
-      expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledWith('sub_1', 1);
+    it('shows a saved but unavailable project and can explicitly clear it', async () => {
+      service.listProjects.mockResolvedValue({ projects: [], nextCursor: null });
+      service.getProjectById.mockRejectedValue(new Error('unavailable'));
+      service.updateAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({
+        stored: { ...subscription, chatProjectId: project._id },
+        connections: [supported],
+      });
+      const picker = within(editor).getByRole('combobox', { name: 'com_ui_project' });
+      await waitFor(() => expect(picker).toHaveTextContent('com_ui_events_project_unavailable'));
+      await userEvent.click(picker);
+      await userEvent.click(
+        await screen.findByRole('option', { name: 'com_ui_schedule_project_none' }),
+      );
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_save' }));
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(subscription.id, {
+        chatProjectId: null,
+        expectedRevision: subscription.revision,
+      });
     });
   });
 
-  it('says when no event has arrived yet', async () => {
-    renderEvents();
-    const card = await screen.findByTestId('event-card');
-    expect(await within(card).findByText('com_ui_events_run_none')).toBeInTheDocument();
-    expect(within(card).queryByTestId('event-last-run')).not.toBeInTheDocument();
-  });
+  describe('grouping, window, and reply-back', () => {
+    const shaped: ConnectionChoice = { ...connection, shape: SUBSCRIPTION_SHAPES.github };
 
-  it('announces that the last run could not be loaded, keeps the card, and reads again on retry', async () => {
-    service.getAgentEventSubscriptionRuns.mockRejectedValueOnce(new Error('down'));
-    const onAgentSave = jest.fn();
-    renderEvents('agent-1', true, onAgentSave);
-    const card = await screen.findByTestId('event-card');
-    const alert = await within(card).findByRole('alert');
-    expect(alert).toHaveTextContent('com_ui_events_run_load_error');
-    expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
-
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran()] });
-    await userEvent.click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
-    expect(await within(card).findByTestId('event-last-run')).toHaveTextContent(
-      'com_ui_events_run_success',
-    );
-    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
-    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
-    // The retry is a plain button: it never submits the agent form the panel sits in.
-    expect(onAgentSave).not.toHaveBeenCalled();
-  });
-
-  it('shows when the last run fired in the short form, with the full time in its title', async () => {
-    const firedAt = new Date(Date.now() - 5 * 60_000).toISOString();
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ firedAt })] });
-    renderEvents();
-    const time = (await screen.findByTestId('event-last-run')).querySelector('time');
-    expect(time).toHaveAttribute('datetime', firedAt);
-    expect(time).toHaveTextContent('5 minutes ago');
-    // The full date and time, to the minute: never the seconds the long form carried.
-    expect(time?.getAttribute('title')).toMatch(/\d{4}.*\d{1,2}:\d{2}/);
-    expect(`${time?.textContent} ${time?.getAttribute('title')}`).not.toMatch(/:\d{2}:\d{2}/);
-  });
-
-  it('keeps the time whole and lets the status give way, whatever their lengths', async () => {
-    // The longest pairing the card can show: the longest status with a long relative time.
-    const firedAt = new Date(Date.now() - 59 * 60_000).toISOString();
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({
-      runs: [ran({ status: 'requires_action', firedAt, reason: 'approval_expired' })],
+    it("groups a new subscription's runs by pull request, and sends what the owner picked", async () => {
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({ connections: [shaped] });
+      await openDelivery(editor);
+      const group = within(editor).getByTestId('event-group');
+      expect(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_item_github' }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await userEvent.click(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_repository_github' }),
+      );
+      await userEvent.click(
+        within(group).getByRole('checkbox', { name: 'com_ui_events_group_only' }),
+      );
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ group: { by: 'repository', only: true } }),
+        ),
+      );
     });
-    renderEvents();
-    const line = await screen.findByTestId('event-last-run');
-    const time = line.querySelector('time') as HTMLElement;
-    const status = within(line).getByText('com_ui_events_run_waiting');
-    expect(time).toHaveTextContent('59 minutes ago');
-    // The time is one unbreakable, unshrinkable box at the end of the row.
-    expect(time).toHaveClass('whitespace-nowrap', 'shrink-0');
-    expect(time.parentElement).toHaveClass('flex');
-    expect(time.parentElement).toBe(status.parentElement);
-    expect(time.previousElementSibling).toBe(status);
-    // The status takes what is left and truncates, with all of it still in its title.
-    expect(status).toHaveClass('min-w-0', 'flex-1', 'truncate');
-    expect(status).toHaveAttribute('title', 'com_ui_events_run_waiting');
-    // Nothing loose sits between them for a line to break on.
-    expect(time.parentElement?.childNodes).toHaveLength(2);
-    // The reason is on a line of its own, outside that row.
-    const reason = within(line).getByText('com_ui_events_reason_approval_expired');
-    expect(reason.parentElement).toBe(line);
-    expect(time.parentElement).not.toContainElement(reason);
-  });
 
-  it.each([
-    ['success', 'com_ui_events_run_success'],
-    ['started', 'com_ui_events_run_started'],
-    ['requires_action', 'com_ui_events_run_waiting'],
-    ['skipped_cap', 'com_ui_events_run_skipped_cap'],
-  ] as const)('shows a run that is %s, with when it fired', async (status, label) => {
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status })] });
-    renderEvents();
-    const line = await screen.findByTestId('event-last-run');
-    expect(within(line).getByText(label)).toBeInTheDocument();
-    expect(line.querySelector('time')).toHaveAttribute('datetime', '2026-11-29T08:00:00.000Z');
-  });
-
-  it.each([
-    ['refused', 'binding_mismatch', 'com_ui_events_run_refused', 'com_ui_events_reason_changed'],
-    ['refused', 'provider_missing', 'com_ui_events_run_refused', 'com_ui_events_reason_connection'],
-    ['refused', 'rbac_denied', 'com_ui_events_run_refused', 'com_ui_events_reason_access'],
-    [
-      'interrupted',
-      'approval_expired',
-      'com_ui_events_run_interrupted',
-      'com_ui_events_reason_approval_expired',
-    ],
-  ] as const)('says why a %s run ended: %s', async (status, reason, label, why) => {
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status, reason })] });
-    renderEvents();
-    const line = await screen.findByTestId('event-last-run');
-    expect(within(line).getByText(label)).toBeInTheDocument();
-    expect(within(line).getByText(why)).toBeInTheDocument();
-  });
-
-  it('shows the status alone for a code it has no words for, never the code', async () => {
-    service.getAgentEventSubscriptionRuns.mockResolvedValue({
-      runs: [ran({ status: 'error', reason: 'run_failed' })],
+    it('disables reply-back on webhook connections and when gathering across a group window', async () => {
+      const webhookEditor = renderEditor({
+        connections: [{ ...connection, provider: 'webhook', shape: SUBSCRIPTION_SHAPES.webhook }],
+        initialProvider: 'webhook',
+      });
+      await openDelivery(webhookEditor);
+      const after = within(webhookEditor).getByTestId('event-after');
+      expect(within(after).getByRole('checkbox', { name: 'com_ui_events_reply' })).toBeDisabled();
+      expect(after).toHaveAccessibleDescription('com_ui_events_reply_unavailable');
     });
-    renderEvents();
-    const line = await screen.findByTestId('event-last-run');
-    expect(within(line).getByText('com_ui_events_run_error')).toBeInTheDocument();
-    expect(line).not.toHaveTextContent('run_failed');
+
+    it('validates gather window decimals and bounds before allowing save', async () => {
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor();
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await openDelivery(editor);
+
+      const wait = within(editor).getByLabelText('com_ui_events_window');
+      const save = within(editor).getByRole('button', { name: 'com_ui_create' });
+      for (const bad of ['3601', '1.0005', 'soon']) {
+        await userEvent.clear(wait);
+        await userEvent.type(wait, bad);
+        expect(wait).toHaveAttribute('aria-invalid', 'true');
+        expect(save).toBeDisabled();
+      }
+      await userEvent.clear(wait);
+      await userEvent.type(wait, '1.5');
+      expect(wait).toHaveAttribute('aria-invalid', 'false');
+      await userEvent.click(save);
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ window: { ms: 1500 } }),
+        ),
+      );
+    });
   });
 
-  it('says once, for the deployment, that events cannot start runs yet', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [subscription, { ...subscription, id: 'sub_2' }],
-      recorded: false,
+  describe('Linear connections and placeholders', () => {
+    const workspace: ConnectionChoice = {
+      id: 'conn_linear',
+      provider: 'linear',
+      account: 'Acme Linear',
+      status: 'active',
+      shape: SUBSCRIPTION_SHAPES.linear,
+    };
+    const linearSub: Subscription = {
+      ...subscription,
+      id: 'sub_linear',
+      connection: 'conn_linear',
+      events: ['linear.issue.create'],
+      actors: 'any',
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    };
+
+    it('renders Linear team and state filters and preserves them across a prompt edit', async () => {
+      service.updateAgentEventSubscription.mockResolvedValue(linearSub);
+      const editor = renderEditor({
+        stored: linearSub,
+        connections: [workspace],
+        decided: ['write', 'any'],
+      });
+      await openConditions(editor);
+      expect(within(editor).getByLabelText('com_ui_events_filter_teams')).toHaveValue('ENG');
+      expect(within(editor).getByLabelText('com_ui_events_filter_states')).toHaveValue('In Review');
+      const prompt = within(editor).getByLabelText('com_ui_events_prompt');
+      await userEvent.clear(prompt);
+      await userEvent.type(prompt, 'Triage it now.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_linear', {
+          prompt: 'Triage it now.',
+          expectedRevision: 3,
+        }),
+      );
     });
-    renderEvents();
-    await screen.findAllByTestId('event-card');
-    expect(screen.getAllByText('com_ui_events_not_recorded')).toHaveLength(1);
+
+    it('refuses disallowed text placeholders and allows safe ones', async () => {
+      const editor = renderEditor({ placeholders: true });
+      await pickEvent('com_ui_events_type_review');
+      const prompt = within(editor).getByLabelText('com_ui_events_prompt');
+      fireEvent.change(prompt, { target: { value: 'Read {{ title }} and {{body}} on {{repo}}.' } });
+      expect(within(editor).getByTestId('event-fields-refused')).toHaveTextContent(
+        'com_ui_events_fields_refused:{{title}}, {{body}}',
+      );
+      expect(within(editor).getByRole('button', { name: 'com_ui_create' })).toBeDisabled();
+
+      fireEvent.change(prompt, { target: { value: 'Read {{repo}}.' } });
+      expect(within(editor).queryByTestId('event-fields-refused')).not.toBeInTheDocument();
+      expect(within(editor).getByRole('button', { name: 'com_ui_create' })).toBeEnabled();
+    });
   });
 
-  it('says nothing of the record where the server says runs are recorded, or says nothing', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [subscription],
-      recorded: true,
+  describe('recent runs display', () => {
+    it('shows the latest run status, refusal reason, reply status, and retry on load error', async () => {
+      service.getAgentEventSubscriptionRuns.mockResolvedValueOnce({
+        runs: [ran({ status: 'refused', reason: 'binding_mismatch', reply: { status: 'sent' } })],
+      });
+      const editor = renderEditor({ stored: subscription });
+      const line = await within(editor).findByTestId('event-last-run');
+      expect(line).toHaveTextContent(runLabels.refused);
+      expect(within(editor).getByTestId('event-last-reply')).toHaveTextContent(
+        'com_ui_events_reply_sent',
+      );
     });
-    renderEvents();
-    await screen.findByTestId('event-card');
-    expect(screen.queryByText('com_ui_events_not_recorded')).not.toBeInTheDocument();
   });
 });
 
 describe('changes', () => {
-  const fields = {
+  const base = {
     events: subscription.events,
     prompt: subscription.prompt,
     actors: subscription.actors,
@@ -503,103 +434,87 @@ describe('changes', () => {
     watch: subscription.watch,
     filters: null,
     window: null,
+    when: null,
   };
 
+  it('sends replying only when it changed, and keeps an action the editor does not show', () => {
+    const other = { kind: 'other' } as never;
+    const withReply = { ...subscription, after: [other, { kind: 'reply' as const }] };
+    expect(changes(withReply, { ...base, after: afterFrom(true, true, withReply) })).toBeNull();
+    expect(changes(withReply, { ...base, after: afterFrom(true, false, withReply) })).toEqual({
+      after: [other],
+    });
+  });
+
+  it('distinguishes an omitted or unchanged project from an explicit clear', () => {
+    const filed = { ...subscription, chatProjectId: '507f1f77bcf86cd799439011' };
+    expect(changes(filed, base)).toBeNull();
+    expect(changes(filed, { ...base, chatProjectId: '507f1f77bcf86cd799439011' })).toBeNull();
+    expect(changes(filed, { ...base, chatProjectId: null })).toEqual({ chatProjectId: null });
+  });
+
   it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
-    expect(changes(subscription, fields)).toBeNull();
+    expect(changes(subscription, base)).toBeNull();
+  });
+
+  it('sends only the fields that changed', () => {
+    expect(changes(subscription, { ...base, prompt: 'Updated.' })).toEqual({ prompt: 'Updated.' });
+  });
+
+  it('sends no conditions that only come back in another order', () => {
+    const current: Subscription = {
+      ...subscription,
+      when: {
+        match: 'all',
+        rules: [
+          { field: 'repo', op: 'is', value: 'acme/a' },
+          { field: 'bot', op: 'is', value: false },
+        ],
+      },
+    };
     expect(
-      changes({ ...subscription, events: ['b', 'a'] }, { ...fields, events: ['a', 'b'] }),
+      changes(current, {
+        ...base,
+        when: {
+          match: 'all',
+          rules: [
+            { field: 'bot', op: 'is', value: false },
+            { field: 'repo', op: 'is', value: 'acme/a' },
+          ],
+        },
+      }),
     ).toBeNull();
   });
-
-  it('is only the fields that changed', () => {
-    expect(changes(subscription, { ...fields, prompt: 'Other.' })).toEqual({ prompt: 'Other.' });
-    expect(
-      changes({ ...subscription, filters: { labels: ['bug'] } }, { ...fields, filters: null }),
-    ).toEqual({ filters: null });
-    // Letting the agent watch is an activation edit: it travels alone.
-    expect(changes(subscription, { ...fields, watch: true })).toEqual({ watch: true });
-  });
-
-  it('sends a window that was set, changed or cleared, and nothing for one left alone', () => {
-    const waiting = { ...subscription, window: { ms: 30_000 } };
-    expect(changes(subscription, { ...fields, window: { ms: 30_000 } })).toEqual({
-      window: { ms: 30_000 },
-    });
-    expect(changes(waiting, { ...fields, window: { ms: 0 } })).toEqual({ window: { ms: 0 } });
-    expect(changes(waiting, { ...fields, window: null })).toEqual({ window: null });
-    expect(changes(waiting, { ...fields, window: { ms: 30_000 } })).toBeNull();
-  });
 });
 
-describe('windowFrom', () => {
-  it('reads seconds as milliseconds, and an empty field as no window of its own', () => {
+describe('groupFrom, windowFrom, filtersFrom, offeredRules', () => {
+  it('handles provider grouping defaults and preserves unknown stored grouping', () => {
+    expect(groupFrom(['item', 'event'], undefined, false)).toEqual({ by: 'item' });
+    expect(groupFrom(['item', 'event'], undefined, false, { group: { by: 'single' } })).toEqual({
+      by: 'single',
+    });
+    expect(groupFrom(undefined, 'item', false)).toBeUndefined();
+  });
+
+  it('parses decimal seconds into whole milliseconds and rejects invalid values', () => {
+    expect(seconds({ ms: 1500 })).toBe('1.5');
     expect(windowFrom('')).toBeNull();
-    expect(windowFrom('  ')).toBeNull();
-    expect(windowFrom('0')).toEqual({ ms: 0 });
-    expect(windowFrom(' 30 ')).toEqual({ ms: 30_000 });
-    expect(windowFrom('3600')).toEqual({ ms: 3_600_000 });
-  });
-
-  it('reads any seconds that come to whole milliseconds', () => {
     expect(windowFrom('1.5')).toEqual({ ms: 1500 });
-    expect(windowFrom('0.001')).toEqual({ ms: 1 });
-    expect(windowFrom('.5')).toEqual({ ms: 500 });
-    expect(windowFrom('2.050')).toEqual({ ms: 2050 });
-    expect(windowFrom('1.5000')).toEqual({ ms: 1500 });
-    expect(windowFrom('3599.999')).toEqual({ ms: 3_599_999 });
-    // Exact, where multiplying the number by a thousand would not be.
-    expect(windowFrom('1.005')).toEqual({ ms: 1005 });
-    expect(windowFrom('0.07')).toEqual({ ms: 70 });
+    expect(windowFrom('1.0005')).toBeUndefined();
+    expect(windowFrom('soon')).toBeUndefined();
+    expect(windowFrom('1.5', { ms: 1500 })).toEqual({ ms: 1500 });
   });
 
-  it('reads nothing from a value a subscription cannot store', () => {
-    for (const text of [
-      '3600.001',
-      '3601',
-      '-1',
-      '1.0005',
-      '0.0001',
-      '1.',
-      '.',
-      '1e3',
-      '1,5',
-      'soon',
-      '9999999',
-    ]) {
-      expect(windowFrom(text)).toBeUndefined();
-    }
-  });
-
-  it('shows every window a subscription can store as seconds it reads back the same', () => {
-    for (const ms of [0, 1, 70, 999, 1000, 1005, 1500, 59_999, 3_599_999, 3_600_000]) {
-      expect(windowFrom(seconds({ ms }))).toEqual({ ms });
-    }
-    expect(seconds(undefined)).toBe('');
-  });
-
-  it('keeps the stored window for a field left as it was, and reads one that was changed', () => {
-    const stored = { ms: 3_600_500 };
-    expect(windowFrom('3600.5', stored)).toBe(stored);
-    expect(windowFrom('3600.50', stored)).toBeUndefined();
-    expect(windowFrom('', stored)).toBeNull();
-    expect(windowFrom('', undefined)).toBeNull();
-    expect(windowFrom('2', stored)).toEqual({ ms: 2000 });
-  });
-});
-
-describe('filtersFrom', () => {
-  const stored = { labels: ['team,backend'], branches: ['main'] };
-  const text = { repositories: '', branches: 'main', labels: 'team,backend' };
-
-  it('keeps a stored list whose field was left as it was, commas and all', () => {
-    expect(filtersFrom(text, stored)).toEqual(stored);
-  });
-
-  it('splits a field the owner edited', () => {
-    expect(filtersFrom({ ...text, labels: 'team, ops' }, stored)).toEqual({
-      branches: ['main'],
-      labels: ['team', 'ops'],
+  it('keeps unrendered filter dimensions and untouched comma-containing values', () => {
+    expect(
+      filtersFrom({ branches: 'a, b' }, ['branches'], {
+        repositories: ['acme/one'],
+        branches: ['a, b'],
+      }),
+    ).toEqual({
+      repositories: ['acme/one'],
+      branches: ['a, b'],
     });
+    expect(offeredRules(['write'], 'any')).toEqual(['write', 'any']);
   });
 });

@@ -20,6 +20,7 @@ import type { SubagentCaller } from './author';
 import type { Family } from '../steer/family';
 import {
   reconcileSubagentMessagePhases,
+  subagentProgressKey,
   reconcileSubagentToolTimings,
   foldSubagentEvent,
   foldSubagentEventIntoTicker,
@@ -311,12 +312,17 @@ export type SubagentContentPreview = {
 /** One child invocation selected for the shared read-only activity panel. */
 export type ActiveSubagentPanel = {
   host: 'conversation' | 'share';
+  /** A foreground call opened from Session reads its part from the message cache. */
+  sessionPart?: { stepId?: string };
   subagentIdentity?: PartMetadata['subagentIdentity'];
   shareId?: string;
   parentConversationId: string;
   parentMessageId: string;
   toolCallId: string;
+  /** Position in the current message array, used for stored part and author lookups. */
   partIndex: number;
+  /** Occurrence in the parent stream, when compaction moved the stored part. */
+  progressPartIndex?: number;
   subagentType: string;
   /** The brief as far as it has been written: while `briefing`, it is still streaming. */
   prompt?: string;
@@ -497,7 +503,15 @@ export const subagentControlStateByTask: Family<SubagentControlUiState | null, C
   });
 
 /** Stable identity for one subagent invocation in the parent conversation. */
-export { subagentProgressKey } from '../../core';
+export { subagentProgressKey };
+
+export function subagentSelectionProgressKey(selection: ActiveSubagentPanel): string {
+  return subagentProgressKey(
+    selection.parentMessageId,
+    selection.event?.progressKey ?? selection.toolCallId,
+    selection.progressPartIndex ?? selection.partIndex,
+  );
+}
 
 type NestedToolCallFields = {
   id?: string;

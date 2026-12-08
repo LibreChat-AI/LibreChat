@@ -4,6 +4,8 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { HookCallback } from '@librechat/agents';
 import type { ExecutionPrincipal } from './principal';
 import {
+  isGranted,
+  grantExecution,
   asksEveryUse,
   createRunGrantExecution,
   narrowGrantedTools,
@@ -470,6 +472,17 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   expect(await decide(remembers.execution, 'delete_memory')).toEqual({});
   expect(await decide(f.execution, 'set_memory')).toEqual(refused);
 
+  // The Agent Builder marker allows its read tools, and no other name.
+  const builds = await executionFixture('invoke', readTool, undefined, {
+    tools: ['agent_builder', 'web_search'],
+    allowTools: ['agent_builder'],
+  });
+  expect(await decide(builds.execution, 'list_agents')).toEqual({});
+  expect(await decide(builds.execution, 'get_agent')).toEqual({});
+  expect(await decide(builds.execution, 'create_agent')).toEqual(refused);
+  expect(await decide(builds.execution, 'update_agent')).toEqual(refused);
+  expect(await decide(f.execution, 'get_agent')).toEqual(refused);
+
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
     allowTools: ['web_search'],
@@ -906,7 +919,7 @@ describe('the tools a run loads under a grant', () => {
         loadAuthorization: fixture.loadAuthorization,
         requiresGrant,
         ...(coversTools && { coversTools }),
-      }).resolve(fixture.identity, 'invoke');
+      }).resolve(fixture.identity, 'invoke', { principal: fixture.principal });
     const mcp = [{ name: 'query_mcp_warehouse', serverName: 'warehouse', toolType: 'mcp' }];
     const decide = (execution: typeof fixture.execution, toolName: string) =>
       createRunPolicy(execution, [{ id: 'root', toolDefinitions: mcp }]).hook(
@@ -928,7 +941,24 @@ describe('the tools a run loads under a grant', () => {
     expect(requiresGrant).toHaveBeenCalledTimes(1);
 
     required = false;
-    expect(await decide((await build(true))!, 'web_search')).toEqual({});
+    const exempt = (await build(true))!;
+    expect(await decide(exempt, 'web_search')).toEqual({});
+    required = true;
+    expect(await decide(exempt, 'web_search')).toMatchObject({ decision: 'deny' });
+    const call = {
+      user: { id: fixture.identity.ownerId },
+      serverName: 'warehouse',
+      serverConfig: fixture.config,
+      toolName: 'query',
+      loadTools: async () => catalog(),
+    };
+    const invocation = exempt.bind('root', 'query');
+    required = false;
+    await expect(invocation.authorize(call)).resolves.toBeUndefined();
+    required = true;
+    await expect(invocation.authorize(call)).rejects.toMatchObject({
+      failure: { reason: 'consent_missing' },
+    });
     // A lookup that fails is not permission.
     requiresGrant.mockRejectedValueOnce(new Error('PRIVATE store detail'));
     const failed = await decide((await build(true))!, 'web_search');
@@ -1168,6 +1198,25 @@ describe('a tool the owner approves call by call', () => {
     expect(asks(['other_name', 'query_mcp_warehouse'])).toBe(true);
     expect(asks(['export_mcp_warehouse'])).toBe(false);
     expect(asksEveryUse(undefined)(['query_mcp_warehouse'])).toBe(false);
+  });
+
+  it('says a request runs under a grant only once its subject holds a saved one', async () => {
+    const fixture = await executionFixture();
+    const none = {};
+    const { snapshot } = fixture;
+    jest.mocked(fixture.storage.readRunGrant).mockResolvedValueOnce({
+      ...structuredClone(snapshot),
+      enrollment: null,
+    });
+    await fixture.factory.attach(getMCPRequestContext(none)!, fixture.identity, 'invoke');
+    const granted = {};
+    await fixture.factory.attach(getMCPRequestContext(granted)!, fixture.identity, 'invoke');
+
+    expect(grantExecution(getMCPRequestContext(none))?.enrolled).toBe(false);
+    expect(isGranted(none)).toBe(false);
+    expect(isGranted(granted)).toBe(true);
+    expect(isGranted({})).toBe(false);
+    expect(isGranted(undefined)).toBe(false);
   });
 
   it('runs the call the owner approved, and only that call', async () => {

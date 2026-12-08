@@ -140,15 +140,165 @@ describe("a subscription's latest runs", () => {
 });
 
 describe('whether a subscription row can be written', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   it('is true once no index covers every row, and remembered', async () => {
     expect(await runs.recorded()).toBe(true);
     await legacy(true);
     try {
       expect(await runs.recorded()).toBe(true);
-      // A record built anew asks again.
-      expect(await createTriggerRuns(mongoose).recorded()).toBe(false);
     } finally {
       await legacy(false);
     }
+  });
+
+  it('is true where only an index earlier releases declared is left, and drops nothing', async () => {
+    await legacy(true);
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
+    try {
+      expect(await createTriggerRuns(mongoose).recorded()).toBe(true);
+      expect(drop).not.toHaveBeenCalled();
+      expect((await ScheduleRun.collection.indexes()).map((index) => index.name)).toContain(LEGACY);
+    } finally {
+      drop.mockRestore();
+      await legacy(false);
+    }
+  });
+
+  it('is false once a write was refused the drop it asked for, and true again once one is made', async () => {
+    await legacy(true);
+    const record = createTriggerRuns(mongoose);
+    const drop = jest
+      .spyOn(ScheduleRun.collection, 'dropIndex')
+      .mockRejectedValueOnce(Object.assign(new Error('not authorized'), { code: 13 }));
+    try {
+      expect(await record.reserve(ref('trigger_a'), { user: owner, firedAt: at })).toEqual({
+        conflict: 'blocked',
+      });
+      expect(await record.recorded()).toBe(false);
+      drop.mockRestore();
+      await legacy(false);
+      expect(await record.recorded()).toBe(true);
+    } finally {
+      drop.mockRestore();
+      await legacy(false);
+    }
+  });
+
+  it('is false while a schedule-only index is not built', async () => {
+    await ScheduleRun.collection.dropIndex('active');
+    try {
+      expect(await createTriggerRuns(mongoose).recorded()).toBe(false);
+    } finally {
+      await ScheduleRun.createIndexes();
+    }
+  });
+});
+
+describe("posting a subscription run's answer back", () => {
+  const target = { item: 'github:pr:7001#42', thread: '3200' };
+
+  it('is claimed once, only after the run ended, and records how it went', async () => {
+    await runs.reserve(ref('r1'), fired(1, { conversationId: 'c-1', reply: target }));
+    // A run still under way has nothing to post yet.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.finish(ref('r1'), { status: 'success' });
+    const claims = await Promise.all([runs.answering(ref('r1')), runs.answering(ref('r1'))]);
+    const won = claims.filter((claim) => claim != null);
+    expect(won).toEqual([
+      {
+        reply: expect.objectContaining({ ...target, state: 'sending' }),
+        status: 'success',
+        conversationId: 'c-1',
+        settledAt: expect.any(Date),
+      },
+    ]);
+    await runs.answered(ref('r1'), { state: 'sent' });
+    // Sent once, never claimed again, and an outcome written after it is not taken.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.answered(ref('r1'), { state: 'failed', code: 'reply_unavailable' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'sent' });
+  });
+
+  it('shows the owner how it went, never where it went', async () => {
+    await runs.reserve(ref('r2'), fired(1, { reply: target }));
+    await runs.finish(ref('r2'), { status: 'success' });
+    await runs.answering(ref('r2'));
+    await runs.answered(ref('r2'), { state: 'failed', code: 'reply_forbidden' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'failed', code: 'reply_forbidden' });
+    expect(JSON.stringify(shown)).not.toContain('github:pr');
+  });
+
+  it('claims nothing for a run whose subscription does not reply', async () => {
+    await runs.reserve(ref('r3'), fired(1));
+    await runs.finish(ref('r3'), { status: 'success' });
+    expect(await runs.answering(ref('r3'))).toBeNull();
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toBeUndefined();
+  });
+});
+
+describe('a person asking an item to stop', () => {
+  const session = { item: 'linear:session:s-1' };
+  const stop = { ...session, subjects: ['sub_a'], cutoff: at.getTime() };
+
+  it("flags the item's running turns in one update, and its own end then says it stopped", async () => {
+    await runs.reserve(
+      ref('s1'),
+      fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
+    );
+    await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
+    await runs.reserve(ref('s3'), fired(3, { stopItem: session.item }));
+    await runs.reserve(ref('s4'), fired(4, { stopItem: 'linear:session:other', reply: session }));
+    await runs.reserve(ref('s5'), fired(5, { tenantId: 'tenant-a', reply: session }));
+    const { running, answered } = await runs.requestStop(stop);
+    expect(answered).toBe(false);
+    expect(running).toHaveLength(2);
+    expect(running).toEqual(
+      expect.arrayContaining([
+        {
+          ref: {
+            subject: { kind: 'subscription', id: 'sub_a' },
+            delivery: { key: 's1', event: { occurredAt: at.getTime() } },
+          },
+          owner: String(owner),
+          conversationId: 'c-1',
+          jobCreatedAt: at,
+        },
+        { ref: ref('s3'), owner: String(owner) },
+      ]),
+    );
+    // The reply is not held: the run's end claims it once, and learns it was asked to stop.
+    await runs.finish(ref('s1'), { status: 'interrupted' });
+    expect(await runs.answering(ref('s1'))).toMatchObject({ stopRequested: true });
+    expect(await runs.answering(ref('s1'))).toBeNull();
+    await expect(ScheduleRun.findOne({ deliveryKey: 's3' }).lean()).resolves.toMatchObject({
+      stopRequested: true,
+    });
+    // Other items and partitions stay untouched, even when their reply points to this item.
+    for (const key of ['s2', 's4', 's5']) {
+      await runs.finish(ref(key), { status: 'success' });
+      expect(await runs.answering(ref(key))).not.toHaveProperty('stopRequested');
+    }
+  });
+
+  it('says when nothing is running whether the item was already answered', async () => {
+    expect(await runs.requestStop({ ...stop, item: 'linear:session:none' })).toEqual({
+      running: [],
+      answered: false,
+    });
+    await runs.reserve(ref('d1'), fired(1, { reply: session }));
+    await runs.finish(ref('d1'), { status: 'success' });
+    await runs.answering(ref('d1'));
+    await runs.answered(ref('d1'), { state: 'sent' });
+    await runs.reserve(ref('d2'), fired(2, { stopItem: 'linear:session:other', reply: session }));
+    await runs.finish(ref('d2'), { status: 'success' });
+    expect(await runs.requestStop(stop)).toEqual({ running: [], answered: true });
+    expect(await runs.requestStop({ ...stop, tenantId: 'tenant-a' })).toEqual({
+      running: [],
+      answered: false,
+    });
   });
 });

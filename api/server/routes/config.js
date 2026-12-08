@@ -27,13 +27,18 @@ const {
   loadConversationListLimits,
   getClientLimits,
   resolvePullRequestCapabilities,
+  eventsCapabilities,
+  resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
+  resolveCompactionCapabilities,
+  resolveHandoffCapability,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
   EModelEndpoint,
   defaultSocialLogins,
+  nameChangeEnabled,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
@@ -171,6 +176,7 @@ function buildPostLoginPayload(appConfig) {
     allowAccountDeletion:
       process.env.ALLOW_ACCOUNT_DELETION === undefined ||
       isEnabled(process.env.ALLOW_ACCOUNT_DELETION),
+    allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
   };
@@ -262,6 +268,8 @@ router.get('/', async function (req, res) {
       return res.status(200).send(payload);
     }
 
+    const automations = resolveAutomationsAvailability(req, res);
+
     const [appConfig, conversationListLimits] = await Promise.all([
       getAppConfig({
         ...getAppConfigOptionsFromUser(req.user),
@@ -318,6 +326,7 @@ router.get('/', async function (req, res) {
       ...preLoginPayload,
       ...publicSharePayload,
       ...buildPostLoginPayload(appConfig),
+      ...resolveHandoffCapability(appConfig),
       ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
       conversationListLimits,
       sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
@@ -335,7 +344,6 @@ router.get('/', async function (req, res) {
       staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
       sharePointFilePickerEnabled,
       sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
-      sharePointPickerGraphScope: process.env.SHAREPOINT_PICKER_GRAPH_SCOPE,
       sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
       conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
         ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
@@ -346,7 +354,10 @@ router.get('/', async function (req, res) {
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
-      compactionEnabled: appConfig?.summarization?.enabled !== false,
+      /** Lets the client skip asking who may set agent events up when they are off. */
+      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...automations,
+      ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
         appConfig?.mcpSettings?.apps,

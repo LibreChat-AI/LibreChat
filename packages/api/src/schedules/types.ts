@@ -1,6 +1,8 @@
 import type {
+  FixedScheduleDrain,
   ScheduleMethods,
   ISchedule,
+  IScheduleRun,
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
@@ -14,11 +16,15 @@ import type { SlotClaimResult } from './capacity';
 export interface ScheduleLimits {
   /** Feature-level switch: when false the engine claims/fires nothing. */
   enabled: boolean;
+  /** Owner approval and replay of existing fixed pauses. Does not enable dispatch. */
+  fixed?: boolean;
+  fixedDispatch?: boolean;
   mcpConsent?: {
     enabled: boolean;
     maxLifetimeHours: number;
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
+    declaredServers?: readonly string[];
   };
   maxPerUser: number;
   minIntervalMinutes: number;
@@ -37,7 +43,12 @@ export interface ScheduleLimits {
    *  stores, at write time and at fire time alike — the pin is a policy about where
    *  scheduled runs land, and a stored id from before the pin must not outrank it. */
   projectId?: string;
+  /** Run history pages in Automations: runs per page by default, and the most one may hold. */
+  history?: { pageSize: number; maxPageSize: number };
 }
+
+/** Run history pages when the deployment does not set them. */
+export const DEFAULT_RUN_HISTORY_PAGE = { pageSize: 20, maxPageSize: 50 } as const;
 
 export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   enabled: true,
@@ -193,6 +204,8 @@ export interface ScheduleEngineDeps {
   /** Retried even when Mongo has no active/unbookkept run left to enumerate. Resolves how many
    *  retained jobs it examined when it reports one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
+  reconcileFixedHolds?: (olderThan: Date, limit: number) => Promise<void>;
+  drainFixedRun?: (run: IScheduleRun, userId: string) => Promise<boolean>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;
@@ -301,6 +314,8 @@ export interface ScheduleEngineDeps {
 
 /** The immutable scheduled identity of a generation job, for reconcile/abort fencing. */
 export interface JobIdentity {
+  fixedSchedule?: true;
+  fixedDrain?: FixedScheduleDrain;
   createdAt?: number;
   scheduleId: string;
   scheduledFor: string | Date;
@@ -308,6 +323,7 @@ export interface JobIdentity {
 
 /** Job-store state plus the job's scheduled identity (absent on a replacement turn). */
 export interface JobState {
+  fixedTerminal?: FixedScheduleDrain;
   providerDrained?: boolean;
   terminalPersistencePending?: boolean;
   terminalHostActionPending?: boolean;
@@ -348,6 +364,7 @@ export interface FireResult {
     | 'project_deleted'
     | 'project_required'
     | 'rate_limited'
+    | 'workspace_enable_required'
     | 'disabled';
   error?: string;
 }

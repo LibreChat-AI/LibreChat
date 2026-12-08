@@ -1,4 +1,7 @@
-import { AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT } from 'librechat-data-provider';
+import {
+  AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT,
+  AGENT_COMPLETION_SETTLE_MS_DEFAULT,
+} from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -7,6 +10,10 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -31,11 +38,11 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
-import { generateAgentTriggerToken } from '../../crypto/jwt';
 import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
@@ -57,6 +64,7 @@ const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
 
 export interface AgentTriggerServiceOptions {
   completionResultBatchSize?: number;
+  completionSettleMs?: number;
   completionReceiptBatching?: boolean;
   address?: BoundAddress | string | null;
   deadLetterRetentionDays?: number;
@@ -87,11 +95,14 @@ export interface AgentTriggerSourceDispatcher {
 export interface AgentTriggerServiceDeps {
   /** Protocol-owned execution handlers reuse this queue without going through chat ingress. */
   sourceDispatchers?: ReadonlyMap<string, AgentTriggerSourceDispatcher>;
+  /** Records an accepted manual subscription delivery before execution. */
+  recordManualActivity?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   /** Source-owned live authority recheck immediately before queued dispatch. */
   authorizeSource?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
   getTimezone?: AgentTriggerExecutionHostDeps['getTimezone'];
   prepareContinue?: AgentTriggerExecutionHostDeps['prepareContinue'];
+  skipForBalance?: AgentTriggerExecutionHostDeps['skipForBalance'];
   mintToken?: AgentTriggerExecutionHostDeps['mintToken'];
   timeoutMs?: number;
   methods?: AgentTriggerDeliveryPersistence;
@@ -176,6 +187,11 @@ export interface AgentTriggerDeliveryPersistence {
   enqueueAgentTriggerDelivery: (
     input: PreparedAgentTriggerDelivery,
   ) => Promise<{ delivery: AgentTriggerStoredRecord; replayed: boolean }>;
+  joinAgentTriggerBatch?: (
+    input: PreparedAgentTriggerDelivery,
+  ) => Promise<
+    { joined: true; delivery: AgentTriggerStoredRecord; replayed: boolean } | { joined: false }
+  >;
   claimNextAgentTriggerDelivery: (
     input: Parameters<AgentTriggerDeliveryStore['claimNext']>[0] & {
       workerCapabilities?: string[];
@@ -249,6 +265,14 @@ export interface AgentTriggerService {
     envelope: unknown,
     options?: AgentTriggerEnqueueOptions,
   ) => Promise<AgentTriggerDeliveryReceipt>;
+  /**
+   * Puts a windowed delivery into the open batch at the tail of its lane, or nowhere: a
+   * delivery that finds no batch it may join is not queued, and `joined: false` says so.
+   */
+  join: (
+    envelope: unknown,
+    options: AgentTriggerEnqueueOptions,
+  ) => Promise<{ joined: false } | { joined: true; replayed: boolean; deliveryKey: string }>;
   getDelivery: (deliveryKey: string) => Promise<AgentTriggerStoredRecord | null>;
   getDeliveryStatus: (
     deliveryKey: string,
@@ -286,6 +310,7 @@ export interface AgentTriggerService {
   getBackgroundCompletionReceiptBatching: () => boolean;
   /** Longest a waiting completion delivery re-checks readiness. */
   getCompletionWaitMaxIntervalMs: () => number;
+  getCompletionSettleMs: () => number;
   /** Best effort: moves waiting completion deliveries forward after what they wait on changed. */
   expediteCompletionWakeups: (input: AgentTriggerCompletionExpedite) => void;
   releaseBackgroundToolResultClaims: AgentTriggerDeliveryMethods['releaseAgentBackgroundToolResultClaims'];
@@ -326,12 +351,15 @@ function createDeliveryStore(
         ...input,
         workerCapabilities: [
           ...sourceCapabilities,
+          AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+          AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
           ...(supportsDetachedActionCompletion()
             ? [AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1]
             : []),
@@ -362,7 +390,7 @@ function publicReceiptStatus(
   if (status === 'batched' || status === 'capability_pending') {
     return 'pending';
   }
-  if (status === 'capability_staging') {
+  if (status === 'capability_staging' || status === 'joining') {
     return 'staging';
   }
   if (status === 'capability_dead') {
@@ -411,6 +439,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let boundOrigin: string | undefined;
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+  let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
   let completionWaitMaxIntervalMs = WAITING_RETRY_CAP_MS;
   let deliveryEngine: AgentTriggerDeliveryEngine | undefined;
   let initializePromise: Promise<void> | undefined;
@@ -432,7 +461,11 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     },
     mintToken:
       deps.mintToken ??
-      ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+      ((principal, _envelope, digest) =>
+        digest == null
+          ? generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)
+          : generateFixedScheduleToken(principal, digest, AGENT_TRIGGER_TOKEN_TTL)),
+    skipForBalance: deps.skipForBalance,
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
     ...(deps.prepareContinue != null && {
@@ -476,14 +509,25 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ): Promise<AgentTriggerExecutionResult> => {
     const parsed = parseAgentTriggerEnvelope(envelope);
     await requireActivePrincipal(parsed.principal.userId);
     await deps.authorizeSource?.(parsed);
+    if (
+      options?.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+    ) {
+      if (!deps.recordManualActivity) {
+        throw new AgentTriggerServiceUnavailableError('Manual activity recording is unavailable');
+      }
+      options.signal?.throwIfAborted();
+      await deps.recordManualActivity(parsed);
+    }
     const source = deps.sourceDispatchers?.get(parsed.event.source.type);
     if (source) return source.dispatch(parsed, options);
     return host.dispatch(parsed, options);
@@ -708,6 +752,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+      completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
       boundOrigin = selfOriginFromAddress(options.address) ?? boundOrigin;
@@ -754,9 +799,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               methods,
               supportsDetachedActionCompletion,
               () => purgeRecoveryLoop?.wake(),
-              [...(deps.sourceDispatchers?.values() ?? [])].flatMap((source) => [
-                source.workerCapability,
-              ]),
+              [
+                ...[...(deps.sourceDispatchers?.values() ?? [])].map(
+                  (source) => source.workerCapability,
+                ),
+                ...(deps.recordManualActivity
+                  ? [AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2]
+                  : []),
+              ],
             ),
             dispatch: dispatchForActivePrincipal,
             ...(deps.settleSourceBeforeDeadLetter != null && {
@@ -839,6 +889,23 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
         replayed: queued.replayed,
       };
     },
+    join: async (envelope, options) => {
+      const methods = requireMethods();
+      // A store without join-only admission joins nothing: the caller routes the event as before.
+      if (methods.joinAgentTriggerBatch == null) return { joined: false };
+      const join = methods.joinAgentTriggerBatch;
+      const prepared = prepareAgentTriggerDelivery(envelope, options);
+      await requireActivePrincipal(String(prepared.user));
+      const result = await runAsSystem(async () =>
+        withMaintenanceRecovery(
+          () => join(prepared),
+          () => purgeRecoveryLoop?.wake(),
+        ),
+      );
+      return result.joined
+        ? { joined: true, replayed: result.replayed, deliveryKey: result.delivery.deliveryKey }
+        : { joined: false };
+    },
     getDelivery: (deliveryKey) =>
       runAsSystem(async () => requireMethods().getAgentTriggerDelivery(deliveryKey)),
     getDeliveryStatus: (deliveryKey, userId, sourceKeyId, tenantId) =>
@@ -917,6 +984,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       }),
     getBackgroundCompletionResultBatchSize: () => backgroundCompletionResultBatchSize,
     getBackgroundCompletionReceiptBatching: () => backgroundCompletionReceiptBatching,
+    getCompletionSettleMs: () => completionSettleMs,
     getCompletionWaitMaxIntervalMs: () => completionWaitMaxIntervalMs,
     expediteCompletionWakeups: (input) => expediteCompletions(input),
     releaseBackgroundToolResultClaims: (input) =>

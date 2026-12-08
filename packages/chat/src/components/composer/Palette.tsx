@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
+import { isSvgMimeType } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -46,6 +47,7 @@ const HEADER_ACTION_HEIGHT = 32;
 const SECTION_LIMIT = 5;
 const ROW_HEIGHT = 34;
 const ROW_HEIGHT_DESC = 46;
+const ROW_HEIGHT_DESC_MOBILE = 62;
 /* Kept short enough that the popup clears the space below the composer, so it
    opens downward instead of Ariakit flipping it up over the thread. */
 const LIST_MAX_HEIGHT = 300;
@@ -155,12 +157,20 @@ function formatFileDate(file: TFile): string {
   });
 }
 
-function rowHeight(row: PaletteRow): number {
+function isTextTruncated(element: HTMLElement): boolean {
+  return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}
+
+function rowHeight(row: PaletteRow, wrapDescription = false): number {
   if (row.type === 'header') {
     return row.showAll != null || row.pin != null ? HEADER_ACTION_HEIGHT : HEADER_HEIGHT;
   }
-  if (row.type === 'entry' && row.entry.description != null && row.entry.description !== '') {
-    return ROW_HEIGHT_DESC;
+  if (
+    row.type === 'entry' &&
+    row.entry.description != null &&
+    row.entry.description.trim() !== ''
+  ) {
+    return wrapDescription ? ROW_HEIGHT_DESC_MOBILE : ROW_HEIGHT_DESC;
   }
   if (row.type === 'file') {
     return ROW_HEIGHT_DESC;
@@ -400,9 +410,17 @@ function Palette({
      nothing tells the popup its anchor has shifted. Repositioning it for the
      length of the lift keeps the two glued together for the whole ride. */
   const followRef = useRef<number | null>(null);
-  const follow = useCallback(() => {
+  const cancelFollow = useCallback(() => {
     if (followRef.current != null) {
       cancelAnimationFrame(followRef.current);
+      followRef.current = null;
+    }
+  }, []);
+  const follow = useCallback(() => {
+    cancelFollow();
+    if (reducedMotion) {
+      popover.render();
+      return;
     }
     const start = performance.now();
     const step = () => {
@@ -410,33 +428,36 @@ function Palette({
       followRef.current = performance.now() - start < LIFT_MS ? requestAnimationFrame(step) : null;
     };
     followRef.current = requestAnimationFrame(step);
-  }, [popover]);
+  }, [cancelFollow, popover, reducedMotion]);
 
-  useEffect(
-    () => () => {
-      if (followRef.current != null) {
-        cancelAnimationFrame(followRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => cancelFollow, [cancelFollow]);
 
   /* The popup stays "mounted" through its leave transition, so a composer
      unmounted inside that window never reaches the reset below and leaves the
      landing screen holding a lift with no popup under it. */
   const appliedLiftRef = useRef(0);
   const applyLift = useCallback(
-    (nextLift: number) => {
+    (nextLift: number): boolean => {
+      if (appliedLiftRef.current === nextLift) {
+        return false;
+      }
       appliedLiftRef.current = nextLift;
       setLift(nextLift);
+      return true;
     },
     [setLift],
   );
-  useEffect(() => () => applyLift(0), [applyLift]);
+  useEffect(
+    () => () => {
+      applyLift(0);
+    },
+    [applyLift],
+  );
   const baselineRef = useRef<number | null>(null);
   const updateLift = useCallback(() => {
     if (!mounted || mobile) {
       baselineRef.current = null;
+      cancelFollow();
       applyLift(0);
       return;
     }
@@ -454,9 +475,11 @@ function Palette({
     const viewport = window.visualViewport;
     const viewportBottom =
       viewport != null ? viewport.offsetTop + viewport.height : window.innerHeight;
-    applyLift(Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current))));
-    follow();
-  }, [mounted, mobile, popupHeight, applyLift, anchorRef, follow]);
+    const nextLift = Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current)));
+    if (applyLift(nextLift)) {
+      follow();
+    }
+  }, [mounted, mobile, popupHeight, cancelFollow, applyLift, anchorRef, follow]);
 
   useLayoutEffect(updateLift, [updateLift]);
 
@@ -647,10 +670,10 @@ function Palette({
     let height = 0;
     for (const row of rows) {
       tops.set(row.key, height);
-      height += rowHeight(row);
+      height += rowHeight(row, mobile);
     }
     return { tops, height };
-  }, [rows]);
+  }, [rows, mobile]);
 
   /** The row set itself, ignoring anything that changes inside a row. */
   const signature = useMemo(() => rows.map((row) => row.key).join(KEY_SEP), [rows]);
@@ -713,12 +736,13 @@ function Palette({
      the same entry animated. Playing the move after the re-insertion, rather
      than asking the browser to notice it, is what makes the two symmetric. */
   const previousTops = useRef(layout.tops);
-  const measuredSignature = useRef(signature);
+  const layoutSignature = `${mobile ? 'm' : 'd'}:${signature}`;
+  const measuredSignature = useRef(layoutSignature);
   useLayoutEffect(() => {
     /* Dropping the cache re-walks every offset from the top of the list, so it
-       is worth doing only when the rows themselves changed. */
-    if (measuredSignature.current !== signature) {
-      measuredSignature.current = signature;
+       is worth doing only when the rows or their mobile wrapping height changed. */
+    if (measuredSignature.current !== layoutSignature) {
+      measuredSignature.current = layoutSignature;
       listRef.current?.recomputeRowHeights(0);
     }
     const before = previousTops.current;
@@ -741,11 +765,16 @@ function Palette({
         easing: ROW_SHIFT_EASING,
       });
     }
-  }, [layout, signature, instant, reducedMotion]);
+  }, [layout, layoutSignature, instant, reducedMotion]);
 
   /** Second beat of the close: the faded rows give up their space. */
   useEffect(() => {
     if (!collapsing) {
+      return;
+    }
+    if (reducedMotion) {
+      setCollapsing(false);
+      setShowAllAttach(false);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -753,7 +782,7 @@ function Palette({
       setShowAllAttach(false);
     }, ROW_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [collapsing]);
+  }, [collapsing, reducedMotion]);
 
   /* A section's "Show all" is reachable by the arrows, but never the resting
      highlight: Enter straight after opening should pick a row, not a dialog. */
@@ -777,8 +806,8 @@ function Palette({
   /* Stable across renders: the list compares this by identity and throws away
      its whole style cache whenever it changes. */
   const measureRow = useCallback(
-    ({ index: row }: { index: number }) => rowHeight(rows[row]),
-    [rows],
+    ({ index: row }: { index: number }) => rowHeight(rows[row], mobile),
+    [rows, mobile],
   );
 
   /* Cleared on unmount rather than on close: the popup stays up through its
@@ -794,6 +823,10 @@ function Palette({
       setSearch('');
       setActiveKey('');
       setScrollToActive(false);
+      if (collapsing) {
+        setCollapsing(false);
+        setShowAllAttach(false);
+      }
     }
   }
 
@@ -845,10 +878,15 @@ function Palette({
          The disclosure slides down past the rows it just revealed, so the
          highlight is asked to follow it rather than snap back to the top. */
       if (row.type === 'more') {
-        if (showAllAttach) {
-          setCollapsing(true);
+        if (expanded) {
+          if (reducedMotion) {
+            setShowAllAttach(false);
+          } else {
+            setCollapsing(true);
+          }
           return;
         }
+        setCollapsing(false);
         setShowAllAttach(true);
         return;
       }
@@ -864,7 +902,7 @@ function Palette({
          a file picker, dismisses it. */
       row.entry.onSelect();
     },
-    [rows, popover, attachFile, showAllAttach, anchorRef],
+    [rows, popover, attachFile, expanded, reducedMotion, anchorRef],
   );
 
   /**
@@ -1100,7 +1138,7 @@ function Palette({
                     hides on error so an unreachable thumbnail (remote storage,
                     expired links) degrades to an empty tile instead of a broken
                     glyph. */}
-                {file.type?.startsWith('image') === true ? (
+                {file.type?.startsWith('image') === true && !isSvgMimeType(file.type) ? (
                   <span
                     aria-hidden="true"
                     className="bg-surface-tertiary size-7 shrink-0 overflow-hidden rounded-md"
@@ -1143,7 +1181,7 @@ function Palette({
          that has already happened. */
       const departing = row.type === 'attach' && row.entry.primary !== true && collapsing;
       const { label, icon } = row.entry;
-      const description = isEntry ? row.entry.description : undefined;
+      const description = isEntry ? row.entry.description?.trim() : undefined;
       const status = isEntry ? row.entry.status : undefined;
       const checked = isEntry ? row.entry.active : false;
       const favorited = isEntry && row.isFavorite;
@@ -1215,7 +1253,23 @@ function Palette({
                 {/* Announce the status when a label is available. */}
                 {status?.label && <span className="sr-only">{status.label}</span>}
                 {description != null && description !== '' && (
-                  <span className="text-text-secondary truncate text-xs">{description}</span>
+                  <TooltipAnchor
+                    description={description}
+                    side="bottom"
+                    focusable={false}
+                    showOnHover={(event) => isTextTruncated(event.currentTarget)}
+                    className="cursor-pointer"
+                    render={
+                      <span
+                        className={cn(
+                          'text-text-secondary text-xs',
+                          mobile ? 'line-clamp-2 whitespace-normal' : 'truncate',
+                        )}
+                      >
+                        {description}
+                      </span>
+                    }
+                  />
                 )}
               </span>
             </Button>
@@ -1308,6 +1362,7 @@ function Palette({
     },
     [
       rows,
+      mobile,
       activeIndex,
       handleRowClick,
       favoritesEnabled,
@@ -1356,11 +1411,8 @@ function Palette({
                  form. */
               disabled={disabled}
               aria-label={disclosureLabel}
-              /* Kept as the disclosure while dictating rather than swapped for a
-                 plain cancel button: a swap would mount a fresh element already
-                 at its final angle, and the turn is the whole point. Ariakit
-                 honours `defaultPrevented`, so claiming the click here stops the
-                 popover from opening. */
+              /* Ariakit honours `defaultPrevented`, so cancelling dictation
+                 through the disclosure does not also open the popover. */
               onPointerDown={recordPointer}
               onKeyDown={recordKeyboard}
               onClick={(event) => {
@@ -1405,6 +1457,7 @@ function Palette({
               Floating UI treats that boundary as a containing block and subtracts
               its offset even in browsers where fixed elements use the viewport. */}
           <Ariakit.Popover
+            data-icon-motion="off"
             portal
             data-chat-pane-portal={index}
             preserveTabOrder
@@ -1548,12 +1601,7 @@ function Palette({
             )}
             <div
               ref={listBodyRef}
-              className={cn(
-                'composer-palette-rows',
-                rows.length > 0 && 'p-1.5',
-                (instant || mobile) && 'composer-palette-instant',
-                mobile && 'flex min-h-0 flex-col',
-              )}
+              className={cn(rows.length > 0 && 'p-1.5', mobile && 'flex min-h-0 flex-col')}
             >
               {/* Size the virtualizer from the space left after the search bar, not from the
                   unclipped list. Otherwise the last rows can be unreachable when scrolling. */}
@@ -1595,7 +1643,11 @@ function Palette({
                   >
                     <div role="rowgroup">
                       {rows.map((row, index) =>
-                        rowRenderer({ index, key: row.key, style: { height: rowHeight(row) } }),
+                        rowRenderer({
+                          index,
+                          key: row.key,
+                          style: { height: rowHeight(row, mobile) },
+                        }),
                       )}
                     </div>
                   </div>

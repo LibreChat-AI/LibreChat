@@ -146,6 +146,7 @@ it.each([true, false])(
       release = resolve;
     });
     let hostSignal: AbortSignal | undefined;
+    let aborted!: Promise<void>;
     let effects = 0;
     let resolveFinished!: () => void;
     const handlerFinished = new Promise<void>((resolve) => {
@@ -161,12 +162,13 @@ it.each([true, false])(
         handle: async (_event, data) => {
           const batch = data as ToolExecuteBatchRequest;
           hostSignal = batch.signal;
+          aborted = new Promise<void>((resolve) =>
+            batch.signal!.addEventListener('abort', () => resolve(), { once: true }),
+          );
           batch.toolCalls[0].codeSessionContext = { session_id: 'provisioned' };
           begin();
           if (cooperative) {
-            await new Promise<void>((resolve) =>
-              batch.signal!.addEventListener('abort', () => resolve(), { once: true }),
-            );
+            await aborted;
             await held;
             batch.toolCalls[0].runtimeSessionHint = 'cancelled-session';
             batch.reject(new Error('cancelled'));
@@ -214,7 +216,8 @@ it.each([true, false])(
       void Promise.resolve(operation).then(() => {
         settled = true;
       });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      // The worker's cancel frame has to cross the socket before the host's signal aborts.
+      await aborted;
       expect(settled).toBe(false);
       expect(hostSignal?.aborted).toBe(true);
       release();

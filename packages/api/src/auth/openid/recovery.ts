@@ -27,12 +27,14 @@ import {
   toOpenIDLogArgument,
 } from './errors';
 import { isOpenIDSessionRetired } from './reuseCredential';
+import { isOpenIdEmailVerified } from '../openid';
 
 type FindUser = (...args: Array<string | object | undefined>) => Promise<OpenIDUser | null>;
 
 interface FindOpenIDUserArgs {
   findUser: FindUser;
   email: string;
+  emailVerified: boolean;
   openidId: string;
   openidIssuer?: string;
   idOnTheSource?: string;
@@ -143,6 +145,7 @@ export interface OpenIDRefreshRecoveryDeps {
     user?: OpenIDUser | null;
     error?: string | null;
     migration?: boolean;
+    needsEmailBinding?: boolean;
   }>;
   findUser: FindUser;
   getOpenIdConfig: () => object;
@@ -393,9 +396,11 @@ export function createOpenIDRefreshRecoveryService(
     const claims = getTokenClaims(tokenset);
     const openIdConfig = getOpenIdConfig();
     const openidIssuer = getOpenIdIssuer(claims, openIdConfig);
-    const { user, error, migration } = await findOpenIDUser({
+    const email = getOpenIdEmail(claims);
+    const { user, error, migration, needsEmailBinding } = await findOpenIDUser({
       findUser,
-      email: getOpenIdEmail(claims),
+      email,
+      emailVerified: isOpenIdEmailVerified(email, claims),
       openidId: claims.sub,
       openidIssuer,
       idOnTheSource: claims.oid,
@@ -405,7 +410,7 @@ export function createOpenIDRefreshRecoveryService(
     logger.debug(
       `[refreshController] findOpenIDUser result: user=${user?.email ?? 'null'}, error=${error ?? 'null'}, migration=${migration}, userOpenidId=${user?.openidId ?? 'null'}, claimsSub=${claims.sub}`,
     );
-    return { tokenset, claims, openidIssuer, user, error, migration };
+    return { tokenset, claims, openidIssuer, user, error, migration, needsEmailBinding };
   }
 
   function seedRefreshSession({

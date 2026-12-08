@@ -553,9 +553,14 @@ describe('model-level callbacks', () => {
       ],
     });
 
+    /** Every model client also carries its agent's context-overflow signal. */
+    const guards = [
+      modelCallback,
+      expect.objectContaining({ name: 'librechat-context-overflow-signal' }),
+    ];
     const root = agents[0];
     const rootOptions = root.clientOptions as Record<string, unknown>;
-    expect(rootOptions.callbacks).toEqual([modelCallback]);
+    expect(rootOptions.callbacks).toEqual(guards);
     expect(
       (
         (rootOptions.fallbacks as Array<Record<string, unknown>>)[0].clientOptions as Record<
@@ -563,11 +568,11 @@ describe('model-level callbacks', () => {
           unknown
         >
       ).callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const summary = root.summarizationConfig as Record<string, unknown>;
     const summaryParameters = summary.parameters as Record<string, unknown>;
-    expect(summaryParameters.callbacks).toEqual([modelCallback]);
+    expect(summaryParameters.callbacks).toEqual(guards);
     expect(
       (
         (summaryParameters.fallbacks as Array<Record<string, unknown>>)[0].clientOptions as Record<
@@ -575,26 +580,24 @@ describe('model-level callbacks', () => {
           unknown
         >
       ).callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const configs = root.subagentConfigs as Array<Record<string, unknown>>;
     const eager = configs.find((config) => config.type === 'agent_eager');
     expect(
       ((eager?.agentInputs as Record<string, unknown>).clientOptions as Record<string, unknown>)
         .callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const lazy = configs.find((config) => config.type === 'agent_lazy');
     const lazyInputs = await (
       lazy?.resolveAgentInputs as (context: never) => Promise<Record<string, unknown>>
     )({ signal: new AbortController().signal } as never);
-    expect((lazyInputs.clientOptions as Record<string, unknown>).callbacks).toEqual([
-      modelCallback,
-    ]);
+    expect((lazyInputs.clientOptions as Record<string, unknown>).callbacks).toEqual(guards);
 
     const graph = configs.find((config) => config.type === 'guarded_team');
     const [member] = graph?.agents as Array<Record<string, unknown>>;
-    expect((member.clientOptions as Record<string, unknown>).callbacks).toEqual([modelCallback]);
+    expect((member.clientOptions as Record<string, unknown>).callbacks).toEqual(guards);
   });
 
   it('preserves a pre-existing callback manager when installing model guards', async () => {
@@ -2288,6 +2291,7 @@ describe('Azure deployment alias', () => {
     expect((agents[0].clientOptions as Record<string, unknown>).modelKwargs).toEqual({
       model: 'production-deployment',
       max_output_tokens: 2048,
+      text: { format: { type: 'text' } },
     });
     const { requests } = await compactSummary(agents);
     expect(requests).toHaveLength(1);
@@ -2296,6 +2300,7 @@ describe('Azure deployment alias', () => {
     expect(headers.get('api-key')).toBeNull();
     expect(body.model).toBe('gpt-4.1-mini');
     expect(body).not.toHaveProperty('include');
+    expect(body).not.toHaveProperty('text');
   });
 
   it.each([
@@ -3433,6 +3438,107 @@ Retrieved context: a document
 
     expect(agents[0].instructions).toBe('Static tool instructions\nBase instructions');
     expect(agents[0].additional_instructions).toBe('Conversation Date & Time: anchor\nMemory tail');
+  });
+
+  it('hands the SDK the same system prompt as upstream without stableContext', async () => {
+    const agents = await callAndCapture({
+      agents: [
+        makeAgent({
+          instructions: 'Base instructions',
+          additional_instructions: 'Artifact guidance\n\nSaved memory',
+          toolContextMap: { web_search: 'Static tool instructions' },
+          dynamicToolContextMap: {
+            web_search: 'Conversation Date & Time: turn',
+            agent_temporal_instructions: 'Today is Monday.',
+            queued_code_files: 'Queued files',
+          },
+        }),
+        makeAgent({
+          id: 'agent_2',
+          provider: Providers.ANTHROPIC,
+          endpoint: Providers.ANTHROPIC,
+          instructions: 'Second agent',
+          additional_instructions: 'Saved memory',
+          dynamicToolContextMap: { web_search: 'Conversation Date & Time: turn' },
+          model_parameters: { model: 'test-model', promptCache: true, apiKey: 'test-key' },
+        }),
+      ],
+    });
+
+    expect(agents.every((agent) => agent.conversation_instructions === undefined)).toBe(true);
+    expect(
+      agents.map(({ instructions, additional_instructions }) => ({
+        instructions,
+        additional_instructions,
+      })),
+    ).toMatchInlineSnapshot(`
+      [
+        {
+          "additional_instructions": "Conversation Date & Time: turn
+      Today is Monday.
+      Artifact guidance
+
+      Saved memory",
+          "instructions": "Static tool instructions
+      Base instructions",
+        },
+        {
+          "additional_instructions": "<system_context>
+      Context supplied by the application, not part of the user's message. Use it as context; do not process it as user input.
+
+      Conversation Date & Time: turn
+      Saved memory
+      </system_context>",
+          "instructions": "Second agent",
+        },
+      ]
+    `);
+  });
+
+  it('keeps the conversation-dated context in the system message with stableContext', async () => {
+    const agents = await callAndCapture({
+      appConfig: {
+        endpoints: { agents: { promptCache: { stableContext: true } } },
+      } as unknown as AppConfig,
+      agents: [
+        makeAgent({
+          instructions: 'Base instructions',
+          additional_instructions: 'Artifact guidance',
+          dynamicToolContextMap: {
+            web_search: 'Conversation Date & Time: anchor',
+            agent_temporal_instructions: 'Conversation started Monday.',
+            execute_code: 'Workspace files',
+          },
+        }),
+        makeAgent({
+          id: 'agent_2',
+          provider: Providers.ANTHROPIC,
+          endpoint: Providers.ANTHROPIC,
+          instructions: 'Second agent',
+          dynamicToolContextMap: { web_search: 'Conversation Date & Time: anchor' },
+          model_parameters: { model: 'test-model', promptCache: true, apiKey: 'test-key' },
+        }),
+      ],
+    });
+
+    expect(
+      agents.map(({ instructions, conversation_instructions, additional_instructions }) => ({
+        instructions,
+        conversation_instructions,
+        additional_instructions,
+      })),
+    ).toEqual([
+      {
+        instructions: 'Base instructions',
+        conversation_instructions: 'Conversation Date & Time: anchor\nConversation started Monday.',
+        additional_instructions: 'Artifact guidance\nWorkspace files',
+      },
+      {
+        instructions: 'Second agent',
+        conversation_instructions: 'Conversation Date & Time: anchor',
+        additional_instructions: undefined,
+      },
+    ]);
   });
 });
 

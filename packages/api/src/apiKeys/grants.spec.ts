@@ -343,7 +343,12 @@ afterEach(() => jest.restoreAllMocks());
 const refused = (reason: string) => ({ failure: { reason, automaticReplay: false } });
 
 it('leaves key runs as they were unless the operator asks for grants', async () => {
-  for (const integrations of [null, {}, { mode: 'owner', resources: { warehouse: resource } }]) {
+  for (const integrations of [
+    null,
+    {},
+    { resources: {} },
+    { mode: 'owner', resources: { warehouse: resource } },
+  ]) {
     const s = setup(integrations);
     await expect((await s.run()).call()).resolves.toBe('unrestricted');
     expect(await s.host.service.view(s.identity())).toMatchObject({
@@ -351,6 +356,14 @@ it('leaves key runs as they were unless the operator asks for grants', async () 
       offer: null,
     });
   }
+});
+
+it('preserves delegated grants when the operator declared resources without an explicit mode', async () => {
+  const s = setup({ resources: { warehouse: resource } });
+  await s.allow('agent_a', ['query']);
+  const { call } = await s.run();
+  await expect(call()).resolves.toBe('authorized');
+  await expect(call('list')).rejects.toMatchObject(refused('tool_policy_denied'));
 });
 
 it('refuses every MCP tool of a key that holds no grant for the agent', async () => {

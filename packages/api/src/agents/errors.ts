@@ -4,10 +4,12 @@ import {
   parseLangChainErrorCode,
   stripLangChainTroubleshootingUrl,
 } from 'librechat-data-provider';
+import type { ZodIssue } from 'zod';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { getRunRefusal } from '~/stream/admission';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
@@ -222,6 +224,84 @@ export function resolveModelStreamError(error: unknown): string | undefined {
     : `${MODEL_STREAM_FALLBACK[failure]}\n${JSON.stringify({ type: MODEL_STREAM_ERROR_TYPES[failure] })}`;
 }
 
+/** Faults of the JavaScript runtime, which no provider SDK uses to report a rejection. */
+const RUNTIME_FAULTS = [TypeError, RangeError, ReferenceError];
+/** Fetch reports its own transport failures as a `TypeError` too. */
+const TRANSPORT_MESSAGES = new Set(['fetch failed', 'terminated']);
+
+/**
+ * The runtime fault class a failed model call broke with in our own code rather than at the
+ * provider, or `undefined`: a `TypeError`, `RangeError` or `ReferenceError` with no HTTP status and
+ * no transport cause, such as a parser reading a field the response omitted. The provider never
+ * refused anything, so nothing the request carried is to blame.
+ */
+export function getInternalModelFault(error: unknown, status?: number): string | undefined {
+  if (status != null || error == null || typeof error !== 'object') {
+    return undefined;
+  }
+  const fault = RUNTIME_FAULTS.find((Fault) => error instanceof Fault);
+  if (fault == null) {
+    return undefined;
+  }
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current != null; depth++) {
+    if (typeof current !== 'object') {
+      break;
+    }
+    const message = readErrorProperty(current, 'message');
+    if (typeof message === 'string' && TRANSPORT_MESSAGES.has(message)) {
+      return undefined;
+    }
+    if (typeof readErrorProperty(current, 'code') === 'string') {
+      return undefined;
+    }
+    current = readErrorProperty(current, 'cause');
+  }
+  return fault.name;
+}
+
+export function isInternalModelFault(error: unknown, status?: number): boolean {
+  return getInternalModelFault(error, status) != null;
+}
+
+const MAX_STACK_FRAMES = 8;
+const MAX_FRAME_CHARS = 240;
+
+/**
+ * The call sites of a stack trace without its message line. A runtime fault's message can quote a
+ * value it was handed (V8's "Cannot create property 'x' on string '…'"), but its frames name only
+ * code locations, so they are what a log may keep to find the line that broke. V8 writes the stack
+ * as `Name: message` and then the frames; the header is cut by its exact text, since a message can
+ * span lines, and a stack that does not begin with it was rewritten and yields nothing.
+ */
+export function getStackFrames(error: unknown): string[] {
+  if (error == null || typeof error !== 'object') {
+    return [];
+  }
+  const stack = readErrorProperty(error, 'stack');
+  const name = readErrorProperty(error, 'name');
+  const message = readErrorProperty(error, 'message');
+  if (typeof stack !== 'string' || typeof name !== 'string' || typeof message !== 'string') {
+    return [];
+  }
+  const header = message === '' ? name : `${name}: ${message}`;
+  if (!stack.startsWith(header)) {
+    return [];
+  }
+  const frames: string[] = [];
+  for (const line of stack.slice(header.length).split('\n')) {
+    const frame = line.trim();
+    if (!frame.startsWith('at ')) {
+      continue;
+    }
+    frames.push(frame.slice(0, MAX_FRAME_CHARS));
+    if (frames.length === MAX_STACK_FRAMES) {
+      break;
+    }
+  }
+  return frames;
+}
+
 /**
  * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
  * typed payloads the LibreChat client localizes.
@@ -348,10 +428,86 @@ export function getAgentErrorMetadata(
   }
   const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
   const status = candidate.status ?? candidate.statusCode;
+  // A turn a subscription's host refused is a grant failure to the run host, and carries that
+  // failure's MCP status as its code. Outward it is named for what it is, so a reader is never
+  // told to sign in to a server because a subscription was off. The code is one fixed word,
+  // which names nothing a content policy withholds.
+  const code = getRunRefusal(error) != null ? ErrorTypes.SUBSCRIPTION_RUN_REFUSED : undefined;
   return {
     ...(typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600
       ? { status }
       : {}),
-    ...(!protectionEnabled && typeof candidate.code === 'string' ? { code: candidate.code } : {}),
+    ...(code != null && { code }),
+    ...(code == null && !protectionEnabled && typeof candidate.code === 'string'
+      ? { code: candidate.code }
+      : {}),
   };
+}
+
+/**
+ * Agent write conflicts whose messages are fixed, user-safe text: an agent changed while
+ * it was written, or a code environment it references is being removed. Both come from
+ * `@librechat/data-schemas` with `statusCode: 409` and a constructor-set `name`.
+ */
+const APPROVED_AGENT_CONFLICT_ERRORS = new Set([
+  'AgentRevisionConflictError',
+  'CodeEnvironmentReferenceError',
+]);
+
+function readErrorField(error: unknown, field: 'name' | 'message' | 'statusCode'): unknown {
+  return error != null && typeof error === 'object'
+    ? (error as Record<string, unknown>)[field]
+    : undefined;
+}
+
+/** Whether `error` is an approved agent write conflict with a user-safe `message`. */
+export function isApprovedAgentConflictError(error: unknown): error is { message: string } {
+  const name = readErrorField(error, 'name');
+  return (
+    typeof name === 'string' &&
+    APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
+    readErrorField(error, 'statusCode') === 409 &&
+    typeof readErrorField(error, 'message') === 'string'
+  );
+}
+
+/** Whether an agent write was refused because the agent changed after the caller read it. */
+export function isAgentRevisionConflict(error: unknown): boolean {
+  return (
+    readErrorField(error, 'name') === 'AgentRevisionConflictError' &&
+    readErrorField(error, 'statusCode') === 409
+  );
+}
+
+/**
+ * Maps an unexpected failure on an agent write route to the response it sends. An approved
+ * conflict keeps 409 with its own message; any other error is 500 with `fallbackMessage`,
+ * so thrown diagnostics never reach the client.
+ */
+export function getAgentRouteErrorResponse(
+  error: unknown,
+  fallbackMessage: string,
+): { status: 409 | 500; body: { error: string } } {
+  if (isApprovedAgentConflictError(error)) {
+    return { status: 409, body: { error: error.message } };
+  }
+  return { status: 500, body: { error: fallbackMessage } };
+}
+
+/** The part of a validation issue a log may keep. */
+export interface ValidationIssueSummary {
+  code: string;
+  field?: string;
+}
+
+/**
+ * Reduces validation issues to their codes and top-level field names for a log. An issue's
+ * message, deeper path segments, record keys and received values can repeat submitted text,
+ * so none of them are kept.
+ */
+export function summarizeValidationIssues(issues: readonly ZodIssue[]): ValidationIssueSummary[] {
+  return issues.map(({ code, path }) => {
+    const field = path[0];
+    return typeof field === 'string' ? { code, field } : { code };
+  });
 }

@@ -1,4 +1,5 @@
 import {
+  Constants,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
 } from 'librechat-data-provider';
@@ -46,12 +47,22 @@ export function buildGenerationStartedResponse(input: {
   conversationId: string;
   generationCreatedAt: number;
   responseMessageId: string;
+  parentMessageId?: string;
 }): typeof input & { status: 'started' } {
   return { ...input, status: 'started' };
 }
 
+export function partialAssistantFields(
+  job: Pick<SerializableJobData, 'assistantBatch'> | null | undefined,
+): { finish_reason?: string } {
+  return job?.assistantBatch === true
+    ? { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) }
+    : {};
+}
+
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.assistantBatch === true) patch.assistantBatch = true;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(
       metadata.terminalPersistenceOwner,
@@ -70,6 +81,8 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.mcpRequestBody) {
     patch.mcpRequestBody = metadata.mcpRequestBody;
   }
+  if (metadata.eventProject) patch.eventProject = metadata.eventProject;
+  if (metadata.ephemeralRun) patch.ephemeralRun = metadata.ephemeralRun;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }
@@ -96,6 +109,11 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.isTemporary !== undefined) {
     patch.isTemporary = metadata.isTemporary;
+  }
+  if (metadata.messageHistoryRevision)
+    patch.messageHistoryRevision = metadata.messageHistoryRevision;
+  if (metadata.conversationCreatedAt) {
+    patch.conversationCreatedAt = metadata.conversationCreatedAt;
   }
   if (metadata.retentionExpiresAt !== undefined) {
     patch.retentionExpiresAt = metadata.retentionExpiresAt;
@@ -147,6 +165,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.scheduledFor) {
     patch.scheduledFor = metadata.scheduledFor;
+  }
+  if (metadata.fixedScheduleToken && metadata.scheduleId && metadata.scheduledFor) {
+    patch.fixedScheduleToken = metadata.fixedScheduleToken;
   }
   if (metadata.scheduleConfigRevision !== undefined) {
     patch.scheduleConfigRevision = metadata.scheduleConfigRevision;

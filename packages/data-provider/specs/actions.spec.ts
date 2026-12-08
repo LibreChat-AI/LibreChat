@@ -1500,16 +1500,6 @@ describe('createURL', () => {
         expect(zodSchemas).toBeDefined();
         expect(zodSchemas?.getPeople).toBeUndefined();
       });
-
-      it('validates correct data for getPeople', () => {
-        const GetPeopleSchema = zodSchemas?.getPeople;
-        expect(GetPeopleSchema).toBeUndefined();
-      });
-
-      it('does not throw for invalid data for getPeople', () => {
-        const GetPeopleSchema = zodSchemas?.getPeople;
-        expect(GetPeopleSchema).toBeUndefined();
-      });
     });
 
     describe('getPersonById schema', () => {

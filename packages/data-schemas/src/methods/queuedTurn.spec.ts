@@ -1850,6 +1850,122 @@ describe('agent queued turn methods', () => {
     ).resolves.toMatchObject({ outcome: 'acquired' });
   });
 
+  it('gives up an admission never confirmed, releasing the lane to its owner', async () => {
+    const scope = { user, tenantId: 'tenant-1', conversationId: 'conversation-1' };
+    const stuck = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ conversationId: 'conversation-1', clientRequestId: 'unconfirmed-1' }),
+    );
+    const deliveryKey = 'delivery-unconfirmed-1';
+    await methods.reserveAgentQueuedTurnDelivery({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+    });
+    await methods.markQueuedTurnScheduled({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+      scheduledAt: START,
+    });
+    const claim = {
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      claimId: deliveryKey,
+      claimBy: 'worker-gone',
+      now: START,
+      leaseUntil: LATER,
+    };
+    await methods.claimNextAgentQueuedTurn(claim);
+    await methods.beginAgentQueuedTurnAdmission({
+      ...claim,
+      admissionId: deliveryKey,
+      startedAt: START,
+      admissionProtocolVersion: 2,
+    });
+    /* The worker that began the admission is gone: the turn is quarantined. */
+    await methods.deadLetterAgentQueuedTurn({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+      settledAt: LATER,
+      failure: { code: 'ADMISSION_INDETERMINATE', message: 'owner disappeared' },
+    });
+    await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ conversationId: 'conversation-1', clientRequestId: 'unconfirmed-2' }),
+    );
+    const later = new Date(LATER.getTime() + 1);
+    const pending = () =>
+      methods.hasPendingAgentQueuedTurn({
+        userId: user.toString(),
+        tenantId: 'tenant-1',
+        conversationId: 'conversation-1',
+        now: later,
+      });
+    /* The quarantine holds the next turn back, and the owner cannot dismiss it. */
+    await expect(pending()).resolves.toBe(false);
+    await expect(
+      methods.cancelAgentQueuedTurn({
+        user,
+        tenantId: 'tenant-1',
+        queuedTurnId: stuck.turn.queuedTurnId,
+      }),
+    ).resolves.toMatchObject({ outcome: 'not_cancellable' });
+
+    await methods.claimQueuedTurnsForAdmissionReconciliation({
+      claimId: 'reconcile-1',
+      claimBy: 'reconciler-1',
+      now: later,
+      leaseUntil: new Date(later.getTime() + 60_000),
+    });
+    const expire = (
+      overrides: Partial<Parameters<typeof methods.expireAgentQueuedTurnAdmission>[0]>,
+    ) =>
+      methods.expireAgentQueuedTurnAdmission({
+        ...scope,
+        queuedTurnId: stuck.turn.queuedTurnId,
+        deliveryKey,
+        claimId: 'reconcile-1',
+        claimBy: 'reconciler-1',
+        startedBefore: START,
+        settledAt: later,
+        ...overrides,
+      });
+    /* Still inside the window, or not this reconciler's claim: nothing changes. */
+    await expect(expire({ startedBefore: new Date(START.getTime() - 1) })).resolves.toBe(false);
+    await expect(expire({ claimId: 'reconcile-other' })).resolves.toBe(false);
+    await expect(expire({})).resolves.toBe(true);
+    await expect(expire({})).resolves.toBe(false);
+
+    const stored = await Turn.findById(stuck.turn.queuedTurnId).lean();
+    expect(stored).toMatchObject({
+      status: 'dead',
+      terminalReceipt: { outcome: 'dead', failure: { code: 'ADMISSION_UNCONFIRMED' } },
+    });
+    expect(stored?.admissionStartedAt).toBeUndefined();
+    expect(stored?.reconciliationClaimId).toBeUndefined();
+    expect(stored?.activeSlot).toBeUndefined();
+
+    /* A late receipt can no longer turn it into an admitted turn. */
+    await expect(
+      methods.markAgentQueuedTurnAdmitted({
+        ...claim,
+        admissionId: deliveryKey,
+        admissionMode: 'ordinary',
+        settledAt: later,
+      }),
+    ).resolves.not.toMatchObject({ outcome: 'admitted' });
+    /* It is an ordinary dead row now: the owner dismisses it and the lane moves. */
+    await expect(pending()).resolves.toBe(false);
+    await expect(
+      methods.cancelAgentQueuedTurn({
+        user,
+        tenantId: 'tenant-1',
+        queuedTurnId: stuck.turn.queuedTurnId,
+      }),
+    ).resolves.toMatchObject({ outcome: 'cancelled' });
+    await expect(pending()).resolves.toBe(true);
+  });
+
   it('leases reconciliation fairly while preserving a late exact receipt', async () => {
     const quarantine = async (conversationId: string, clientRequestId: string) => {
       const queued = await methods.enqueueAgentQueuedTurn(
@@ -3456,6 +3572,61 @@ describe('queued turn precedence', () => {
     await expect(pending(LATER)).resolves.toBe(true);
     expect(find).toHaveBeenCalledTimes(2);
     expect(exists).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('turns of a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    spec: 'fast',
+    settings: { model: 'gpt-5', temperature: 0.2, promptPrefix: 'Be terse.' },
+    ephemeralAgent: { web_search: true, mcp: ['docs'] },
+    tools: ['web_search', 'execute_code'],
+  };
+  const reserved = () => ({
+    queuedTurnId: new mongoose.Types.ObjectId().toString(),
+    deliveryKey: `reserved-${counter}`,
+  });
+
+  it('stores the frozen run with the row and returns it on replay and claim', async () => {
+    const input = enqueueInput({
+      agentId: 'ephemeral',
+      ephemeralRun,
+      deliveryReservation: reserved(),
+    });
+    const { turn } = await methods.enqueueAgentQueuedTurn(input);
+    expect(turn.ephemeralRun).toEqual(ephemeralRun);
+
+    /** The snapshot is the server's, not the user's intent: a replay that
+     * derived different settings still finds the same row. */
+    const replay = await methods.enqueueAgentQueuedTurn({
+      ...input,
+      ephemeralRun: { ...ephemeralRun, settings: { model: 'gpt-5-mini' } },
+    });
+    expect(replay).toMatchObject({ replayed: true, turn: { ephemeralRun } });
+
+    const claimed = await methods.claimNextAgentQueuedTurn(claimInput(turn.queuedTurnId));
+    expect(claimed).toMatchObject({ outcome: 'acquired', claim: { ephemeralRun } });
+  });
+
+  it('refuses a run that does not name the tools it equipped', async () => {
+    const { tools: _tools, ...untooled } = ephemeralRun;
+    await expect(
+      methods.enqueueAgentQueuedTurn(
+        enqueueInput({
+          agentId: 'ephemeral',
+          ephemeralRun: untooled as typeof ephemeralRun,
+          deliveryReservation: reserved(),
+        }),
+      ),
+    ).rejects.toThrow('Agent queued turn ephemeral run is invalid');
+  });
+
+  it('refuses a model-only row that no versioned delivery was reserved for', async () => {
+    await expect(
+      methods.enqueueAgentQueuedTurn(enqueueInput({ agentId: 'ephemeral', ephemeralRun })),
+    ).rejects.toThrow('Ephemeral runs require a versioned delivery reservation');
+    await expect(Turn.countDocuments({})).resolves.toBe(0);
   });
 });
 

@@ -15,6 +15,7 @@ const mockAgentQuery = jest.fn((agentId: string) =>
 );
 jest.mock('~/data-provider', () => ({
   useGetAgentByIdQuery: (agentId: string) => mockAgentQuery(agentId),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 const pending: ChannelLinkView = {
   identity: {
@@ -103,6 +104,61 @@ test('missing ticket cannot issue any link API calls', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_channel_link_invalid');
   expect(api.preview).not.toHaveBeenCalled();
   expect(api.accept).not.toHaveBeenCalled();
+});
+
+test('renders only the centered loading view while initial preview is pending and stays mounted on refetch', async () => {
+  let resolvePreview!: (value: Awaited<ReturnType<ChannelIdentityClient['preview']>>) => void;
+  api.preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+  );
+  window.history.replaceState({}, '', '/channels/link#private-ticket');
+  const { client } = renderPage(
+    <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+  await waitFor(() => expect(window.location.hash).toBe(''));
+
+  await act(async () => {
+    resolvePreview({ ok: true, value: pending });
+  });
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+
+  api.preview.mockImplementationOnce(() => new Promise(() => {}));
+  act(() => {
+    void client.invalidateQueries([QueryKeys.channelLinkTicket]);
+  });
+  await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+});
+
+test('does not stick on the loading view when preview is disabled or principalKey is empty', () => {
+  api.preview.mockImplementation(() => new Promise(() => {}));
+  const disabled = renderPage(
+    <Link
+      api={api}
+      accountLabel="Account A"
+      principalKey="tenant:user-a"
+      ticket="ticket"
+      enabled={false}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  disabled.unmount();
+
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="" ticket="ticket" />);
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(api.preview).not.toHaveBeenCalled();
 });
 
 test('personal revocation requires confirmation and uses exact link revision', async () => {

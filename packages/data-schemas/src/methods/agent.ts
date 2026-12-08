@@ -34,6 +34,7 @@ import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { releaseAgentFavorites } from '~/utils/favorites';
+import { holdFiles, holdScope } from './fileHolds';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -633,13 +634,45 @@ function requiresSkillsDisable(scope: unknown): boolean {
  * `code_interpreter` is excluded (it belongs to the Assistants API, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
-const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
+export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
   EToolResources.execute_code,
   EToolResources.file_search,
   EToolResources.image_edit,
   EToolResources.context,
   EToolResources.ocr,
 ];
+
+/**
+ * Every file id an agent document, or an update to one, puts in its tool resources: a whole
+ * `tool_resources` value, a `$set` of one, and an `$addToSet` or `$push` of a single id or an
+ * `$each` list, each also by dotted path.
+ */
+export function toolResourceFileIds(update: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') ids.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value != null && typeof value === 'object' && '$each' in value) {
+      collect((value as { $each: unknown }).$each);
+    }
+  };
+  const scan = (fields: unknown): void => {
+    if (fields == null || typeof fields !== 'object') return;
+    for (const [path, value] of Object.entries(fields)) {
+      if (path === 'tool_resources') {
+        for (const key of TOOL_RESOURCE_KEYS) {
+          collect((value as AgentToolResources | null | undefined)?.[key]?.file_ids);
+        }
+      } else if (/^tool_resources\.[^.]+\.file_ids$/.test(path)) {
+        collect(value);
+      } else if (/^tool_resources\.[^.]+$/.test(path)) {
+        collect((value as { file_ids?: unknown } | null | undefined)?.file_ids);
+      }
+    }
+  };
+  for (const fields of [update, update.$set, update.$addToSet, update.$push]) scan(fields);
+  return ids;
+}
 
 /** Graphs read per cleanup pass; bounds application memory the way the server-side update did. */
 export const EDGE_CLEANUP_BATCH = 200;
@@ -1201,6 +1234,34 @@ export interface GetAgent {
   ): Promise<IAgent | null>;
 }
 
+type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
+
+type UpdateAgentOptions = {
+  updatingUserId?: string | null;
+  forceVersion?: boolean;
+  skipVersioning?: boolean;
+  /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
+  preserveMCPAccess?: boolean;
+  expectedMCPAccess?: ExpectedMCPAccess;
+  /** The tool list the caller read; the write lands only while the stored list equals it. */
+  expectedTools?: string[];
+};
+
+/** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
+ *  so the result is never null. */
+export interface UpdateAgent {
+  (
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  (
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options?: UpdateAgentOptions,
+  ): Promise<IAgent | null>;
+}
+
 export function createAgentMethods(
   mongoose: typeof import('mongoose'),
   deps: AgentDeps,
@@ -1231,18 +1292,7 @@ export function createAgentMethods(
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
-  updateAgent: (
-    searchParameter: FilterQuery<IAgent>,
-    updateData: Record<string, unknown>,
-    options?: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    },
-  ) => Promise<IAgent | null>;
+  updateAgent: UpdateAgent;
   updateAgentAvatar: (params: {
     id: string;
     avatar: { filepath: string; source: string };
@@ -1435,6 +1485,15 @@ export function createAgentMethods(
         extractMCPServerNames(agentData.tools as string[] | undefined),
     };
 
+    /** An agent keeps what its tool resources reference for as long as it lives. */
+    if (agentData.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(agentData),
+        holdScope(String(agentData.author)),
+        {},
+      );
+    }
     return await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(agentData),
@@ -1508,6 +1567,8 @@ export function createAgentMethods(
   /**
    * Get an agent document with a `version` count, excluding the heavy `versions` array.
    * Used when loading the editor so large version histories aren't transferred eagerly.
+   * An aggregate ignores the schema's `select: false`, so the favorite counters are
+   * excluded here.
    */
   async function getAgentWithVersionCount(
     searchParameter: FilterQuery<IAgent>,
@@ -1516,7 +1577,7 @@ export function createAgentMethods(
     const [agent] = await Agent.aggregate<IAgent & { version: number }>([
       { $match: searchParameter },
       { $addFields: { version: { $size: { $ifNull: ['$versions', []] } } } },
-      { $project: { versions: 0 } },
+      { $project: { versions: 0, favoriteCount: 0, favoriteRaisedAt: 0 } },
     ]);
     return agent ?? null;
   }
@@ -1667,17 +1728,20 @@ export function createAgentMethods(
    * or create a new agent if it doesn't exist.
    * When an agent is updated, a copy of the current state will be saved to the versions array.
    */
+  function updateAgent(
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  function updateAgent(
+    searchParameter: FilterQuery<IAgent>,
+    updateData: Record<string, unknown>,
+    options?: UpdateAgentOptions,
+  ): Promise<IAgent | null>;
   async function updateAgent(
     searchParameter: FilterQuery<IAgent>,
     updateData: Record<string, unknown>,
-    options: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    } = {},
+    options: UpdateAgentOptions = {},
   ): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const { updatingUserId = null, forceVersion = false, skipVersioning = false } = options;
@@ -1687,10 +1751,11 @@ export function createAgentMethods(
     let suppressedVersionEntry = false;
 
     const currentAgent = await Agent.findOne(searchParameter);
-    if (!currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess)) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    const fenced = Boolean(
+      options.preserveMCPAccess || options.expectedMCPAccess || options.expectedTools,
+    );
+    if (!currentAgent && fenced) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
@@ -1889,6 +1954,24 @@ export function createAgentMethods(
         ],
       };
     }
+    if (options.expectedTools) {
+      /** Two saves in one millisecond pass the `updatedAt` check; the tool list does not. */
+      const tools = options.expectedTools;
+      updateFilter = {
+        $and: [
+          updateFilter,
+          tools.length > 0 ? { tools } : { $or: [{ tools: [] }, { tools: null }] },
+        ],
+      };
+    }
+    if (currentAgent?.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(updateData),
+        holdScope(String(currentAgent.author)),
+        {},
+      );
+    }
     const updatedAgent = await withCodeEnvironmentReferences(
       mongoose,
       nextEnvironmentIds,
@@ -1910,10 +1993,8 @@ export function createAgentMethods(
       },
     );
 
-    if (currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess) && !updatedAgent) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    if (currentAgent && fenced && !updatedAgent) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
 
     /** `version` is a response-only field holding the count of `versions`. It is reported
@@ -2372,6 +2453,7 @@ export function createAgentMethods(
       projection.stateful_code_sessions = 1;
       projection.code_environment_id = 1;
       projection.code_workspace_id = 1;
+      projection.code_additional_workspace_ids = 1;
       projection.code_environment_ids = 1;
       projection.repositoryInstructions = 1;
       projection.agent_ids = 1;
@@ -3233,6 +3315,7 @@ export function createAgentMethods(
       'sdk_runtime',
       'code_environment_id',
       'code_workspace_id',
+      'code_additional_workspace_ids',
       'code_environment_ids',
       'repositoryInstructions',
       'git_identity',
@@ -3249,6 +3332,12 @@ export function createAgentMethods(
       Object.keys(unsetOnRestore).length > 0
         ? { $set: revertToVersion, $unset: unsetOnRestore }
         : { $set: revertToVersion };
+    await holdFiles(
+      mongoose,
+      toolResourceFileIds(revertToVersion),
+      holdScope(String(agent.author)),
+      {},
+    );
     const revertedAgent = await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(revertToVersion),

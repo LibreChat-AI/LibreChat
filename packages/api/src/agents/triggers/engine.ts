@@ -37,6 +37,7 @@ function startedHandling(
     !('bindingId' in envelope.target) ||
     result.mode !== 'continue' ||
     result.status === 'settled' ||
+    result.status === 'skipped_balance' ||
     result.streamId == null ||
     result.generationCreatedAt == null
   ) {
@@ -65,6 +66,8 @@ export class AgentTriggerDeliveryDeferredError extends Error {
 export type AgentTriggerDeliveryStatus =
   | 'staging'
   | 'capability_staging'
+  /** A join-only delivery being published: staging, kept apart from older publishers. */
+  | 'joining'
   | 'batched'
   | 'pending'
   | 'capability_pending'
@@ -92,9 +95,11 @@ export interface AgentTriggerDeliveryRecord {
   orderingKey: string;
   laneSequence: number;
   envelope: unknown;
+  completionSettleUntil?: Date;
   requiredWorkerCapability?: string;
   status: AgentTriggerDeliveryStatus;
   attempts: number;
+  requeueCount?: number;
   availableAt: Date;
   createdAt: Date;
   envelopeBytes?: number;
@@ -158,6 +163,7 @@ export interface AgentTriggerDeliveryStore {
     claimToken: string;
     attempt: number;
     availableAt: Date;
+    completionSettleUntil?: Date;
   }) => Promise<boolean | 'expedited'>;
   complete: (input: {
     id: string;
@@ -212,6 +218,7 @@ export interface AgentTriggerDeliveryEngineDeps {
       attempt?: number;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
@@ -504,8 +511,12 @@ export function createAgentTriggerDeliveryEngine(
         result = await deps.dispatch(dispatchEnvelope, {
           signal: controller.signal,
           attempt,
+          ...((delivery.requeueCount ?? 0) > 0 && { requeued: true }),
           maxAttempts,
           deliveryClaimToken: delivery.claimToken,
+          ...(delivery.completionSettleUntil != null && {
+            completionSettleUntil: delivery.completionSettleUntil,
+          }),
           ...(delivery.requiredWorkerCapability != null && {
             requiredWorkerCapability: delivery.requiredWorkerCapability,
           }),
@@ -527,7 +538,9 @@ export function createAgentTriggerDeliveryEngine(
           } else if (runtimeNotReady) {
             delayMs = readinessDeferMs(error, attemptedAt);
           }
-          const availableAt = new Date(attemptedAt.getTime() + delayMs);
+          const availableAt =
+            (error instanceof AgentTriggerExecutionError && error.deferUntil) ||
+            new Date(attemptedAt.getTime() + delayMs);
           noteEligibleAt(availableAt);
           const deferred = await deps.store.defer({
             id: delivery.id,
@@ -535,6 +548,10 @@ export function createAgentTriggerDeliveryEngine(
             claimToken: delivery.claimToken,
             attempt,
             availableAt,
+            ...(error instanceof AgentTriggerExecutionError &&
+              error.deferUntil != null && {
+                completionSettleUntil: error.deferUntil,
+              }),
           });
           if (deferred) {
             let reason = 'pre_dispatch';

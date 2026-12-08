@@ -153,6 +153,7 @@ jobs:
               - 'scripts/pre-push*.mts'
               - 'scripts/staged-checks.test.mts'
               - 'scripts/static-checks.mts'
+              - 'scripts/typecheck*.mts'
               - '.husky/pre-push'
               - '.github/workflows/static-checks.yml'
             unused_packages:
@@ -379,8 +380,9 @@ jobs:
           # script-only PR activates no group — so neither would exercise the
           # execution path this step exists to protect.
           node scripts/static-checks.mts package.json --only json
-          # The pre-push hook, driven through real pushes to local bare remotes.
-          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts
+          # The pre-push hook, driven through real pushes to local bare remotes,
+          # and the typecheck fallback it runs when Bun has no `check`.
+          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts
 
       - name: Validate ESLint config on config changes
         id: eslint_config

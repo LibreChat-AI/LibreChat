@@ -1,14 +1,7 @@
 import { useCallback } from 'react';
 import { Tools } from 'librechat-data-provider';
+import { InfoHoverCard, Switch } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
-import {
-  Switch,
-  HoverCard,
-  HoverCardPortal,
-  HoverCardContent,
-  HoverCardTrigger,
-  CircleHelpIcon,
-} from '@librechat/client';
 import type { AgentForm } from '~/common';
 import { useAgentCapabilities, useGetAgentsConfig, useLocalize } from '~/hooks';
 import { withNativeBooleanOptOut } from '~/hooks/Agents/useMCPToolOptions';
@@ -48,34 +41,19 @@ export default function Background() {
   }
 
   return (
-    <HoverCard openDelay={50}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <div className="text-sm">{localize('com_ui_code_background')}</div>
-          <HoverCardTrigger>
-            <span className="text-text-tertiary">
-              <CircleHelpIcon className="h-4 w-4" />
-            </span>
-          </HoverCardTrigger>
-        </div>
-        <HoverCardPortal>
-          <HoverCardContent side={ESide.Top} className="w-80">
-            <div className="space-y-2">
-              <p className="text-text-secondary text-sm">
-                {localize('com_nav_info_code_background')}
-              </p>
-            </div>
-          </HoverCardContent>
-        </HoverCardPortal>
-        <Switch
-          id="code-background-tools"
-          checked={enabled}
-          onCheckedChange={handleChange}
-          className="ms-4"
-          data-testid="code-background-tools"
-          aria-label={localize('com_ui_code_background')}
-        />
+    <div className="flex items-center justify-between">
+      <div className="flex items-center space-x-2">
+        <div className="text-sm">{localize('com_ui_code_background')}</div>
+        <InfoHoverCard side={ESide.Top} text={localize('com_nav_info_code_background')} />
       </div>
-    </HoverCard>
+      <Switch
+        id="code-background-tools"
+        checked={enabled}
+        onCheckedChange={handleChange}
+        className="ms-4"
+        data-testid="code-background-tools"
+        aria-label={localize('com_ui_code_background')}
+      />
+    </div>
   );
 }

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
-import type { IUser, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  IUser,
+  ResponseStorage,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { ResumedAgentExecutionIdentity } from '../remote/lifecycle';
 import type { TurnConversationRequest } from '~/conversations/save';
@@ -10,6 +15,7 @@ import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { responseTenantId, isResponseTenantId } from './scope';
+import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 
 const audience = 'librechat-responses-worker';
@@ -70,14 +76,14 @@ interface WorkerAdmission {
   interactive: boolean;
   resume?: ResumedAgentExecutionIdentity & { intentId: string; checkpointNamespace: string };
 }
-const admitted = new WeakMap<Request, WorkerAdmission>();
+const admitted = new WeakMap<object, WorkerAdmission>();
 
 export interface BackgroundResponseWorkerDependencies {
   storage: ResponseStorage;
   signingSecret: () => string;
   findUser: (userId: string) => Promise<IUser | null>;
   /** Check original key existence/expiry, current principal, and resolved auth/Agent policy. */
-  authorize: (record: StoredResponseRecord, user: IUser) => Promise<boolean>;
+  authorize: (record: StoredResponseRecord, user: IUser) => Promise<AppConfig | boolean>;
   /** Install only alongside a capable resume executor and complete current checkpoint validation. */
   admitResume?: (
     record: StoredResponseRecord,
@@ -140,7 +146,7 @@ export function mintBackgroundResponseWorkerToken(
   );
 }
 
-export function getBackgroundResponseWorkerRecord(req: Request): StoredResponseRecord | undefined {
+export function getBackgroundResponseWorkerRecord(req: object): StoredResponseRecord | undefined {
   return admitted.get(req)?.record;
 }
 
@@ -190,26 +196,30 @@ export function createBackgroundResponseWorkerAuth(
           !isResponseTenantId(record.tenantId) ||
           responseTenantId(user.tenantId) !== claims.tenantId ||
           responseTenantId(record.tenantId) !== claims.tenantId ||
-          record.sourceKeyId !== claims.sourceKeyId ||
-          !(await deps.authorize(record, user))
+          record.sourceKeyId !== claims.sourceKeyId
         )
           return deny();
+        const authorization = await deps.authorize(record, user);
+        if (!authorization) return deny();
         // Initial delivery replay only attaches. Never let an expired generation claim
         // turn an already-enrolled (possibly paused/resumed) response into a replacement job.
         if (claims.purpose === purpose && record.generationCreatedAt != null) {
           res.status(409).json({ code: 'RUN_ALREADY_ADMITTED' });
           return;
         }
-        let resume: WorkerAdmission['resume'];
-        if (claims.purpose === resumePurpose) {
-          const original = record;
-          if (
-            !deps.admitResume ||
+        if (
+          claims.purpose === resumePurpose &&
+          (!deps.admitResume ||
             record.generationCreatedAt !== claims.generationCreatedAt ||
             record.resume?.intentId !== claims.intentId ||
-            record.resume.providerExecutionId !== claims.providerExecutionId
-          )
-            return deny();
+            record.resume.providerExecutionId !== claims.providerExecutionId)
+        )
+          return deny();
+        // The route guard is too late for worker hydration and checkpoint admission.
+        if (authorization !== true && rejectResponsesOutputProtection(res, authorization)) return;
+        let resume: WorkerAdmission['resume'];
+        if (claims.purpose === resumePurpose && deps.admitResume) {
+          const original = record;
           const result = await deps.admitResume(record, user, claims.intentId);
           if (!result.ok) return deny();
           record = result.record;

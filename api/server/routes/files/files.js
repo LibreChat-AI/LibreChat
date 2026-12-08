@@ -9,7 +9,7 @@ const {
   getDeletionCandidates,
   getActivePreview,
   checkTrashedCodeOutput,
-  handleFileListRequest,
+  sendFileList,
   sendFileCatalog,
   refreshS3FileUrls,
   handleFilesUsageRequest,
@@ -93,27 +93,16 @@ const isAgentToolResourceKey = (toolResource) =>
   typeof toolResource === 'string' && AGENT_TOOL_RESOURCE_KEYS.has(toolResource);
 
 /** Register the list endpoint as a thin adapter around the shared file-list policy. */
-router.get('/', async (req, res) => {
-  try {
-    const responseFiles = await handleFileListRequest({
-      userId: req.user.id,
-      rawLimit: req.query.limit,
-      fileStrategy: req.config?.fileStrategy,
-      maxLimit: req.config?.fileListLimit,
-      dependencies: {
-        getFiles: db.getFiles,
-        batchUpdateFiles: db.batchUpdateFiles,
-        refreshS3FileUrls,
-        getLogStores,
-        logger,
-      },
-    });
-    res.status(200).send(responseFiles);
-  } catch (error) {
-    logger.error('[/files] Error getting files:', error);
-    res.status(400).json({ message: 'Error in request', error: error.message });
-  }
-});
+router.get('/', (req, res) =>
+  sendFileList(req, res, {
+    getFiles: db.getFiles,
+    listFilesPage: db.listFilesPage,
+    batchUpdateFiles: db.batchUpdateFiles,
+    refreshS3FileUrls,
+    getLogStores,
+    logger,
+  }),
+);
 
 /**
  * Get files specific to an agent

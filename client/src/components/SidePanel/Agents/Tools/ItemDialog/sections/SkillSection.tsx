@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
-import { Alert, Button } from '@librechat/client';
 import type { SkillItem } from '../../items/types';
 import SkillMarkdownRenderer from '~/components/Skills/display/SkillMarkdownRenderer';
 import { parseFrontmatter } from '~/components/Skills/utils';
 import { useGetSkillByIdQuery } from '~/data-provider';
 import Loading from '~/components/Channels/Loading';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 interface Props {
@@ -35,12 +35,10 @@ export default function SkillSection({ item }: Props) {
       )}
       {skill.isLoading && <Loading />}
       {skill.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_skill_content_error')}</Alert>
-          <Button type="button" variant="outline" onClick={() => void skill.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+        <ErrorCard
+          message={localize('com_ui_skill_content_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void skill.refetch() }}
+        />
       )}
       {body && (
         <div className="border-border-light bg-surface-secondary max-h-80 overflow-y-auto rounded-xl border px-4 py-3">

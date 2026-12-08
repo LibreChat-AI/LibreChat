@@ -32,7 +32,7 @@ import type {
   StatefulCodeEnvironment,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
-import type { Response as ServerResponse, Request } from 'express';
+import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
   ChatCompletionResponse,
   OpenAIResponseContext,
@@ -438,10 +438,18 @@ function inspectSubmittedRequest(
   return false;
 }
 
+export interface ConvertedChatMessage {
+  role: ChatMessage['role'];
+  content: string | unknown[];
+  name?: string;
+  tool_calls?: unknown[];
+  tool_call_id?: string;
+}
+
 /**
  * Convert OpenAI messages to LibreChat format
  */
-export function convertMessages(messages: ChatMessage[]): unknown[] {
+export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[] {
   return messages.map((msg) => {
     let content: string | unknown[];
     if (typeof msg.content === 'string') {
@@ -460,14 +468,84 @@ export function convertMessages(messages: ChatMessage[]): unknown[] {
       content = '';
     }
 
+    const toolCalls = Array.isArray(msg.tool_calls)
+      ? msg.tool_calls.map((call) => {
+          if (call == null || typeof call !== 'object') {
+            return call;
+          }
+          const sanitized = { ...(call as unknown as Record<string, unknown>) };
+          delete sanitized.mcpServerName;
+          return sanitized;
+        })
+      : msg.tool_calls;
+
     return {
       role: msg.role,
       content,
       ...(msg.name && { name: msg.name }),
-      ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
+      ...(toolCalls && { tool_calls: toolCalls }),
       ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
     };
   });
+}
+
+/** Text of a system message's content, or `null` when it carries anything but text. */
+function getSystemMessageText(content: unknown): string | null {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (content == null) {
+    return '';
+  }
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  const texts: string[] = [];
+  for (const part of content) {
+    if (part == null || typeof part !== 'object' || (part as { type?: unknown }).type !== 'text') {
+      return null;
+    }
+    const text = (part as { text?: unknown }).text;
+    texts.push(typeof text === 'string' ? text : '');
+  }
+  return texts.join('\n');
+}
+
+/**
+ * Moves a request's leading `system` messages into the agent's instructions.
+ *
+ * The run sends the agent's instructions (with any tool context) as its own system
+ * message ahead of the request's messages, so a client system message would reach the
+ * model as a second one. Chat templates that accept a single system message at the
+ * start, such as Qwen's, reject that request. A leading system message with non-text
+ * content stops the merge and stays in place.
+ */
+export function mergeLeadingSystemMessages<
+  T extends { role: string; content?: unknown },
+  I extends string | null | undefined = string | undefined,
+>(messages: T[], instructions?: I): { messages: T[]; instructions: string | I } {
+  const texts: string[] = [];
+  for (const message of messages) {
+    if (message.role !== 'system') {
+      break;
+    }
+    const text = getSystemMessageText(message.content);
+    if (text == null) {
+      break;
+    }
+    texts.push(text);
+  }
+  if (texts.length === 0) {
+    return { messages, instructions: instructions as I };
+  }
+  const merged = [instructions ?? '', ...texts]
+    .map((text) => text.trim())
+    .filter((text) => text !== '')
+    .join('\n\n');
+  return {
+    messages: messages.slice(texts.length),
+    instructions: merged !== '' ? merged : (instructions as I),
+  };
 }
 
 /**
@@ -638,6 +716,44 @@ export function buildNonStreamingResponse(
   };
 }
 
+function rejectChatCompletionOutputProtection(
+  res: ServerResponse,
+  config?: AssistantConfig,
+): boolean {
+  if (!requiresAssistantProtection(config)) return false;
+
+  const toolText = config?.config?.outputProtection?.toolText != null;
+  sendErrorResponse(
+    res,
+    400,
+    toolText
+      ? 'Tool output protection is not supported on this endpoint.'
+      : 'Assistant reply protection is not supported on this endpoint.',
+    'invalid_request_error',
+    toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+  );
+  return true;
+}
+
+export const admitChatCompletionOutputProtection: RequestHandler = (req, res, next) => {
+  const { config } = req as Request & { config?: AssistantConfig };
+  if (!rejectChatCompletionOutputProtection(res, config)) next();
+};
+
+type ChatCompletionController = (
+  req: Request & { config?: AssistantConfig },
+  res: ServerResponse,
+) => Promise<void>;
+
+export function withChatCompletionOutputAdmission(
+  controller: ChatCompletionController,
+): ChatCompletionController {
+  return async (req, res) => {
+    if (rejectChatCompletionOutputProtection(res, req.config)) return;
+    await controller(req, res);
+  };
+}
+
 /**
  * Main handler for OpenAI-compatible chat completions with agents.
  *
@@ -656,16 +772,7 @@ export async function createAgentChatCompletion(
   res: ServerResponse,
   deps: ChatCompletionDependencies,
 ): Promise<void> {
-  if (requiresAssistantProtection(deps.appConfig)) {
-    sendErrorResponse(
-      res,
-      400,
-      'Assistant reply protection is not supported on this endpoint.',
-      'invalid_request_error',
-      ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    );
-    return;
-  }
+  if (rejectChatCompletionOutputProtection(res, deps.appConfig)) return;
 
   // Validate request
   const validation = validateRequest(req.body);
@@ -909,8 +1016,15 @@ export async function createAgentChatCompletion(
 
     const target = tracker ?? aggregator!;
 
-    // Convert messages to internal format
-    const messages = convertMessages(request.messages);
+    // Convert messages to internal format and fold leading system prompts into agent instructions
+    const { messages, instructions } = mergeLeadingSystemMessages(
+      convertMessages(request.messages),
+      initializedAgent.instructions,
+    );
+    const runAgent =
+      instructions === initializedAgent.instructions
+        ? initializedAgent
+        : { ...initializedAgent, instructions };
 
     // Create and run the agent
     if (deps.createRun) {
@@ -933,7 +1047,7 @@ export async function createAgentChatCompletion(
           onTraversalFailure: deps.onTraversalFailure,
           resolvedFiles: modelBoundFiles,
         }),
-        agents: [initializedAgent],
+        agents: [runAgent],
         messages,
         runId: requestId,
         signal: abortController.signal,

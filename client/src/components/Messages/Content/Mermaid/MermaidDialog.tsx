@@ -45,17 +45,24 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
     const showCodeButtonRef = useRef<HTMLButtonElement>(null);
     const copyButtonRef = useRef<HTMLButtonElement>(null);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
+    const panLayerRef = useRef<HTMLDivElement>(null);
 
     const {
       zoom,
       pan,
       isPanning,
+      setContainerRef,
       handleZoomIn,
       handleZoomOut,
       handleResetZoom,
-      handleWheel,
       handleMouseDown,
-    } = useMermaidZoom();
+      handlePointerDown,
+      handleKeyDown,
+    } = useMermaidZoom({
+      panLayerRef,
+      includeScaleInTransform: false,
+      wheelZoomMode: 'always',
+    });
 
     useEffect(() => {
       if (open) {
@@ -135,18 +142,28 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
             </div>
           )}
           <div
+            ref={setContainerRef}
+            role="group"
+            tabIndex={0}
+            aria-label={localize('com_ui_mermaid_diagram')}
             className={cn(
-              'bg-surface-primary-alt relative min-h-0 flex-1 overflow-hidden p-4',
+              'bg-surface-primary-alt focus-visible:ring-text-primary relative min-h-0 flex-1 touch-none overflow-hidden p-4 focus-visible:ring-2 focus-visible:outline-hidden',
               isPanning ? 'cursor-grabbing' : 'cursor-grab',
             )}
-            onWheel={handleWheel}
+            onPointerDown={handlePointerDown}
             onMouseDown={handleMouseDown}
+            onKeyDown={handleKeyDown}
           >
             <div
-              className="flex h-full w-full items-center justify-center"
+              ref={panLayerRef}
+              className={cn(
+                'flex h-full w-full items-center justify-center',
+                isPanning
+                  ? 'transition-none'
+                  : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
+              )}
               style={{
                 transform: `translate(${pan.x}px, ${pan.y}px)`,
-                transition: isPanning ? 'none' : 'transform 0.1s ease-out',
               }}
             >
               <img

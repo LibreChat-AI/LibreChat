@@ -27,7 +27,25 @@ import type {
   TriggerRunReservation,
   TriggerRunGeneration,
 } from '~/types/triggerRun';
-import type { IScheduleRun, IScheduleRunDocument } from '~/types/schedule';
+import type {
+  FixedScheduleDrain,
+  FixedSchedulePrivateDrain,
+  FixedScheduleResume,
+  IScheduleRunDocument,
+  IScheduleRunReply,
+  IScheduleRun,
+} from '~/types/schedule';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { runAsSystem } from '~/config/tenantContext';
+import logger from '~/config/winston';
+
+/** A verified connection's immutable subscription IDs and the original Stop event time. */
+export interface EventStopScope {
+  subjects: readonly string[];
+  tenantId?: string;
+  item: string;
+  cutoff: number;
+}
 
 export const DUPLICATE_KEY = 11000;
 
@@ -53,10 +71,11 @@ type Unique = { fields: readonly string[]; name: string };
 
 /**
  * Whether a duplicate-key error was raised by one of the indexes given. The fields are compared
- * as a set, since a rule can be kept under more than one key order. DocumentDB can omit
- * keyPattern; the deployed index names are the fallback.
+ * as a set, since a rule can be kept under more than one key order, unless `ordered` asks for
+ * the one index whose key is in that order: the server lists a key pattern in its index's order.
+ * DocumentDB can omit keyPattern; the deployed index names are the fallback.
  */
-function matchesRunDuplicate(error: unknown, indexes: readonly Unique[]): boolean {
+function matchesRunDuplicate(error: unknown, indexes: readonly Unique[], ordered = false): boolean {
   const err = error as DuplicateKeyError;
   if (err?.code !== DUPLICATE_KEY) {
     return false;
@@ -67,7 +86,9 @@ function matchesRunDuplicate(error: unknown, indexes: readonly Unique[]): boolea
     return indexes.some(
       ({ fields }) =>
         keys.length === fields.length &&
-        fields.every((field) => Object.prototype.hasOwnProperty.call(keyPattern, field)),
+        fields.every((field, at) =>
+          ordered ? keys[at] === field : Object.prototype.hasOwnProperty.call(keyPattern, field),
+        ),
     );
   }
   const message = err.errmsg || err.message;
@@ -76,16 +97,34 @@ function matchesRunDuplicate(error: unknown, indexes: readonly Unique[]): boolea
 }
 
 /**
- * The schedule rules, each held by its legacy index and by the schedule-only index that
- * succeeds it. Both exist until the release after this one drops the legacy pair, so a
- * conflict may be raised by either.
+ * The run indexes earlier releases declared, as they were deployed. Each holds a schedule rule
+ * on every row, so a row with no `scheduleId`, as a subscription's is, is held to it as a null.
+ */
+const RETIRED: readonly Unique[] = [
+  { fields: ['scheduleId', 'scheduledFor'], name: 'scheduleId_1_scheduledFor_1' },
+  { fields: ['scheduleId'], name: 'scheduleId_1' },
+];
+const RETIRED_RUN_INDEXES = RETIRED.map(({ name }) => name);
+
+/** The server's code for a drop that names an index the collection does not have. */
+const INDEX_NOT_FOUND = 27;
+
+/** How long a process waits after a refused drop before it asks for one again. */
+const RETIRE_RETRY_MS = 60_000;
+
+/**
+ * The schedule rules, each under the schedule-only index that holds it and under the index
+ * earlier releases held it by. The earlier pair stays until an event subscription first writes
+ * a run, a drop the database refuses leaves it, and a replica still on a release that declares
+ * it builds it again when it restarts. Where both stand the server names the one built first,
+ * so a conflict under either name is the same rule.
  */
 const OCCURRENCE: readonly Unique[] = [
-  { fields: ['scheduleId', 'scheduledFor'], name: 'scheduleId_1_scheduledFor_1' },
+  RETIRED[0],
   { fields: ['scheduledFor', 'scheduleId'], name: 'occurrence' },
 ];
 const ACTIVE: readonly Unique[] = [
-  { fields: ['scheduleId'], name: 'scheduleId_1' },
+  RETIRED[1],
   { fields: ['scheduleId', 'status'], name: 'active' },
 ];
 
@@ -97,6 +136,12 @@ function isOccurrenceDuplicate(error: unknown): boolean {
 /** A duplicate-key error whose conflict is the single-active-run rule. */
 function isActiveRunConflict(error: unknown): boolean {
   return matchesRunDuplicate(error, ACTIVE);
+}
+
+/** A duplicate-key error raised by an index earlier releases declared, told from the
+ *  schedule-only index on the same fields by its key order. */
+function isRetiredRunConflict(error: unknown): boolean {
+  return matchesRunDuplicate(error, RETIRED, true);
 }
 
 /** A duplicate-key error whose conflict is the one-row-per-delivery partial index. */
@@ -114,9 +159,9 @@ type Listed = { key?: Record<string, unknown>; unique?: boolean; partialFilterEx
 
 /**
  * Whether an index would hold a row with no `scheduleId` to a schedule rule: a unique index on
- * `scheduleId` whose filter does not require one, as the two legacy indexes are. A
- * subscription's row has no `scheduleId`, so under such an index it would collide, as a null,
- * with every other row that has none.
+ * `scheduleId` whose filter does not require one, as the two that earlier releases declared
+ * are. A subscription's row has no `scheduleId`, so under such an index it would collide, as a
+ * null, with every other row that has none.
  */
 function holdsUnscheduled(index: Listed): boolean {
   const filter = index.partialFilterExpression as Record<string, unknown> | undefined;
@@ -135,6 +180,7 @@ const columns: Record<Field, string> = {
   tenantId: 'tenantId',
   status: 'status',
   conversationId: 'conversationId',
+  manualAdmitted: 'manualAdmitted',
   chatProjectId: 'chatProjectId',
   mcp: 'mcp',
   error: 'error',
@@ -145,6 +191,8 @@ const columns: Record<Field, string> = {
   abortSource: 'abortSource',
   abortPersistedAt: 'abortPersistedAt',
   jobCreatedAt: 'jobCreatedAt',
+  stopItem: 'stopItem',
+  reply: 'reply',
 };
 
 /**
@@ -166,6 +214,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   tenantId: (row) => row.tenantId,
   status: (row) => row.status,
   conversationId: (row) => row.conversationId,
+  manualAdmitted: (row) => row.manualAdmitted,
   chatProjectId: (row) => row.chatProjectId,
   mcp: (row) => row.mcp,
   error: (row) => row.error,
@@ -176,6 +225,12 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   abortSource: (row) => row.abortSource,
   abortPersistedAt: (row) => row.abortPersistedAt,
   jobCreatedAt: (row) => row.jobCreatedAt,
+  stopItem: (row) => row.stopItem,
+  // Where a reply goes is the run's own business; an owner's read is told how it went.
+  reply: (row) =>
+    row.reply?.state == null
+      ? undefined
+      : { state: row.reply.state, ...(row.reply.code != null && { code: row.reply.code }) },
 };
 
 function set<K extends Field>(run: Partial<TriggerRun>, field: K, row: Row): void {
@@ -244,6 +299,13 @@ const refusals = (): Record<string, unknown>[] => [
   },
 ];
 
+// Keep an acquiring or recovering reservation active and discoverable until its
+// creator is admitted or cancellation has finished releasing the hold.
+const fixedHoldPending = [
+  { fixedScheduleAdmission: 'acquiring' },
+  { fixedScheduleTarget: { $exists: true }, fixedScheduleCancelledTarget: { $exists: true } },
+];
+
 /**
  * Holds a recovery replay off a run a resume claimed after the replay's snapshot was taken,
  * while a claim older than the cutoff, left by a worker that died, can still be recovered.
@@ -308,6 +370,17 @@ export type TriggerRuns = {
       row: TriggerRunRow,
     ): Promise<TriggerRunReservation | TriggerRunUnrecorded | TriggerRunBlocked>;
   };
+  /** Confirms the exact manual reservation whose hourly debit succeeded. */
+  confirmManualAdmission: (
+    ref: RecordedRunRef,
+    generation: TriggerRunGeneration,
+  ) => Promise<boolean>;
+  /** Closes the subscription reservation that did not pass the hourly admission check. */
+  declineAdmission: (
+    ref: RecordedRunRef,
+    status: 'skipped_cap' | 'refused',
+    options: { generation?: TriggerRunGeneration; keepReply: boolean; stopped?: true },
+  ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
   /**
@@ -322,17 +395,27 @@ export type TriggerRuns = {
   /** Records that everything a stop writes has landed, which lets the run settle. */
   abortSaved: (ref: TriggerRunRef) => Promise<void>;
   /** Moves a paused run back among the started ones, into the capacity slot given. */
-  claim: (ref: TriggerRunRef, capacitySlot: number) => Promise<TriggerRunClaim>;
+  claim: (
+    ref: TriggerRunRef,
+    capacitySlot: number,
+    fixed?: FixedScheduleResume,
+  ) => Promise<TriggerRunClaim>;
   /** Undoes a claim while the run still holds the slot it claimed; `false` when it does not. */
-  release: (ref: TriggerRunRef, capacitySlot: number) => Promise<boolean>;
+  release: (
+    ref: TriggerRunRef,
+    capacitySlot: number,
+    fixed?: FixedScheduleResume,
+  ) => Promise<boolean>;
   /**
    * Moves a subscription's paused run back among the started ones, for the generation that
    * resumes it. A run already started is answered the same, so a resume whose pause never
-   * reached the row goes on. `false` when no active run of that generation is on record: the
-   * run ended, or was never this generation's. A subscription's run holds no capacity slot;
-   * a schedule's is moved by `claim`, and is refused here.
+   * reached the row goes on. Returns the matched row's reply destination if it has one, or
+   * `null` when there is no matching active run. Schedules resume with `claim` instead.
    */
-  resume: (ref: TriggerRunRef, generation: TriggerRunGeneration) => Promise<boolean>;
+  resume: (
+    ref: TriggerRunRef,
+    generation: TriggerRunGeneration,
+  ) => Promise<{ reply?: Pick<IScheduleRunReply, 'item' | 'thread'> } | null>;
   /**
    * Adds MCP receipts to a live run bound to the conversation given. `true` when they are on
    * the row, including a settled row that already holds every one of them.
@@ -357,7 +440,12 @@ export type TriggerRuns = {
    * clears the mark once the subject's own step has landed. `null` when no active run is on
    * record, a resume holds the row, or the row is another generation's than the one named.
    */
-  finish: (ref: TriggerRunRef, outcome: TriggerRunOutcome) => Promise<TriggerRunSettlement | null>;
+  finish: (
+    ref: TriggerRunRef,
+    outcome: TriggerRunOutcome,
+    terminal?: FixedScheduleDrain | FixedSchedulePrivateDrain,
+    requireFixedDrain?: true,
+  ) => Promise<TriggerRunSettlement | null>;
   /**
    * Inserts the row of a run that never starts, marked as not yet settled with its subject.
    * A delivery that already has a row is answered from that row while it is the same skip,
@@ -369,16 +457,26 @@ export type TriggerRuns = {
     (ref: TriggerRunRef, row: EventRunSkip): Promise<TriggerRunOrigin | null | TriggerRunBlocked>;
   };
   /** Marks a run as settled with its subject, once the subject's own step has landed. */
-  settled: (ref: TriggerRunRef) => Promise<void>;
+  settled: (ref: TriggerRunRef, fixed?: boolean) => Promise<void>;
   /**
    * The latest runs of one subscription that belong to one owner, the latest fired first and
    * at most `limit`: started, ended, skipped and refused alike. Nothing for any other kind.
    */
   recent: (scope: TriggerRunScope, limit: number) => Promise<Array<Pick<TriggerRun, RecentField>>>;
   /**
-   * Whether a subscription's row can be written here: `false` while the collection still
-   * holds an index that would hold the row to a schedule's rule, when every write of one
-   * answers `blocked`. Remembered once it holds.
+   * The runs of one owner's subscription that these deliveries started, each answered under
+   * the key it was asked for. A delivery a window gathered into another's turn has no run of
+   * its own: it is answered with the run of the delivery it was gathered into. Nothing for any
+   * other kind, or for a key no run is kept under.
+   */
+  delivered: (
+    scope: TriggerRunScope,
+    keys: readonly string[],
+  ) => Promise<Array<{ key: string; run: Pick<TriggerRun, RecentField> }>>;
+  /**
+   * Whether a subscription's row can be written here: `false` while the collection holds an
+   * index that would hold the row to a schedule's rule and that its first write cannot drop,
+   * when every write of one answers `blocked`. Read only: it drops nothing.
    */
   recorded: () => Promise<boolean>;
   /**
@@ -388,6 +486,27 @@ export type TriggerRuns = {
    * never counted twice.
    */
   count: (ref: TriggerRunRef) => Promise<boolean>;
+  /**
+   * Claims posting an ended run's answer back, once: the reply record and the run's
+   * conversation for the one caller whose write moved the record to `sending`, `null` for
+   * every later one, for a run that has not ended, and for a run with no reply to post. Claim
+   * first, post after: a crash between the two leaves the reply unsent, never sent twice.
+   */
+  answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
+  /**
+   * Marks every run still answering `item` as asked to stop, in one update, and reads them back
+   * so their generations can be stopped. Their replies are not claimed: each run's own end
+   * posts once, as always, and posts that it stopped. `answered` says whether the item's latest
+   * eligible run already posted its reply, when none is running.
+   */
+  requestStop: (
+    scope: EventStopScope,
+  ) => Promise<{ running: TriggerRunStopping[]; answered: boolean }>;
+  /** Records how posting a claimed reply went. Only a record still `sending` moves. */
+  answered: (
+    ref: TriggerRunRef,
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
+  ) => Promise<void>;
   /**
    * A subscription's runs that someone has to finish, at most `limit` of each kind: ones still
    * active that fired before `before`, whose owner may have died, and ones that ended before
@@ -404,8 +523,45 @@ export type TriggerRuns = {
 };
 
 /** What an owner's read is handed of each of a subscription's latest runs. */
-type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId';
-const RECENT: readonly RecentField[] = ['delivery', 'status', 'firedAt', 'error', 'conversationId'];
+/** A claimed reply: where it goes, and the run's conversation and generation to read it from. */
+export type TriggerRunAnswering = {
+  reply: IScheduleRunReply;
+  /** How the run ended, as its row holds it: what a reply is posted for, whoever claimed it. */
+  status?: ScheduleRunStatus;
+  /** A person asked the item to stop while the run was going: the item is told it stopped. */
+  stopRequested?: boolean;
+  conversationId?: string;
+  /** When the run's generation was created, and when the run ended: its answer is between. */
+  jobCreatedAt?: Date;
+  settledAt?: Date;
+};
+
+/** A run answering an item that was asked to stop: the generation to stop, and its owner. */
+export type TriggerRunStopping = {
+  ref: RecordedRunRef;
+  owner: string;
+  tenantId?: string;
+  conversationId?: string;
+  jobCreatedAt?: Date;
+};
+
+type RecentField =
+  | 'delivery'
+  | 'status'
+  | 'firedAt'
+  | 'error'
+  | 'conversationId'
+  | 'reply'
+  | 'manualAdmitted';
+const RECENT: readonly RecentField[] = [
+  'delivery',
+  'status',
+  'firedAt',
+  'error',
+  'conversationId',
+  'manualAdmitted',
+  'reply',
+];
 
 /** What a sweep is handed of a stranded run. */
 type StrandedField =
@@ -415,7 +571,8 @@ type StrandedField =
   | 'firedAt'
   | 'revision'
   | 'conversationId'
-  | 'jobCreatedAt';
+  | 'jobCreatedAt'
+  | 'manualAdmitted';
 const STRANDED: readonly StrandedField[] = [
   'status',
   'owner',
@@ -424,26 +581,151 @@ const STRANDED: readonly StrandedField[] = [
   'revision',
   'conversationId',
   'jobCreatedAt',
+  'manualAdmitted',
 ];
 
 export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerRuns {
   const Run = () => mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
 
-  /** Set once the collection is known to hold a subscription's row; it does not go back. */
+  /** Set once the collection is known to hold a subscription's row, until a write finds an
+   *  index an earlier release declared built again. */
   let open = false;
+  /** The check under way, which concurrent writes share. */
+  let checking: Promise<boolean> | undefined;
+  /** When a drop was last refused: the next waits out `RETIRE_RETRY_MS`. */
+  let refusedAt = Number.NEGATIVE_INFINITY;
+  /** Whether the last drop this process asked for was refused. */
+  let rejected = false;
+  /** Whether this process has dropped a retired index, so another drop means one was rebuilt. */
+  let dropped = false;
+
+  const listed = async (): Promise<Array<Listed & { name?: string }>> =>
+    (await Run().listIndexes()) as Array<Listed & { name?: string }>;
+
+  /** Drops one run index by name. One already gone, as when a peer dropped it first, is the
+   *  outcome asked for. */
+  async function drop(name: string): Promise<void> {
+    try {
+      // eslint-disable-next-line no-restricted-syntax -- Index DDL; tenant isolation scopes reads and writes, not index drops.
+      await Run().collection.dropIndex(name);
+    } catch (error) {
+      if ((error as { code?: number })?.code !== INDEX_NOT_FOUND) throw error;
+    }
+  }
+
+  /**
+   * Drops the retired indexes the collection lists, once each. A refusal, whether lasting or
+   * transient, is logged by its code alone and not asked again for `RETIRE_RETRY_MS`: a write
+   * waits on no retry, it is answered blocked, and a database that will not drop them is not
+   * asked on every delivery.
+   */
+  async function retire(names: ReadonlySet<string | undefined>): Promise<void> {
+    if (Date.now() - refusedAt < RETIRE_RETRY_MS) return;
+    const again = dropped;
+    for (const name of RETIRED_RUN_INDEXES) {
+      if (!names.has(name)) continue;
+      try {
+        await drop(name);
+      } catch (error) {
+        refusedAt = Date.now();
+        rejected = true;
+        const code = (error as { code?: number })?.code;
+        logger.error(
+          `[events] run index ${name} was not dropped (code ${code ?? 'unknown'}): event subscription runs are refused until it is`,
+        );
+        return;
+      }
+      rejected = false;
+      dropped = true;
+      if (again) {
+        logger.warn(
+          `[events] run index ${name} was built again by a replica on an earlier release and dropped again: finish upgrading every replica`,
+        );
+      } else {
+        logger.info(`[events] dropped run index ${name}, which earlier releases declared`);
+      }
+    }
+  }
+
+  /** Whether the indexes listed let a subscription's row be written. */
+  function clear(indexes: Array<Listed & { name?: string }>): boolean {
+    const names = new Set(indexes.map((index) => index.name));
+    return names.has('occurrence') && names.has('active') && !indexes.some(holdsUnscheduled);
+  }
+
+  /** Whether a drop of the retired indexes may be asked for: both schedule-only indexes are
+   *  built, so each rule stays held without them, and one of them is listed. */
+  function droppable(names: ReadonlySet<string | undefined>): boolean {
+    return (
+      names.has('occurrence') &&
+      names.has('active') &&
+      RETIRED_RUN_INDEXES.some((name) => names.has(name))
+    );
+  }
+
+  /** Lists the indexes and, where retired ones stand in the way, drops them. */
+  async function check(): Promise<boolean> {
+    const indexes = await listed();
+    if (clear(indexes)) return true;
+    const names = new Set(indexes.map((index) => index.name));
+    if (!droppable(names)) return false;
+    await retire(names);
+    return clear(await listed());
+  }
+
+  /**
+   * Whether a subscription's row can be written here, read without changing anything: it can
+   * now, or the only indexes in its way are retired ones its first write drops, unless the
+   * last drop this process asked for was refused. Remembered once it can now.
+   */
+  async function recorded(): Promise<boolean> {
+    if (open) return true;
+    const indexes = await listed();
+    if (clear(indexes)) return (open = true);
+    const names = new Set(indexes.map((index) => index.name));
+    const blocking = indexes.filter(holdsUnscheduled);
+    return (
+      !rejected &&
+      droppable(names) &&
+      blocking.every((index) => RETIRED_RUN_INDEXES.includes(String(index.name)))
+    );
+  }
 
   /**
    * Whether a subscription's row may be inserted: the schedule-only indexes are built and no
-   * index left would hold a row with no `scheduleId` to a schedule's rule. Asked before each
-   * such insert until it holds, then remembered. Requiring the new indexes as well as the
-   * legacy ones' absence keeps a collection whose indexes are not built yet from passing.
+   * index would hold a row with no `scheduleId` to a schedule's rule. Where one that earlier
+   * releases declared is left, it is dropped first. That waits for the first subscription
+   * write, which comes only once events are enabled, so a deployment that has not enabled them
+   * keeps the pair a replica still on an earlier release reads its overlaps by. Asked before
+   * each such insert until it holds, then remembered. Requiring the schedule-only indexes as
+   * well keeps a collection whose indexes are not built yet from passing.
    */
   async function writable(): Promise<boolean> {
     if (open) return true;
-    const indexes = (await Run().listIndexes()) as Array<Listed & { name?: string }>;
-    const names = new Set(indexes.map((index) => index.name));
-    open = names.has('occurrence') && names.has('active') && !indexes.some(holdsUnscheduled);
+    checking ??= check().finally(() => {
+      checking = undefined;
+    });
+    open = await checking;
     return open;
+  }
+
+  /**
+   * Writes a subscription's row, or answers blocked while the collection cannot hold it. A
+   * write refused by an index earlier releases declared means a replica still on one built it
+   * again after this process found it gone: the guard is reset, the index dropped again, and
+   * the write made once more.
+   */
+  async function written<T>(write: () => Promise<T>): Promise<T | TriggerRunBlocked> {
+    for (let attempt = 0; ; attempt++) {
+      if (!(await writable())) return { conflict: 'blocked' };
+      try {
+        return await write();
+      } catch (error) {
+        if (!isRetiredRunConflict(error)) throw error;
+        open = false;
+        if (attempt > 0) return { conflict: 'blocked' };
+      }
+    }
   }
 
   async function get<K extends Field>(
@@ -485,10 +767,12 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     const at = where(ref);
     if (at == null) return { conflict: 'unrecorded' };
     const delivered = 'kind' in at;
-    if (delivered && !(await writable())) return { conflict: 'blocked' };
-    try {
+    const insert = async (): Promise<TriggerRunReservation> => {
       const doc = await Run().create({ ...fill(row, ref, at), status: 'started' });
       return { run: doc.toObject() };
+    };
+    try {
+      return delivered ? await written(insert) : await insert();
     } catch (error) {
       // A subscription's row is in none of the schedule-only indexes, so a second insert of
       // its delivery is refused by the delivery index alone, and it never answers `overlap`.
@@ -514,6 +798,53 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       }
       throw error;
     }
+  }
+
+  async function confirmManualAdmission(
+    ref: RecordedRunRef,
+    generation: TriggerRunGeneration,
+  ): Promise<boolean> {
+    const at = where(ref);
+    if (at == null || !('kind' in at)) return false;
+    const result = await Run().updateOne(
+      { ...at, status: 'started', manualAdmitted: false, ...generated(generation) },
+      { $set: { manualAdmitted: true } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async function declineAdmission(
+    ref: RecordedRunRef,
+    status: 'skipped_cap' | 'refused',
+    {
+      generation,
+      keepReply,
+      stopped,
+    }: { generation?: TriggerRunGeneration; keepReply: boolean; stopped?: true },
+  ): Promise<boolean> {
+    const at = where(ref);
+    if (at == null || !('kind' in at)) return false;
+    const result = await Run().updateOne(
+      {
+        ...at,
+        status: 'started',
+        ...generated(generation),
+        ...(stopped && { stopRequested: { $ne: true } }),
+      },
+      {
+        $set: {
+          status,
+          settledAt: new Date(),
+          bookkept: false,
+          ...(status === 'refused' && { error: stopped ? 'stopped' : 'binding_mismatch' }),
+        },
+        ...(status === 'refused' &&
+          !keepReply && {
+            $unset: { reply: 1, ...(stopped && { conversationId: 1 }) },
+          }),
+      },
+    );
+    return result.modifiedCount === 1;
   }
 
   async function detail(ref: TriggerRunRef, details: TriggerRunDetails): Promise<void> {
@@ -567,6 +898,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         {
           ...at,
           status: { $in: ACTIVE_RUN_STATUSES },
+          fixedScheduleAdmission: { $exists: false },
           $nor: [
             {
               abortSource: 'stop',
@@ -609,8 +941,53 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function abortSaved(ref: TriggerRunRef): Promise<void> {
     const at = where(ref);
     if (at == null) return;
-    await Run().updateOne(at, { $set: { abortPersistedAt: new Date() } }, { timestamps: false });
+    await Run().updateOne(
+      { ...at, fixedScheduleAdmission: { $exists: false } },
+      { $set: { abortPersistedAt: new Date() } },
+      { timestamps: false },
+    );
   }
+
+  function privateOccurrence(fixed: FixedSchedulePrivateDrain) {
+    return {
+      kind: null,
+      user: fixed.userId,
+      tenantId: fixed.tenantId ?? null,
+      conversationId: fixed.conversationId,
+      fixedScheduleTarget: fixed.conversationId,
+      fixedScheduleAdmission: 'admitted',
+      jobCreatedAt: new Date(fixed.createdAt),
+      'fixedJob.streamId': fixed.streamId,
+      'fixedJob.createdAt': fixed.createdAt,
+      'fixedJob.checkpointNamespace': fixed.checkpointNamespace,
+      fixedDrainExecution: null,
+    };
+  }
+
+  function matchesOccurrence(
+    at: ReturnType<typeof where>,
+    fixed: FixedSchedulePrivateDrain,
+  ): boolean {
+    return (
+      at != null &&
+      !('kind' in at) &&
+      at.scheduleId === fixed.scheduleId &&
+      at.scheduledFor.getTime() === fixed.scheduledFor.getTime()
+    );
+  }
+
+  function privateResume(fixed: FixedScheduleResume) {
+    return {
+      ...privateOccurrence(fixed),
+      'fixedJob.pausedActionId': fixed.actionId,
+      fixedPausedDrainExecution: fixed.providerExecutionId,
+      abortRequestedAt: null,
+      abortSource: null,
+      $nor: [...refusals(), ...fixedHoldPending],
+    };
+  }
+
+  const resumeWrite = { timestamps: false, writeConcern: { w: 'majority' as const, j: true } };
 
   /**
    * Stamps a paused run as RESUME-CLAIMED: its approval was consumed and a
@@ -619,20 +996,31 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
    * record ($unset below) is the completion signal; a crash leaves the stamp to
    * age out on the caller's staleness bound.
    */
-  async function claim(ref: TriggerRunRef, capacitySlot: number): Promise<TriggerRunClaim> {
+  async function claim(
+    ref: TriggerRunRef,
+    capacitySlot: number,
+    fixed?: FixedScheduleResume,
+  ): Promise<TriggerRunClaim> {
     const at = where(ref);
-    if (at == null) return { conflict: 'not-paused' };
+    if (at == null || (fixed && !matchesOccurrence(at, fixed))) return { conflict: 'not-paused' };
     try {
       const claimed = await Run().findOneAndUpdate(
-        { ...at, status: 'requires_action' },
+        {
+          ...at,
+          status: 'requires_action',
+          ...(fixed
+            ? { ...privateResume(fixed), resumeClaimedAt: null, fixedResumeAttempt: null }
+            : { fixedJob: null }),
+        },
         {
           $set: {
             status: 'started',
             capacitySlot,
             resumeClaimedAt: new Date(),
+            ...(fixed && { fixedResumeAttempt: fixed.attempt }),
           },
         },
-        { new: true, timestamps: false },
+        { new: true, ...(fixed ? resumeWrite : { timestamps: false }) },
       );
       return claimed == null ? { conflict: 'not-paused' } : { capacitySlot };
     } catch (error) {
@@ -650,29 +1038,44 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
    * Rolls back a claim only while the exact slot this caller claimed still belongs to this
    * run, so a committed or racing resume never has its capacity released by a losing request.
    */
-  async function release(ref: TriggerRunRef, capacitySlot: number): Promise<boolean> {
+  async function release(
+    ref: TriggerRunRef,
+    capacitySlot: number,
+    fixed?: FixedScheduleResume,
+  ): Promise<boolean> {
     const at = where(ref);
-    if (at == null) return false;
+    if (at == null || (fixed && !matchesOccurrence(at, fixed))) return false;
     const released = await Run().updateOne(
-      { ...at, status: 'started', capacitySlot },
+      {
+        ...at,
+        status: 'started',
+        capacitySlot,
+        ...(fixed
+          ? { ...privateResume(fixed), fixedResumeAttempt: fixed.attempt }
+          : { fixedJob: null }),
+      },
       {
         $set: { status: 'requires_action' },
-        $unset: { capacitySlot: 1, resumeClaimedAt: 1 },
+        $unset: { capacitySlot: 1, resumeClaimedAt: 1, ...(fixed && { fixedResumeAttempt: 1 }) },
       },
-      { timestamps: false },
+      fixed ? resumeWrite : { timestamps: false },
     );
     return (released.modifiedCount ?? 0) > 0;
   }
 
-  async function resume(ref: TriggerRunRef, generation: TriggerRunGeneration): Promise<boolean> {
+  const resume: TriggerRuns['resume'] = async (ref, generation) => {
     const at = where(ref);
-    if (at == null || !('kind' in at)) return false;
-    const resumed = await Run().updateOne(
-      { ...at, status: { $in: ACTIVE_RUN_STATUSES }, ...generated(generation) },
-      { $set: { status: 'started' } },
-    );
-    return (resumed.matchedCount ?? 0) > 0;
-  }
+    if (at == null || !('kind' in at)) return null;
+    const row = await Run()
+      .findOneAndUpdate(
+        { ...at, status: { $in: ACTIVE_RUN_STATUSES }, ...generated(generation) },
+        { $set: { status: 'started' } },
+        { projection: { _id: 0, 'reply.item': 1, 'reply.thread': 1 } },
+      )
+      .lean();
+    if (row == null) return null;
+    return row.reply == null ? {} : { reply: row.reply };
+  };
 
   async function receipt(
     ref: TriggerRunRef,
@@ -736,26 +1139,69 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   ): Promise<TriggerRunOrigin | null> {
     const at = where(ref);
     if (at == null) return null;
+    const fixed = hold.fixed;
+    if (fixed && !matchesOccurrence(at, fixed)) return null;
     const now = new Date();
     const paused = await Run().findOneAndUpdate(
       {
         ...at,
         status: { $in: ACTIVE_RUN_STATUSES },
-        $nor: refusals(),
-        ...unclaimed(hold.resumeClaimStaleBefore),
-        ...generated(hold.generation),
+        ...(fixed
+          ? {
+              ...privateOccurrence(fixed),
+              abortRequestedAt: null,
+              abortSource: null,
+              // The resume reserves its next provider ID before consuming the old action.
+              $or: [
+                {
+                  status: 'started',
+                  resumeClaimedAt: null,
+                  fixedResumeAttempt: null,
+                  'fixedJob.pausedActionId': null,
+                  fixedPausedDrainExecution: null,
+                },
+                {
+                  status: 'started',
+                  resumeClaimedAt: { $ne: null },
+                  fixedResumeAttempt: fixed.providerExecutionId,
+                  'fixedJob.pausedActionId': { $nin: [null, fixed.actionId] },
+                  fixedPausedDrainExecution: { $nin: [null, fixed.providerExecutionId] },
+                },
+                {
+                  status: 'requires_action',
+                  resumeClaimedAt: null,
+                  fixedResumeAttempt: null,
+                  'fixedJob.pausedActionId': fixed.actionId,
+                  fixedPausedDrainExecution: fixed.providerExecutionId,
+                },
+              ],
+            }
+          : {
+              fixedJob: null,
+              ...unclaimed(hold.resumeClaimStaleBefore),
+              ...generated(hold.generation),
+            }),
+        $nor: [...refusals(), ...fixedHoldPending],
       },
       {
         $set: {
           status: 'requires_action',
-          ...(hold.conversationId ? { conversationId: hold.conversationId } : {}),
-          ...(hold.checkpointNamespace != null
-            ? { checkpointNamespace: hold.checkpointNamespace }
-            : {}),
+          ...(fixed
+            ? {
+                checkpointNamespace: fixed.checkpointNamespace,
+                'fixedJob.pausedActionId': fixed.actionId,
+                fixedPausedDrainExecution: fixed.providerExecutionId,
+              }
+            : {
+                ...(hold.conversationId ? { conversationId: hold.conversationId } : {}),
+                ...(hold.checkpointNamespace != null
+                  ? { checkpointNamespace: hold.checkpointNamespace }
+                  : {}),
+              }),
         },
-        $unset: { capacitySlot: 1, resumeClaimedAt: 1 },
+        $unset: { capacitySlot: 1, resumeClaimedAt: 1, ...(fixed && { fixedResumeAttempt: 1 }) },
       },
-      { new: false },
+      { new: false, ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
     );
     if (paused == null) return null;
     // The row's own fire time: a pause is repeated every sweep for as long as it waits.
@@ -771,15 +1217,53 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function finish(
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
+    terminal?: FixedScheduleDrain | FixedSchedulePrivateDrain,
+    requireFixedDrain?: true,
   ): Promise<TriggerRunSettlement | null> {
     const at = where(ref);
     if (at == null) return null;
     const now = new Date();
+    const privateDrain = terminal && 'streamId' in terminal ? terminal : undefined;
+    if (privateDrain && (!requireFixedDrain || !matchesOccurrence(at, privateDrain))) return null;
     const live = {
       ...at,
-      status: { $in: ACTIVE_RUN_STATUSES },
-      ...unclaimed(outcome.resumeClaimStaleBefore),
-      ...generated(outcome.generation),
+      ...(privateDrain
+        ? {
+            ...privateOccurrence(privateDrain),
+            // A running private continuation must match its reserved provider,
+            // not the staged drain of the pause it resumed from.
+            $or: [
+              {
+                status: 'started',
+                resumeClaimedAt: null,
+                fixedResumeAttempt: null,
+                fixedPausedDrainExecution: null,
+                'fixedJob.pausedActionId': null,
+                'fixedJob.initialProviderExecutionId': privateDrain.providerExecutionId,
+              },
+              {
+                status: 'started',
+                resumeClaimedAt: { $ne: null },
+                fixedResumeAttempt: privateDrain.providerExecutionId,
+                fixedPausedDrainExecution: { $nin: [null, privateDrain.providerExecutionId] },
+                'fixedJob.pausedActionId': { $ne: null },
+              },
+              {
+                status: 'requires_action',
+                resumeClaimedAt: null,
+                fixedResumeAttempt: null,
+                fixedPausedDrainExecution: privateDrain.providerExecutionId,
+                'fixedJob.pausedActionId': { $ne: null },
+              },
+            ],
+          }
+        : {
+            status: { $in: ACTIVE_RUN_STATUSES },
+            ...unclaimed(outcome.resumeClaimStaleBefore),
+            ...generated(outcome.generation),
+            fixedJob: null,
+          }),
+      $and: [{ $nor: fixedHoldPending }],
     };
     const overridable =
       outcome.status === 'success' ||
@@ -812,25 +1296,106 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     });
     let status: TriggerRunOutcome['status'] = refused ? 'error' : outcome.status;
     let error = refused ? refusal : outcome.error;
-    let row = await Run()
-      .findOneAndUpdate(
-        { ...live, ...(overridable ? { $nor: refusals() } : {}) },
-        update(status, error),
-        { new: true },
-      )
-      .lean<Row>();
-    if (row == null && overridable) {
-      row = await Run()
-        .findOneAndUpdate({ $and: [live, { $or: refusals() }] }, update('error', refusal), {
-          new: true,
-        })
+    const exact =
+      terminal &&
+      !('kind' in at) &&
+      terminal.scheduleId === at.scheduleId &&
+      terminal.scheduledFor.getTime() === at.scheduledFor.getTime()
+        ? {
+            user: terminal.userId,
+            tenantId: terminal.tenantId ?? null,
+            fixedScheduleTarget: terminal.conversationId,
+            jobCreatedAt: new Date(terminal.createdAt),
+            fixedScheduleAdmission: 'admitted',
+          }
+        : undefined;
+    const write = async (provider?: string) => {
+      const match = exact
+        ? {
+            $and: [
+              live,
+              exact,
+              {
+                $or: [
+                  { abortSource: null, abortRequestedAt: null },
+                  {
+                    abortSource: 'stop',
+                    fixedStopExecution: terminal?.providerExecutionId,
+                    fixedStopAttempt: { $type: 'string', $ne: '' },
+                    $expr: { $eq: ['$fixedStopAttempt', '$fixedStopAcknowledged'] },
+                  },
+                  ...(privateDrain
+                    ? [
+                        {
+                          abortSource: 'deletion',
+                          fixedStopAttempt: null,
+                          fixedStopExecution: provider,
+                        },
+                      ]
+                    : []),
+                  // Other abort sources can still settle through the legacy path, but
+                  // cannot turn a staged drain into a terminal certificate.
+                  ...(!provider ? [{ abortSource: { $ne: 'stop' } }] : []),
+                ],
+              },
+              ...(provider && !privateDrain
+                ? [
+                    {
+                      $or: [
+                        { fixedPausedDrainExecution: provider, fixedDrainExecution: null },
+                        { fixedDrainExecution: provider },
+                      ],
+                    },
+                  ]
+                : []),
+            ],
+          }
+        : live;
+      const save = (status: TriggerRunOutcome['status'], error: string | undefined) => {
+        const patch = update(status, error);
+        return provider
+          ? {
+              ...patch,
+              $set: { ...patch.$set, fixedDrainExecution: provider },
+              $unset: {
+                ...patch.$unset,
+                fixedPausedDrainExecution: 1,
+                ...(privateDrain && { fixedResumeAttempt: 1, resumeClaimedAt: 1 }),
+              },
+            }
+          : patch;
+      };
+      const options = provider
+        ? { new: true, writeConcern: { w: 'majority' as const, j: true } }
+        : { new: true };
+      let row = await Run()
+        .findOneAndUpdate(
+          { ...match, ...(overridable ? { $nor: refusals() } : {}) },
+          save(status, error),
+          options,
+        )
+        .select('+fixedScheduleTarget')
         .lean<Row>();
-      status = 'error';
-      error = refusal;
-    }
+      if (row == null && overridable) {
+        row = await Run()
+          .findOneAndUpdate({ $and: [match, { $or: refusals() }] }, save('error', refusal), options)
+          .select('+fixedScheduleTarget')
+          .lean<Row>();
+        if (row != null) {
+          status = 'error';
+          error = refusal;
+        }
+      }
+      return row;
+    };
+    if (terminal && !exact) return null;
+    const row =
+      (exact && terminal ? await write(terminal.providerExecutionId) : null) ??
+      (requireFixedDrain ? null : await write());
     if (row == null) return null;
     return {
       status,
+      ...(row.fixedScheduleTarget != null && { fixedSchedule: true }),
       error,
       mcp: row.mcp,
       firedAt: row.firedAt ?? now,
@@ -854,9 +1419,8 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   ): Promise<TriggerRunOrigin | null | TriggerRunBlocked> {
     const at = where(ref);
     if (at == null) return null;
-    if ('kind' in at && !(await writable())) return { conflict: 'blocked' };
     const now = new Date();
-    try {
+    const insert = async (): Promise<TriggerRunOrigin> => {
       const doc = await Run().create({
         ...fill(row, ref, at),
         firedAt: now,
@@ -864,21 +1428,27 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         bookkept: false,
       });
       return { firedAt: now, revision: doc.toObject().configRevision };
+    };
+    try {
+      return 'kind' in at ? await written(insert) : await insert();
     } catch (error) {
       if ((error as DuplicateKeyError)?.code !== DUPLICATE_KEY) throw error;
     }
     const existing = await Run()
-      .findOne(at)
+      .findOne({ ...at, ...(row.error === 'stopped' && { error: row.error }) })
       .select('status configRevision firedAt')
       .lean<Pick<IScheduleRun, 'status' | 'configRevision' | 'firedAt'>>();
     if (existing == null || existing.status !== row.status) return null;
     return { firedAt: existing.firedAt ?? now, revision: existing.configRevision };
   }
 
-  async function settled(ref: TriggerRunRef): Promise<void> {
+  async function settled(ref: TriggerRunRef, fixed = false): Promise<void> {
     const at = where(ref);
     if (at == null) return;
-    await Run().updateOne(at, { $set: { bookkept: true } });
+    await Run().updateOne(fixed ? { ...at, fixedScheduleTarget: { $exists: true } } : at, {
+      $set: { bookkept: true },
+      ...(fixed && { $unset: { settledAt: 1 } }),
+    });
   }
 
   async function recent(
@@ -895,6 +1465,53 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       .select(project(RECENT, of))
       .lean<Row[]>();
     return rows.map((row) => view(row, RECENT));
+  }
+
+  async function delivered(
+    scope: TriggerRunScope,
+    keys: readonly string[],
+  ): Promise<Array<{ key: string; run: Pick<TriggerRun, RecentField> }>> {
+    const { kind, id } = scope.subject;
+    if (kind !== 'subscription' || keys.length === 0) return [];
+    const of = { kind, subject: id };
+    // A gathered delivery names the delivery its window joined; only that one ran.
+    const Delivery = mongoose.models.AgentTriggerDelivery as Model<{
+      deliveryKey: string;
+      batchRootId?: unknown;
+    }>;
+    const members = await Delivery.find({
+      deliveryKey: { $in: [...keys] },
+      batchRootId: { $exists: true },
+    })
+      .select('deliveryKey batchRootId')
+      .lean<Array<{ deliveryKey: string; batchRootId: unknown }>>();
+    const rootIds = Array.from(new Set(members.map((member) => String(member.batchRootId))));
+    const roots =
+      rootIds.length === 0
+        ? []
+        : await Delivery.find({ _id: { $in: rootIds } })
+            .select('deliveryKey')
+            .lean<Array<{ _id: unknown; deliveryKey: string }>>();
+    const rootKey = new Map(roots.map((root) => [String(root._id), root.deliveryKey]));
+    const resolved = new Map(keys.map((key) => [key, key]));
+    for (const member of members) {
+      const root = rootKey.get(String(member.batchRootId));
+      if (root != null) resolved.set(member.deliveryKey, root);
+    }
+    const rows = await Run()
+      .find({
+        ...of,
+        user: scope.owner,
+        tenantId: scope.tenantId,
+        deliveryKey: { $in: Array.from(new Set(resolved.values())) },
+      })
+      .select(project(RECENT, of))
+      .lean<Row[]>();
+    const byKey = new Map(rows.map((row) => [row.deliveryKey, view(row, RECENT)]));
+    return keys.flatMap((key) => {
+      const run = byKey.get(resolved.get(key) ?? key);
+      return run == null ? [] : [{ key, run }];
+    });
   }
 
   async function stranded(
@@ -958,12 +1575,136 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return modifiedCount === 1;
   }
 
+  async function answering(ref: TriggerRunRef): Promise<TriggerRunAnswering | null> {
+    const at = where(ref);
+    if (at == null) return null;
+    const row = await Run()
+      .findOneAndUpdate(
+        {
+          ...at,
+          status: { $nin: [...ACTIVE_RUN_STATUSES] },
+          'reply.item': { $exists: true },
+          'reply.state': { $exists: false },
+        },
+        { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
+        {
+          new: true,
+          timestamps: false,
+          projection: {
+            reply: 1,
+            status: 1,
+            stopRequested: 1,
+            conversationId: 1,
+            jobCreatedAt: 1,
+            settledAt: 1,
+          },
+        },
+      )
+      .lean<
+        Pick<
+          IScheduleRun,
+          'reply' | 'status' | 'stopRequested' | 'conversationId' | 'jobCreatedAt' | 'settledAt'
+        >
+      >();
+    if (row?.reply == null) return null;
+    return {
+      reply: row.reply,
+      status: row.status,
+      ...(row.stopRequested === true && { stopRequested: true }),
+      ...(row.conversationId != null && { conversationId: row.conversationId }),
+      ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+      ...(row.settledAt != null && { settledAt: row.settledAt }),
+    };
+  }
+
+  async function requestStop(
+    scope: EventStopScope,
+  ): Promise<{ running: TriggerRunStopping[]; answered: boolean }> {
+    if (scope.subjects.length === 0) return { running: [], answered: false };
+    return runAsSystem(async () => {
+      const eligible = {
+        kind: 'subscription',
+        subject: { $in: scope.subjects },
+        scheduledFor: { $lte: new Date(scope.cutoff) },
+        $and: [
+          {
+            $or: [
+              { stopItem: scope.item },
+              { stopItem: { $exists: false }, 'reply.item': scope.item },
+            ],
+          },
+          scope.tenantId ? { tenantId: scope.tenantId } : tenantPartitionFilter('Run Stop'),
+        ],
+      };
+      const live = { ...eligible, status: { $in: ACTIVE_RUN_STATUSES } };
+      await Run().updateMany(
+        { ...live, stopRequested: { $ne: true } },
+        { $set: { stopRequested: true, stopRequestedAt: new Date() } },
+        { timestamps: false },
+      );
+      const rows = await Run()
+        .find({ ...live, stopRequested: true })
+        .read('primary')
+        .select('subject deliveryKey scheduledFor user tenantId conversationId jobCreatedAt')
+        .lean<Row[]>();
+      const running = rows.flatMap((row): TriggerRunStopping[] =>
+        row.subject != null && row.deliveryKey != null
+          ? [
+              {
+                ref: {
+                  subject: { kind: 'subscription', id: row.subject },
+                  delivery: {
+                    key: row.deliveryKey,
+                    event: { occurredAt: row.scheduledFor.getTime() },
+                  },
+                },
+                owner: String(row.user),
+                ...(row.tenantId != null && { tenantId: row.tenantId }),
+                ...(row.conversationId != null && { conversationId: row.conversationId }),
+                ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+              },
+            ]
+          : [],
+      );
+      if (running.length > 0) return { running, answered: false };
+      const latest = await Run()
+        .findOne(eligible, { 'reply.state': 1 })
+        .sort({ firedAt: -1 })
+        .lean<Pick<IScheduleRun, 'reply'>>();
+      return { running, answered: latest?.reply?.state === 'sent' };
+    });
+  }
+
+  async function answered(
+    ref: TriggerRunRef,
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
+  ): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, 'reply.state': 'sending' },
+      {
+        $set: {
+          'reply.state': outcome.state,
+          'reply.at': new Date(),
+          ...(outcome.code != null && { 'reply.code': outcome.code }),
+        },
+      },
+      { timestamps: false },
+    );
+  }
+
   return {
+    answering,
+    answered,
+    requestStop,
     stranded,
     count,
     get,
     byConversation,
     reserve,
+    confirmManualAdmission,
+    declineAdmission,
     detail,
     abort,
     abortSaved,
@@ -977,6 +1718,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     skip,
     settled,
     recent,
-    recorded: writable,
+    delivered,
+    recorded,
   };
 }

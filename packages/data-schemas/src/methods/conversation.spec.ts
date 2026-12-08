@@ -22,6 +22,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
 import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
 import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
@@ -70,6 +71,9 @@ beforeAll(async () => {
   methods = createConversationMethods(mongoose, { getMessages, deleteMessages, searchMessages });
 
   await mongoose.connect(mongoUri);
+  /** Tests below record the exact commands sent to this collection; the background index
+   * build must finish first or its `createIndex` calls land inside a recording window. */
+  await Conversation.init();
 });
 
 afterAll(async () => {
@@ -1895,6 +1899,18 @@ describe('Conversation Operations', () => {
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
 
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
+
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
           codeEnvironmentMode: 'attached',
@@ -1985,6 +2001,48 @@ describe('Conversation Operations', () => {
       const result = await moveFromStored(conversationId, [vm]);
 
       expect(result?.codeWorkspaces).toEqual([vm]);
+    });
+
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
     });
 
     it('advances the revision and returns the snapshot in one database round trip', async () => {
@@ -2198,6 +2256,66 @@ describe('Conversation Operations', () => {
       const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
       expect(stored?.codeWorkspaces).toEqual([mac]);
     });
+  });
+
+  describe('conversation message-reference projection', () => {
+    it.each([1_000, 10_000])(
+      'omits %i references from internal reads and save results only',
+      async (count) => {
+        const conversationId = uuidv4();
+        const ctx = { userId: 'projection-owner' };
+        const messages = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+        const filter = { user: ctx.userId, conversationId };
+        await Conversation.create({
+          ...filter,
+          messages,
+          title: 'New Chat',
+          endpoint: EModelEndpoint.agents,
+        });
+
+        const full = await getConvo(ctx.userId, conversationId);
+        const projected = await getConvo(ctx.userId, conversationId, { omitMessages: true });
+        expect(full?.messages).toEqual(messages);
+        expect(projected).not.toHaveProperty('messages');
+        expect({ ...projected, messages }).toEqual(full);
+        expect(await getConvo('another-user', conversationId, { omitMessages: true })).toBeNull();
+        expect((await methods.getConvoForDisplay(ctx.userId, conversationId))?.messages).toEqual(
+          messages,
+        );
+
+        const saved = await saveConvo(
+          ctx,
+          { conversationId, title: 'Generated' },
+          {
+            titleSource: 'generated',
+            appendMessageIds: [],
+            noUpsert: true,
+            preserveUpdatedAt: true,
+            omitMessages: true,
+          },
+        );
+        expect(saved).not.toHaveProperty('messages');
+        expect(saved).toMatchObject({ title: 'Generated', updatedAt: full?.updatedAt });
+        const stored = await getConvo(ctx.userId, conversationId);
+        expect(stored).toMatchObject({ ...saved, messages });
+        expect(
+          await saveConvo(
+            ctx,
+            { conversationId, title: 'Other title' },
+            {
+              titleSource: 'generated',
+              appendMessageIds: [],
+              noUpsert: true,
+              preserveUpdatedAt: true,
+              omitMessages: true,
+            },
+          ),
+        ).toBeNull();
+
+        const unprojected = await saveConvo(ctx, { conversationId }, { appendMessageIds: [] });
+        expect(unprojected?.messages).toEqual(messages);
+      },
+    );
   });
 
   describe('saveConvo appendMessageIds', () => {
@@ -6286,6 +6404,135 @@ describe('Conversation Operations', () => {
       expect(result?.conversations).toHaveLength(25);
       expect(result?.nextCursor).toBeNull(); // No next page
     });
+
+    it('reads one page past a deep cursor instead of rescanning the rows before it', async () => {
+      /* A cursor was only an `$or` of boundary clauses, which gives the planner no index
+         bounds, so page N examined every row of the pages before it again. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${String(i).padStart(3, '0')}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: i % 2 === 0,
+          ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+      const views = [
+        { sortBy: 'updatedAt' },
+        { sortBy: 'title', sortDirection: 'desc' },
+        { isArchived: true, sortBy: 'archivedAt' },
+      ];
+
+      for (const view of views) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 8; page++) {
+          ({ nextCursor: cursor } = await getConvosByCursor('user123', {
+            ...view,
+            limit: 10,
+            cursor,
+          }));
+        }
+        await db.command({ profile: 2 });
+        await getConvosByCursor('user123', { ...view, limit: 10, cursor });
+        await db.command({ profile: 0 });
+        const [read] = await db
+          .collection('system.profile')
+          .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+          .toArray();
+        await db.collection('system.profile').drop();
+
+        expect(read.docsExamined).toBeLessThan(30);
+      }
+    });
+
+    it('reads only the tagged conversations when filtering by a rare tag', async () => {
+      /* A tag filter had no index that finds tagged rows, so it fetched the user's whole
+         list and sorted it in memory to return a handful. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${i}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: false,
+          tags: i % 50 === 0 ? ['rare'] : [],
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const { conversations } = await getConvosByCursor('user123', { tags: ['rare'], limit: 10 });
+      await db.command({ profile: 0 });
+      const [read] = await db
+        .collection('system.profile')
+        .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+        .toArray();
+      await db.collection('system.profile').drop();
+
+      expect(conversations).toHaveLength(4);
+      expect(read.docsExamined).toBeLessThan(10);
+    });
+
+    it('pages a title-sorted list without repeating or skipping untitled legacy chats', async () => {
+      /* Legacy chats lacking both `title` and `isArchived` came back ahead of the other
+         untitled chats whatever their `updatedAt`, so title-sorted pages repeated rows in one
+         direction and skipped them in the other. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 40 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          ...(i % 2 === 0 ? {} : { isArchived: false }),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      /* An explicit null was never listed as active, and still is not. */
+      const nullArchived = uuidv4();
+      await Conversation.collection.insertOne({
+        conversationId: nullArchived,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        expiredAt: null,
+        isArchived: null,
+        createdAt: new Date(base + 500),
+        updatedAt: new Date(base + 500),
+      });
+
+      for (const sortDirection of ['asc', 'desc']) {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await getConvosByCursor('user123', {
+            sortBy: 'title',
+            sortDirection,
+            limit: 5,
+            cursor,
+          });
+          ids.push(...page.conversations.map((convo) => convo.conversationId));
+          cursor = page.nextCursor;
+        } while (cursor && ids.length <= 80);
+
+        expect(ids).toHaveLength(40);
+        expect(new Set(ids).size).toBe(40);
+        expect(ids).not.toContain(nullArchived);
+      }
+    });
   });
 
   describe('getConvosByCursor archivedAt sorting', () => {
@@ -6970,7 +7217,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -7049,6 +7296,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,
@@ -10076,6 +10363,17 @@ describe('Conversation Operations', () => {
       });
 
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
+    });
+
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
     });
 
     it('carries the facets across a paged cursor', async () => {

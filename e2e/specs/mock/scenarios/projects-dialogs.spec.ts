@@ -102,7 +102,9 @@ test.describe('project dialogs', () => {
       await openSidebar.click();
       await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
     }
-    const projects = page.getByRole('button', { name: 'Projects', exact: true });
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
     if ((await projects.getAttribute('aria-expanded')) === 'false') {
       await projects.click();
     }
@@ -110,7 +112,7 @@ test.describe('project dialogs', () => {
       has: page.getByRole('button', { name: project.name, exact: true }),
     });
     await row.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(name).toBeFocused();
     await expect(name).toHaveValue(draft);
@@ -256,7 +258,7 @@ test.describe('project dialogs', () => {
 
     const picker = await openPicker(page);
     await expect(picker.getByText('first-page-file.txt')).toBeVisible();
-    await picker.getByRole('button', { name: 'Load more', exact: true }).click();
+    /* The list asks for its next page as the end comes into reach, with no button to press. */
 
     const alert = picker.getByRole('alert').filter({ hasText: 'Could not load project files' });
     await expect(alert).toBeVisible({ timeout: 20000 });

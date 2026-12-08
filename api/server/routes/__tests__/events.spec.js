@@ -6,9 +6,11 @@ const express = require('express');
 const request = require('supertest');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 
-jest.mock('~/models', () => ({ getRoleByName: jest.fn() }));
+jest.mock('~/models', () => ({ getRoleByName: jest.fn(), getChatProject: jest.fn() }));
+jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Events/subject', () => ({ service: {} }));
+jest.mock('~/server/services/Agents/triggers', () => ({ agentTriggerDeadLetters: {} }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => {
     req.user = { id: 'owner', role: 'USER' };
@@ -28,6 +30,7 @@ const reads = [
   ['get', '/subscriptions'],
   ['delete', '/subscriptions/sub_1'],
   ['get', '/subscriptions/sub_1/grant'],
+  ['get', '/subscriptions/sub_1/runs/trigger_1'],
   ['delete', '/subscriptions/sub_1/grant'],
   ['get', '/watches?conversationId=convo_1'],
   ['delete', '/watches/watch_1'],
@@ -36,6 +39,7 @@ const writes = [
   ['post', '/subscriptions'],
   ['patch', '/subscriptions/sub_1'],
   ['post', '/subscriptions/sub_1/grant'],
+  ['post', '/subscriptions/sub_1/run'],
 ];
 const role = (permissions) => getRoleByName.mockResolvedValue({ permissions });
 

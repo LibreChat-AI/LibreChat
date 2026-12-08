@@ -3,7 +3,9 @@ import { logger } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type {
+  FixedResumeOutcome,
   SerializableJobData,
+  QueuedCompactionAction,
   CreatedJobData,
   ReplacedGeneration,
   SteerArmOutcome,
@@ -33,11 +35,13 @@ import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import {
   JobStatusTransitionDeadlineError,
   JobPredecessorMismatchError,
+  JobCreationDeadlineError,
   STEER_ENQUEUE_NOT_RUNNING,
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
   REAPED_JOB_ERROR,
+  APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -320,6 +324,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData> {
     if (typeof userId !== 'string' || userId.length === 0) {
       throw new Error('Generation job requires a non-empty user id');
@@ -340,6 +345,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
       (!Number.isSafeInteger(expectedPredecessorCreatedAt) || expectedPredecessorCreatedAt < 0)
     ) {
       throw new Error('Invalid expected generation predecessor');
+    }
+    if (notAfterMs != null && (!Number.isSafeInteger(notAfterMs) || notAfterMs <= 0)) {
+      throw new TypeError('Invalid generation creation deadline');
     }
     if (rejectActivePredecessor != null && typeof rejectActivePredecessor !== 'boolean') {
       throw new Error('Invalid active generation predecessor policy');
@@ -412,31 +420,37 @@ export class InMemoryJobStore implements IJobStoreV2 {
             current?.status === 'requires_action' ||
             current?.terminalPersistencePending === true))
       ) {
-        throw new JobPredecessorMismatchError({
-          createdAt: current.createdAt,
-          active: true,
-          verified: true,
-          status: current.status,
-          ...(current.conversationId !== undefined && {
-            conversationId: current.conversationId,
-          }),
-        });
+        throw new JobPredecessorMismatchError(
+          {
+            createdAt: current.createdAt,
+            active: true,
+            verified: true,
+            status: current.status,
+            ...(current.conversationId !== undefined && {
+              conversationId: current.conversationId,
+            }),
+          },
+          true,
+        );
       }
       if (
         expectedPredecessorCreatedAt == null ||
-        currentCreatedAt === expectedPredecessorCreatedAt
+        (currentCreatedAt ?? 0) === expectedPredecessorCreatedAt
       ) {
         return;
       }
-      throw new JobPredecessorMismatchError({
-        createdAt: currentCreatedAt ?? expectedPredecessorCreatedAt,
-        active: current?.status === 'running' || current?.status === 'requires_action',
-        verified: currentCreatedAt != null,
-        ...(current !== undefined && { status: current.status }),
-        ...(current?.conversationId !== undefined && {
-          conversationId: current.conversationId,
-        }),
-      });
+      throw new JobPredecessorMismatchError(
+        {
+          createdAt: currentCreatedAt ?? expectedPredecessorCreatedAt,
+          active: current?.status === 'running' || current?.status === 'requires_action',
+          verified: currentCreatedAt != null,
+          ...(current !== undefined && { status: current.status }),
+          ...(current?.conversationId !== undefined && {
+            conversationId: current.conversationId,
+          }),
+        },
+        true,
+      );
     };
 
     /** Validate the source and payload before any predecessor/parked mutation.
@@ -644,6 +658,10 @@ export class InMemoryJobStore implements IJobStoreV2 {
       throw new Error('Generation idempotency claim was taken over before job creation');
     }
 
+    if (notAfterMs != null && Date.now() >= notAfterMs) {
+      throw new JobCreationDeadlineError();
+    }
+
     if (previousJob != null) {
       this.parkQueuedSteers(streamId, previousJob, now);
     }
@@ -718,6 +736,42 @@ export class InMemoryJobStore implements IJobStoreV2 {
     logger.debug(`[InMemoryJobStore] Created job: ${streamId}`);
 
     return createdJob;
+  }
+
+  async updateQueuedCompaction(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(streamId);
+    if (job == null || job.createdAt !== createdAt) return false;
+    if (job.status !== 'running' && (action !== 'queue' || job.status !== 'requires_action')) {
+      return false;
+    }
+    if (!providerExecutionId || job.providerExecutionId !== providerExecutionId) return false;
+    const state = job.queuedCompaction;
+    if (action === 'enable') {
+      job.queuedCompactionExecutionId = providerExecutionId;
+      job.queuedCompaction ??= 'open';
+      return true;
+    }
+    if (job.queuedCompactionExecutionId !== providerExecutionId) return false;
+    if (action === 'queue') {
+      if (state === 'open') job.queuedCompaction = 'queued';
+      return state === 'open' || state === 'queued' || state === 'claimed';
+    }
+    if (state === 'queued') {
+      job.queuedCompaction = 'claimed';
+      return true;
+    }
+    if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
+    if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
+    return false;
+  }
+
+  async getGenerationEpoch(streamId: string): Promise<number> {
+    return this.jobs.get(streamId)?.createdAt ?? this.getRetainedGenerationEpoch(streamId) ?? 0;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {
@@ -801,6 +855,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       return false;
     job.providerDrained = true;
     job.error = 'Scheduled provider owner termination confirmed';
+    job.providerOwnerLossExecutionId = owner.providerExecutionId;
     return true;
   }
 
@@ -809,10 +864,24 @@ export class InMemoryJobStore implements IJobStoreV2 {
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (job?.createdAt !== expectedCreatedAt || job.providerExecutionId !== providerExecutionId) {
       return false;
+    }
+    if (outcome) {
+      if (
+        !job.fixedScheduleToken ||
+        job.providerExecutionStartedId !== providerExecutionId ||
+        !['complete', 'error', 'aborted'].includes(job.status)
+      )
+        return false;
+      if (job.providerDrained === true) return true;
+      if (job.status !== 'aborted') {
+        const patch = { scheduleOutcome: outcome.status, scheduleOutcomeError: outcome.error };
+        Object.assign(job, patch, retainedScheduleReceipt(job, patch));
+      }
     }
     if (terminalPersistencePending) {
       if (!['complete', 'error', 'aborted'].includes(job.status)) return false;
@@ -880,6 +949,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
     if (
       args.expectProviderExecutionId != null &&
       job.providerExecutionId !== args.expectProviderExecutionId
+    )
+      return false;
+    if (
+      args.requireUnstartedProvider &&
+      (job.status !== 'running' ||
+        job.providerDrained !== true ||
+        job.providerExecutionStartedId != null ||
+        job.providerExecutionOwnerId != null)
     )
       return false;
     if (args.notAfterMs != null && Date.now() >= args.notAfterMs) {
@@ -1391,7 +1468,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
         this.parkQueuedSteers(streamId, job, now);
         job.status = 'aborted';
         job.completedAt = now;
-        job.error = 'Approval expired before a decision was made';
+        job.error = APPROVAL_EXPIRED_ERROR;
         // Store-won expiry (the manager's own sweep did not win the CAS): mark the host
         // action pending so the manager relay still runs its lifecycle hook, and RETAIN the
         // job (even under zero terminal retention) so a sweep can enumerate it — cleared and
@@ -2548,6 +2625,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       payload: normalizedPayload,
       expiresAt: Date.now() + PARKED_STEERS_TTL_MS,
     });
+  }
+
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    const parked = this.parkedSteers.get(streamId);
+    return parked != null && parked.expiresAt > Date.now() ? parked.payload : undefined;
   }
 
   async claimParkedSteers(

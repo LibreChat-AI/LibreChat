@@ -15,6 +15,7 @@ import type {
   AgentQueuedTurnFileRef,
   AgentQueuedTurnRecord,
   AgentQueuedTurnSteerSource,
+  AgentQueuedTurnEphemeralRun,
   IAgentQueuedTurn,
   IAgentQueuedTurnDocument,
   IAgentQueuedTurnSequence,
@@ -128,6 +129,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   /** Marks the row as promoted from an unapplied steer. Written with the row,
    * so no promoted row ever exists without naming its source. */
   steerSource?: Omit<AgentQueuedTurnSteerSource, 'handoffAt'>;
+  /** The model-only run this row replays; it requires a versioned reservation. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 }
 
 /** A queue lineage's root: every turn queued behind one run shares this pair.
@@ -250,6 +253,23 @@ export interface AgentQueuedTurnMethods {
       claimId: string;
       claimBy: string;
       availableAt: Date;
+    },
+  ) => Promise<boolean>;
+  /**
+   * Ends an admission that stayed indeterminate past `startedBefore` (no late
+   * receipt can still arrive for it). The row becomes an ordinary dead row,
+   * failure `ADMISSION_UNCONFIRMED`: it no longer fences the lane, it is never
+   * re-sent, and its owner can dismiss it. Only the reconciliation claim holder
+   * may expire it. `true` when this call expired the row.
+   */
+  expireAgentQueuedTurnAdmission: (
+    input: AgentQueuedTurnConversationScope & {
+      queuedTurnId: string;
+      deliveryKey: string;
+      claimId: string;
+      claimBy: string;
+      startedBefore: Date;
+      settledAt: Date;
     },
   ) => Promise<boolean>;
   reserveAgentQueuedTurnDelivery: (
@@ -609,6 +629,29 @@ function normalizeSteerSource(
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeEphemeralRun(run: AgentQueuedTurnEphemeralRun): AgentQueuedTurnEphemeralRun {
+  if (
+    !isPlainObject(run.settings) ||
+    (run.ephemeralAgent != null && !isPlainObject(run.ephemeralAgent)) ||
+    !Array.isArray(run.tools) ||
+    run.tools.length > 64
+  ) {
+    throw new TypeError('Agent queued turn ephemeral run is invalid');
+  }
+  return {
+    endpoint: requireBoundedString(run.endpoint, 256),
+    ...(run.endpointType != null && { endpointType: requireBoundedString(run.endpointType, 256) }),
+    ...(run.spec != null && { spec: requireBoundedString(run.spec, 256) }),
+    settings: run.settings,
+    ...(run.ephemeralAgent != null && { ephemeralAgent: run.ephemeralAgent }),
+    tools: run.tools.map((tool) => requireBoundedString(tool, 256)),
+  };
+}
+
 function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
   const normalized = {
     agentId: requireBoundedString(input.agentId, 256),
@@ -628,6 +671,7 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
     priority: input.priority === true,
     ...(input.steerSource != null && { steerSource: normalizeSteerSource(input.steerSource) }),
+    ...(input.ephemeralRun != null && { ephemeralRun: normalizeEphemeralRun(input.ephemeralRun) }),
   };
   if (normalized.text.length === 0 && normalized.files == null && normalized.quotes == null) {
     throw new TypeError('Agent queued turn must contain text, a file, or a quote');
@@ -637,8 +681,10 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
 
 function fingerprint(payload: ReturnType<typeof normalizeEnqueue>): string {
   /** Display metadata is not user intent; retries must survive mixed-version replicas. */
+  /** The run settings are the server's snapshot, not what the user asked for. */
+  const { ephemeralRun: _run, ...intent } = payload;
   const stableIntent = {
-    ...payload,
+    ...intent,
     files: payload.files?.map(
       ({ llmDeliveryPath: _deliveryPath, textPreview: _preview, ...file }) => file,
     ),
@@ -721,6 +767,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     deliveryState: effectiveDeliveryState(turn),
     ...(turn.scheduledAt != null && { scheduledAt: turn.scheduledAt }),
     ...(turn.steerSource != null && { steerSource: turn.steerSource }),
+    ...(turn.ephemeralRun != null && { ephemeralRun: turn.ephemeralRun }),
     ...(turn.claimId != null && { claimId: turn.claimId }),
     ...(turn.claimBy != null && { claimBy: turn.claimBy }),
     ...(turn.claimUntil != null && { claimUntil: turn.claimUntil }),
@@ -1192,6 +1239,9 @@ export function createAgentQueuedTurnMethods(
     }
     if (input.steerSource != null && input.deliveryReservation == null) {
       throw new TypeError('Promoted steers require a versioned delivery reservation');
+    }
+    if (input.ephemeralRun != null && input.deliveryReservation == null) {
+      throw new TypeError('Ephemeral runs require a versioned delivery reservation');
     }
     const requestFingerprint = fingerprint(normalized);
     const existing = await Turn()
@@ -1697,6 +1747,66 @@ export function createAgentQueuedTurnMethods(
           reconciliationClaimId: 1,
           reconciliationClaimBy: 1,
           reconciliationClaimUntil: 1,
+        },
+      },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async function expireAgentQueuedTurnAdmission(
+    input: AgentQueuedTurnConversationScope & {
+      queuedTurnId: string;
+      deliveryKey: string;
+      claimId: string;
+      claimBy: string;
+      startedBefore: Date;
+      settledAt: Date;
+    },
+  ): Promise<boolean> {
+    if (
+      !Number.isFinite(input.startedBefore.getTime()) ||
+      !Number.isFinite(input.settledAt.getTime())
+    ) {
+      throw new TypeError('Agent queued turn admission expiry is invalid');
+    }
+    const result = await Turn().updateOne(
+      {
+        ...conversationScope(input),
+        _id: input.queuedTurnId,
+        deliveryKey: requireBoundedString(input.deliveryKey, 128),
+        status: { $in: ['claimed', 'dead'] },
+        'terminalReceipt.failure.code': 'ADMISSION_INDETERMINATE',
+        admissionStartedAt: { $lte: input.startedBefore },
+        reconciliationClaimId: requireBoundedString(input.claimId, 128),
+        reconciliationClaimBy: requireBoundedString(input.claimBy, 256),
+      },
+      {
+        $set: {
+          status: 'dead',
+          terminalReceipt: {
+            outcome: 'dead',
+            settledAt: input.settledAt,
+            failure: {
+              code: 'ADMISSION_UNCONFIRMED',
+              message: 'The queued turn could not be confirmed as delivered',
+            },
+          },
+        },
+        $unset: {
+          activeSlot: 1,
+          admissionSlot: 1,
+          claimId: 1,
+          claimBy: 1,
+          claimUntil: 1,
+          admissionId: 1,
+          admissionStartedAt: 1,
+          admissionEffectivePredecessorCreatedAt: 1,
+          admissionLineagePredecessorId: 1,
+          admissionProtocolVersion: 1,
+          reconciliationAvailableAt: 1,
+          reconciliationClaimId: 1,
+          reconciliationClaimBy: 1,
+          reconciliationAttempts: 1,
         },
       },
     );
@@ -3187,6 +3297,7 @@ export function createAgentQueuedTurnMethods(
     findQueuedTurnsNeedingDelivery,
     claimQueuedTurnsForAdmissionReconciliation,
     deferAgentQueuedTurnAdmissionReconciliation,
+    expireAgentQueuedTurnAdmission,
     reserveAgentQueuedTurnDelivery,
     markQueuedTurnScheduled,
     confirmAgentQueuedTurnSourceHandoff,

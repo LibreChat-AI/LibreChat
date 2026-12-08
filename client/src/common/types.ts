@@ -28,11 +28,6 @@ export interface ConfigFieldDetail {
   sensitive?: boolean;
 }
 
-export enum PromptsEditorMode {
-  SIMPLE = 'simple',
-  ADVANCED = 'advanced',
-}
-
 export enum STTEndpoints {
   browser = 'browser',
   external = 'external',
@@ -70,6 +65,13 @@ export type NavLink = {
   icon: LucideIcon | React.FC;
   Component?: React.ComponentType;
   onClick?: (e?: React.MouseEvent) => void;
+  /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
+  navigates?: boolean;
+  /** Whether the section's workspace page draws the header bar its search and actions sit in.
+   *  A section with neither passes `false`, so the page has no empty strip above it, and
+   *  anything it does put in those slots renders in place. A phone keeps the bar regardless,
+   *  because the sidebar toggle lives there. */
+  bar?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;
@@ -233,6 +235,7 @@ export type TSettingsProps = TBaseSettingsProps & {
 
 export type TModels = {
   models: string[];
+  modelLabels?: Record<string, string>;
   showAbove?: boolean;
   popover?: boolean;
 };
@@ -324,7 +327,7 @@ export type TAuthContext = {
   isAuthenticated: boolean;
   isAuthReady: boolean;
   error: string | undefined;
-  login: (data: t.TLoginUser) => void;
+  login: (data: t.TLoginUser) => void | Promise<void>;
   logout: (redirect?: string) => void;
   completeAuthentication: (token: string, user: t.TUser) => void;
   setError: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -365,6 +368,7 @@ export type DropdownValueSetter = (value: string | Option | OptionWithIcon) => v
 export type MentionOption = OptionWithIcon & {
   type: string;
   value: string;
+  endpoint?: string;
   description?: string;
 };
 export type PromptOption = MentionOption & {
@@ -404,6 +408,16 @@ declare global {
       /** The deployment's `interface.landingFooter`, so the welcome screen does
        *  not paint a footer the config is about to remove or move. */
       landingFooter?: boolean | 'composer';
+      /** The deployment's enforced `interface.sidebarPresentation`, so the
+       *  first frame matches the configured layout before `/api/config` answers. */
+      sidebarPresentation?: 'panel' | 'workspace';
+      /** The deployment's enforced `interface.sidebarLabels`, so the rail width
+       *  matches the configured layout before `/api/config` answers. */
+      sidebarLabels?: boolean;
+      /** The deployment's `interface.logo.url` and `darkUrl`, so a cold-loaded
+       *  sign-in page paints the configured logo, not the bundled one. */
+      logoUrl?: string;
+      logoDarkUrl?: string;
     };
   }
 }

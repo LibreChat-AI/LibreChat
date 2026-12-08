@@ -80,9 +80,11 @@ describe('mobile drawer header', () => {
       />,
       { wrapper: Wrapper },
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Account usage' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('3,100,000 credits');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
+      '1,900,000 credits used',
+    );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });
   it('claims the close identity while the drawer is open', () => {
@@ -238,7 +240,7 @@ describe('mobile drawer header', () => {
     const toggle = screen.getByTestId('close-sidebar-button');
     expect(container.firstElementChild?.firstElementChild).toBe(toggle);
     expect(toggle).toHaveAttribute('variant', 'header-action');
-    expect(toggle.querySelector('[data-testid="sidebar-icon"]')).not.toBeNull();
+    expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
   /** New chat took the marketplace icon's slot. It belongs beside the panel

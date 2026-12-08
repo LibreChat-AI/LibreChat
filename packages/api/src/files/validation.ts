@@ -1,5 +1,15 @@
+import { createHash } from 'node:crypto';
 import { Providers } from '@librechat/agents';
-import { mbToBytes, isOpenAILikeProvider } from 'librechat-data-provider';
+import { logger } from '@librechat/data-schemas';
+import {
+  mbToBytes,
+  EModelEndpoint,
+  isOpenAILikeProvider,
+  pdfPageCountSchema,
+} from 'librechat-data-provider';
+import type { PdfPageCountConfig, PdfPageCountLimits } from 'librechat-data-provider';
+import { getModelMaxTokens } from '~/utils/tokens';
+import { parsePdfInProcess } from './pdf-process';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -32,9 +42,10 @@ export async function validatePdf(
   provider: Providers,
   configuredFileSizeLimit?: number,
   model?: string,
+  parser?: PdfPageCountConfig,
 ): Promise<PDFValidationResult> {
   if (provider === Providers.ANTHROPIC) {
-    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit);
+    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit, model, parser);
   }
 
   if (provider === Providers.BEDROCK) {
@@ -58,17 +69,99 @@ export async function validatePdf(
   return { isValid: true };
 }
 
+/** Anthropic's per-request PDF page limit: 600 pages, or 100 on models with a 200k-token context window. */
+const ANTHROPIC_PDF_MAX_PAGES = 600;
+const ANTHROPIC_PDF_MAX_PAGES_200K = 100;
+const ANTHROPIC_CONTEXT_1M = 1_000_000;
+
+export function getAnthropicPdfPageLimit(model?: string): number {
+  const contextWindow = model ? getModelMaxTokens(model, EModelEndpoint.anthropic) : undefined;
+  return contextWindow != null && contextWindow >= ANTHROPIC_CONTEXT_1M
+    ? ANTHROPIC_PDF_MAX_PAGES
+    : ANTHROPIC_PDF_MAX_PAGES_200K;
+}
+
+const PDF_PAGE_COUNT_CACHE_MAX = 256;
+const pdfPageCountCache = new Map<string, number | null>();
+const inFlightPdfPageCounts = new Map<string, Promise<number | null>>();
+
+function cachePdfPageCount(key: string, count: number | null): void {
+  pdfPageCountCache.delete(key);
+  if (pdfPageCountCache.size >= PDF_PAGE_COUNT_CACHE_MAX) {
+    const oldest = pdfPageCountCache.keys().next().value;
+    if (oldest !== undefined) {
+      pdfPageCountCache.delete(oldest);
+    }
+  }
+  pdfPageCountCache.set(key, count);
+}
+
+/**
+ * Counts a PDF's pages by parsing it, so pages superseded by incremental
+ * updates are not counted twice. History attachments are re-validated on every
+ * turn, so counts are cached (LRU, keyed by content digest), concurrent
+ * requests for the same content share one parse, and parsing runs under the
+ * shared encode limiter.
+ * @returns The page count, or `null` if the PDF cannot be parsed.
+ */
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  parser?: PdfPageCountConfig,
+): Promise<number | null> {
+  const limits = pdfPageCountSchema.parse(parser ?? {});
+  const digest = createHash('sha256').update(pdfBuffer).digest('hex');
+  const key = `${limits.timeoutMs}:${limits.maxMemoryMiB}:${digest}`;
+  if (pdfPageCountCache.has(key)) {
+    const cached = pdfPageCountCache.get(key) ?? null;
+    pdfPageCountCache.delete(key);
+    pdfPageCountCache.set(key, cached);
+    return cached;
+  }
+
+  const existing = inFlightPdfPageCounts.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = (async () => {
+    try {
+      const count = await parsePdfPageCount(pdfBuffer, limits);
+      cachePdfPageCount(key, count);
+      return count;
+    } finally {
+      inFlightPdfPageCounts.delete(key);
+    }
+  })();
+
+  inFlightPdfPageCounts.set(key, pending);
+  return pending;
+}
+
+async function parsePdfPageCount(
+  pdfBuffer: Buffer,
+  limits: PdfPageCountLimits,
+): Promise<number | null> {
+  const count = await parsePdfInProcess(pdfBuffer, limits);
+  if (count === null) {
+    logger.warn('Could not count PDF pages, leaving the page limit to the provider');
+  }
+  return count;
+}
+
 /**
  * Validates if a PDF meets Anthropic's requirements
  * @param pdfBuffer - The PDF file as a buffer
  * @param fileSize - The file size in bytes
  * @param configuredFileSizeLimit - Optional configured file size limit from fileConfig (in bytes)
+ * @param model - Optional model name, used to pick the page limit
  * @returns Promise that resolves to validation result
  */
 async function validateAnthropicPdf(
   pdfBuffer: Buffer,
   fileSize: number,
   configuredFileSizeLimit?: number,
+  model?: string,
+  parser?: PdfPageCountConfig,
 ): Promise<PDFValidationResult> {
   try {
     const providerLimit = mbToBytes(32);
@@ -97,11 +190,10 @@ async function validateAnthropicPdf(
       };
     }
 
-    const pdfContent = pdfBuffer.toString('binary');
     if (
-      pdfContent.includes('/Encrypt ') ||
-      pdfContent.includes('/U (') ||
-      pdfContent.includes('/O (')
+      pdfBuffer.includes('/Encrypt ') ||
+      pdfBuffer.includes('/U (') ||
+      pdfBuffer.includes('/O (')
     ) {
       return {
         isValid: false,
@@ -109,13 +201,12 @@ async function validateAnthropicPdf(
       };
     }
 
-    const pageMatches = pdfContent.match(/\/Type[\s]*\/Page[^s]/g);
-    const estimatedPages = pageMatches ? pageMatches.length : 1;
-
-    if (estimatedPages > 100) {
+    const pageLimit = getAnthropicPdfPageLimit(model);
+    const pageCount = await countPdfPages(pdfBuffer, parser);
+    if (pageCount != null && pageCount > pageLimit) {
       return {
         isValid: false,
-        error: `PDF has approximately ${estimatedPages} pages, exceeding Anthropic's 100-page limit`,
+        error: `PDF has ${pageCount} pages, exceeding Anthropic's ${pageLimit}-page limit`,
       };
     }
 

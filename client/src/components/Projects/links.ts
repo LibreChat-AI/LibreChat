@@ -1,0 +1,24 @@
+/** Where the projects list lives. Projects are a workspace section in either sidebar
+ *  presentation, so the list and each project keep the same address in both. */
+export const PROJECTS_PATH = '/workspace/projects';
+
+const PROJECT_ROUTE = /^\/workspace\/projects\/([^/]+)\/?$/;
+
+/** A project's own page. */
+export function projectPath(id: string): string {
+  return `${PROJECTS_PATH}/${encodeURIComponent(id)}`;
+}
+
+/** The project a pathname shows, or `null` on any other page. */
+export function projectIdFromPath(pathname: string): string | null {
+  const match = PROJECT_ROUTE.exec(pathname);
+  if (!match) {
+    return null;
+  }
+  /* A hand-typed address can carry a malformed escape, which names no project. */
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}

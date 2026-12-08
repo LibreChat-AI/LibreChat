@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises';
 import { createBashProgrammaticToolCallingTool } from '@librechat/agents';
 import type { createBashProgrammaticToolCallingSchema } from '@librechat/agents';
 import type { AddressInfo } from 'node:net';
@@ -24,6 +24,7 @@ import {
   resolveAttachedWorkspaceProgrammaticTimeout,
   resolveAttachedWorkspaceQueueWaitMs,
   resolveAttachedWorkspaceRequestTimeoutMs,
+  resolveBashWorkspaceCapabilities,
 } from './command';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
 
@@ -119,7 +120,7 @@ describe('attached workspace Bash contract', () => {
       'Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>.',
     );
     expect(laneCwd).toContain(
-      'Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.',
+      'Use create_worktree and remove_worktree when available so siblings can keep running.',
     );
   });
 
@@ -497,6 +498,155 @@ function commandResponse(overrides: Record<string, unknown> = {}): Response {
 }
 
 describe('createAttachedWorkspaceBashTool', () => {
+  test('runs commands on an explicitly selected writable target when the default cannot execute', async () => {
+    const context: CodeExecutionContext = {
+      baseUrl: 'https://code.example.com/v1',
+      codeSessionKey: 'test',
+      executionProfile: 'stateful',
+      statefulSessions: true,
+      environmentType: 'attached',
+      codeWorkspace: {
+        environmentId: 'machine',
+        workspaceId: 'project-a',
+        operations: ['read_file'],
+      },
+      additionalCodeWorkspaces: [
+        { environmentId: 'machine', workspaceId: 'secondary', operations: ['execute_command'] },
+      ],
+    };
+    const capabilities = resolveBashWorkspaceCapabilities(context);
+    expect(capabilities).toEqual({ available: true, defaultCanExecute: false });
+    expect(resolveBashWorkspaceCapabilities({ ...context, additionalCodeWorkspaces: [] })).toEqual({
+      available: false,
+      defaultCanExecute: false,
+    });
+    const fetchImpl = jest.fn(async () => commandResponse({ workspaceId: 'secondary' }));
+    const bash = createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      defaultCanExecute: capabilities.defaultCanExecute,
+      additionalWorkspaces: context.additionalCodeWorkspaces,
+      fetchImpl,
+    });
+
+    await expect(bash.invoke({ command: 'echo ready' })).rejects.toThrow(
+      'Choose an attached workspace that can run commands',
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(bash.invoke({ command: 'echo ready', workspace: 'secondary' })).resolves.toContain(
+      'ready',
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test('refuses arguments outside its schema before running anything', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse({ stdout: 'ready' }));
+    const bash = createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      linkedWorktrees: true,
+      fetchImpl,
+    });
+
+    await expect(bash.invoke({ command: 'git status', worktree: 'fix-auth' })).rejects.toThrow(
+      'bash_tool does not accept the argument "worktree", so nothing was run. Remove it and retry. To target a linked worktree, use a path under workspace/.worktrees/<name>/ for file tools, or cwd for bash_tool.',
+    );
+    await expect(bash.invoke({ command: 'ls', dir: 'src', shell: 'zsh' })).rejects.toThrow(
+      'bash_tool does not accept the arguments "dir", "shell", so nothing was run.',
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(
+      bash.invoke({ command: 'git status', cwd: '.worktrees/fix-auth', intent: 'Check status' }),
+    ).resolves.toContain('ready');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects an explicit workspace after its attachment is revoked', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse());
+    const bash = createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      fetchImpl,
+    });
+
+    await expect(
+      bash.invoke({ command: 'echo unavailable', workspace: 'removed' }),
+    ).rejects.toThrow('The requested workspace is no longer attached');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('edits, tests and pushes on a secondary checkout while omitted targets keep the default', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workspace-routing-'));
+    const agents = join(root, 'agents');
+    const librechat = join(root, 'librechat');
+    const upstream = join(root, 'upstream.git');
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=Lia', '-c', 'user.email=lia@example.com', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    try {
+      await Promise.all([mkdir(agents), mkdir(librechat), mkdir(upstream)]);
+      git(agents, 'init');
+      git(librechat, 'init');
+      git(upstream, 'init', '--bare');
+      await Promise.all([mkdir(join(agents, 'marker')), mkdir(join(librechat, 'marker'))]);
+      git(librechat, 'remote', 'add', 'origin', upstream);
+      const requests: string[] = [];
+      const tool = createAttachedWorkspaceBashTool({
+        baseUrl: 'https://code.example.com/v1',
+        authHeaders: () => ({}),
+        workspaceId: 'clickhouse-agents',
+        additionalWorkspaces: [
+          {
+            environmentId: 'same-worker',
+            workspaceId: 'librechat',
+            operations: ['execute_command'],
+          },
+        ],
+        fetchImpl: async (_url, init) => {
+          const request = JSON.parse(String(init?.body)) as WorkspaceExecuteCommandRequest;
+          requests.push(request.workspaceId);
+          const cwd = request.workspaceId === 'librechat' ? librechat : agents;
+          const stdout = execFileSync('bash', ['-e', '-c', request.command], {
+            cwd,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          return commandResponse({ workspaceId: request.workspaceId, stdout });
+        },
+      });
+      await tool.invoke({ command: 'printf agents > marker/result' });
+      await tool.invoke({ workspace: 'librechat', command: 'printf upstream > marker/result' });
+      await tool.invoke({
+        workspace: 'librechat',
+        command: 'test "$(cat marker/result)" = upstream',
+      });
+      await tool.invoke({
+        workspace: 'librechat',
+        command:
+          'git add marker/result && git -c user.name=Lia -c user.email=lia@example.com commit -m workspace-test && git push origin HEAD:refs/heads/test',
+      });
+      await tool.invoke({ command: 'test "$(cat marker/result)" = agents' });
+      await expect(tool.invoke({ workspace: 'unattached', command: 'exit 1' })).rejects.toThrow();
+      expect(requests).toEqual([
+        'clickhouse-agents',
+        'librechat',
+        'librechat',
+        'librechat',
+        'clickhouse-agents',
+      ]);
+      expect(await readFile(join(agents, 'marker/result'), 'utf8')).toBe('agents');
+      expect(git(upstream, 'show', 'refs/heads/test:marker/result')).toBe('upstream');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test.each([
     [60_000, 80_000, undefined, 60_000],
     [120_000, 80_000, undefined, 80_000],

@@ -1,5 +1,5 @@
 import type { AgentEventType } from 'librechat-data-provider';
-import type { Actor, Entry, Limits, Occurrence, Outcome } from '../occurrence';
+import type { Actor, Entry, Limits, Occurrence, Outcome, Repo } from '../occurrence';
 import { excerpt, line, link } from '../text';
 import { LIMITS } from '../occurrence';
 import { isId } from '../item';
@@ -38,6 +38,9 @@ export const entries: Readonly<Record<Listed, Entry>> = {
   'github.issue_comment.created': { provider: 'github', event: 'issue_comment', action: 'created' },
   'github.check_suite.completed': { provider: 'github', event: 'check_suite', action: 'completed' },
   'github.pull_request.closed': { provider: 'github', event: 'pull_request', action: 'closed' },
+  'github.issues.opened': { provider: 'github', event: 'issues', action: 'opened' },
+  'github.issues.reopened': { provider: 'github', event: 'issues', action: 'reopened' },
+  'github.issues.commented': { provider: 'github', event: 'issue_comment', action: 'created' },
 };
 
 type Body = Record<string, unknown>;
@@ -45,10 +48,31 @@ type Body = Record<string, unknown>;
 /** What one reader takes from a payload; the rest of an occurrence is common to all of them. */
 type Part = Pick<
   Occurrence,
-  'actor' | 'occurredAt' | 'title' | 'state' | 'url' | 'text' | 'sha' | 'branch' | 'labels'
+  | 'actor'
+  | 'occurredAt'
+  | 'title'
+  | 'state'
+  | 'url'
+  | 'text'
+  | 'sha'
+  | 'branch'
+  | 'labels'
+  | 'thread'
+  | 'author'
 > & {
   number: number;
+  /** Set on an issue; a part about a pull request leaves it out. */
+  kind?: 'issue';
 };
+
+/**
+ * The app a comment was written through, as `app:<id>`, so the deployment's own app's
+ * replies are told apart from people's. GitHub names it on a comment an app posted.
+ */
+function via(comment: Body): string | undefined {
+  const app = isRecord(comment.performed_via_github_app) ? comment.performed_via_github_app : null;
+  return app != null && isId(app.id) ? `app:${app.id}` : undefined;
+}
 
 /** Raised and caught inside this module; it carries a field path and never payload text. */
 class Malformed extends Error {
@@ -184,28 +208,36 @@ function reviewComment(body: Body, limits: Limits): Part[] {
       sha: sha(comment.commit_id),
       branch: branch(pull),
       labels: labels(pull.labels),
+      // A reply goes under the thread's first comment: GitHub takes no reply to a reply.
+      thread: String(
+        isId(comment.in_reply_to_id) ? comment.in_reply_to_id : id(comment, 'id', 'comment.id'),
+      ),
+      author: via(comment),
     },
   ];
 }
 
-/** GitHub sends a pull request's conversation comments as issue comments. */
-function issueComment(body: Body, limits: Limits): Part[] {
-  const issue = record(body, 'issue', 'issue');
-  if (!isRecord(issue.pull_request)) {
-    return [];
-  }
-  const comment = record(body, 'comment', 'comment');
-  return [
-    {
-      number: id(issue, 'number', 'issue.number'),
-      actor: actor(comment, 'user', 'comment.user', comment.author_association),
-      occurredAt: time(comment, 'created_at', 'comment.created_at'),
-      title: line(issue.title, TITLE),
-      url: link(comment.html_url),
-      text: excerpt(comment.body, limits.excerpt),
-      labels: labels(issue.labels),
-    },
-  ];
+/** GitHub sends the same webhook for issues and pull requests, but subscriptions keep them separate. */
+function issueComment(kind: 'pr' | 'issue') {
+  return (body: Body, limits: Limits): Part[] => {
+    const issue = record(body, 'issue', 'issue');
+    const item = isRecord(issue.pull_request) ? 'pr' : 'issue';
+    if (item !== kind) return [];
+    const comment = record(body, 'comment', 'comment');
+    return [
+      {
+        ...(kind === 'issue' && { kind }),
+        number: id(issue, 'number', 'issue.number'),
+        actor: actor(comment, 'user', 'comment.user', comment.author_association),
+        occurredAt: time(comment, 'created_at', 'comment.created_at'),
+        title: line(issue.title, TITLE),
+        url: link(comment.html_url),
+        text: excerpt(comment.body, limits.excerpt),
+        labels: labels(issue.labels),
+        author: via(comment),
+      },
+    ];
+  };
 }
 
 /** The pull request's page, built from the repository's own address. */
@@ -268,11 +300,13 @@ function closed(body: Body): Part[] {
   if (typeof pull.merged !== 'boolean') {
     throw new Malformed('pull_request.merged');
   }
+  // A fast reopen can clear closed_at before GitHub snapshots the close delivery.
+  const at = !pull.merged && pull.closed_at === null ? 'updated_at' : 'closed_at';
   return [
     {
       number: id(pull, 'number', 'pull_request.number'),
       actor: actor(body, 'sender', 'sender'),
-      occurredAt: time(pull, 'closed_at', 'pull_request.closed_at'),
+      occurredAt: time(pull, at, `pull_request.${at}`),
       title: line(pull.title, TITLE),
       state: pull.merged ? 'merged' : 'closed',
       url: link(pull.html_url),
@@ -282,25 +316,65 @@ function closed(body: Body): Part[] {
   ];
 }
 
+/**
+ * An issue opened, or opened again. GitHub sends a pull request's own opening as a
+ * `pull_request` event, so an `issues` payload is about an issue; one that names a pull request
+ * all the same is left out. The author's relation to the repository is the issue's, so it is
+ * kept only when the account that acted is the one that wrote the issue.
+ */
+function issue(at: 'created_at' | 'updated_at') {
+  return (body: Body, limits: Limits): Part[] => {
+    const opened = record(body, 'issue', 'issue');
+    if (isRecord(opened.pull_request)) {
+      return [];
+    }
+    const author = record(opened, 'user', 'issue.user');
+    const sender = record(body, 'sender', 'sender');
+    const own = isId(author.id) && author.id === sender.id;
+    return [
+      {
+        kind: 'issue',
+        number: id(opened, 'number', 'issue.number'),
+        actor: actor(body, 'sender', 'sender', own ? opened.author_association : undefined),
+        occurredAt: time(opened, at, `issue.${at}`),
+        title: line(opened.title, TITLE),
+        url: link(opened.html_url),
+        text: excerpt(opened.body, limits.excerpt),
+        labels: labels(opened.labels),
+      },
+    ];
+  };
+}
+
 const readers: Readonly<Record<Listed, (body: Body, limits: Limits) => Part[]>> = {
   'github.pull_request_review.submitted': review,
   'github.pull_request_review_comment.created': reviewComment,
-  'github.issue_comment.created': issueComment,
+  'github.issue_comment.created': issueComment('pr'),
   'github.check_suite.completed': checkSuite,
   'github.pull_request.closed': closed,
+  'github.issues.opened': issue('created_at'),
+  'github.issues.reopened': issue('updated_at'),
+  'github.issues.commented': issueComment('issue'),
 };
 
-/** An event to its listed actions, so an unlisted action is told from an unlisted event. */
-const listed = new Map<string, Map<string, Listed>>();
+/** One webhook action can have mutually exclusive readers, selected by the item it names. */
+const listed = new Map<string, Map<string, Listed[]>>();
 for (const type of Object.keys(entries) as Listed[]) {
   const { event, action } = entries[type];
-  const actions = listed.get(event) ?? new Map<string, Listed>();
-  actions.set(action, type);
+  const actions = listed.get(event) ?? new Map<string, Listed[]>();
+  const types = actions.get(action) ?? [];
+  types.push(type);
+  actions.set(action, types);
   listed.set(event, actions);
 }
 
 /** The repository and installation a delivery came from, the same for each of its occurrences. */
-function origin(body: Body): Pick<Occurrence, 'repo' | 'installation'> {
+interface Origin {
+  repo: Repo;
+  installation?: number;
+}
+
+function origin(body: Body): Origin {
   const repository = record(body, 'repository', 'repository');
   const name = repository.full_name;
   if (typeof name !== 'string' || !REPOSITORY.test(name)) {
@@ -313,11 +387,7 @@ function origin(body: Body): Pick<Occurrence, 'repo' | 'installation'> {
   };
 }
 
-function occurrence(
-  type: Listed,
-  from: Pick<Occurrence, 'repo' | 'installation'>,
-  part: Part,
-): Occurrence {
+function occurrence(type: Listed, from: Origin, part: Part): Occurrence {
   const {
     number,
     actor: by,
@@ -329,10 +399,13 @@ function occurrence(
     sha: commit,
     branch: into,
     labels: tags,
+    thread,
+    author,
+    kind = 'pr',
   } = part;
   return {
     type,
-    item: { provider: 'github', kind: 'pr', repo: from.repo.id, number },
+    item: { provider: 'github', kind, repo: from.repo.id, number },
     actor: by,
     ...from,
     occurredAt,
@@ -343,6 +416,8 @@ function occurrence(
     ...(commit != null && { sha: commit }),
     ...(into != null && { branch: into }),
     ...(tags != null && { labels: tags }),
+    ...(thread != null && { thread }),
+    ...(author != null && { author }),
   };
 }
 
@@ -366,17 +441,18 @@ export function read(event: string, body: unknown, limits: Limits = LIMITS): Out
   if (typeof body.action !== 'string') {
     return { ok: false, error: { code: 'malformed', field: 'action' } };
   }
-  const type = actions.get(body.action);
-  if (type == null) {
+  const types = actions.get(body.action);
+  if (types == null) {
     return { ok: false, error: { code: 'ignored', reason: 'action' } };
   }
   try {
-    const parts = readers[type](body, limits);
-    if (parts.length === 0) {
-      return { ok: false, error: { code: 'ignored', reason: 'item' } };
+    for (const type of types) {
+      const parts = readers[type](body, limits);
+      if (parts.length === 0) continue;
+      const from = origin(body);
+      return { ok: true, value: parts.map((part) => occurrence(type, from, part)) };
     }
-    const from = origin(body);
-    return { ok: true, value: parts.map((part) => occurrence(type, from, part)) };
+    return { ok: false, error: { code: 'ignored', reason: 'item' } };
   } catch (error) {
     if (error instanceof Malformed) {
       return { ok: false, error: { code: 'malformed', field: error.field } };

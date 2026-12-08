@@ -228,14 +228,6 @@ describe('ToolCall', () => {
     expect(screen.queryByText(/set_memory/)).not.toBeInTheDocument();
   });
 
-  it('keeps expanded tool content close to its header', () => {
-    renderWithRecoil(<ToolCall {...mockProps} />);
-
-    fireEvent.click(screen.getByTestId('progress-text'));
-
-    expect(screen.getByTestId('tool-call-info').parentElement).toHaveClass('mb-2', 'mt-0');
-  });
-
   describe('attachments prop passing', () => {
     it('should pass attachments to ToolCallInfo when provided', () => {
       const attachments = [
@@ -267,34 +259,6 @@ describe('ToolCall', () => {
       fireEvent.click(screen.getByTestId('progress-text'));
 
       expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
-    });
-
-    it('should render AttachmentGroup with all attachments of mixed types', () => {
-      const attachments = [
-        {
-          type: Tools.ui_resources,
-          messageId: 'msg1',
-          toolCallId: 'tool1',
-          conversationId: 'conv1',
-          [Tools.ui_resources]: {
-            '0': { type: 'form', fields: [] },
-          },
-        },
-        {
-          type: Tools.web_search,
-          messageId: 'msg2',
-          toolCallId: 'tool2',
-          conversationId: 'conv2',
-          [Tools.web_search]: {
-            results: ['result1', 'result2'],
-          },
-        },
-      ];
-
-      renderWithRecoil(<ToolCall {...mockProps} attachments={attachments as never} />);
-
-      const attachmentGroup = screen.getByTestId('attachment-group');
-      expect(JSON.parse(attachmentGroup.textContent!)).toEqual(attachments);
     });
   });
 
@@ -338,12 +302,6 @@ describe('ToolCall', () => {
       );
 
       expect(screen.getByRole('button', { name: 'log.csv' })).toBeInTheDocument();
-      expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
-    });
-
-    it('should not render AttachmentGroup when no attachments', () => {
-      renderWithRecoil(<ToolCall {...mockProps} />);
-
       expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
     });
 
@@ -597,41 +555,6 @@ describe('ToolCall', () => {
       const toolCallInfo = screen.getByTestId('tool-call-info');
       const props = JSON.parse(toolCallInfo.textContent!);
       expect(props.output).toBeNull();
-    });
-
-    it('should handle simple function name without domain', () => {
-      renderWithRecoil(<ToolCall {...mockProps} name="simpleName" />);
-      fireEvent.click(screen.getByTestId('progress-text'));
-
-      expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
-    });
-
-    it('should render AttachmentGroup with complex nested attachments', () => {
-      const complexAttachments = [
-        {
-          type: Tools.ui_resources,
-          messageId: 'msg123',
-          toolCallId: 'tool456',
-          conversationId: 'conv789',
-          [Tools.ui_resources]: {
-            '0': {
-              type: 'nested',
-              data: {
-                deep: {
-                  value: 'test',
-                  array: [1, 2, 3],
-                  object: { key: 'value' },
-                },
-              },
-            },
-          },
-        },
-      ];
-
-      renderWithRecoil(<ToolCall {...mockProps} attachments={complexAttachments as never} />);
-
-      const attachmentGroup = screen.getByTestId('attachment-group');
-      expect(JSON.parse(attachmentGroup.textContent!)).toEqual(complexAttachments);
     });
   });
 

@@ -1,9 +1,9 @@
-import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { useToastContext } from '@librechat/client';
-import { AdminSettingsDialog } from '~/components/ui';
-import { useUpdateAgentPermissionsMutation } from '~/data-provider';
-import { useLocalize } from '~/hooks';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { PermissionConfig } from '~/components/ui';
+import { useUpdateAgentPermissionsMutation } from '~/data-provider';
+import { AdminSettingsDialog } from '~/components/ui';
+import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
   { permission: Permissions.USE, labelKey: 'com_ui_agents_allow_use' },
@@ -12,7 +12,7 @@ const permissions: PermissionConfig[] = [
   { permission: Permissions.SHARE_PUBLIC, labelKey: 'com_ui_agents_allow_share_public' },
 ];
 
-const AdminSettings = () => {
+const AdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
   const localize = useLocalize();
   const { showToast } = useToastContext();
 
@@ -32,6 +32,7 @@ const AdminSettings = () => {
       permissions={permissions}
       menuId="agent-role-dropdown"
       mutation={mutation}
+      iconOnly={iconOnly}
     />
   );
 };
