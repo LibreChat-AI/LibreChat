@@ -1,5 +1,6 @@
 import winston from 'winston';
 import { Writable } from 'node:stream';
+import { ChatOpenAI } from '@librechat/agents/llm/openai';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { logger, baseLogFormat, jsonTruncateFormat, tenantStorage } from '@librechat/data-schemas';
 import {
@@ -14,6 +15,7 @@ import {
   GraphEvents,
   formatAgentMessages,
   Providers,
+  Run,
   ToolResultProtectionError,
 } from '@librechat/agents';
 import type { ContentAggregator, EventHandler, ToolExecuteBatchRequest } from '@librechat/agents';
@@ -73,6 +75,7 @@ beforeAll(() => setPiiRegexProgramSizer(getPiiRegexProgramSize));
 async function fixture(
   overrides: Partial<Parameters<typeof createRun>[0]> = {},
   manager?: GenerationJobManagerClass,
+  loader = jest.fn(async () => ({ loadedTools: [new Calculator()] })),
 ) {
   const controller = new AbortController();
   const { messages } = formatAgentMessages([
@@ -80,7 +83,6 @@ async function fixture(
   ]);
   expect(messages[0].content).toEqual([{ type: 'text', text: 'Please calculate the answer.' }]);
   const toolEndCallback = jest.fn();
-  const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
   const handler = createToolExecuteHandler({ loadTools: loader, toolEndCallback });
   const event = jest.fn();
   const { contentParts, aggregateContent } = createContentAggregator();
@@ -401,4 +403,69 @@ it.each([
   },
 ])('rejects unadmitted topology before creating a run ($#)', async (overrides) => {
   await expect(fixture(overrides)).rejects.toMatchObject({ code: 'unsupported' });
+});
+
+const self = { ...agent, subagents: { enabled: true, allowSelf: true } };
+const child = { ...agent, id: 'agent_child', name: 'Child' };
+
+describe('required calculator protection with child topology', () => {
+  it.each([
+    ['enabled subagents', self],
+    ['resolved child configs', { ...agent, subagentAgentConfigs: [child] }],
+    ['handoff edges', { ...agent, edges: [{ from: agent.id, to: child.id, edgeType: 'handoff' }] }],
+  ] satisfies [string, Parameters<typeof createRun>[0]['agents'][number]][])(
+    'refuses %s before SDK creation or execution and admits a fresh calculator run',
+    async (_name, root) => {
+      const create = jest.spyOn(Run, 'create');
+      const unexpected = () => {
+        throw new Error('Unexpected provider call in calculator fixture');
+      };
+      const provider = jest
+        .spyOn(ChatOpenAI.prototype, '_streamResponseChunks')
+        .mockImplementation(unexpected);
+      const generate = jest.spyOn(ChatOpenAI.prototype, '_generate').mockImplementation(unexpected);
+      const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
+      const calculate = jest.spyOn(Calculator.prototype, '_call');
+
+      const refused = fixture({ agents: [root] }, undefined, loader);
+      await expect(refused).rejects.toBeInstanceOf(ToolResultProtectionError);
+      await expect(refused).rejects.toMatchObject({ code: 'unsupported' });
+      expect(create).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+      expect(generate).not.toHaveBeenCalled();
+      expect(loader).not.toHaveBeenCalled();
+      expect(calculate).not.toHaveBeenCalled();
+
+      const fresh = await fixture();
+      await fresh.stream();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(fresh.modelStream).toHaveBeenCalledTimes(2);
+      expect(fresh.loader).toHaveBeenCalledTimes(1);
+      expect(loader).not.toHaveBeenCalled();
+      expect(calculate).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(fresh.contentParts)).toContain('"output":"42"');
+    },
+  );
+
+  it('admits the enabled subagent topology when calculator protection is off', async () => {
+    const create = jest.spyOn(Run, 'create');
+    const { run } = await fixture({
+      agents: [self],
+      appConfig: { fileStrategy: FileSources.local, imageOutputType: 'png', config: {} },
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        graphConfig: expect.objectContaining({
+          agents: [
+            expect.objectContaining({
+              subagentConfigs: expect.arrayContaining([expect.objectContaining({ self: true })]),
+            }),
+          ],
+        }),
+      }),
+    );
+    expect(run.Graph?.toolResultProtection).toBeUndefined();
+  });
 });
