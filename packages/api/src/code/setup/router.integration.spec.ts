@@ -292,6 +292,57 @@ describe('browser setup HTTP protocol boundary', () => {
     ).toEqual(response.body.credential);
   });
 
+  test('signed completion replay returns the enrollment credential while a sweep holds the lease', async () => {
+    const first = app();
+    const second = app();
+    const input = setupRequest();
+    expect(
+      (await request(first).post('/api/code-environments/setup/start').send(body(input))).status,
+    ).toBe(200);
+    const path = `/api/code-environments/setup/${input.attemptId}`;
+    expect(
+      (
+        await request(first)
+          .post(`${path}/approve`)
+          .set('Authorization', 'Bearer browser-session')
+          .set('Origin', 'https://chat.example.test')
+          .send({ controlPlaneId: 'code-api' })
+      ).body.status,
+    ).toBe('approved');
+    const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+    const completed = await request(second)
+      .post('/api/code-environments/setup/complete')
+      .send({ ...body(input, 'setup.complete'), redemptionSignature });
+    expect(completed.body.status).toBe('completed');
+    const sweep = createBrowserSetupBackend(mongoose).createStore();
+    const settled = (await sweep.get(input.attemptId))!;
+    expect(
+      await sweep.claim({
+        attemptId: settled.attemptId,
+        requestHash: settled.requestHash,
+        revision: settled.revision,
+        leaseId: 'background-sweep',
+        now: Date.now(),
+        leaseMs: 120_000,
+      }),
+    ).not.toBeNull();
+    const replay = await request(first)
+      .post('/api/code-environments/setup/complete')
+      .send({ ...body(input, 'setup.complete'), redemptionSignature });
+    expect(replay.status).toBe(200);
+    expect(replay.body.status).toBe('completed');
+    expect(replay.body.credential).toEqual(completed.body.credential);
+    const forged = await request(first)
+      .post('/api/code-environments/setup/complete')
+      .send({
+        ...body(input, 'setup.complete'),
+        redemptionSignature: signBrowserEnrollmentRedemption(otherPrivateKey, approval!),
+      });
+    expect(forged.status).toBe(401);
+    expect(forged.body.credential).toBeUndefined();
+    expect((await sweep.get(input.attemptId))?.leaseId).toBe('background-sweep');
+  });
+
   test.each([
     'operation',
     'audience',
