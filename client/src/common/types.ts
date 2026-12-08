@@ -414,6 +414,10 @@ declare global {
       /** The deployment's enforced `interface.sidebarLabels`, so the rail width
        *  matches the configured layout before `/api/config` answers. */
       sidebarLabels?: boolean;
+      /** The deployment's `interface.logo.url` and `darkUrl`, so a cold-loaded
+       *  sign-in page paints the configured logo, not the bundled one. */
+      logoUrl?: string;
+      logoDarkUrl?: string;
     };
   }
 }

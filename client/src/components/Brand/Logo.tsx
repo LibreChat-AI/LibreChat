@@ -22,9 +22,13 @@ type LogoProps = {
  */
 export default function Logo({ className, alt, titleFallback = false }: LogoProps) {
   const localize = useLocalize();
-  const { data: config, isError } = useGetStartupConfig();
-  const light = useAuthImage(config?.interface?.logo?.url);
-  const dark = useAuthImage(config?.interface?.logo?.darkUrl);
+  const { data: config } = useGetStartupConfig();
+  const boot = typeof window === 'undefined' ? undefined : window.__LIBRECHAT_CONFIG__;
+  /* Until `/api/config` answers, the shell's own answer keeps the bundled logo from flashing. */
+  const logo =
+    config != null ? config.interface?.logo : { url: boot?.logoUrl, darkUrl: boot?.logoDarkUrl };
+  const light = useAuthImage(logo?.url);
+  const dark = useAuthImage(logo?.darkUrl);
   const bundled = useAuthImage(DEFAULT_LOGO);
 
   const title = config?.appTitle?.trim() || 'LibreChat';
@@ -36,11 +40,6 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
   }
   if (dark.showImage) {
     images.push({ image: dark, mode: base.showImage ? 'hidden dark:block' : undefined });
-  }
-
-  /* Until the config answers, the default logo would flash before a configured one replaces it. */
-  if (config == null && !isError) {
-    return null;
   }
 
   if (images.length === 0) {

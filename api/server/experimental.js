@@ -41,7 +41,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
-  injectBrandIcon,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -631,7 +631,7 @@ if (cluster.isMaster) {
     });
 
     indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
-    indexHTML = injectBrandIcon(indexHTML, appConfig?.interfaceConfig?.logo?.iconUrl);
+    indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(

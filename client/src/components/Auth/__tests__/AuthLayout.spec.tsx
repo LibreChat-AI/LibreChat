@@ -322,6 +322,17 @@ describe('AuthLayout stability', () => {
     expect(dark).toHaveClass('hidden', 'dark:block');
   });
 
+  test('paints the logo the server announced with the page before the config answers', () => {
+    window.__LIBRECHAT_CONFIG__ = { logoUrl: '/brand/boot.svg' };
+    try {
+      const { container } = setup({ pathname: '/login', startupConfig: null, isFetching: true });
+
+      expect(container.querySelector('img')).toHaveAttribute('src', '/brand/boot.svg');
+    } finally {
+      delete window.__LIBRECHAT_CONFIG__;
+    }
+  });
+
   test('keeps the logo img mounted across parent re-renders with the same source', () => {
     const { container, rerender, startupConfig } = setup({ pathname: '/login' });
     const imgBefore = container.querySelector('img');
