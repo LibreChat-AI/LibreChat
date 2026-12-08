@@ -316,6 +316,52 @@ export function createSetupService(deps: SetupServiceDependencies): {
     };
   }
 
+  function verifyRedemption(session: BrowserSetupSession, redemptionSignature: string): void {
+    if (
+      session.approval == null ||
+      !verifyBrowserEnrollmentRedemption(
+        request(session).publicKey,
+        session.approval,
+        redemptionSignature,
+      )
+    )
+      throw new SetupError(401, 'SETUP_PROOF_INVALID');
+  }
+
+  /** A durably completed enrollment whose registration is committed and not being withdrawn. */
+  function settled(session: BrowserSetupSession, requestHash: string): boolean {
+    return (
+      session.status === 'completed' &&
+      session.requestHash === requestHash &&
+      session.stopReason == null &&
+      session.approval != null &&
+      session.baseURL != null &&
+      session.progress?.registryCompleted === true
+    );
+  }
+
+  /**
+   * Replaying a completed enrollment changes no durable state, so it does not wait on the
+   * reconciliation lease. Current authorization and remote completion are still required, and a
+   * concurrent lease holder's revocation fences any credential redeemed after it.
+   */
+  async function redeemSettled(
+    session: BrowserSetupSession,
+    redemptionSignature: string,
+  ): Promise<Outcome> {
+    verifyRedemption(session, redemptionSignature);
+    await deps.policy.frozen(session, { completed: true });
+    const remote = await deps.bridge.status(session.baseURL!, token(session), session.approval!);
+    if (remote !== 'completed') throw new SetupError(409, 'SETUP_BUSY');
+    const credential = await deps.bridge.redeem(
+      session.baseURL!,
+      token(session),
+      session.approval!,
+      redemptionSignature,
+    );
+    return { session, credential };
+  }
+
   async function advance(
     initial: BrowserSetupSession,
     redemptionSignature?: string,
@@ -337,6 +383,8 @@ export function createSetupService(deps: SetupServiceDependencies): {
     if (session == null) {
       const current = await deps.store.get(initial.attemptId);
       if (current == null) throw new SetupError(404, 'SETUP_NOT_FOUND');
+      if (redemptionSignature != null && stop == null && settled(current, initial.requestHash))
+        return await redeemSettled(current, redemptionSignature);
       if (redemptionSignature != null || stop != null) throw new SetupError(409, 'SETUP_BUSY');
       return { session: current };
     }
@@ -428,14 +476,7 @@ export function createSetupService(deps: SetupServiceDependencies): {
         await save({ progress: { registryCompleted: true, redemption: true } });
         await finish('completed', policy?.config.retentionMs);
         if (redemptionSignature == null) return { session: current() };
-        if (
-          !verifyBrowserEnrollmentRedemption(
-            request(value).publicKey,
-            value.approval!,
-            redemptionSignature,
-          )
-        )
-          throw new SetupError(401, 'SETUP_PROOF_INVALID');
+        verifyRedemption(value, redemptionSignature);
         const credential = await deps.bridge.redeem(
           value.baseURL!,
           token(value),
@@ -479,14 +520,7 @@ export function createSetupService(deps: SetupServiceDependencies): {
       await save({ status: 'approved', progress: { issued: true } });
       if (redemptionSignature == null) return { session: current() };
       value = current();
-      if (
-        !verifyBrowserEnrollmentRedemption(
-          request(value).publicKey,
-          value.approval!,
-          redemptionSignature,
-        )
-      )
-        throw new SetupError(401, 'SETUP_PROOF_INVALID');
+      verifyRedemption(value, redemptionSignature);
       await deps.policy.frozen(value);
       // Holding the durable lease makes explicit cancellation lose to this completion intent.
       await save({ status: 'completing' });

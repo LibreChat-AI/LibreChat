@@ -324,6 +324,103 @@ describe('browser setup durable lifecycle', () => {
     );
   });
 
+  describe('completed replay while another replica holds the reconciliation lease', () => {
+    async function completedUnderLease(options: { complete?: boolean } = {}) {
+      const f = await fixture();
+      await f.service.approve(await f.latest(), ownerId, 'code-api');
+      const signature = await f.signature();
+      const first =
+        options.complete === false
+          ? undefined
+          : await f.service.advance(await f.latest(), signature);
+      const before = await f.latest();
+      const held = await f.store.claim({
+        attemptId: before.attemptId,
+        requestHash: before.requestHash,
+        revision: before.revision,
+        leaseId: 'background-sweep',
+        now: Date.now(),
+        leaseMs: 120_000,
+      });
+      expect(held?.leaseId).toBe('background-sweep');
+      return { f, signature, first, held: held!, replica: f.make().service };
+    }
+
+    test('returns the same credential without taking or disturbing the lease', async () => {
+      const { f, signature, first, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      const replay = await replica.advance(held, signature);
+      expect(replay.credential).toEqual(first!.credential);
+      expect(replica.machineResponse(replay)).toMatchObject({
+        status: 'completed',
+        credential: first!.credential,
+      });
+      expect(f.external.status().redeemCount).toBe(redeemed + 1);
+      const after = await f.latest();
+      expect(after.leaseId).toBe('background-sweep');
+      expect(after.revision).toBe(held.revision);
+    });
+
+    test('rejects a redemption signature from a different key', async () => {
+      const { f, held, replica } = await completedUnderLease();
+      const stranger = generateKeyPairSync('ed25519').privateKey.export({
+        type: 'pkcs8',
+        format: 'pem',
+      });
+      const redeemed = f.external.status().redeemCount;
+      await expect(
+        replica.advance(held, signBrowserEnrollmentRedemption(stranger.toString(), held.approval!)),
+      ).rejects.toEqual(new SetupError(401, 'SETUP_PROOF_INVALID'));
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('withholds the credential when the owner is no longer authorized', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      await f.deleteAccount();
+      await expect(replica.advance(held, signature)).rejects.toMatchObject({
+        code: 'ACCOUNT_UNAVAILABLE',
+      });
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy when the enrollment was revoked remotely', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      await f.external.revoke();
+      await expect(replica.advance(held, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy while the lease holder is withdrawing the enrollment', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      const withdrawing = await f.store.update({
+        attemptId: held.attemptId,
+        requestHash: held.requestHash,
+        revision: held.revision,
+        leaseId: 'background-sweep',
+        patch: { stopReason: 'withdrawn', failureCode: 'POLICY_WITHDRAWN' },
+      });
+      expect(withdrawing?.stopReason).toBe('withdrawn');
+      await expect(replica.advance(withdrawing!, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy for a completion that has not been committed yet', async () => {
+      const { f, signature, held, replica } = await completedUnderLease({ complete: false });
+      expect(held.status).toBe('approved');
+      await expect(replica.advance(held, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(0);
+    });
+  });
+
   test('lost issuance response resumes the exact operation on another replica without another worker', async () => {
     const f = await fixture();
     f.external.loseIssue();
