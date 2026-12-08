@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { TEndpointOption, TMessageContentParts, TPayload } from 'librechat-data-provider';
+import type { TurnTitleDependencies, TurnTitleRequest } from '~/titles/turn';
+import type { HandoffAdmission } from '~/conversations/handoff';
+import type { RequestBody, ServerRequest } from '~/types';
 import type { LiveSteerExecution } from './live';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { withLiveSteerDelivery } from './delivery';
@@ -25,20 +28,38 @@ export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'publicGlobalPricing'> &
   }) => Promise<Decision | undefined>;
 };
 
+type TurnRequest = Delivery[0] &
+  Pick<ServerRequest, 'resolvedConversation' | 'chatProjectContext'> & {
+    _isAgentTrigger?: boolean;
+    body: Pick<RequestBody, 'reasoningOverride'> &
+      Pick<TPayload, 'files' | 'quotes' | 'manualSkills'>;
+  };
+
+type TurnInput = Pick<TPayload, 'isContinued' | 'isRegenerate' | 'editedContent'> & {
+  endpointOption: Partial<Pick<TEndpointOption, 'agent_id' | 'endpoint' | 'chatProjectId'>>;
+  protocol: number;
+  text: string;
+  handoff?: HandoffAdmission;
+  generateTitle?: TurnTitleDependencies<TurnTitleRequest>['generate'] | null;
+  isNewConvo: boolean;
+  isScheduledFire: boolean;
+  isCompaction: boolean;
+  editedResponseMessageId?: string | null;
+  overrideParentMessageId?: string | null;
+  rawOverrideUserMessageId?: string | null;
+  rawOverrideConversationId?: string | null;
+  isRecoveredSteerRequest: boolean;
+  hasQueuedTurnAdmissionSource: boolean;
+};
+
 function unsupported(): never {
   throw new Error('Bounded steering is unavailable for this turn.');
 }
 
 export function prepareBoundedSteerTurn(
   host: BoundedSteerHost | undefined,
-  req: Delivery[0],
-  input: {
-    agentId?: string;
-    endpoint: string;
-    protocol: number;
-    exclusions: readonly unknown[];
-    text: string;
-  },
+  req: TurnRequest,
+  input: TurnInput,
 ):
   | ((
       proof: Pick<LiveSteerExecution, 'conversationId' | 'createdAt' | 'signal'> & {
@@ -49,10 +70,32 @@ export function prepareBoundedSteerTurn(
     ) => () => Promise<Completion>)
   | undefined {
   if (host == null) return;
-  const { agentId, endpoint, protocol, exclusions, text } = input;
-  const { user, config } = req;
+  const { endpointOption, protocol, text } = input;
+  const { agent_id: agentId, endpoint } = endpointOption;
+  const { user, config, body } = req;
   if (
-    exclusions.some(Boolean) ||
+    input.handoff ||
+    input.generateTitle ||
+    input.isNewConvo ||
+    input.isScheduledFire ||
+    req._isAgentTrigger ||
+    input.isCompaction ||
+    input.isContinued ||
+    input.isRegenerate ||
+    input.editedContent ||
+    input.editedResponseMessageId ||
+    input.overrideParentMessageId ||
+    input.rawOverrideUserMessageId ||
+    input.rawOverrideConversationId ||
+    input.isRecoveredSteerRequest ||
+    input.hasQueuedTurnAdmissionSource ||
+    req.resolvedConversation?.chatProjectId ||
+    endpointOption.chatProjectId ||
+    req.chatProjectContext ||
+    body.files?.length ||
+    body.quotes?.length ||
+    body.manualSkills?.length ||
+    body.reasoningOverride ||
     endpoint !== EModelEndpoint.agents ||
     protocol !== 2 ||
     !agentId ||
@@ -128,4 +171,12 @@ export function prepareBoundedSteerTurn(
       }
     };
   };
+}
+
+export function sendTurnCompletion<Payload, Options, Result>(
+  client: { sendCompletion: (payload: Payload, opts: Options) => Result },
+  payload: Payload,
+  opts: Options & { boundedCompletion?: () => Promise<Completion> },
+): Result | Promise<Completion> {
+  return opts.boundedCompletion?.() ?? client.sendCompletion(payload, opts);
 }

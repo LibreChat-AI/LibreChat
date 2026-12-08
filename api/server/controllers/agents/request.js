@@ -2006,38 +2006,25 @@ async function continueRequest({
     }
     const legacySchedule = dispatch.checkLegacy(scheduleId, scheduleConfigRevision, scheduledFor);
     if (legacySchedule) await legacySchedule;
-    const bounded =
-      boundedHost &&
-      prepareBoundedSteerTurn(boundedHost, req, {
-        agentId: endpointOption.agent_id,
-        endpoint: endpointOption.endpoint,
-        protocol: generationProtocolVersion,
-        text,
-        exclusions: [
-          handoff,
-          generateTitle,
-          isNewConvo,
-          isScheduledFire,
-          req._isAgentTrigger,
-          isCompaction,
-          isContinued,
-          isRegenerate,
-          editedContent,
-          editedResponseMessageId,
-          overrideParentMessageId,
-          rawOverrideUserMessageId,
-          rawOverrideConversationId,
-          isRecoveredSteerRequest,
-          hasQueuedTurnAdmissionSource,
-          req.resolvedConversation?.chatProjectId,
-          endpointOption.chatProjectId,
-          req.chatProjectContext,
-          req.body.files?.length,
-          req.body.quotes?.length,
-          req.body.manualSkills?.length,
-          req.body.reasoningOverride,
-        ],
-      });
+    const bounded = prepareBoundedSteerTurn(boundedHost, req, {
+      endpointOption,
+      protocol: generationProtocolVersion,
+      text,
+      handoff,
+      generateTitle,
+      isNewConvo,
+      isScheduledFire,
+      isCompaction,
+      isContinued,
+      isRegenerate,
+      editedContent,
+      editedResponseMessageId,
+      overrideParentMessageId,
+      rawOverrideUserMessageId,
+      rawOverrideConversationId,
+      isRecoveredSteerRequest,
+      hasQueuedTurnAdmissionSource,
+    });
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
