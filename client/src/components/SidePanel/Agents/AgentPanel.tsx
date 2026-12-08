@@ -1181,32 +1181,35 @@ export default function AgentPanel() {
   const historyLabel = localize(
     historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
   );
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. */
-  const historyToggle = hasHistory ? (
-    <span data-agent-preview-toggle="">
-      <TooltipAnchor
-        description={historyLabel}
-        side="bottom"
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={historyLabel}
-            aria-expanded={historyOpen}
-            aria-controls={historyId}
-            onClick={() => setHistoryOpen(!historyOpen)}
-          >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
-          </Button>
-        }
-      />
-    </span>
-  ) : undefined;
+  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
+     toggle sits on the heading of the column nearest the pane: Capabilities when the form
+     has two columns, Profile when it has one. The page's CSS shows one of the two. */
+  const historyToggle = (placement: 'single' | 'split') =>
+    hasHistory ? (
+      <span data-agent-preview-toggle="" data-page-split={placement}>
+        <TooltipAnchor
+          description={historyLabel}
+          side="bottom"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={historyLabel}
+              aria-expanded={historyOpen}
+              aria-controls={historyId}
+              onClick={() => setHistoryOpen(!historyOpen)}
+            >
+              {historyOpen ? (
+                <PanelRightClose className="size-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="size-4" aria-hidden="true" />
+              )}
+            </Button>
+          }
+        />
+      </span>
+    ) : undefined;
 
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
@@ -1388,7 +1391,8 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
-                  profileAction={historyToggle}
+                  profileAction={historyToggle('single')}
+                  capabilitiesAction={historyToggle('split')}
                 />
               )}
               {!canEditAgent && !loading && (
