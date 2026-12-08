@@ -548,7 +548,7 @@ describe('AutomationsPanel', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
 
     guard.mock.calls[0][0]();
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-ok');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
   });
 
   it('opens event subscriptions and provider creation inside the side panel without modal dialogs', () => {

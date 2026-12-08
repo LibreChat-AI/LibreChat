@@ -217,6 +217,22 @@ export const router = createBrowserRouter(
                   lazy: loadProjectWorkspace,
                 },
                 {
+                  path: 'workspace/insights',
+                  lazy: loadInsightsView,
+                },
+                {
+                  path: 'workspace/automations/activity',
+                  lazy: loadAutomations,
+                },
+                {
+                  path: 'workspace/marketplace',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/marketplace/:category',
+                  lazy: loadMarketplace,
+                },
+                {
                   path: 'workspace/:section',
                   lazy: loadWorkspace,
                 },
@@ -238,11 +254,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'insights',
-                  lazy: loadInsightsView,
+                  element: <Moved to="/workspace/insights" />,
                 },
                 {
                   path: 'automations',
-                  lazy: loadAutomations,
+                  element: <Moved to="/workspace/automations/activity" />,
                 },
                 {
                   path: 'skills/new',
@@ -266,11 +282,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'agents',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace" />,
                 },
                 {
                   path: 'agents/:category',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace/:category" />,
                 },
               ],
             },

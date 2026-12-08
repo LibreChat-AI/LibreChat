@@ -364,7 +364,7 @@ test.describe('sidebar', () => {
     await expect(filter.first()).toBeVisible();
 
     await page.getByTestId('nav-agents-marketplace-button').click();
-    await page.waitForURL(/\/agents/);
+    await page.waitForURL(/\/workspace\/marketplace/);
     await expect(filter).toHaveCount(0);
     await expect(rail).toHaveCount(0);
     await expect(page.getByTestId('nav-panel-conversations')).toHaveAttribute(

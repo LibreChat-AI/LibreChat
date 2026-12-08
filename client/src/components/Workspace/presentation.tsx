@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
+import { ACTIVITY_PATH, isPagePath } from './paths';
 
 /** Lets the existing feature components render their page presentation without duplicating state. */
 export const WorkspaceContext = createContext(false);
@@ -24,12 +25,14 @@ export function WorkspaceSearch({ children }: { children: ReactNode }) {
 }
 
 const WORKSPACE_ROUTE_PATTERN = /^\/workspace\/([^/]+)\/?$/;
-/** Projects are pages in either presentation, so their address says nothing about it. */
 const PROJECTS_ROUTE_PATTERN = /^\/workspace\/projects(?:\/|$)/;
+/** Projects, Insights and the marketplace are pages in either presentation, so their address
+ *  says nothing about it. */
+const PAGE_ROUTE_PATTERN = /^\/workspace\/(?:projects|insights|marketplace)(?:\/|$)/;
 
 /** A section page that exists only in the full-page workspace presentation. */
 export function isWorkspaceRoute(pathname: string): boolean {
-  return WORKSPACE_ROUTE_PATTERN.test(pathname) && !PROJECTS_ROUTE_PATTERN.test(pathname);
+  return WORKSPACE_ROUTE_PATTERN.test(pathname) && !PAGE_ROUTE_PATTERN.test(pathname);
 }
 
 export function workspacePanel(pathname: string): string | undefined {
@@ -46,7 +49,7 @@ export function workspacePanel(pathname: string): string | undefined {
   if (/^\/prompts(?:\/|$)/.test(pathname)) {
     return 'prompts';
   }
-  if (/^\/automations(?:\/|$)/.test(pathname)) {
+  if (isPagePath(pathname, ACTIVITY_PATH)) {
     return 'automations';
   }
   return undefined;

@@ -1,6 +1,6 @@
 import type { NavLink } from '~/common';
 
-const AGENTS_ROUTE = /^\/agents(\/|$)/;
+const MARKETPLACE_ROUTE = /^\/workspace\/marketplace(\/|$)/;
 
 /**
  * The sidebar's selected panel outlives navigation, so memories opened in a chat would otherwise
@@ -8,5 +8,5 @@ const AGENTS_ROUTE = /^\/agents(\/|$)/;
  * alone, which reopens the panel on the way back to the chat.
  */
 export function getRoutePanelLinks(pathname: string, links: NavLink[]): NavLink[] {
-  return AGENTS_ROUTE.test(pathname) ? links.filter((link) => link.id !== 'memories') : links;
+  return MARKETPLACE_ROUTE.test(pathname) ? links.filter((link) => link.id !== 'memories') : links;
 }

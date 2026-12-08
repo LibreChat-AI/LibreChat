@@ -6,9 +6,12 @@ const links = [{ id: 'conversations' }, { id: 'memories' }, { id: 'prompts' }] a
 const ids = (pathname: string) => getRoutePanelLinks(pathname, links).map((link) => link.id);
 
 describe('getRoutePanelLinks', () => {
-  it.each(['/agents', '/agents/', '/agents/finance'])('drops memories on %s', (pathname) => {
-    expect(ids(pathname)).toEqual(['conversations', 'prompts']);
-  });
+  it.each(['/workspace/marketplace', '/workspace/marketplace/', '/workspace/marketplace/finance'])(
+    'drops memories on %s',
+    (pathname) => {
+      expect(ids(pathname)).toEqual(['conversations', 'prompts']);
+    },
+  );
 
   it.each(['/c/new', '/c/agents', '/agentsfoo', '/projects'])(
     'keeps memories on %s',
@@ -18,8 +21,8 @@ describe('getRoutePanelLinks', () => {
   );
 
   it('falls back to chat history when memories was the selected panel', () => {
-    expect(resolveActivePanel('memories', getRoutePanelLinks('/agents', links))).toBe(
-      'conversations',
-    );
+    expect(
+      resolveActivePanel('memories', getRoutePanelLinks('/workspace/marketplace', links)),
+    ).toBe('conversations');
   });
 });

@@ -14,6 +14,7 @@ import {
 } from '~/store/sidebarPresentation';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
 import { useAuthContext, useProjectsAccess } from '~/hooks';
@@ -56,7 +57,7 @@ export default function useUnifiedSidebarLinks() {
   );
   const presentation = resolveSidebarPresentation(presentationPreference, configuredPresentation);
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
     user?.id,
     {
@@ -136,8 +137,8 @@ export default function useUnifiedSidebarLinks() {
       disabled: !isInsightsRoute && isInsightsAccessLoading,
       navigates: true,
       onClick: () => {
-        if (!location.pathname.startsWith('/insights')) {
-          navigate('/insights');
+        if (!isPagePath(location.pathname, INSIGHTS_PATH)) {
+          navigate(INSIGHTS_PATH);
         }
       },
     };

@@ -51,7 +51,7 @@ const STATUS_DOT_CLASSES: Record<ActivityTone, string> = {
 };
 
 /**
- * Automations Activity page (`/automations`).
+ * Automations Activity page (`/workspace/automations/activity`).
  * Shows every scheduled run and event trigger delivery newest-first in a `VirtualizedDataTable`,
  * with result and automation (`?automation=`) filters, managers' Mine/Everyone scope (`?scope=everyone`),
  * and dual cursor paging across schedules and event activity.

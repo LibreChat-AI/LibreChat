@@ -363,7 +363,7 @@ describe('EventPanelEditor', () => {
     expect(screen.getByTestId('event-last-reply')).toHaveTextContent('The answer was posted back.');
     expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute(
       'href',
-      '/automations?automation=event%3Asub-1',
+      '/workspace/automations/activity?automation=event%3Asub-1',
     );
 
     // Non-optimistic Active switch sends revision-fenced patch through real mutation hook
@@ -397,7 +397,7 @@ describe('EventPanelEditor', () => {
     // Expand hands off cleanly to full page (closing panel editor)
     fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
     expect(onBack).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?subscription=sub-1');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?subscription=sub-1');
 
     // Delete via AlertDialog
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
