@@ -1,5 +1,6 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
+import { isAxiosError } from 'axios';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -20,9 +21,9 @@ import {
 } from 'librechat-data-provider';
 import type { HandoffProposal } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import { clearRefusedHandoff, handoffState, readHandoff } from './state';
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import { getResponseErrorCode } from '~/utils/errors';
-import { handoffState, readHandoff } from './state';
 
 const permissions = { requiredPermission: PermissionBits.VIEW };
 type Props = {
@@ -31,6 +32,7 @@ type Props = {
   anchor?: string;
   lineage: string[] | null;
   onClose: () => void;
+  onStartFresh: () => void;
   triggerRef: RefObject<HTMLButtonElement>;
 };
 
@@ -40,6 +42,7 @@ export default function HandoffDialog({
   anchor,
   lineage,
   onClose,
+  onStartFresh,
   triggerRef,
 }: Props) {
   const localize = useLocalize();
@@ -74,7 +77,14 @@ export default function HandoffDialog({
       void queryClient.invalidateQueries([QueryKeys.allConversations]);
     },
     onError: (error, { id }) => {
-      if (getResponseErrorCode(error) === 'HANDOFF_DENIED') save({ id, outcome: 'denied' });
+      if (
+        isAxiosError<{ code?: string; freshProposal?: boolean }>(error) &&
+        error.response?.status === 403 &&
+        error.response.data?.code === 'HANDOFF_DENIED' &&
+        error.response.data.freshProposal === true
+      ) {
+        save({ id, outcome: 'refused' });
+      }
     },
     onSettled: () => {
       setReview(undefined);
@@ -100,7 +110,7 @@ export default function HandoffDialog({
   } else if (saved?.outcome === 'admitted') result = 'com_ui_handoff_admitted';
   else if (receiptData?.status === 'copied' || saved?.outcome === 'copied') {
     result = 'com_ui_handoff_copied';
-  } else if (saved?.outcome === 'denied') result = 'com_ui_handoff_denied';
+  } else if (saved?.outcome === 'refused') result = 'com_ui_handoff_denied';
   const copy =
     status.isError || !receiptData || receiptData.status === 'pending'
       ? undefined
@@ -150,6 +160,22 @@ export default function HandoffDialog({
     confirm.mutate({ id, input });
   }
 
+  function startFresh() {
+    if (busy || saved?.outcome !== 'refused') return;
+    try {
+      if (!clearRefusedHandoff(key, saved.id)) return;
+    } catch {
+      setStorageError(true);
+      return;
+    }
+    confirm.reset();
+    proposal.reset();
+    setStorageError(false);
+    save(null);
+    locked.current = false;
+    onStartFresh();
+  }
+
   return (
     <OGDialog open triggerRef={triggerRef} onOpenChange={(open) => !open && !busy && onClose()}>
       <OGDialogTemplate
@@ -188,6 +214,11 @@ export default function HandoffDialog({
                   <Link className="underline" to={`/c/${encodeURIComponent(copy)}`}>
                     {localize('com_ui_handoff_open_copy')}
                   </Link>
+                )}
+                {saved.outcome === 'refused' && !busy && (
+                  <Button variant="outline" onClick={startFresh}>
+                    {localize('com_ui_handoff_start_fresh')}
+                  </Button>
                 )}
                 {!busy && result !== 'com_ui_handoff_settled' && (
                   <Button

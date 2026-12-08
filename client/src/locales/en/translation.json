@@ -2246,6 +2246,7 @@
   "com_ui_handoff_selection_unavailable": "The visible branch is not available for handoff. Wait for the chat to finish loading or responding, then reopen this dialog.",
   "com_ui_handoff_unavailable": "Could not prepare the handoff. No confirmation was sent.",
   "com_ui_handoff_denied": "The handoff was refused. The branch or agent may no longer be available.",
+  "com_ui_handoff_start_fresh": "Start a New Proposal",
   "com_ui_handoff_receipt_denied": "You no longer have access to this handoff status.",
   "com_ui_handoff_unconfirmed": "The outcome could not be confirmed. Do not submit the handoff again. Check status for a recorded copy.",
   "com_ui_handoff_copied": "The chat was copied. Agent start is not confirmed.",

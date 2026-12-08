@@ -6,16 +6,18 @@ import type {
   HandoffScope,
   HandoffStore,
 } from '@librechat/data-schemas';
+import type { RequestHandler } from 'express';
 import type { TerminalJobClaim } from '~/stream/GenerationJobManager';
 import type { createNativeFork } from './fork';
 import type { GenerationJob } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isEnabled } from '~/utils/common';
 
 type HandoffTurn = Parameters<HandoffStore['bind']>[3];
 type Fork = ReturnType<typeof createNativeFork>['forkConversationWithAnchor'];
 type Options = Pick<Parameters<Fork>[0], 'filters' | 'legacyPii' | 'interfaceConfig'>;
 type Draft = Omit<HandoffIntent, 'inputDigest'> & { input: string };
-type Refused = { status: 'denied' | 'unconfirmed' };
+type Refused = { status: 'denied'; freshProposal?: true } | { status: 'unconfirmed' };
 type Copied = { status: 'copied'; fact: HandoffForkFact };
 type Result = Refused | Copied;
 type Replay = Copied & { admission?: never; targetAgent?: never };
@@ -95,11 +97,11 @@ export function checkHandoffRequest(
   }
 }
 
-export function beginOrdinaryTurn(
+export async function beginOrdinaryTurn(
   handoff: HandoffAdmission | undefined,
   begin: () => Promise<void>,
-): Promise<void> | undefined {
-  if (handoff == null) return begin();
+): Promise<void> {
+  if (handoff == null) await begin();
 }
 
 export function sendEarlyGenerationStarted(
@@ -131,8 +133,9 @@ type Message = {
 /** Bind the resolved identity before provider catalog discovery or tool initialization. */
 export async function admitResolvedAgent(
   agent: { id: string },
-  admit: (id: string) => Promise<void>,
+  admit?: (id: string) => Promise<void>,
 ): Promise<void> {
+  if (admit == null) return;
   if (typeof agent.id !== 'string' || !agent.id || isEphemeralAgentId(agent.id)) {
     throw notAdmitted();
   }
@@ -154,13 +157,14 @@ interface BoundTurn {
 
 export function createHandoffTurn(
   handoff: HandoffAdmission | undefined,
-  scope: HandoffScope,
+  scope: { userId: string; tenantId?: string | null },
   text: string,
   ids: Omit<HandoffTurn, 'agentId'>,
   signal: AbortSignal,
   begin: () => Promise<void>,
 ): BoundTurn | undefined {
   if (handoff == null) return;
+  const principal = { userId: scope.userId, tenantId: scope.tenantId ?? undefined };
   let attempted = false;
   let turn: HandoffTurn | undefined;
   let receipt: Receipt | undefined;
@@ -170,7 +174,7 @@ export function createHandoffTurn(
       if (attempted || signal.aborted) throw notAdmitted();
       attempted = true;
       const resolved = { ...ids, agentId };
-      const confirm = await handoff.bind(scope, text, resolved, signal);
+      const confirm = await handoff.bind(principal, text, resolved, signal);
       if (signal.aborted) throw notAdmitted();
       await begin();
       if (signal.aborted) throw notAdmitted();
@@ -209,6 +213,43 @@ export function createHandoffTurn(
       }
     },
   };
+}
+
+/** Publish the terminal claim before confirming handoff completion. */
+export function publishHandoffTerminal<Result extends Publication>(
+  handoff: BoundTurn | undefined,
+  claim: Claim,
+  response: Message,
+  unfinished: boolean,
+  publish: () => Promise<Result>,
+): Promise<Result> {
+  const pending = publish();
+  if (handoff == null) return pending;
+  return pending.then(async (publication) => {
+    await handoff.complete(claim, response, publication, unfinished);
+    return publication;
+  });
+}
+
+export function handoffResumeFence<T extends object>(
+  observe: ReturnType<typeof recoverHandoffReceipt>,
+  providerExecutionId: string | undefined,
+  options: T,
+): T & { expectedProviderExecutionId?: string } {
+  return observe == null
+    ? options
+    : { ...options, expectedProviderExecutionId: providerExecutionId };
+}
+
+export function handoffMessageLimiters(
+  ip: RequestHandler,
+  user: RequestHandler,
+  settings: { LIMIT_MESSAGE_IP?: string; LIMIT_MESSAGE_USER?: string },
+): RequestHandler[] {
+  const limiters: RequestHandler[] = [];
+  if (isEnabled(settings.LIMIT_MESSAGE_IP)) limiters.push(ip);
+  if (isEnabled(settings.LIMIT_MESSAGE_USER)) limiters.push(user);
+  return limiters;
 }
 
 function terminalMatches(
@@ -351,7 +392,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
       const claim = await store.claim(scope, id);
       if (claim == null) return { status: 'unconfirmed' };
       const options = await authorize(scope, structuredClone(intent));
-      if (!options || !active(intent)) return { status: 'denied' };
+      if (!options || !active(intent)) return { status: 'denied', freshProposal: true };
       const { conversationId, anchor, lineage, transcript } = intent.selection;
       const result = await fork({
         filters: options.filters,
@@ -366,7 +407,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
         sourceTenantId: scope.tenantId,
         transcriptOnly: true,
       });
-      if (result.status === 'anchor_not_selected') return { status: 'denied' };
+      if (result.status === 'anchor_not_selected') return { status: 'denied', freshProposal: true };
       if (
         result.status !== 'copied' ||
         result.anchor.sourceMessageId !== anchor ||
@@ -375,7 +416,7 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
         return { status: 'unconfirmed' };
       }
       if (!(await authorize(scope, structuredClone(intent))) || !active(intent)) {
-        return { status: 'denied' };
+        return { status: 'unconfirmed' };
       }
       return {
         status: 'copied',
@@ -415,7 +456,9 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
     },
     async copy(scope, id, input) {
       const result = await copy(scope, id, input);
-      return result.status === 'copied' ? { status: 'copied', fact: result.fact } : result;
+      return result.status === 'copied'
+        ? { status: 'copied', fact: result.fact }
+        : { status: result.status };
     },
     async prepare(scope, id, input) {
       const owner = { ...scope };

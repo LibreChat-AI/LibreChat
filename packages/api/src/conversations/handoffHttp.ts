@@ -303,7 +303,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
       const { id, input } = submission;
       const result = await (await handoff(req)).prepare(scope, id, input);
       if (result.status === 'denied') {
-        res.status(403).json(denied);
+        res.status(403).json(result.freshProposal ? { ...denied, freshProposal: true } : denied);
         return;
       }
       if (result.status !== 'copied') {

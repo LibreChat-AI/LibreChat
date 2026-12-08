@@ -10,7 +10,7 @@ const {
   admitAssistantRequest,
   validateChatMessageIds,
   createOpenIDTokenRefresh,
-  isEnabled,
+  handoffMessageLimiters,
 } = require('@librechat/api');
 const {
   requireJwtAuth,
@@ -61,10 +61,7 @@ module.exports = function sessionHandoff(readiness) {
     getFiles: db.getFiles,
   });
   const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
-  const limiters = [
-    ...(isEnabled(process.env.LIMIT_MESSAGE_IP) ? [messageIpLimiter] : []),
-    ...(isEnabled(process.env.LIMIT_MESSAGE_USER) ? [messageUserLimiter] : []),
-  ];
+  const limiters = handoffMessageLimiters(messageIpLimiter, messageUserLimiter, process.env);
   router.use(
     handlers.enabled,
     readiness,

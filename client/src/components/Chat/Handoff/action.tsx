@@ -23,6 +23,15 @@ export function useHandoffAction(source?: {
     lineage: string[] | null;
   }>();
   if (!source) return;
+  const select = () => {
+    const { user, conversation, anchor, getMessages } = source;
+    setSelection({
+      user,
+      conversation,
+      anchor,
+      lineage: anchor ? selectLineage(getMessages(), conversation, anchor) : null,
+    });
+  };
   return {
     item: {
       id: 'session-handoff',
@@ -31,20 +40,13 @@ export function useHandoffAction(source?: {
       hideOnClick: false,
       ref: triggerRef,
       render: (props) => <button {...props} />,
-      onClick: () => {
-        const { user, conversation, anchor, getMessages } = source;
-        setSelection({
-          user,
-          conversation,
-          anchor,
-          lineage: anchor ? selectLineage(getMessages(), conversation, anchor) : null,
-        });
-      },
+      onClick: select,
     },
     dialog:
       selection?.conversation === source.conversation && selection.user === source.user ? (
         <HandoffDialog
           {...selection}
+          onStartFresh={select}
           triggerRef={triggerRef}
           onClose={() => setSelection(undefined)}
         />

@@ -385,7 +385,10 @@ it('refuses the same owner when the selected source lineage changes after approv
       { $set: { parentMessageId: Constants.NO_PARENT } },
     ),
   );
-  await post(path, { id, input: text }).expect(403);
+  await post(path, { id, input: text }).expect(403, {
+    code: 'HANDOFF_DENIED',
+    freshProposal: true,
+  });
   expect(await read(id)).not.toHaveProperty('fact');
   expect(await copies(conversationId)).toBe(0);
   expect(providerRoutes).toHaveLength(0);
@@ -404,6 +407,38 @@ it.each([
   );
   await post(path, { id, input: text }).expect(403);
   expect(await read(id)).not.toHaveProperty('fact');
+  expect(await copies(conversationId)).toBe(0);
+  expect(providerRoutes).toHaveLength(0);
+});
+
+it.each(['proposal', 'confirmation'])('refuses attachment-only history at %s', async (stage) => {
+  const { conversationId, root, anchor } = await seedSource();
+  const proposal = {
+    conversationId,
+    anchor,
+    lineage: [root, anchor],
+    targetAgent: agentId,
+    input: text,
+  };
+  const approved =
+    stage === 'confirmation'
+      ? (await post(`${base}/proposals`, proposal).expect(200)).body
+      : undefined;
+  await runAsSystem(() =>
+    mongoose.models.Message.collection.updateOne(
+      { conversationId, messageId: root },
+      { $set: { text: '', files: [{ file_id: randomUUID() }] } },
+    ),
+  );
+  if (approved) {
+    await post(path, { id: approved.id, input: text }).expect(403, {
+      code: 'HANDOFF_DENIED',
+      freshProposal: true,
+    });
+    expect(await read(approved.id)).not.toHaveProperty('fact');
+  } else {
+    await post(`${base}/proposals`, proposal).expect(403, { code: 'HANDOFF_DENIED' });
+  }
   expect(await copies(conversationId)).toBe(0);
   expect(providerRoutes).toHaveLength(0);
 });

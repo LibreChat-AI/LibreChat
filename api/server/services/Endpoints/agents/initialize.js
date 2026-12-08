@@ -392,7 +392,7 @@ const initializeClientWithProvider = async ({
       if (!primaryAgent) {
         throw new AgentNotFoundError();
       }
-      if (admitAgent) await admitResolvedAgent(primaryAgent, admitAgent);
+      await admitResolvedAgent(primaryAgent, admitAgent);
 
       const validationResult = await validateAgentModel({
         req,

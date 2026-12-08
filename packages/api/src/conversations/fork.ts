@@ -157,7 +157,7 @@ function matchesSelection(rows: TMessage[], lineage: readonly string[], tip: str
 /** Project display text, never tool calls/results or fields that rehydrate a source run. */
 function transcript(message: SourceMessage): SourceMessage | null {
   const { messageId, parentMessageId, createdAt, isCreatedByUser, sender, text } = message;
-  const content: NonNullable<TMessage['content']> = [];
+  const content: { type: ContentTypes.TEXT; text: string }[] = [];
   const indices = new Map<number, number>();
   const parts = Array.isArray(message.content) ? message.content : [];
   parts.forEach((part, index) => {
@@ -167,6 +167,12 @@ function transcript(message: SourceMessage): SourceMessage | null {
     indices.set(index, content.length);
     content.push({ type: ContentTypes.TEXT, text: value });
   });
+  if (
+    isCreatedByUser &&
+    !(content.length ? content.some((part) => part.text.trim()) : text?.trim())
+  ) {
+    return null;
+  }
   const paths = getUserSubmittedPathState(message, { includeSemanticContent: false });
   const fields = getUserSubmittedMessageFieldPathState(message);
   if (paths.overflowed || fields.overflowed) return null;

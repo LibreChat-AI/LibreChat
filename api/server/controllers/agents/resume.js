@@ -13,6 +13,7 @@ const {
   checkAccess,
   completedOutcome,
   createHandoffResumeObserver,
+  handoffResumeFence,
   createHandoffStoreLoader,
   GenerationJobManager,
   GENERATION_RECOVERY_FAILED_ERROR,
@@ -592,10 +593,7 @@ async function finalizeResumedTurn({
     'complete',
     undefined,
     job.createdAt,
-    {
-      persistencePending: true,
-      ...(observeHandoff && { expectedProviderExecutionId: client.providerExecutionId }),
-    },
+    handoffResumeFence(observeHandoff, client.providerExecutionId, { persistencePending: true }),
   );
   if (!terminalClaim) {
     logger.warn(

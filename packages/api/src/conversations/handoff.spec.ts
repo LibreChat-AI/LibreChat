@@ -3,7 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createHandoffStore, tenantStorage } from '@librechat/data-schemas';
 import type { HandoffStore } from '@librechat/data-schemas';
 import type { NativeForkAnchorResult } from './fork';
-import { createSessionHandoff } from './handoff';
+import { publishHandoffTerminal, createHandoffTurn, createSessionHandoff } from './handoff';
 
 const scope = { userId: 'owner', tenantId: 'tenant' };
 const copied: NativeForkAnchorResult = {
@@ -314,4 +314,99 @@ it.each(['lost acknowledgment', 'revoked authority', 'abort'] as const)(
       expect(replay).toEqual({ status: 'copied', fact: copied });
       expect(fork).toHaveBeenCalledTimes(1);
     }),
+);
+
+it('keeps a recorded copy unconfirmed if authority is lost after copying', () =>
+  tenantStorage.run(scope, async () => {
+    const { service, authorize } = fixture();
+    const handoff = service();
+    const request = draft();
+    const { id } = await handoff.issue(scope, request);
+    authorize.mockResolvedValueOnce({}).mockResolvedValueOnce({}).mockResolvedValueOnce(false);
+    await expect(handoff.prepare(scope, id, request.input)).resolves.toEqual({
+      status: 'unconfirmed',
+    });
+    await expect(stores[1].read(scope, id)).resolves.toMatchObject({ fact: copied });
+  }));
+
+it.each([
+  [undefined, null, true],
+  ['tenant', 'tenant', true],
+  ['tenant', null, false],
+  ['tenant', 'other', false],
+  [undefined, 'tenant', false],
+] as const)(
+  'checks admission from tenant %s with authenticated tenant %s',
+  (owner, tenantId, allowed) => {
+    const scope = { userId: 'owner', tenantId: owner };
+    return tenantStorage.run(scope, async () => {
+      const handoff = fixture().service();
+      const request = draft();
+      const { id } = await handoff.issue(scope, request);
+      const prepared = await handoff.prepare(scope, id, request.input);
+      if (prepared.status !== 'copied' || prepared.admission == null)
+        throw new Error('No admission');
+      const begin = jest.fn(async () => {});
+      const bound = createHandoffTurn(
+        prepared.admission,
+        { userId: scope.userId, tenantId },
+        request.input,
+        { ...turn, clientRequestId: id },
+        new AbortController().signal,
+        begin,
+      );
+      if (bound == null) throw new Error('No bound turn');
+      if (!allowed) {
+        await expect(bound.admitAgent(turn.agentId)).rejects.toMatchObject({
+          code: 'HANDOFF_NOT_ADMITTED',
+        });
+        expect(begin).not.toHaveBeenCalled();
+        await expect(stores[1].read(scope, id)).resolves.not.toHaveProperty('admission');
+        return;
+      }
+      await bound.admitAgent(turn.agentId);
+      expect(begin).toHaveBeenCalledTimes(1);
+      bound.verify(
+        { ...turn, messageId: turn.userMessageId },
+        turn.responseMessageId,
+        turn.parentMessageId,
+      );
+      const claim = {
+        streamId: turn.generationId,
+        createdAt: turn.generationCreatedAt,
+        status: 'complete',
+      } as const;
+      const response = {
+        conversationId: turn.conversationId,
+        parentMessageId: turn.userMessageId,
+        messageId: turn.responseMessageId,
+      };
+      const publication = { persistenceFailed: false };
+      const publish = async () => publication;
+      await publishHandoffTerminal(undefined, claim, response, false, publish);
+      await publishHandoffTerminal(bound, claim, response, false, async () => ({
+        persistenceFailed: true,
+      }));
+      await publishHandoffTerminal(bound, claim, response, false, async () => ({
+        ...publication,
+        publicationFenced: true as const,
+      }));
+      await publishHandoffTerminal(bound, claim, response, true, publish);
+      await publishHandoffTerminal(bound, { ...claim, createdAt: 101 }, response, false, publish);
+      await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+        admission: { status: 'bound' },
+      });
+      await expect(
+        publishHandoffTerminal(bound, claim, response, false, async () => {
+          await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+            admission: { status: 'bound' },
+          });
+          return publication;
+        }),
+      ).resolves.toBe(publication);
+      await expect(stores[1].read(scope, id)).resolves.toMatchObject({
+        admission: { status: 'settled' },
+      });
+    });
+  },
 );

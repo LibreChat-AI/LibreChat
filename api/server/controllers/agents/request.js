@@ -23,6 +23,7 @@ const {
   beginOrdinaryTurn,
   sendEarlyGenerationStarted,
   createHandoffTurn,
+  publishHandoffTerminal,
   handoffFailureWriter,
   createConvoPersistenceSignal,
   recoverTurnMessageReference,
@@ -1951,8 +1952,7 @@ const ResumableAgentController = async (
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    const begin = beginOrdinaryTurn(handoff, finalization.begin);
-    if (begin) await begin;
+    await beginOrdinaryTurn(handoff, finalization.begin);
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -2207,7 +2207,7 @@ const ResumableAgentController = async (
       checkpointNamespace: job.metadata?.checkpointNamespace,
       foregroundRunId: mcpRequestBody.messageId,
       requestBody: mcpRequestBody,
-      ...(handoffTurn && { admitAgent: handoffTurn.admitAgent }),
+      admitAgent: handoffTurn?.admitAgent,
     });
     startupTelemetry?.mark('client_initialized');
     client = result.client;
@@ -3363,14 +3363,14 @@ const ResumableAgentController = async (
 
           terminalPublicationStarted = true;
           logAgentMemorySnapshot('before_final_publish', terminalMemoryContext);
-          const publication = await GenerationJobManager.publishTerminalClaim(
+          const publication = await publishHandoffTerminal(
+            handoffTurn,
             terminalClaim,
-            finalEvent,
+            response,
+            responseIsUnfinished,
+            () => GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent),
           );
           logAgentMemorySnapshot('after_final_publish', terminalMemoryContext);
-          if (handoffTurn) {
-            await handoffTurn.complete(terminalClaim, response, publication, responseIsUnfinished);
-          }
           let terminalOutcome = 'completed_without_delta';
           if (publication.persistenceFailed) {
             terminalOutcome = 'error';

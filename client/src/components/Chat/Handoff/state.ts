@@ -1,13 +1,12 @@
 import { handoffId } from 'librechat-data-provider';
-import { atomWithStorage, createJSONStorage } from 'jotai/utils';
+import { createTabIsolatedAtom } from '~/store/jotai-utils';
 
-export type Saved = { id: string; outcome?: 'admitted' | 'copied' | 'denied' };
+export type Saved = { id: string; outcome?: 'admitted' | 'copied' | 'denied' | 'refused' };
 
 /** Persist the receipt handle, never the draft, target or transcript. Shares no state across tabs. */
 export function handoffState(user: string, conversation: string) {
-  const storage = createJSONStorage<Saved | null>(() => sessionStorage);
   const key = `session-handoff:${encodeURIComponent(user)}:${conversation}`;
-  const receipt = atomWithStorage(key, null, storage, { getOnInit: true });
+  const receipt = createTabIsolatedAtom<Saved | null>(key, null, 'sessionStorage');
   return { receipt, key };
 }
 
@@ -18,4 +17,12 @@ export function readHandoff(key: string): Saved | null {
   if (parsed == null) return null;
   if (!handoffId.safeParse(parsed.id).success) throw new Error('Invalid handoff receipt');
   return parsed;
+}
+
+/** Receipt lookup errors cannot clear a pending confirmation. */
+export function clearRefusedHandoff(key: string, id: string): boolean {
+  const saved = readHandoff(key);
+  if (saved?.id !== id || saved.outcome !== 'refused') return false;
+  sessionStorage.removeItem(key);
+  return true;
 }
