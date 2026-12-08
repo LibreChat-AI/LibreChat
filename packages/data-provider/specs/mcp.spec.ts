@@ -886,6 +886,7 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('oauthToolCatalog')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('forwardUploadedImages')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -1087,5 +1088,42 @@ describe('omitEmptyOptionalArgs', () => {
       omitEmptyOptionalArgs: true,
     });
     expect(parsed).not.toHaveProperty('omitEmptyOptionalArgs');
+  });
+});
+
+describe('forwardUploadedImages', () => {
+  const withOption = (forwardUploadedImages: unknown) =>
+    MCPOptionsSchema.safeParse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      forwardUploadedImages,
+    });
+
+  it('is off by default and accepts a boolean or an options object', () => {
+    const omitted = MCPOptionsSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+    });
+    expect(omitted.forwardUploadedImages).toBeUndefined();
+    expect(withOption(true).success).toBe(true);
+    expect(withOption({ argument: 'pictures', maxImages: 3, maxBytes: 1024 }).success).toBe(true);
+  });
+
+  it('rejects unknown keys and out-of-range limits', () => {
+    expect(withOption('yes').success).toBe(false);
+    expect(withOption({ extra: 1 }).success).toBe(false);
+    expect(withOption({ maxImages: 0 }).success).toBe(false);
+    expect(withOption({ maxImages: 11 }).success).toBe(false);
+    expect(withOption({ maxBytes: -1 }).success).toBe(false);
+    expect(withOption({ argument: '' }).success).toBe(false);
+  });
+
+  it('is omitted from the user-managed server schema', () => {
+    const parsed = MCPServerUserInputSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      forwardUploadedImages: true,
+    });
+    expect(parsed).not.toHaveProperty('forwardUploadedImages');
   });
 });

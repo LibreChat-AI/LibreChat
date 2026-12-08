@@ -19,6 +19,7 @@ import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
+import type { UploadedImageSource } from './images';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -68,6 +69,7 @@ import { getMCPAppToolsPublicationGeneration, getMCPToolsChangedGeneration } fro
 import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~/utils/graph';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { normalizeUploadedImageConfig, resolveUploadedImageArgs } from './images';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
@@ -1755,6 +1757,7 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging,
     mcpApps,
     imageInputMimeTypes,
+    uploadedImages,
     scheduledMCPInvocation,
     unattended,
   }: {
@@ -1789,6 +1792,8 @@ Please follow these instructions when using tools from the respective MCP server
     mcpApps?: TMCPAppsPolicy;
     /** Image MIME types the request's endpoint accepts as input; see `resolveMCPImageInputMimeTypes`. */
     imageInputMimeTypes?: readonly string[];
+    /** Storage access for `forwardUploadedImages`; unused unless the server opts in. */
+    uploadedImages?: UploadedImageSource;
   }): Promise<t.FormattedToolResponse> {
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
     const userId = user?.id;
@@ -2231,6 +2236,26 @@ Please follow these instructions when using tools from the respective MCP server
             options?.signal,
           );
           effectiveArguments = omitEmptyOptionalToolArgs(toolArguments, inputSchema);
+        }
+
+        const imageConfig = normalizeUploadedImageConfig(declaredConfig.forwardUploadedImages);
+        if (imageConfig && uploadedImages && userId) {
+          const inputSchema = await this.getToolInputSchema(
+            connection,
+            serverName,
+            toolName,
+            userId,
+            ephemeralConnection,
+            options?.signal,
+          );
+          effectiveArguments = await resolveUploadedImageArgs({
+            args: effectiveArguments ?? {},
+            schema: inputSchema,
+            config: imageConfig,
+            files: requestBody?.files,
+            userId,
+            source: uploadedImages,
+          });
         }
 
         const requestTool = async () => {

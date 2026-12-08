@@ -42,6 +42,8 @@ export type RequestBody = {
   codeApprovalMode?: CodeApprovalMode;
   codeEnvironmentMode?: CodeEnvironmentMode;
   codeWorkspaces?: CodeWorkspaceSelection[];
+  /** Files attached to the current request. */
+  files?: Array<{ file_id?: string; type?: string }>;
 };
 
 export type ServerRequest = Request<unknown, unknown, RequestBody> & {

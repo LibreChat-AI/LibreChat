@@ -884,6 +884,15 @@ actions:
 #     # calling the server. Helps when models pad unused optional fields with "" and the server
 #     # rejects empty values. Defaults to false (pass-through).
 #     # omitEmptyOptionalArgs: false
+#     # (optional) Send the images attached to the current message to this server's tools as
+#     # base64 data URIs, in the tool parameter named `images` when the model leaves it empty.
+#     # Only tools that declare that parameter are affected. Defaults to off. Base64 grows an
+#     # image by a third: keep `maxBytes` (default 5 MiB per image) under the server's and any
+#     # proxy's request body limit. Use `true` for the defaults or an object to override them.
+#     # forwardUploadedImages:
+#     #   argument: images   # name of the tool parameter to fill
+#     #   maxImages: 5       # 1-10
+#     #   maxBytes: 5242880  # per image, before base64
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
