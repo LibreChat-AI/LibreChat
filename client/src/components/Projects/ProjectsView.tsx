@@ -19,12 +19,14 @@ import type { ProjectSort } from './ProjectsSortMenu';
 import { ErrorCard, NoMatches, PanelContent, PanelHeader, VirtualGrid } from '~/components/ui';
 import { formatProjectActivity, formatProjectCount, getProjectErrorStatus } from './format';
 import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
+import useRevealChat from '~/hooks/Nav/useRevealChat';
 import ProjectEditDialog from './ProjectEditDialog';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import ProjectActions from './ProjectActions';
@@ -148,6 +150,8 @@ export default function ProjectsView() {
   const titleId = useId();
   const searchId = useId();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const reveal = useRevealChat();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
@@ -434,7 +438,12 @@ export default function ProjectsView() {
       <ProjectCreateDialog
         open={isCreating && canCreate}
         onOpenChange={handleCreateDialogChange}
-        onCreated={(project) => navigate(projectPath(project._id))}
+        onCreated={(project) => {
+          const open = () => navigate(projectPath(project._id));
+          /* Beside the chat an editor may hold unsaved edits, and a phone's drawer covers the
+             page the new project opens on, as a row's click knows. */
+          askBeforeLeaving(() => (workspace ? open() : reveal(open)));
+        }}
       />
 
       {dialog?.kind === 'edit' && activeDialogProject != null ? (
