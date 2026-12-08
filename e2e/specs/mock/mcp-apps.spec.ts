@@ -724,7 +724,13 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
-    await legacyFrame.getByTestId('legacy-action').click();
+    // Activate by keyboard: a coordinate click issued right after Playwright scrolls the sandboxed
+    // frame into view can be routed to the stale hit-test target and never reach the frame.
+    const legacyAction = legacyFrame.getByTestId('legacy-action');
+    await legacyAction.focus();
+    await expect(legacyAction).toBeFocused();
+    await legacyAction.press('Enter');
+    await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(
       messagesView(page).getByText('Review the message requested by this embedded app'),
     ).toBeVisible();
@@ -741,7 +747,12 @@ test.describe('MCP Apps full integration', () => {
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await messagesView(page).getByRole('button', { name: 'Send as new message' }).click();
+    const sendLegacyAction = messagesView(page).getByRole('button', {
+      name: 'Send as new message',
+    });
+    await sendLegacyAction.focus();
+    await expect(sendLegacyAction).toBeFocused();
+    await sendLegacyAction.press('Enter');
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');
