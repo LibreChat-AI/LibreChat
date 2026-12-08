@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { ForkOptions } from 'librechat-data-provider';
+import { ForkOptions, isEphemeralAgentId } from 'librechat-data-provider';
 import type {
   HandoffForkFact,
   HandoffIntent,
   HandoffScope,
   HandoffStore,
 } from '@librechat/data-schemas';
-import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+import type { TerminalJobClaim } from '~/stream/GenerationJobManager';
 import type { createNativeFork } from './fork';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -19,16 +19,11 @@ type Copied = { status: 'copied'; fact: HandoffForkFact };
 type Result = Refused | Copied;
 type Attempt = Refused | (Copied & { acknowledged: boolean });
 type Prepared = Refused | (Copied & { admission?: HandoffAdmission });
-type Observe = (turn: HandoffTurn) => Promise<void>;
+type Settle = (turn: HandoffTurn) => Promise<void>;
 
 /** Server-only capability. Never construct it from a chat request body. */
 export interface HandoffAdmission {
-  bind(
-    scope: HandoffScope,
-    input: string,
-    turn: HandoffTurn,
-    signal: AbortSignal,
-  ): Promise<Observe>;
+  bind(scope: HandoffScope, input: string, turn: HandoffTurn, signal: AbortSignal): Promise<Settle>;
 }
 
 function notAdmitted(): Error {
@@ -86,59 +81,102 @@ export function checkHandoffRequest(req: Shape, scheduled: boolean): void {
 /** A refused handoff must not create synthetic history on the copy. */
 export function handoffFailureWriter<Args extends unknown[], Result>(
   handoff: HandoffAdmission | undefined,
-  hasStarted: () => boolean,
+  hasRegisteredTurn: () => boolean,
   save: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result | void> {
   if (handoff == null) return save;
   return async (...args) => {
-    if (hasStarted()) return save(...args);
+    if (hasRegisteredTurn()) return save(...args);
   };
 }
 
-type Started = {
+type Message = {
   conversationId?: string | null;
   parentMessageId?: string | null;
   messageId: string;
 };
 
-export async function bindHandoffTurn(
+/** Bind the resolved identity before provider catalog discovery or tool initialization. */
+export async function admitResolvedAgent(
+  agent: { id: string },
+  admit: (id: string) => Promise<void>,
+): Promise<void> {
+  if (typeof agent.id !== 'string' || !agent.id || isEphemeralAgentId(agent.id)) {
+    throw notAdmitted();
+  }
+  await admit(agent.id);
+}
+
+interface BoundTurn {
+  admitAgent(agentId: string): Promise<void>;
+  assertAgent(agentId: string | null): void;
+  verify(message: Message, response: string, historyLeaf: string | undefined): void;
+  complete(
+    claim: Pick<TerminalJobClaim, 'streamId' | 'createdAt' | 'status'>,
+    response: Message,
+    publication: { persistenceFailed: boolean; publicationFenced?: true },
+    unfinished: boolean,
+  ): Promise<void>;
+}
+
+export function createHandoffTurn(
   handoff: HandoffAdmission,
   scope: HandoffScope,
   text: string,
-  turn: HandoffTurn,
+  ids: Omit<HandoffTurn, 'agentId'>,
   signal: AbortSignal,
-  readJob: () => Promise<SerializableJobData | null | undefined>,
-): Promise<{
-  verify: (message: Started, response: string, historyLeaf: string | undefined) => void;
-  observe: (message: Started, response: string) => Promise<void>;
-}> {
-  const observe = await handoff.bind(scope, text, turn, signal);
-  const matches = (message: Started, response: string) =>
-    message.conversationId === turn.conversationId &&
-    message.parentMessageId === turn.parentMessageId &&
-    message.messageId === turn.userMessageId &&
-    response === turn.responseMessageId;
+  begin: () => Promise<void>,
+): BoundTurn {
+  let attempted = false;
+  let turn: HandoffTurn | undefined;
+  let settle: Settle | undefined;
+  let verified = false;
   return {
-    verify(message, response, historyLeaf) {
-      if (signal.aborted || historyLeaf !== turn.parentMessageId || !matches(message, response)) {
+    async admitAgent(agentId: string) {
+      if (attempted || signal.aborted) throw notAdmitted();
+      attempted = true;
+      const resolved = { ...ids, agentId };
+      const confirm = await handoff.bind(scope, text, resolved, signal);
+      if (signal.aborted) throw notAdmitted();
+      await begin();
+      if (signal.aborted) throw notAdmitted();
+      turn = resolved;
+      settle = confirm;
+    },
+    assertAgent(agentId: string | null) {
+      if (turn == null || agentId !== turn.agentId || signal.aborted) throw notAdmitted();
+    },
+    verify(message: Message, response: string, historyLeaf: string | undefined) {
+      if (
+        turn == null ||
+        signal.aborted ||
+        verified ||
+        historyLeaf !== turn.parentMessageId ||
+        message.conversationId !== turn.conversationId ||
+        message.parentMessageId !== turn.parentMessageId ||
+        message.messageId !== turn.userMessageId ||
+        response !== turn.responseMessageId
+      ) {
         throw notAdmitted();
       }
+      verified = true;
     },
-    async observe(message, response) {
-      if (!matches(message, response)) return;
-      const job = await readJob();
+    /** Only a successfully persisted terminal result from the exact owner settles this receipt. */
+    async complete(claim, response, publication, unfinished) {
       if (
-        job?.createdEventEmitted === true &&
-        job.streamId === turn.generationId &&
-        job.createdAt === turn.generationCreatedAt &&
-        job.userId === scope.userId &&
-        job.tenantId === scope.tenantId &&
-        job.conversationId === turn.conversationId &&
-        job.idempotencyClientRequestId === turn.clientRequestId &&
-        job.userMessage != null &&
-        matches(job.userMessage, job.responseMessageId ?? '')
+        turn != null &&
+        verified &&
+        claim.streamId === turn.generationId &&
+        claim.createdAt === turn.generationCreatedAt &&
+        claim.status === 'complete' &&
+        response.conversationId === turn.conversationId &&
+        response.parentMessageId === turn.userMessageId &&
+        response.messageId === turn.responseMessageId &&
+        !publication.persistenceFailed &&
+        !publication.publicationFenced &&
+        !unfinished
       ) {
-        await observe(turn);
+        await settle?.(turn);
       }
     },
   };
@@ -283,10 +321,10 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
                   (await store.bind(owner, id, confirmedDigest, turn)) &&
                   (await allowed())
                 ) {
-                  return async (observed) => {
+                  return async (completed) => {
                     if (
                       !(Object.keys(turn) as (keyof HandoffTurn)[]).every(
-                        (key) => turn[key] === observed[key],
+                        (key) => turn[key] === completed[key],
                       )
                     ) {
                       return;

@@ -70,7 +70,7 @@ export interface HandoffStore {
   record(scope: HandoffScope, id: string, claim: string, fact: HandoffForkFact): Promise<boolean>;
   /** Only this call's acknowledged write grants admission; a read never grants it. */
   bind(scope: HandoffScope, id: string, inputDigest: string, turn: HandoffTurn): Promise<boolean>;
-  /** Record independently observed admission, not HTTP acknowledgment or turn completion. */
+  /** Record confirmed completion of the exact bound turn, not registration or HTTP acknowledgment. */
   settle(scope: HandoffScope, id: string, turn: HandoffTurn): Promise<boolean>;
 }
 
@@ -195,9 +195,9 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
       );
       return result.modifiedCount === 1;
     },
-    async settle(scope, id, observed) {
+    async settle(scope, id, completed) {
       if (!owns(scope) || typeof id !== 'string') return false;
-      const turn = snapshot(observed);
+      const turn = snapshot(completed);
       if (turn == null) return false;
       const result = await rows.updateOne(
         { ...scoped(scope, id), 'admission.turn': turn, 'admission.status': 'bound' },

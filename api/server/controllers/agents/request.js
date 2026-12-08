@@ -20,7 +20,7 @@ const {
   getTrustedNewConversationId,
   buildGenerationStartedResponse,
   checkHandoffRequest,
-  bindHandoffTurn,
+  createHandoffTurn,
   handoffFailureWriter,
   createConvoPersistenceSignal,
   recoverTurnMessageReference,
@@ -1949,7 +1949,7 @@ const ResumableAgentController = async (
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    await finalization.begin();
+    if (!handoff) await finalization.begin();
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -2005,7 +2005,7 @@ const ResumableAgentController = async (
       req,
       { conversationId, parentMessageId, isNewConvo },
     );
-    if (!hasQueuedTurnAdmissionSource) {
+    if (!handoff && !hasQueuedTurnAdmissionSource) {
       sendGenerationStarted();
     }
 
@@ -2177,6 +2177,25 @@ const ResumableAgentController = async (
     });
     job.emitter.on('allSubscribersLeft', disconnectSnapshots.onDisconnect);
 
+    const handoffTurn =
+      handoff &&
+      createHandoffTurn(
+        handoff,
+        { userId, tenantId },
+        text,
+        {
+          conversationId,
+          parentMessageId,
+          clientRequestId,
+          userMessageId: preallocatedUserMessageId,
+          responseMessageId: preallocatedResponseMessageId,
+          generationId: streamId,
+          generationCreatedAt: jobCreatedAt,
+        },
+        job.abortController.signal,
+        finalization.begin,
+      );
+
     /** @type {{ client: TAgentClient; userMCPAuthMap?: Record<string, Record<string, string>> }} */
     const result = await initializeClient({
       req,
@@ -2189,6 +2208,7 @@ const ResumableAgentController = async (
       checkpointNamespace: job.metadata?.checkpointNamespace,
       foregroundRunId: mcpRequestBody.messageId,
       requestBody: mcpRequestBody,
+      ...(handoffTurn && { admitAgent: handoffTurn.admitAgent }),
     });
     startupTelemetry?.mark('client_initialized');
     client = result.client;
@@ -2272,25 +2292,8 @@ const ResumableAgentController = async (
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
 
-    const handoffTurn =
-      handoff &&
-      (await bindHandoffTurn(
-        handoff,
-        { userId, tenantId },
-        text,
-        {
-          agentId: verifiedInitialAgentId,
-          conversationId,
-          parentMessageId,
-          clientRequestId,
-          userMessageId: preallocatedUserMessageId,
-          responseMessageId: preallocatedResponseMessageId,
-          generationId: streamId,
-          generationCreatedAt: jobCreatedAt,
-        },
-        job.abortController.signal,
-        () => GenerationJobManager.getJobStore().getJob(streamId),
-      ));
+    handoffTurn?.assertAgent(verifiedInitialAgentId);
+    if (handoffTurn) sendGenerationStarted();
 
     const agentsConfig = req.config?.endpoints?.[EModelEndpoint.agents];
     const eventActorAgents = [
@@ -2528,7 +2531,7 @@ const ResumableAgentController = async (
             logger.error('[ResumableAgentController] Failed to persist start metadata', err);
           });
 
-          const created = GenerationJobManager.emitChunk(
+          GenerationJobManager.emitChunk(
             streamId,
             {
               created: true,
@@ -2550,10 +2553,6 @@ const ResumableAgentController = async (
               }),
             },
             { expectedCreatedAt: jobCreatedAt },
-          );
-          (handoffTurn
-            ? created.then(() => handoffTurn.observe(userMsg, respMsgId))
-            : created
           ).catch((err) => {
             logger.error('[ResumableAgentController] Failed to queue created event', err);
           });
@@ -3370,6 +3369,9 @@ const ResumableAgentController = async (
             finalEvent,
           );
           logAgentMemorySnapshot('after_final_publish', terminalMemoryContext);
+          if (handoffTurn) {
+            await handoffTurn.complete(terminalClaim, response, publication, responseIsUnfinished);
+          }
           let terminalOutcome = 'completed_without_delta';
           if (publication.persistenceFailed) {
             terminalOutcome = 'error';

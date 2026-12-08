@@ -233,7 +233,7 @@ const turn = {
   generationCreatedAt: 100,
 };
 
-it('binds only the copied anchor and settles only from the exact created turn', () =>
+it('binds only the copied anchor and settles only the exact bound turn', () =>
   tenantStorage.run(scope, async () => {
     const { service, fork } = fixture();
     const handoff = service();
@@ -252,7 +252,7 @@ it('binds only the copied anchor and settles only from the exact created turn', 
         new AbortController().signal,
       ),
     ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
-    const observe = await prepared.admission.bind(
+    const settle = await prepared.admission.bind(
       scope,
       request.input,
       turn,
@@ -261,11 +261,11 @@ it('binds only the copied anchor and settles only from the exact created turn', 
     await expect(stores[1].read(scope, id)).resolves.toMatchObject({
       admission: { status: 'bound' },
     });
-    await observe({ ...turn, userMessageId: 'other-message' });
+    await settle({ ...turn, userMessageId: 'other-message' });
     await expect(stores[1].read(scope, id)).resolves.toMatchObject({
       admission: { status: 'bound' },
     });
-    await observe(turn);
+    await settle(turn);
     await expect(stores[1].read(scope, id)).resolves.toMatchObject({
       admission: { status: 'settled' },
     });

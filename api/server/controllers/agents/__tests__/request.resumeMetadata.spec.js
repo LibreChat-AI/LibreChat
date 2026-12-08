@@ -261,7 +261,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   checkHandoffRequest: (...args) =>
     jest.requireActual('@librechat/api').checkHandoffRequest(...args),
-  bindHandoffTurn: (...args) => jest.requireActual('@librechat/api').bindHandoffTurn(...args),
+  createHandoffTurn: (...args) => jest.requireActual('@librechat/api').createHandoffTurn(...args),
   handoffFailureWriter: (...args) =>
     jest.requireActual('@librechat/api').handoffFailureWriter(...args),
   assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
@@ -689,108 +689,261 @@ describe('ResumableAgentController resume metadata', () => {
     },
   );
 
-  it.each(['created', 'wrong-leaf', 'stale', 'no-start', 'rejected', 'forged'])(
-    'uses only trusted initialized handoff admission: %s',
-    async (mode) => {
-      mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
-      const observe = jest.fn().mockResolvedValue(undefined);
-      const bind = jest.fn(async () => {
-        expect(initializeClient).toHaveBeenCalledTimes(1);
-        expect(sendMessage).not.toHaveBeenCalled();
-        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'started' }));
-        expect(observe).not.toHaveBeenCalled();
-        if (mode === 'rejected') throw new Error('handoff refused');
-        return observe;
-      });
-      const admission = { bind };
-      const sendMessage = jest.fn((_text, options) => {
-        expect(options.parentMessageId).toBe('mapped-anchor');
-        if (mode === 'created' || mode === 'stale' || mode === 'wrong-leaf') {
-          const message = {
-            conversationId: options.conversationId,
-            parentMessageId: options.parentMessageId,
-            messageId: options.preallocatedUserMessageId,
-          };
-          options.beforeTurnStart(
-            message,
-            options.preallocatedResponseMessageId,
-            mode === 'wrong-leaf' ? 'another-branch' : 'mapped-anchor',
-          );
-          mockGenerationJobManager.getJobStore().getJob.mockResolvedValue({
-            createdEventEmitted: true,
-            streamId: 'conversation-123',
-            createdAt: mode === 'stale' ? 1001 : 1000,
-            userId: 'user-123',
-            tenantId: 'tenant-1',
-            conversationId: 'conversation-123',
-            idempotencyClientRequestId: 'handoff-request',
-            userMessage: message,
-            responseMessageId: options.preallocatedResponseMessageId,
-          });
-          options.onStart(message, options.preallocatedResponseMessageId);
-        }
-        return new Promise(() => {});
-      });
-      const initializeClient = jest
-        .fn()
-        .mockResolvedValue({ client: { options: { agent: { id: 'agent_target' } }, sendMessage } });
-      const req = {
-        user: { id: 'user-123', tenantId: 'tenant-1' },
-        resolvedConversation: {
-          conversationId: 'conversation-123',
-          user: 'user-123',
+  it.each([
+    'created',
+    'completed',
+    'stale-terminal',
+    'failed-terminal',
+    'wrong-leaf',
+    'no-start',
+    'rejected',
+    'unbound',
+    'forged',
+  ])('uses only trusted initialized handoff admission: %s', async (mode) => {
+    mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+    const observe = jest.fn().mockResolvedValue(undefined);
+    const bind = jest.fn(async () => {
+      expect(initializeClient).toHaveBeenCalledTimes(1);
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(res.json).not.toHaveBeenCalled();
+      expect(tools).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalled();
+      if (mode === 'rejected') throw new Error('handoff refused');
+      return observe;
+    });
+    const admission = { bind };
+    const tools = jest.fn();
+    const terminal = ['completed', 'stale-terminal', 'failed-terminal'].includes(mode);
+    const sendMessage = jest.fn((_text, options) => {
+      expect(options.parentMessageId).toBe('mapped-anchor');
+      if (terminal || mode === 'created' || mode === 'wrong-leaf') {
+        const message = {
+          conversationId: options.conversationId,
+          parentMessageId: options.parentMessageId,
+          messageId: options.preallocatedUserMessageId,
+        };
+        const responseId = options.preallocatedResponseMessageId;
+        options.beforeTurnStart(
+          message,
+          responseId,
+          mode === 'wrong-leaf' ? 'another-branch' : 'mapped-anchor',
+        );
+        mockGenerationJobManager.getJobStore().getJob.mockResolvedValue({
+          createdEventEmitted: true,
+          streamId: 'conversation-123',
+          createdAt: 1000,
+          userId: 'user-123',
           tenantId: 'tenant-1',
-        },
-        body: {
-          text: 'Continue this copy.',
           conversationId: 'conversation-123',
-          parentMessageId: 'mapped-anchor',
-          clientRequestId: 'handoff-request',
-          endpointOption: { endpoint: 'agents', modelOptions: { model: 'agent_target' } },
-          handoffAdmission: admission,
-        },
-        config: {},
-      };
-      const res = createResumableResponse();
-      await AgentController(
-        req,
-        res,
-        jest.fn(),
-        initializeClient,
-        null,
-        mode === 'forged' ? undefined : admission,
-      );
-      await nextTick();
-      if (mode === 'forged') {
-        expect(bind).not.toHaveBeenCalled();
-        expect(sendMessage).toHaveBeenCalledTimes(1);
-        return;
+          idempotencyClientRequestId: 'handoff-request',
+          userMessage: message,
+          responseMessageId: responseId,
+        });
+        options.onStart(message, responseId);
+        if (terminal) {
+          return Promise.resolve({
+            conversationId: options.conversationId,
+            messageId: responseId,
+            parentMessageId: message.messageId,
+            content: [],
+            databasePromise: Promise.resolve({
+              conversation: { conversationId: options.conversationId },
+            }),
+          });
+        }
       }
-      const turn = {
-        agentId: 'agent_target',
+      return new Promise(() => {});
+    });
+    if (mode === 'stale-terminal') {
+      mockGenerationJobManager.claimTerminalJob.mockResolvedValue({
+        streamId: 'conversation-123',
+        createdAt: 1001,
+        status: 'complete',
+        persistencePending: true,
+        drainedSteers: [],
+      });
+    }
+    if (mode === 'failed-terminal') {
+      mockGenerationJobManager.publishTerminalClaim.mockResolvedValue({ persistenceFailed: true });
+    }
+    const initializeClient = jest.fn(async ({ admitAgent }) => {
+      if (mode !== 'unbound') {
+        await admitAgent?.('agent_target');
+        tools();
+      }
+      if (mode === 'forged')
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'started' }));
+      return { client: { options: { agent: { id: 'agent_target' } }, sendMessage } };
+    });
+    const req = {
+      user: { id: 'user-123', tenantId: 'tenant-1' },
+      resolvedConversation: {
+        conversationId: 'conversation-123',
+        user: 'user-123',
+        tenantId: 'tenant-1',
+      },
+      body: {
+        text: 'Continue this copy.',
         conversationId: 'conversation-123',
         parentMessageId: 'mapped-anchor',
         clientRequestId: 'handoff-request',
-        userMessageId: expect.any(String),
-        responseMessageId: expect.any(String),
-        generationId: 'conversation-123',
-        generationCreatedAt: 1000,
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'agent_target' } },
+        handoffAdmission: admission,
+      },
+      config: {},
+    };
+    const res = createResumableResponse();
+    await AgentController(
+      req,
+      res,
+      jest.fn(),
+      initializeClient,
+      null,
+      mode === 'forged' ? undefined : admission,
+    );
+    await nextTick();
+    if (mode === 'forged') {
+      expect(bind).not.toHaveBeenCalled();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      return;
+    }
+    const turn = {
+      agentId: 'agent_target',
+      conversationId: 'conversation-123',
+      parentMessageId: 'mapped-anchor',
+      clientRequestId: 'handoff-request',
+      userMessageId: expect.any(String),
+      responseMessageId: expect.any(String),
+      generationId: 'conversation-123',
+      generationCreatedAt: 1000,
+    };
+    if (mode === 'unbound') {
+      expect(bind).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      return;
+    }
+    expect(bind).toHaveBeenCalledWith(
+      { userId: 'user-123', tenantId: 'tenant-1' },
+      req.body.text,
+      turn,
+      expect.any(AbortSignal),
+    );
+    expect(sendMessage).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
+    expect(tools).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
+    if (mode === 'rejected')
+      expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
+    if (terminal) expect(mockGenerationJobManager.publishTerminalClaim).toHaveBeenCalledTimes(1);
+    if (mode === 'created') expect(mockGenerationJobManager.emitChunk).toHaveBeenCalledTimes(1);
+    if (mode === 'completed') expect(observe).toHaveBeenCalledWith(turn);
+    else expect(observe).not.toHaveBeenCalled();
+    if (mode === 'wrong-leaf' || mode === 'rejected') {
+      expect(mockGenerationJobManager.emitChunk).not.toHaveBeenCalled();
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not initialize tools, send, or retry the copy after a committed bind loses its reply', async () => {
+    const { MongoMemoryServer } = require('mongodb-memory-server');
+    const {
+      mongo: { MongoClient },
+    } = require('mongoose');
+    const { createHandoffStore, tenantStorage } = jest.requireActual('@librechat/data-schemas');
+    const { createSessionHandoff } = jest.requireActual('@librechat/api');
+    const mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+    const db = new MongoClient(mongo.getUri());
+    try {
+      await db.connect();
+      const store = await createHandoffStore(db.db());
+      const scope = { userId: 'user-123', tenantId: 'tenant-1' };
+      const fact = {
+        status: 'copied',
+        conversationId: 'conversation-123',
+        anchor: { sourceMessageId: 'tip', messageId: 'mapped-anchor' },
       };
-      expect(bind).toHaveBeenCalledWith(
-        { userId: 'user-123', tenantId: 'tenant-1' },
-        req.body.text,
-        turn,
-        expect.any(AbortSignal),
-      );
-      expect(sendMessage).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
-      if (mode === 'created') expect(observe).toHaveBeenCalledWith(turn);
-      else expect(observe).not.toHaveBeenCalled();
-      if (mode === 'wrong-leaf' || mode === 'rejected') {
+      const fork = jest.fn(async () => fact);
+      const handoff = createSessionHandoff({
+        store: {
+          ...store,
+          async bind(...args) {
+            expect(await store.bind(...args)).toBe(true);
+            throw new Error('Mongo acknowledgment lost');
+          },
+        },
+        authorize: async () => ({}),
+        fork,
+        logger: mockLogger,
+      });
+      await tenantStorage.run(scope, async () => {
+        const input = 'Continue this copy.';
+        const { id } = await handoff.issue(scope, {
+          input,
+          selection: { conversationId: 'source', anchor: 'tip', lineage: ['tip'] },
+          targetAgent: 'agent_target',
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        const { admission } = await handoff.prepare(scope, id, input);
+        expect(admission).toBeDefined();
+        mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
+        const tools = jest.fn();
+        const sendMessage = jest.fn();
+        const initializeClient = jest.fn(async ({ admitAgent }) => {
+          await admitAgent?.('agent_target');
+          tools();
+          return { client: { options: { agent: { id: 'agent_target' } }, sendMessage } };
+        });
+        const res = createResumableResponse();
+        await AgentController(
+          {
+            user: { id: scope.userId, tenantId: scope.tenantId },
+            resolvedConversation: {
+              conversationId: fact.conversationId,
+              user: scope.userId,
+              tenantId: scope.tenantId,
+            },
+            body: {
+              text: input,
+              conversationId: fact.conversationId,
+              parentMessageId: fact.anchor.messageId,
+              clientRequestId: 'handoff-request',
+              endpointOption: { endpoint: 'agents' },
+            },
+            config: {},
+          },
+          res,
+          jest.fn(),
+          initializeClient,
+          null,
+          admission,
+        );
+        expect(res.status).toHaveBeenCalledWith(409);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'HANDOFF_NOT_ADMITTED' }),
+        );
+        expect(initializeClient).toHaveBeenCalledTimes(1);
+        expect(tools).not.toHaveBeenCalled();
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
         expect(mockGenerationJobManager.emitChunk).not.toHaveBeenCalled();
         expect(mockSaveMessage).not.toHaveBeenCalled();
-      }
-    },
-  );
+        await expect(store.read(scope, id)).resolves.toMatchObject({
+          admission: {
+            status: 'bound',
+            turn: { agentId: 'agent_target', parentMessageId: 'mapped-anchor' },
+          },
+        });
+        await expect(handoff.prepare(scope, id, input)).resolves.toEqual({
+          status: 'copied',
+          fact,
+        });
+        expect(fork).toHaveBeenCalledTimes(1);
+        expect(mockGenerationJobManager.createJob).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      await db.close();
+      await mongo.stop();
+    }
+  });
 
   it.each([
     ['non-string', { arbitrary: true }],
