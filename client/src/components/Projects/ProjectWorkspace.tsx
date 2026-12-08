@@ -557,6 +557,7 @@ export default function ProjectWorkspace() {
   return (
     <section
       aria-label={project.name}
+      data-workspace-panes=""
       className="text-text-primary flex h-full min-h-0 min-w-0 flex-col"
     >
       {back(project.name)}

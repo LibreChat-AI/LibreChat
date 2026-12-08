@@ -10,11 +10,10 @@ import {
 } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
+import { Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowUpDown, Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   Button,
-  Dropdown,
   Skeleton,
   EmptyState,
   FilterInput,
@@ -24,6 +23,7 @@ import {
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { ProjectSort } from './ProjectsSortMenu';
 import type { MenuItemProps } from '~/common';
 import { formatProjectActivity, formatProjectCount, getProjectErrorStatus } from './format';
 import { ErrorCard, NoMatches, PanelContent, PanelHeader } from '~/components/ui';
@@ -33,11 +33,10 @@ import { useLocalize, useProjectsAccess } from '~/hooks';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
 import ProjectEditDialog from './ProjectEditDialog';
+import ProjectsSortMenu from './ProjectsSortMenu';
 import { projectPath } from './links';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
-
-export type ProjectSort = 'name' | 'createdAt' | 'lastConversationAt';
 
 type ProjectDialogRequest = {
   kind: 'edit' | 'delete';
@@ -357,15 +356,6 @@ export default function ProjectsView() {
     void refetch();
   }, [loadNextPage, nextPageFailed, projects.length, refetch]);
 
-  const sortOptions = useMemo(
-    () => [
-      { value: 'lastConversationAt', label: localize('com_ui_latest_activity') },
-      { value: 'createdAt', label: localize('com_ui_sort_created') },
-      { value: 'name', label: localize('com_ui_name') },
-    ],
-    [localize],
-  );
-
   const errorStatus = isError ? getProjectErrorStatus(error) : undefined;
   const errorCard = (
     <ErrorCard
@@ -449,14 +439,7 @@ export default function ProjectsView() {
         {/* Below the bar, as the Chats page keeps its filters, so the bar holds only the search
             and fits a narrow or zoomed screen. */}
         <div className="flex justify-end">
-          <Dropdown
-            value={sortBy}
-            onChange={(value) => setSortBy(value as ProjectSort)}
-            options={sortOptions}
-            shape="default"
-            icon={<ArrowUpDown className="h-4 w-4" />}
-            ariaLabel={localize('com_ui_sort_projects_by')}
-          />
+          <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
         </div>
       </PanelHeader>
 
