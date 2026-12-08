@@ -2,6 +2,7 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { familyIn } from './i18n.mts';
 
 const args = new Map();
 for (let index = 2; index < process.argv.length; index += 1) {
@@ -65,36 +66,77 @@ function placeholders(value, key) {
     .join('\u0000');
 }
 
+/** The English file a locale file translates: `de/translation.json` → `en/translation.json`. */
+function sourceOf(relative) {
+  const [language, ...rest] = relative.split(path.sep);
+  return language === 'en' || rest.length === 0 ? null : path.join('en', ...rest);
+}
+
 function boundaryWhitespace(value) {
   return [value.match(/^\s*/u)?.[0] ?? '', value.match(/\s*$/u)?.[0] ?? ''].join('\u0000');
 }
 
-function compareFile(relative, base, current) {
-  const baseValues = flatten(base);
-  const currentValues = flatten(current);
+/**
+ * A locale file may lose only the keys whose family English no longer has; without a readable
+ * English source it may lose none.
+ */
+function compareFile(relative, baseValues, currentValues) {
+  const inEnglish = familiesOf(relative);
   for (const [key] of baseValues) {
-    if (!currentValues.has(key)) {
+    if (!currentValues.has(key) && (!inEnglish || inEnglish(key))) {
       errors.push(`${relative}: deleted key ${key}`);
     }
+  }
+}
+
+/** Locize keeps every key English deleted, so a download must not carry one back into a locale. */
+function checkFamilies(relative, values) {
+  const inEnglish = familiesOf(relative);
+  if (!inEnglish) return;
+  for (const [key] of values) {
+    if (!inEnglish(key)) errors.push(`${relative}: kept key ${key}, which English no longer has`);
   }
 }
 
 const [baseFiles, currentFiles] = await Promise.all([jsonFiles(baseDir), jsonFiles(currentDir)]);
 const baseSet = new Set(baseFiles);
 const currentSet = new Set(currentFiles);
+const baselines = new Map(
+  await Promise.all(
+    baseFiles.map(async (relative) => [
+      relative,
+      await loadJson(path.join(baseDir, relative), `baseline/${relative}`),
+    ]),
+  ),
+);
+
+/**
+ * English as the repository has it, which the workflow restores over the download. A missing or
+ * empty English file lets a locale lose nothing.
+ */
+const families = new Map();
+function familiesOf(relative) {
+  const source = sourceOf(relative);
+  if (source === null) return null;
+  if (!families.has(source)) {
+    const keys = [...flatten(baselines.get(source) ?? {}).keys()];
+    families.set(source, keys.length > 0 ? familyIn(keys) : null);
+  }
+  return families.get(source);
+}
+
 const baselineValuesByFile = new Map();
 for (const relative of baseFiles) {
   if (!currentSet.has(relative)) {
     errors.push(`deleted file ${relative}`);
     continue;
   }
-  const [base, current] = await Promise.all([
-    loadJson(path.join(baseDir, relative), `baseline/${relative}`),
-    loadJson(path.join(currentDir, relative), `download/${relative}`),
-  ]);
+  const base = baselines.get(relative);
+  const current = await loadJson(path.join(currentDir, relative), `download/${relative}`);
   if (base !== null && current !== null) {
-    baselineValuesByFile.set(relative, flatten(base));
-    compareFile(relative, base, current);
+    const baseValues = flatten(base);
+    baselineValuesByFile.set(relative, baseValues);
+    compareFile(relative, baseValues, flatten(current));
   }
 }
 
@@ -110,7 +152,9 @@ if (currentSet.has(englishRelative)) {
       if (relative === englishRelative) continue;
       const locale = await loadJson(path.join(currentDir, relative), `download/${relative}`);
       if (locale === null) continue;
-      for (const [key, value] of flatten(locale)) {
+      const values = flatten(locale);
+      checkFamilies(relative, values);
+      for (const [key, value] of values) {
         const source = englishValues.get(key);
         const baseline = baselineValuesByFile.get(relative)?.get(key);
         const changedSinceBaseline = baseline === undefined || baseline !== value;

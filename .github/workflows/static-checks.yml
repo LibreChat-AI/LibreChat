@@ -139,6 +139,7 @@ jobs:
               - '!**.md'
             i18n:
               - 'scripts/i18n*.mts'
+              - 'scripts/*locize*'
               - 'scripts/static-checks.mts'
               - 'api/**'
               - 'client/src/**'
@@ -498,7 +499,7 @@ jobs:
         continue-on-error: true
         run: |
           echo "unused_keys=[]" >> "$GITHUB_ENV"
-          node --test scripts/i18n.test.mts
+          node --test scripts/i18n.test.mts scripts/locize.test.mts
           node scripts/static-checks.mts client/src/locales/en/translation.json --only i18n
 
       - name: Fail workflow if unused keys found
