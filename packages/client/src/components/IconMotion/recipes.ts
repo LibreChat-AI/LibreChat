@@ -261,6 +261,42 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
       ],
     },
   ],
+  // A relay: the first node hands off, the connector dims while the signal crosses, the second node takes it.
+  workflow: [
+    {
+      selector: p(1),
+      origin: '7px 7px',
+      duration: 640,
+      frames: [
+        { transform: 'scale(1)', offset: 0 },
+        { transform: 'scale(0.9)', offset: 0.2 },
+        { transform: 'scale(1)', offset: 0.5 },
+        { transform: 'scale(1)', offset: 1 },
+      ],
+    },
+    {
+      selector: p(2),
+      duration: 640,
+      frames: [
+        { opacity: 1, offset: 0 },
+        { opacity: 0.3, offset: 0.3 },
+        { opacity: 1, offset: 0.7 },
+        { opacity: 1, offset: 1 },
+      ],
+    },
+    {
+      selector: p(3),
+      origin: '17px 17px',
+      duration: 640,
+      frames: [
+        { transform: 'scale(1)', offset: 0 },
+        { transform: 'scale(1)', offset: 0.3 },
+        { transform: 'scale(0.9)', offset: 0.5 },
+        { transform: 'scale(1)', offset: 0.8 },
+        { transform: 'scale(1)', offset: 1 },
+      ],
+    },
+  ],
   'folder-plus': [
     pose(':scope > path:not(:first-child)', ['none', 'scale(0.8)', 'none'], '12px 13px'),
   ],
