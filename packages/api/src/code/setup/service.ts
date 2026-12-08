@@ -362,12 +362,17 @@ export function createSetupService(deps: SetupServiceDependencies): {
     return { session, credential };
   }
 
+  function leased(session: BrowserSetupSession): boolean {
+    return session.leaseId != null && (session.leaseExpiresAt ?? 0) > now();
+  }
+
   async function advance(
     initial: BrowserSetupSession,
     redemptionSignature?: string,
     stop?: 'denied' | 'cancelled',
     denyOwner?: string,
     denyTenant?: string,
+    refreshed = false,
   ): Promise<Outcome> {
     if (terminal(initial) && initial.status !== 'completed' && initial.progress?.cleanup === true)
       return { session: initial };
@@ -383,7 +388,17 @@ export function createSetupService(deps: SetupServiceDependencies): {
     if (session == null) {
       const current = await deps.store.get(initial.attemptId);
       if (current == null) throw new SetupError(404, 'SETUP_NOT_FOUND');
-      if (redemptionSignature != null && stop == null && settled(current, initial.requestHash))
+      const completing = redemptionSignature != null && stop == null;
+      // A lease taken and released after the caller's read only moved the revision; nobody holds it
+      // now. Approval froze ownership before the key could sign, so retry once from current state.
+      if (
+        completing &&
+        !refreshed &&
+        current.requestHash === initial.requestHash &&
+        !leased(current)
+      )
+        return await advance(current, redemptionSignature, stop, denyOwner, denyTenant, true);
+      if (completing && settled(current, initial.requestHash))
         return await redeemSettled(current, redemptionSignature);
       if (redemptionSignature != null || stop != null) throw new SetupError(409, 'SETUP_BUSY');
       return { session: current };
