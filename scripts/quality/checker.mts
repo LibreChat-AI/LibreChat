@@ -14,7 +14,7 @@ export const CHECKER_NAME = 'quality-shard';
 export const FOREIGN_REASON = 'Planned for another mutation shard';
 
 /** Written next to a shard's reports: the project root mutant files are relative to, and every
- * mutant key another shard tests. */
+ * mutant key another shard tests or a sample left out. */
 export interface Assignment {
   root: string;
   foreign: string[];
@@ -23,9 +23,10 @@ export interface Assignment {
 export function assignment(plan: ShardPlan, index: number, root: string): Assignment {
   return {
     root,
-    foreign: plan.shards
-      .filter((shard) => shard.index !== index)
-      .flatMap((shard) => shard.expected),
+    foreign: [
+      ...plan.shards.filter((shard) => shard.index !== index).flatMap((shard) => shard.expected),
+      ...(plan.sample?.skipped ?? []),
+    ],
   };
 }
 
@@ -66,9 +67,9 @@ export function dropForeign(report: MutationReport, foreign: Set<string>): Mutat
   return report;
 }
 
-/** Skips the mutants another shard tests. A shard generates every mutant in its ranges, and a
- * range too large for one shard is planned across several. A mutant no shard planned still runs,
- * so the shard's plan check reports it. */
+/** Skips the mutants another shard tests, and those a sampled run left out. A shard generates
+ * every mutant in its ranges, and a range too large for one shard is planned across several. A
+ * mutant no shard planned and no sample skipped still runs, so the shard's plan check reports it. */
 export class ShardChecker implements Checker {
   static inject = tokens(commonTokens.options);
 

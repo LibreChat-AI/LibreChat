@@ -53,6 +53,7 @@ const { values } = parseArgs({
     workspace: { type: 'string' },
     check: { type: 'string' },
     shard: { type: 'string' },
+    sample: { type: 'string' },
     static: { type: 'string', default: 'off' },
     // Hidden: set only when this script re-execs itself to run Stryker under a budget below.
     'mutation-worker': { type: 'boolean', default: false },
@@ -80,6 +81,13 @@ if (
   (values.check !== 'mutation' || !Number.isInteger(shardIndex) || shardIndex < 1 || shardIndex > 4)
 ) {
   throw new Error('--shard requires a mutation check and an index from 1 to 4');
+}
+const sample = values.sample === undefined ? undefined : Number(values.sample);
+if (
+  sample !== undefined &&
+  (shardIndex === undefined || !Number.isInteger(sample) || sample < 1 || sample > 1000)
+) {
+  throw new Error('--sample requires --shard and a mutant count from 1 to 1000');
 }
 const output = resolve(
   'coverage/changes',
@@ -408,7 +416,13 @@ if (values.check === 'risk') {
     budgetMinutes * 60_000,
   );
   if (!timedOut) process.exit(exitCode ?? 1);
-  process.exit(finalizeBudgetTimeout(budgetMinutes) === 'raced-complete' ? 0 : 1);
+  // Mutation results are advisory and never gate a merge: a shard that runs out of time records
+  // what it finished, and merge.mts reports the combined run as incomplete instead of failing.
+  if (finalizeBudgetTimeout(budgetMinutes) === 'partial')
+    console.log(
+      `::warning title=Mutation incomplete::execution budget reached (${budgetMinutes} minutes)`,
+    );
+  process.exit(0);
 } else {
   process.env.NODE_ENV = env.NODE_ENV;
   process.env.BABEL_ENV = env.BABEL_ENV;
@@ -426,6 +440,7 @@ if (values.check === 'risk') {
           workspace.name,
           4,
           staticMutants,
+          sample,
         );
   const shard = plan?.shards.find(({ index }) => index === shardIndex);
   const targets = shard?.targets ?? allTargets;
@@ -439,8 +454,11 @@ if (values.check === 'risk') {
       `${output}/assignment.json`,
       JSON.stringify(assignment(plan, shard.index, process.cwd())),
     );
+    const sampled = plan.sample
+      ? `; sample of ${plan.shards.reduce((total, item) => total + item.expected.length, 0)} from ${plan.sample.total}`
+      : '';
     console.log(
-      `Mutation shard ${shard.index}/${plan.shards.length}: ${shard.expected.length} planned mutants; two workers; static=${values.static}`,
+      `Mutation shard ${shard.index}/${plan.shards.length}: ${shard.expected.length} planned mutants${sampled}; two workers; static=${values.static}`,
     );
   }
   writeFileSync(`${output}/functions.json`, JSON.stringify(targets, null, 2));

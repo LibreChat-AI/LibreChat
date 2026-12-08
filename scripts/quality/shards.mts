@@ -31,6 +31,10 @@ export interface ShardPlan {
   digest: string;
   staticMutants: boolean;
   shards: Shard[];
+  /** Present on a sampled run: how many mutants the change has, and the keys left out of the
+   * sample. A shard still generates a left-out mutant that shares a range with a sampled one;
+   * checker.mts skips it the same way it skips another shard's mutants. */
+  sample?: { total: number; skipped: string[] };
 }
 
 const compare = (a: { line: number; column: number }, b: typeof a) =>
@@ -169,6 +173,16 @@ export function assertMutants(expected: string[], actual: string[]) {
   }
 }
 
+/** Up to `size` keys spread evenly over `keys` in their planned order (file, then position), so a
+ * sample reaches every part of the change instead of its first file. Deterministic: every shard
+ * computes the same sample from the same plan. */
+export function sampleKeys(keys: string[], size: number): Set<string> {
+  if (keys.length <= size) return new Set(keys);
+  return new Set(
+    Array.from({ length: size }, (_, index) => keys[Math.floor((index * keys.length) / size)]),
+  );
+}
+
 export async function planShards(
   targets: Target[],
   base: string,
@@ -176,8 +190,11 @@ export async function planShards(
   workspace: string,
   count = 4,
   staticMutants = true,
+  sample?: number,
 ): Promise<ShardPlan> {
   if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('Expected 1 to 4 shards');
+  if (sample !== undefined && (!Number.isInteger(sample) || sample < 1))
+    throw new Error('Expected a positive sample size');
   const sources = targets.map((target) => ({
     name: resolve(target.file),
     content: readFileSync(target.file, 'utf8'),
@@ -226,7 +243,7 @@ export async function planShards(
     owners[0].mutants.push(mutant);
   }
   // A range with no mutants stays whole, so its file and functions remain in the plan.
-  const groups = ranges.flatMap(({ file, pattern, mutants: owned }) => {
+  const planned = ranges.flatMap(({ file, pattern, mutants: owned }) => {
     const runs: { range?: MutationRange; mutants: Mutant[] }[] = owned.length
       ? clusters(owned)
       : [{ mutants: [] }];
@@ -248,6 +265,14 @@ export async function planShards(
       ),
     }));
   });
+  const all = planned.flatMap((group) => group.expected);
+  const kept = sample === undefined ? undefined : sampleKeys(all, sample);
+  // A sampled run drops the clusters with no sampled mutant, so no shard generates them.
+  const groups = kept
+    ? planned
+        .map((group) => ({ ...group, expected: group.expected.filter((key) => kept.has(key)) }))
+        .filter((group) => group.expected.length)
+    : planned;
   const shards: Shard[] = Array.from({ length: count }, (_, index) => ({
     index: index + 1,
     targets: [],
@@ -297,11 +322,22 @@ export async function planShards(
         staticMutants,
         targets,
         shards,
+        sample,
         sources: sources.map(({ content }) => content),
         lock: readFileSync('package-lock.json', 'utf8'),
         tooling,
       }),
     )
     .digest('hex');
-  return { base, head, workspace, digest, staticMutants, shards };
+  return {
+    base,
+    head,
+    workspace,
+    digest,
+    staticMutants,
+    shards,
+    ...(kept && {
+      sample: { total: all.length, skipped: all.filter((key) => !kept.has(key)).sort() },
+    }),
+  };
 }
