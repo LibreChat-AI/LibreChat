@@ -102,7 +102,7 @@ export function Tile({
           <span className="mt-1 flex min-w-0 justify-start">
             <span
               /* Clipped to one line, so the whole text shows on hover; a reader whose
-                 tile offers no other way in, such as a memory without edit access, still sees it. */
+                 tile offers no other way in, such as an item without edit access, still sees it. */
               dir="auto"
               title={description}
               className="text-text-secondary max-w-full truncate text-xs leading-relaxed"
@@ -114,7 +114,7 @@ export function Tile({
           <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere">
             <bdi
               /* Clipped to two lines, so the whole text shows on hover; a reader whose
-                 tile offers no other way in, such as a memory without edit access, still sees it. */
+                 tile offers no other way in, such as an item without edit access, still sees it. */
               dir="auto"
               title={description}
             >
