@@ -417,7 +417,8 @@ it.each(['delete', 'quiesce'] as const)(
 
 /**
  * The agents integration lane sets REDIS_URI; any other name skips these cases silently there.
- * They read the global `stream:schedule_reconcile:v1` set whole, so point it at a disposable Redis.
+ * They read the global `stream:schedule_reconcile:v1` set whole, so point it at a disposable Redis;
+ * each case deletes its job in `finally`, so a failure does not leave one for the next case.
  */
 const REDIS_URI = process.env.REDIS_URI;
 const redisDescribe = REDIS_URI ? describe : describe.skip;
@@ -473,6 +474,7 @@ redisDescribe('real Redis scheduled provider drain', () => {
       );
       expect(await f.store.getJob(f.job.streamId)).toBeNull();
     } finally {
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }
@@ -589,6 +591,7 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
           worker.kill('SIGKILL');
           await exited;
         }
+        await f.store.deleteJob(f.job.streamId);
         await f.close();
         await redis.quit();
       }
@@ -1902,6 +1905,7 @@ redisDescribe('retained creation recovery across worker loss', () => {
         worker.kill('SIGKILL');
         await exited;
       }
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }
