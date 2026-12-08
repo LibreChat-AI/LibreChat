@@ -33,13 +33,21 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
 
   const title = config?.appTitle?.trim() || 'LibreChat';
   const label = alt ?? localize('com_ui_logo', { 0: title });
-  const base = light.showImage ? light : bundled;
-  const images: { image: AuthImageState; mode?: string }[] = [];
+  const [baseId, base] = light.showImage
+    ? (['light', light] as const)
+    : (['bundled', bundled] as const);
+  /* The id is the key: a failed configured image hands over to the bundled one as a new element,
+     so an error on it is reported even when both name the same source. */
+  const images: { id: string; image: AuthImageState; mode?: string }[] = [];
   if (base.showImage) {
-    images.push({ image: base, mode: dark.showImage ? 'dark:hidden' : undefined });
+    images.push({ id: baseId, image: base, mode: dark.showImage ? 'dark:hidden' : undefined });
   }
   if (dark.showImage) {
-    images.push({ image: dark, mode: base.showImage ? 'hidden dark:block' : undefined });
+    images.push({
+      id: 'dark',
+      image: dark,
+      mode: base.showImage ? 'hidden dark:block' : undefined,
+    });
   }
 
   if (images.length === 0) {
@@ -56,9 +64,9 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
 
   return (
     <>
-      {images.map(({ image, mode }) => (
+      {images.map(({ id, image, mode }) => (
         <img
-          key={image.src}
+          key={id}
           src={image.src ?? undefined}
           alt={label}
           className={cn('object-contain', mode, className)}

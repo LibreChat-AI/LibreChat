@@ -309,6 +309,22 @@ describe('AuthLayout stability', () => {
     expect(logo).toHaveAttribute('src', 'assets/logo.svg');
   });
 
+  test('retries the bundled logo as a new image when the configured one is the same file and fails', () => {
+    const { container } = setup({
+      pathname: '/login',
+      interfaceConfig: { logo: { url: 'assets/logo.svg' } },
+    });
+    const configured = container.querySelector('img') as HTMLImageElement;
+
+    fireEvent.error(configured);
+
+    /* A browser reports an error once per element, so the retry has to be a new element. */
+    const bundled = container.querySelector('img') as HTMLImageElement;
+    expect(bundled).not.toBe(configured);
+    fireEvent.error(bundled);
+    expect(container.querySelector('img')).toBeNull();
+  });
+
   test('swaps in the dark logo for dark mode only when one is configured', () => {
     const { container } = setup({
       pathname: '/login',
