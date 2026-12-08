@@ -950,6 +950,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
       job.providerExecutionId !== args.expectProviderExecutionId
     )
       return false;
+    if (
+      args.requireUnstartedProvider &&
+      (job.status !== 'running' ||
+        job.providerDrained !== true ||
+        job.providerExecutionStartedId != null ||
+        job.providerExecutionOwnerId != null)
+    )
+      return false;
     if (args.notAfterMs != null && Date.now() >= args.notAfterMs) {
       throw new JobStatusTransitionDeadlineError(args.notAfterMs);
     }

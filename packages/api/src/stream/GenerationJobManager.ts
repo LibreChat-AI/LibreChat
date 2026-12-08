@@ -2788,6 +2788,15 @@ class GenerationJobManagerClass {
   private async confirmCommittedCreateRefusal(
     job: CreatedJobData,
     attempt: string,
+    decline: CreateGenerationJobOptions['onCommittedCreateRefused'],
+  ): Promise<void> {
+    if (!decline) return;
+    await this.onJobCreationRefused(() => this.declineCommittedCreate(job, attempt, decline));
+  }
+
+  private async declineCommittedCreate(
+    job: CreatedJobData,
+    attempt: string,
     decline: NonNullable<CreateGenerationJobOptions['onCommittedCreateRefused']>,
   ): Promise<void> {
     // Terminal status fences a future provider start; the start marker rules out an earlier one.
@@ -2797,6 +2806,7 @@ class GenerationJobManagerClass {
       current.creationAttemptId !== attempt ||
       current.providerExecutionId !== attempt ||
       current.providerExecutionStartedId != null ||
+      current.providerExecutionOwnerId != null ||
       current.providerDrained !== true ||
       current.status !== 'error' ||
       current.terminalPersistencePending === true ||
@@ -3123,12 +3133,11 @@ class GenerationJobManagerClass {
         );
         throw new GenerationAdmissionUnavailableError();
       }
-      if (options.onCommittedCreateRefused) {
-        const decline = options.onCommittedCreateRefused;
-        await this.onJobCreationRefused(() =>
-          this.confirmCommittedCreateRefusal(jobData, creationAttemptId, decline),
-        );
-      }
+      await this.confirmCommittedCreateRefusal(
+        jobData,
+        creationAttemptId,
+        options.onCommittedCreateRefused,
+      );
       throw postCommitRefusal ?? new Error(SHUTTING_DOWN_ERROR);
     }
 
@@ -3342,6 +3351,11 @@ class GenerationJobManagerClass {
           );
         });
       }
+      await this.confirmCommittedCreateRefusal(
+        jobData,
+        creationAttemptId,
+        options.onCommittedCreateRefused,
+      );
       if (
         this.runtimeState.get(streamId) === runtime &&
         runtime.replacementTransportHold !== true
@@ -4393,6 +4407,7 @@ class GenerationJobManagerClass {
       persistencePending?: boolean;
       failedPauseActionId?: string;
       expectedProviderExecutionId?: string;
+      requireUnstartedProvider?: true;
     } = {},
   ): Promise<TerminalJobClaim | null> {
     return this.claimTerminalJobInternal(streamId, status, error, expectedCreatedAt, options);
@@ -4406,6 +4421,13 @@ class GenerationJobManagerClass {
     options: NonNullable<Parameters<GenerationJobManagerClass['claimTerminalJob']>[4]>,
     shutdownRecovery?: RedisFinalizationRecovery,
   ): Promise<TerminalJobClaim | null> {
+    if (
+      options.requireUnstartedProvider &&
+      (expectedCreatedAt == null ||
+        options.expectedProviderExecutionId == null ||
+        this.jobStore.providerStartOwnership !== true)
+    )
+      return null;
     if (
       options.expectedProviderExecutionId != null &&
       this.jobStore.providerGuardedStatusTransitions !== true
@@ -4511,6 +4533,7 @@ class GenerationJobManagerClass {
       ...(options.expectedProviderExecutionId != null && {
         expectProviderExecutionId: options.expectedProviderExecutionId,
       }),
+      ...(options.requireUnstartedProvider && { requireUnstartedProvider: true }),
       ...(sourceStatus === 'requires_action' && {
         ...(failedPauseBarrierId != null
           ? { expectActionId: failedPauseBarrierId }
@@ -5034,6 +5057,7 @@ class GenerationJobManagerClass {
        *  resume state are released; it must not throw. */
       beforeTerminalCleanup?: () => Promise<void>;
       expectedProviderExecutionId?: string;
+      requireUnstartedProvider?: true;
       persistencePending?: true;
     } = {},
   ): Promise<boolean> {
@@ -5045,6 +5069,7 @@ class GenerationJobManagerClass {
       expectedCreatedAt,
       beforeErrorPublication ||
         options.expectedProviderExecutionId != null ||
+        options.requireUnstartedProvider ||
         options.persistencePending
         ? {
             ...(beforeErrorPublication || options.persistencePending
@@ -5053,6 +5078,7 @@ class GenerationJobManagerClass {
             ...(options.expectedProviderExecutionId != null && {
               expectedProviderExecutionId: options.expectedProviderExecutionId,
             }),
+            ...(options.requireUnstartedProvider && { requireUnstartedProvider: true }),
           }
         : undefined,
     );
@@ -9083,8 +9109,16 @@ class GenerationJobManagerClass {
       if (job?.createdAt !== expectedCreatedAt || job.providerExecutionId !== providerExecutionId) {
         return !privateStream;
       }
-      // An ownerless caller may not certify that a started private provider finished its writes.
-      if (privateStream && job.providerExecutionStartedId === providerExecutionId && !owner) {
+      // An ownerless drain can certify only a terminal reservation. While running,
+      // a provider could win its start CAS between this read and the drain write.
+      if (
+        privateStream &&
+        !owner &&
+        ((job.status !== 'error' && job.status !== 'aborted') ||
+          job.providerDrained !== true ||
+          job.providerExecutionStartedId != null ||
+          job.providerExecutionOwnerId != null)
+      ) {
         return false;
       }
       // Flush the run-step evidence before advertising that no more can arrive.

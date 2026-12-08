@@ -1,4 +1,4 @@
-/* eslint jest/expect-expect: ["error", { "assertFunctionNames": ["expect", "expectRefusal"] }] */
+/* eslint jest/expect-expect: ["error", { "assertFunctionNames": ["expect", "expectRefusal", "expectPrivateSettlement"] }] */
 /* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import Redis from 'ioredis';
 import mongoose from 'mongoose';
@@ -19,6 +19,7 @@ import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
   createFixedDrainRecorder,
+  getFixedDrainJob,
   getFixedOccurrenceJob,
   loadFixedResumeTarget,
   registerFixedOccurrenceJob,
@@ -603,6 +604,8 @@ testRedis(
         ['started', 39],
         ['default', 40],
         ['stale', 41],
+        ['abort-subscription', 42],
+        ['abort-subscription-proof-unavailable', 43],
       ] as const) {
         const store = new RedisJobStore(redis);
         const transport = new RedisEventTransport(redis, redis.duplicate());
@@ -630,7 +633,7 @@ testRedis(
               .fn(async () => true)
               .mockImplementationOnce(async () => true)
               .mockImplementationOnce(async () => {
-                if (failure === 'default') return true;
+                if (failure === 'default' || failure.startsWith('abort-subscription')) return true;
                 if (failure === 'started') {
                   const current = await store.getJob(streamId);
                   expect(current?.providerExecutionId).toBeDefined();
@@ -644,14 +647,23 @@ testRedis(
                 }
                 throw new Error('Admission read unavailable');
               });
-            if (failure === 'unknown' || failure === 'stale') {
+            if (failure.startsWith('abort-subscription')) {
+              jest
+                .spyOn(transport, 'onAbort')
+                .mockRejectedValueOnce(new Error('Abort subscription unavailable'));
+            }
+            if (
+              failure === 'unknown' ||
+              failure === 'stale' ||
+              failure === 'abort-subscription-proof-unavailable'
+            ) {
               const read = store.getJob.bind(store);
               const mark = jobs.markProviderExecutionDrained.bind(jobs);
               jest
                 .spyOn(jobs, 'markProviderExecutionDrained')
                 .mockImplementationOnce(async (...args) => {
                   const marked = await mark(...args);
-                  if (failure === 'unknown') {
+                  if (failure !== 'stale') {
                     jest
                       .spyOn(store, 'getJob')
                       .mockRejectedValueOnce(new Error('Confirmation unavailable'))
@@ -676,11 +688,11 @@ testRedis(
               await expect(result).resolves.toMatchObject({ streamId, job: { status: 'running' } });
               expect(bind).toHaveBeenCalledTimes(1);
             } else {
-              await expect(result).rejects.toThrow(
-                failure === 'shutdown'
-                  ? 'Generation job manager is shutting down'
-                  : 'Generation admission could not be verified',
-              );
+              let message = 'Generation admission could not be verified';
+              if (failure === 'shutdown') message = 'Generation job manager is shutting down';
+              if (failure.startsWith('abort-subscription'))
+                message = 'Abort subscription unavailable';
+              await expect(result).rejects.toThrow(message);
               expect(bind).not.toHaveBeenCalled();
             }
             expect(write).toHaveBeenCalledTimes(1);
@@ -695,7 +707,7 @@ testRedis(
                 fixedScheduleToken: token,
               });
             }
-            if (failure === 'shutdown' || failure === 'read') {
+            if (failure === 'shutdown' || failure === 'read' || failure === 'abort-subscription') {
               expect(decline).toHaveBeenCalledTimes(1);
               expect(decline).toHaveBeenCalledWith(ref, token, anchor);
               expect(job).not.toHaveProperty('providerExecutionStartedId', expect.anything());
@@ -978,11 +990,24 @@ it('binds one private job and checkpoint to the admitted occurrence and committe
   });
 });
 
-const outcomes = ['success', 'interrupted', 'missing', 'certified'] as const;
-it.each(outcomes)('settles only exact private terminal proof (%s)', async (outcome) => {
+type Outcome =
+  | 'success'
+  | 'interrupted'
+  | 'missing'
+  | 'certified'
+  | 'refused-resume'
+  | 'racing-resume'
+  | 'refused-create';
+async function expectPrivateSettlement(outcome: Outcome, redis?: Redis) {
   const owner = context();
   await tenantStorage.run(owner, async () => {
-    const slot = outcome === 'missing' ? 8 : 6;
+    const slots: Partial<Record<Outcome, number>> = {
+      missing: 8,
+      'refused-resume': 44,
+      'racing-resume': 45,
+      'refused-create': 46,
+    };
+    const slot = slots[outcome] ?? 6;
     const f = await fixture(owner, slot);
     const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
     const anchor = randomUUID();
@@ -990,7 +1015,8 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       { userId: owner.userId },
       { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
     );
-    const store = new InMemoryJobStore();
+    const store = redis ? new RedisJobStore(redis) : new InMemoryJobStore();
+    const subscriber = redis?.duplicate();
     const record = jest.fn(methods.recordFixedSchedulePause);
     const recorder = createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
       getJob: (id) => store.getJob(id),
@@ -1019,18 +1045,51 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
     });
     jobs.configure({
       jobStore: store,
-      eventTransport: new InMemoryEventTransport(),
+      eventTransport:
+        redis && subscriber
+          ? new RedisEventTransport(redis, subscriber)
+          : new InMemoryEventTransport(),
+      isRedis: !!redis,
       recordFixedDrain: recorder,
     });
     try {
       expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
-      const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs);
+      const entry = await registerFixedOccurrenceJob(
+        ref,
+        anchor,
+        methods,
+        jobs,
+        redis ? { initialMetadata: { endpoint: 'agents', agent_id: ref.agentId } } : undefined,
+      );
       if (!entry) throw new Error('Missing registered job');
       const { streamId, createdAt, checkpointNamespace } = entry;
       await jobs.updateMetadata(streamId, { endpoint: 'agents', agent_id: ref.agentId }, createdAt);
       const job = await store.getJob(streamId);
       const provider = job?.providerExecutionId;
       if (!provider) throw new Error('Missing provider identity');
+      if (outcome === 'refused-create') {
+        jobs.prepareForShutdown();
+        expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(false);
+        expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(false);
+        expect(await jobs.completeJob(streamId, 'Initialization failed', createdAt)).toBe(true);
+        await expect(runAsSystem(() => service.reconcileRetainedJobs())).resolves.toBeGreaterThan(
+          0,
+        );
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(true);
+        await expect(getFixedDrainJob(ref, methods, store)).resolves.toMatchObject({
+          createdAt,
+          providerExecutionId: provider,
+        });
+        await expect(runAsSystem(() => service.reconcileRetainedJobs())).resolves.toBeGreaterThan(
+          0,
+        );
+        expect(await f.run()).toMatchObject({ status: 'error', bookkept: true });
+        expect(await f.run()).not.toHaveProperty('capacitySlot');
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        return;
+      }
       expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
       const action = buildPendingAction(
         buildToolApprovalPayload([{ name: 'read', arguments: {}, tool_call_id: 'tool' }]),
@@ -1176,10 +1235,16 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         jobs,
       })(resumeReq, { status: reject } as unknown as Response);
       if (!approved) throw new Error('Missing resolved generation');
-      const schedule = createScheduleResume(resumeReq, ref.conversationId, jobs, async () => true, {
-        warn: reject,
-        error: reject,
-      });
+      const schedule = createScheduleResume(
+        resumeReq,
+        ref.conversationId,
+        jobs,
+        service.recordScheduleOutcome,
+        {
+          warn: reject,
+          error: reject,
+        },
+      );
       expect(await schedule.getJob()).toMatchObject({ streamId, createdAt });
       expect(schedule.rejectTarget(approved)).toBeUndefined();
       expect(schedule.acknowledgement).toEqual({
@@ -1322,6 +1387,47 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
           ...execution.previousProvider,
         ),
       ).toBe(true);
+      if (outcome === 'refused-resume' || outcome === 'racing-resume') {
+        expect(await jobs.hasProviderDrainReceipt(streamId, createdAt, provider)).toBe(true);
+        jobs.prepareForShutdown();
+        await expect(execution.beginFixed()).rejects.toThrow(
+          'Fixed schedule resume ownership changed',
+        );
+        if (outcome === 'racing-resume') {
+          const transition = store.transitionStatusAndDrainSteers.bind(store);
+          jest
+            .spyOn(store, 'transitionStatusAndDrainSteers')
+            .mockImplementationOnce(async (id, args) => {
+              expect(await store.beginProviderExecution(id, createdAt, next, randomUUID())).toBe(
+                true,
+              );
+              return transition(id, args);
+            });
+          await expect(execution.finalizeFailure('private upstream detail')).resolves.toBe(false);
+          await execution.drain();
+          expect(await jobs.hasProviderDrainReceipt(streamId, createdAt, next)).toBe(false);
+          expect(await store.getJob(streamId)).toMatchObject({
+            status: 'running',
+            providerExecutionStartedId: next,
+            providerDrained: false,
+          });
+          expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: slot });
+          expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        } else {
+          await expect(execution.finalizeFailure('private upstream detail')).resolves.toBe(true);
+          expect(await store.getJob(streamId)).not.toHaveProperty(
+            'providerExecutionStartedId',
+            expect.anything(),
+          );
+          expect(await jobs.hasProviderDrainReceipt(streamId, createdAt, next)).toBe(false);
+          await execution.settleFailure(new Error('private upstream detail'));
+          await execution.drain();
+          expect(await f.run()).toMatchObject({ status: 'error', bookkept: true });
+          expect(await f.run()).not.toHaveProperty('capacitySlot');
+          expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        }
+        return;
+      }
       await execution.beginFixed();
       const completion = jest.spyOn(jobs, 'completeJob').mockResolvedValueOnce(false);
       try {
@@ -1579,9 +1685,26 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       expect(record).toHaveBeenCalledTimes(2);
     } finally {
       await jobs.destroy({ settlementBudgetMs: 0 });
+      subscriber?.disconnect();
     }
   });
-});
+}
+
+it.each(['success', 'interrupted', 'missing', 'certified'] as const)(
+  'settles only exact private terminal proof (%s)',
+  async (outcome) => expectPrivateSettlement(outcome),
+);
+
+for (const outcome of ['refused-create', 'refused-resume', 'racing-resume'] as const) {
+  testRedis(`settles only a confirmed unstarted private execution (${outcome})`, async () => {
+    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    try {
+      await expectPrivateSettlement(outcome, redis);
+    } finally {
+      redis.disconnect();
+    }
+  });
+}
 
 it('still projects an ordinary schedule pause without private lifecycle evidence', async () => {
   const owner = context();

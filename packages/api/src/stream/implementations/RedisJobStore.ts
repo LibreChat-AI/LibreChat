@@ -161,6 +161,7 @@ function assertCreateIdempotencyArguments(
  *     returnDrainedSteers,
  *     expectProviderExecutionId | "",
  *     terminalAttemptId | "",
+ *     requireUnstartedProvider,
  *     hdelCount,
  *     ...hdelFields,
  *     ...hsetPairs
@@ -210,6 +211,8 @@ const JOB_CAS_LUA =
   'if ARGV[14] ~= "" and redis.call("HGET", KEYS[1], "__terminalAttemptId") == ARGV[14] ' +
   'then return redis.call("HGET", KEYS[1], "__terminalAttemptSteers") or "[]" end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= ARGV[1] then return 0 end ' +
+  'if ARGV[15] == "1" and (ARGV[1] ~= "running" or redis.call("HGET", KEYS[1], "providerDrained") ~= "1" ' +
+  'or redis.call("HEXISTS", KEYS[1], "providerExecutionStartedId") == 1 or redis.call("HEXISTS", KEYS[1], "providerExecutionOwnerId") == 1) then return 0 end ' +
   'if ARGV[2] ~= "" and redis.call("HGET", KEYS[1], "pendingActionId") ~= ARGV[2] then return 0 end ' +
   'if ARGV[4] ~= "" then local now = redis.call("TIME") ' +
   'local nowMs = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) ' +
@@ -254,9 +257,9 @@ const JOB_CAS_LUA =
   'or (item.recoveringCreatedAt and (type(item.recoveringCreatedAt) ~= "number" or item.recoveringCreatedAt < 0)) then return 0 end ' +
   'validatedPrior[#validatedPrior + 1] = item end end end ' +
   'local currentReceipt = redis.call("HGET", KEYS[1], "scheduleOutcomeError") ' +
-  'local clearReceipt = false local hdelCount = tonumber(ARGV[15]) ' +
-  'for i = 16, 15 + hdelCount do if ARGV[i] == "scheduleOutcome" or ARGV[i] == "scheduleOutcomeError" then clearReceipt = true end end ' +
-  'local idx = 16 ' +
+  'local clearReceipt = false local hdelCount = tonumber(ARGV[16]) ' +
+  'for i = 17, 16 + hdelCount do if ARGV[i] == "scheduleOutcome" or ARGV[i] == "scheduleOutcomeError" then clearReceipt = true end end ' +
+  'local idx = 17 ' +
   'for i = 1, hdelCount do redis.call("HDEL", KEYS[1], ARGV[idx]) idx = idx + 1 end ' +
   'local hset = {} ' +
   'for i = idx, #ARGV do hset[#hset + 1] = ARGV[i] end ' +
@@ -3446,6 +3449,7 @@ export class RedisJobStore implements IJobStoreV2 {
       returnDrainedSteers ? '1' : '0',
       args.expectProviderExecutionId ?? '',
       attempt ?? '',
+      args.requireUnstartedProvider ? '1' : '0',
       String(clearFields.length),
       ...clearFields,
       ...fields,

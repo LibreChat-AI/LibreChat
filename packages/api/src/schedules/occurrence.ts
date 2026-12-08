@@ -139,7 +139,7 @@ export async function getFixedDrainJob(
   if (
     !provider ||
     job.providerExecutionId !== provider ||
-    job.providerExecutionStartedId !== provider ||
+    (job.providerExecutionStartedId !== provider && !isUnstartedPrivateTerminal(job)) ||
     (job.status === 'requires_action' &&
       (job.pendingActionId !== entry.pausedActionId ||
         !entry.pausedActionId ||
@@ -478,6 +478,19 @@ export function fixedTerminalExecution(
   }
 }
 
+/** Create and approval consumption install the exact reservation with no start markers.
+ * A terminal CAS closes the start gate; settlement still requires its drain receipt. */
+function isUnstartedPrivateTerminal(job: SerializableJobData): boolean {
+  return (
+    (job.status === 'error' || job.status === 'aborted') &&
+    job.providerDrained === true &&
+    job.providerExecutionStartedId == null &&
+    job.providerExecutionOwnerId == null &&
+    job.terminalPersistencePending !== true &&
+    job.terminalHostActionPending !== true
+  );
+}
+
 export function privateTerminalExecution(
   job: SerializableJobData,
   settlingExpiry: boolean,
@@ -488,7 +501,7 @@ export function privateTerminalExecution(
     job.streamId === job.conversationId ||
     !job.checkpointNamespace ||
     !job.providerExecutionId ||
-    job.providerExecutionStartedId !== job.providerExecutionId
+    (job.providerExecutionStartedId !== job.providerExecutionId && !isUnstartedPrivateTerminal(job))
   )
     return;
   const ref = fixedGeneration(job, job.createdAt);

@@ -837,6 +837,8 @@ export interface JobStatusTransition {
   expectCreatedAt?: number;
   /** Fence an old provider segment after the same generation has resumed. */
   expectProviderExecutionId?: string;
+  /** Require a running reservation whose provider-start CAS has not won. */
+  requireUnstartedProvider?: true;
   /** Allow the Redis store to resume this exact persistence-owning terminal CAS. */
   redisRecovery?: RedisFinalizationRecovery;
   /**

@@ -294,6 +294,7 @@ function createResumeExecution(
   const complete = async (reason: string) =>
     (await jobs.completeJob(streamId, reason, job.createdAt, ...completeArgs)) === true;
   let started = false;
+  let retired = false;
   let terminal: ResumeOutcome | undefined;
   return {
     claimOptions: (options) => ({ ...options, ...(attempt && { fixed: attempt }) }),
@@ -357,7 +358,7 @@ function createResumeExecution(
         const current = await jobs.getJobStore().getJob(streamId);
         live =
           current?.createdAt === job.createdAt &&
-          (!fixed || (started && current.providerExecutionId === provider));
+          (!fixed || current.providerExecutionId === provider);
       } catch (error) {
         logger.warn(
           '[ResumeAgentController] Replacement check failed; finalizing anyway',
@@ -371,7 +372,14 @@ function createResumeExecution(
         return false;
       }
       try {
-        return await complete(fixed ? GENERIC_RESUME_ERROR : message);
+        if (!fixed || started) return await complete(fixed ? GENERIC_RESUME_ERROR : message);
+        // The approval was consumed, but startup may have been refused or lost its reply.
+        // Only the exact running reservation can be retired, never a started provider.
+        retired = await jobs.completeJob(streamId, GENERIC_RESUME_ERROR, job.createdAt, {
+          expectedProviderExecutionId: provider,
+          requireUnstartedProvider: true,
+        });
+        return retired;
       } catch (error) {
         logger.error(
           '[ResumeAgentController] Failed to finalize failed resume',
@@ -420,6 +428,7 @@ function createResumeExecution(
       }
     },
     async drain() {
+      if (fixed && !started && !retired) return;
       const drained = await (
         fixed && started && terminal
           ? jobs.markProviderExecutionDrained?.(
@@ -433,7 +442,7 @@ function createResumeExecution(
       )?.catch((error) =>
         logger.warn('[ResumeAgentController] Failed to record provider drain', error),
       );
-      if (!fixed || !started || !drained || !terminal) return;
+      if (!fixed || !drained || !terminal) return;
       await record({
         ...identity,
         providerExecutionId: provider,
