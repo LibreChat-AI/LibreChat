@@ -6,7 +6,12 @@ on:
     paths:
       - '.github/workflows/langfuse-fanout.yml'
       - 'otel/langfuse-fanout/**'
+      - 'packages/api/src/langfuse/**'
+      - 'package-lock.json'
       - '!**.md'
+
+env:
+  COLLECTOR_IMAGE: otel/opentelemetry-collector-contrib:0.123.0
 
 permissions:
   contents: read
@@ -56,7 +61,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/otelcol.yaml,dst=/verification/otelcol.yaml,readonly" \
             --env LANGFUSE_TEST_COLLECTOR=/otelcol-contrib \
             --entrypoint /verification/collector-isolation.test \
-            otel/opentelemetry-collector-contrib:0.123.0 -test.run '^TestCollectorTenantIsolation$' -test.v
+            "$COLLECTOR_IMAGE" -test.run '^TestCollectorTenantIsolation$' -test.v
 
       - name: Build runtime image
         run: docker build --pull -f otel/langfuse-fanout/Dockerfile -t langfuse-fanout:test .
@@ -69,3 +74,23 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/langfuse-fanout.test,dst=/verification/langfuse-fanout.test,readonly" \
             --entrypoint /verification/langfuse-fanout.test \
             langfuse-fanout:test -test.v
+
+      - name: Set up Node for the SDK wire fixture
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: npm
+
+      - name: Prepare the installed SDK wire fixture
+        run: |
+          npm ci
+          npm run build:data-provider
+          npm run build:data-schemas
+
+      - name: Check SDK masking at both Collector destinations
+        working-directory: otel/langfuse-fanout
+        run: |
+          container=$(docker create "$COLLECTOR_IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/otelcol-contrib" "$RUNNER_TEMP/otelcol-contrib"
+          LANGFUSE_TEST_SDK_COLLECTOR="$RUNNER_TEMP/otelcol-contrib" go test ./cmd/langfuse-fanout -run '^TestCollectorSDKPrivacy$' -count=1 -v

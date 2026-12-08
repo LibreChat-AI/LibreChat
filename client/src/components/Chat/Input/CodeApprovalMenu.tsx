@@ -12,7 +12,7 @@ import type { SetterOrUpdater } from 'recoil';
 import type { TranslationKeys } from '~/hooks';
 import { chipClasses, chipMenuClasses, chipMenuItemClasses, chipMenuHeadingClasses } from './chip';
 import { useCodeApprovalModePreference } from '~/hooks/Agents/codeApprovalPreference';
-import { pickDraftApproval, updateAssignedApproval } from '~/utils/draftApproval';
+import { pickDraftApproval, recordSavedApproval } from '~/utils/draftApproval';
 import { getNewConversationDraftToken } from '~/utils/drafts';
 import { useCodeApprovalMode, useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -98,7 +98,7 @@ export default function CodeApprovalMenu({
     );
     if (draft) return;
     if (record == null || id == null) return;
-    updateAssignedApproval(queryClient, id, mode);
+    recordSavedApproval(queryClient, id, mode);
     queryClient.setQueryData<TConversation>([QueryKeys.conversation, id], (cached) => ({
       ...(cached ?? record),
       codeApprovalMode: mode,

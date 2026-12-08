@@ -23,6 +23,7 @@ const {
   attachAskUserQuestionAnswers,
   findAskUserQuestionContentIndex,
   computeAgentRequestFingerprint,
+  applyInteractiveResumeCodeApproval,
   computeLegacyAgentRequestFingerprint,
   captureAgentCheckpointGeneration,
   deleteAgentCheckpoint,
@@ -104,6 +105,7 @@ const {
   settleAgentEventActorDetachedAction,
   appendConvoMessageReference,
   stampConvoLastResponse,
+  setConvoCodeApprovalMode,
   stampForcedRetention,
 } = require('~/models');
 const {
@@ -2021,6 +2023,28 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         });
       const startPublic = execution.beginPublic();
       if (startPublic) await startPublic;
+
+      await applyInteractiveResumeCodeApproval(
+        {
+          requested: req.requestedResumeCodeApprovalMode,
+          body: req.body,
+          agents: [client.options?.agent, ...(client.agentConfigs?.values() ?? [])],
+          approvalsEnabled:
+            req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
+          triggered: Boolean(scheduleId || job.metadata?.agentEventSuspension),
+          persist: !client.skipSaveConvo,
+          userId,
+          conversationId,
+        },
+        {
+          setConvoCodeApprovalMode,
+          onPersistenceError: (error) =>
+            logger.warn(
+              '[ResumeAgentController] Could not save code approval mode',
+              getSafeErrorMetadata(error),
+            ),
+        },
+      );
 
       await execution.save(() =>
         recordToolApprovalAllows({

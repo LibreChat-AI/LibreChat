@@ -8,6 +8,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import { traceIdForMessage } from './trace';
 
+const gateway = process.env.SDK_PRIVACY_TEST_GATEWAY;
 const tracePath = '/api/public/otel/v1/traces';
 const mediaPath = '/api/public/media';
 const uploadPath = '/fixture-upload';
@@ -60,7 +61,6 @@ async function listen(reply: (route: string) => [number, string?]) {
   };
 }
 
-// Direct SDK egress only: the loopback ingress does not run the managed fanout or collector pipeline.
 describe('Langfuse privacy over SDK HTTP', () => {
   jest.setTimeout(60_000);
 
@@ -78,6 +78,7 @@ describe('Langfuse privacy over SDK HTTP', () => {
       if (key.startsWith('LANGFUSE_') || key.startsWith('OTEL_')) delete process.env[key];
     }
     delete process.env.TENANT_ISOLATION_STRICT;
+    if (gateway != null) process.env.CREDS_KEY = 'a'.repeat(64);
 
     storage = await listen((route) => (route === `PUT ${uploadPath}` ? [200] : [404]));
     ingress = await listen((route) => {
@@ -116,21 +117,12 @@ describe('Langfuse privacy over SDK HTTP', () => {
     await Promise.all([ingress?.close(), storage?.close()]);
   });
 
-  it.each(['full', 'metricsOnly'] as const)('enforces %s at the HTTP boundary', async (mode) => {
-    const runId = `privacy-http-${mode}`;
-    const traceId = traceIdForMessage(runId);
+  async function exportRun(runId: string, config: ReturnType<typeof buildConfig>, prompt: string) {
     const echo = tool(async ({ text }) => `${markers.toolOutput}:${text}`, {
       name: 'echo',
       description: 'Echoes text for the privacy contract test.',
       schema: z.object({ text: z.string() }),
     });
-    const config = buildConfig({
-      runId,
-      appConfig: { langfuse: { privacy: { mode } } } as AppConfig,
-      user: { id: 'user-privacy' },
-    });
-    expect(config.baseUrl).toBe(ingress.url);
-
     const { Run, Providers } = agents;
     const run = await Run.create({
       runId,
@@ -141,7 +133,11 @@ describe('Langfuse privacy over SDK HTTP', () => {
             agentId: 'privacy-agent',
             name: 'Privacy Agent',
             provider: Providers.OPENAI,
-            clientOptions: { modelName: 'gpt-4o-mini', apiKey: 'test-key' },
+            clientOptions: {
+              modelName: 'gpt-4o-mini',
+              apiKey: 'test-key',
+              configuration: { baseURL: ingress.url },
+            },
             maxContextTokens: 8000,
             tools: [echo],
           },
@@ -158,9 +154,21 @@ describe('Langfuse privacy over SDK HTTP', () => {
     );
     // Runtime disposal force-flushes both pending span exports and media uploads.
     await run.processStream(
-      { messages: [new messages.HumanMessage(`${markers.user} ${uri}`)] },
+      { messages: [new messages.HumanMessage(prompt)] },
       { configurable: { thread_id: 'privacy-thread', user_id: 'user-privacy' }, version: 'v2' },
     );
+  }
+
+  it.each(['full', 'metricsOnly'] as const)('enforces %s at the HTTP boundary', async (mode) => {
+    const runId = `privacy-http-${mode}`;
+    const traceId = traceIdForMessage(runId);
+    const config = buildConfig({
+      runId,
+      appConfig: { langfuse: { privacy: { mode } } } as AppConfig,
+      user: { id: 'user-privacy' },
+    });
+    expect(config.baseUrl).toBe(ingress.url);
+    await exportRun(runId, config, `${markers.user} ${uri}`);
 
     const traces = ingress.requests.filter((req) => req.route === `POST ${tracePath}`);
     const bodies = traces.map(({ body, encoding, contentType }) => {
@@ -194,4 +202,37 @@ describe('Langfuse privacy over SDK HTTP', () => {
       expect(storage.requests.map(({ route }) => route)).toEqual([]);
     }
   });
+
+  if (gateway != null) {
+    it('exports metricsOnly through the real Collector', async () => {
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(gateway)) {
+        throw new Error('Expected a synthetic loopback gateway');
+      }
+      Object.assign(process.env, {
+        LANGFUSE_FANOUT_ENABLED: 'true',
+        LANGFUSE_FANOUT_COLLECTOR_URL: gateway,
+        LANGFUSE_FANOUT_TENANT_DESTINATIONS: `eu=${gateway}`,
+      });
+      const prompt = process.env.SDK_PRIVACY_TEST_PROMPT;
+      if (!prompt) throw new Error('Expected the synthetic prompt from the Collector test');
+      const runId = 'privacy-collector';
+      const { encryptV3 } = await import('@librechat/data-schemas');
+      const config = buildConfig({
+        runId,
+        tenantId: 'privacy-tenant',
+        appConfig: {
+          langfuse: {
+            enabled: true,
+            destination: 'eu',
+            publicKey: 'pk-test-eu',
+            secretKey: encryptV3('sk-test-eu'),
+            privacy: { mode: 'metricsOnly', redactionText: 'privacy-collector-redacted' },
+          },
+        } as AppConfig,
+        user: { id: 'user-privacy' },
+      });
+      expect(config.baseUrl).toBe(`${gateway}/tenant/eu`);
+      await exportRun(runId, config, prompt);
+    });
+  }
 });

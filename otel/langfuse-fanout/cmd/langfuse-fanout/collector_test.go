@@ -112,7 +112,7 @@ func TestCollectorTenantIsolation(t *testing.T) {
 		"BATCH_TIMEOUT":              "1m",
 		"BATCH_SEND_SIZE":            "2",
 		"METADATA_CARDINALITY_LIMIT": "10",
-	})
+	}, 35*time.Second)
 	gateway := newTestGatewayWithCollector(endpoint)
 
 	const centralExport = "librechat.langfuse.central_export.enabled"
@@ -249,7 +249,7 @@ func collectorSpans(export *tracepb.ExportTraceServiceRequest) []*tracev1.Span {
 	return spans
 }
 
-func startTestCollector(t *testing.T, binary string, env map[string]string) (stop func(), endpoint string) {
+func startTestCollector(t *testing.T, binary string, env map[string]string, timeout time.Duration) (stop func(), endpoint string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -261,7 +261,7 @@ func startTestCollector(t *testing.T, binary string, env map[string]string) (sto
 	}
 	env["OTEL_RECEIVER_ENDPOINT"] = addr
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, binary, "--config=../../otelcol.yaml")
 	// Do not inherit endpoint, credentials, proxy settings, or other collector configuration.
@@ -289,6 +289,8 @@ func startTestCollector(t *testing.T, binary string, env map[string]string) (sto
 		}
 	})
 
+	ready := time.NewTimer(10 * time.Second)
+	defer ready.Stop()
 	for {
 		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
 		if err == nil {
@@ -299,8 +301,8 @@ func startTestCollector(t *testing.T, binary string, env map[string]string) (sto
 		case err := <-done:
 			done <- err
 			t.Fatalf("collector exited before readiness: %v\n%s", err, log.String())
-		case <-ctx.Done():
-			t.Fatalf("collector did not listen on %s: %v", addr, ctx.Err())
+		case <-ready.C:
+			t.Fatalf("collector did not listen on %s", addr)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

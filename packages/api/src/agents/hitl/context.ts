@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { createFixedApprovalResolver } from '~/schedules/resume';
+import type { ServerRequest } from '~/types';
 import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
 import { FIXED_STREAM_HEADER } from '~/schedules/stream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
@@ -30,10 +31,14 @@ export function createChatResumeContext(deps: {
         }
         const job = await deps.resolveFixed(req, res);
         if (!job) return;
+        delete req.body.resumeCodeApprovalMode;
         applyResumeRequest(req, job.metadata.pendingAction?.resumeContext);
         return next();
       }
       if (typeof streamId !== 'string' || !streamId) return next();
+      const resumeRequest = req as ServerRequest;
+      resumeRequest.requestedResumeCodeApprovalMode = req.body.resumeCodeApprovalMode;
+      delete req.body.resumeCodeApprovalMode;
       const job = await deps.jobs.getJob(streamId);
       if (job?.metadata.endpoint === 'responses') {
         res.status(404).json({ error: 'No paused generation for this conversation' });
