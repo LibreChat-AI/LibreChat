@@ -1,5 +1,6 @@
 import type { TUserMemory } from 'librechat-data-provider';
 import MemoryEmptyState from './MemoryEmptyState';
+import { VirtualGrid } from '~/components/ui';
 import { getMemoryListKey } from './address';
 import MemoryCard from './MemoryCard';
 import { useLocalize } from '~/hooks';
@@ -24,12 +25,14 @@ export default function MemoryList({
   }
 
   return (
-    <div role="list" aria-label={localize('com_ui_memories')} className="flex flex-col gap-2">
+    <VirtualGrid label={localize('com_ui_memories')} gap={2} estimateSize={96}>
       {memories.map((memory) => (
-        <div key={getMemoryListKey(memory)} role="listitem">
-          <MemoryCard memory={memory} hasUpdateAccess={hasUpdateAccess} />
-        </div>
+        <MemoryCard
+          key={getMemoryListKey(memory)}
+          memory={memory}
+          hasUpdateAccess={hasUpdateAccess}
+        />
       ))}
-    </div>
+    </VirtualGrid>
   );
 }
