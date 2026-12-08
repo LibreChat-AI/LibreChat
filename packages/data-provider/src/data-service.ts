@@ -37,8 +37,12 @@ import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
+  SubscriptionGrantStates,
   SubscriptionRunsResponse,
   SubscriptionTestRequest,
+  SubscriptionRunRequest,
+  SubscriptionRunQueued,
+  ManualSubscriptionRun,
   SubscriptionTestResult,
   EventActivityPage,
   Subscription,
@@ -71,6 +75,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
@@ -83,6 +88,7 @@ import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSe
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
 import { setClientLimits } from './clientLimits';
+import { legacyFileListPage } from './file-list';
 import * as endpoints from './api-endpoints';
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
@@ -650,8 +656,8 @@ export const login = (payload: t.TLoginUser): Promise<t.TLoginResponse> => {
   return request.post(endpoints.login(), payload);
 };
 
-export const logout = (): Promise<m.TLogoutResponse> => {
-  return request.post(endpoints.logout());
+export const logout = (options?: { signal?: AbortSignal }): Promise<m.TLogoutResponse> => {
+  return request.post(endpoints.logout(), undefined, options);
 };
 
 export const register = (payload: t.TRegisterUser) => {
@@ -1016,7 +1022,7 @@ export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
   );
 };
 
-export const getFilesPage = (
+export const getFilesPage = async (
   params: f.FileListQueryParams = {},
   signal?: AbortSignal,
 ): Promise<f.FileListPage> => {
@@ -1026,7 +1032,18 @@ export const getFilesPage = (
       query[key] = value;
     }
   }
-  return request.get(endpoints.files(), { params: query, signal });
+  const url = endpoints.files();
+  const page = await request.get<f.FileListPage | f.TFile[]>(url, { params: query, signal });
+  if (!Array.isArray(page)) {
+    return page;
+  }
+  if (params.cursor) {
+    throw new Error('The file server did not honor the paging cursor');
+  }
+  // Old replicas honor limit but ignore the paging and filter parameters.
+  const files =
+    page.length > 0 && params.limit != null ? await request.get<f.TFile[]>(url, { signal }) : page;
+  return legacyFileListPage(files, params);
 };
 
 /**
@@ -2489,6 +2506,10 @@ export function getAllEffectivePermissions(
 }
 
 // SharePoint Graph API Token
+export function downloadSharePointFile(driveId: string, itemId: string, signal: AbortSignal) {
+  return request.authenticatedFetch(endpoints.sharePointDownload(driveId, itemId), { signal });
+}
+
 export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTokenResponse> {
   return request.get(endpoints.graphToken(params.scopes));
 }
@@ -2505,8 +2526,11 @@ export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
 export function getScheduleMCPConsent(id: string): Promise<RunGrantView> {
   return request.get(endpoints.scheduleMCPConsent(id));
 }
-export function getScheduleMCPOffer(agentId: string): Promise<RunGrantView> {
-  return request.post(endpoints.scheduleMCPOffer(), { agent_id: agentId });
+export function getScheduleMCPOffer(
+  agentId: string,
+  options?: { scheduleId?: string; codeWorkspaces?: CodeWorkspaceSelection[] | null },
+): Promise<RunGrantView> {
+  return request.post(endpoints.scheduleMCPOffer(), { agent_id: agentId, ...options });
 }
 export function confirmScheduleMCPConsent(
   id: string,
@@ -2572,6 +2596,13 @@ export function getAgentEventSubscriptionRuns(
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
 }
+export function getAgentEventSubscriptionReceipt(
+  id: string,
+  key: string,
+  options: { signal?: AbortSignal; timeout: number },
+): Promise<ManualSubscriptionRun> {
+  return request.get(endpoints.agentEventSubscriptionReceipt(id, key), options);
+}
 /** What the subscription's latest events did, the latest first; `before` pages further back. */
 export function getAgentEventSubscriptionActivity(
   id: string,
@@ -2588,6 +2619,13 @@ export function getAgentEventSetupActivity(before?: string): Promise<EventActivi
   return request.get(endpoints.agentEventSetupActivity(before));
 }
 /** Runs a sample of one event type through the subscription's rules; nothing is started. */
+export function runAgentEventSubscription(
+  id: string,
+  body: SubscriptionRunRequest,
+): Promise<SubscriptionRunQueued> {
+  return request.post(endpoints.agentEventSubscriptionRun(id), body);
+}
+
 export function testAgentEventSubscription(
   id: string,
   body: SubscriptionTestRequest,
@@ -2663,6 +2701,9 @@ export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismi
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));
+}
+export function getAgentEventSubscriptionGrants(): Promise<SubscriptionGrantStates> {
+  return request.get(endpoints.agentEventSubscriptionGrants());
 }
 export function confirmAgentEventSubscriptionGrant(
   id: string,

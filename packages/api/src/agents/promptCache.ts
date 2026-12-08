@@ -1,7 +1,20 @@
 import type { ConversationAnchorSource } from './conversation';
 import type { GenerationJobMetadata } from '~/types';
 import { toValidISOString } from './conversation';
-import { sortNames } from '~/mcp/utils';
+
+/**
+ * Code-unit ascending order, independent of locale. Provider prompt caches key on the
+ * `tools` array and system prompt, so MCP servers and tools are materialized in this
+ * order to keep the prefix stable across selection order and catalog key order.
+ */
+export function sortNames(names: Iterable<string>): string[] {
+  return [...names].sort((a, b) => {
+    if (a === b) {
+      return 0;
+    }
+    return a < b ? -1 : 1;
+  });
+}
 
 /** The part of the app config that holds the agents prompt-cache settings. */
 export interface PromptCacheConfig {

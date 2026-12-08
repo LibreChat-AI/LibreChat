@@ -5,6 +5,7 @@ import {
   prepareTurnContext,
   readConversationAnchor,
   withContextAnchorSelect,
+  withContextAnchorRead,
   applyResumedTurnContext,
   storePendingContextAnchor,
   prepareResumedTurnContext,
@@ -63,6 +64,32 @@ describe('prepareTurnContext', () => {
       run(req, {}, history(), { readers: { getHiddenServers: reader } }),
     ).rejects.toThrow('config unreadable');
     expect(reader).toHaveBeenCalledWith(req.user);
+  });
+
+  it('resolves the MCP config only for MCP tool groups, reading them with the agent connections', async () => {
+    const resolveMCPConfig = jest.fn().mockResolvedValue({ files: {} });
+    const getServerInstructions = jest.fn().mockResolvedValue({ files: 'Files rule' });
+    const readers = { getHiddenServers: async () => new Set<string>(), getServerInstructions };
+    const req = request();
+    await run(req, {}, history(), { resolveMCPConfig, readers });
+    expect(resolveMCPConfig).not.toHaveBeenCalled();
+
+    const requestScopedConnections = { connections: new Map(), pending: new Map() };
+    await run(req, {}, history(), {
+      resolveMCPConfig,
+      readers,
+      agent: {
+        ...agent(),
+        id: 'agent_1',
+        requestScopedConnections,
+        toolDefinitions: [{ name: 'search_mcp_files', description: 'Search.', serverName: 'files' }],
+      } as Parameters<typeof prepareTurnContext>[0]['agent'],
+    });
+    expect(resolveMCPConfig).toHaveBeenCalledTimes(1);
+    expect(getServerInstructions).toHaveBeenCalledWith(['files'], { files: {} }, req.user, {
+      requestScopedConnections,
+      agentId: 'agent_1',
+    });
   });
 
   it('stores the net change on the sent user message once the history pass renders it', async () => {
@@ -276,6 +303,16 @@ describe('withContextAnchorSelect', () => {
     expect(withContextAnchorSelect(ON)).toBe('+contextAnchor');
     expect(withContextAnchorSelect({}, '-messages')).toBe('-messages');
     expect(withContextAnchorSelect(undefined)).toBeUndefined();
+  });
+});
+
+describe('withContextAnchorRead', () => {
+  it('adds the anchor to the getConvo options only with stableContext', () => {
+    const options = { omitMessages: true };
+    expect(withContextAnchorRead(ON, options)).toEqual({ omitMessages: true, contextAnchor: true });
+    expect(withContextAnchorRead(ON)).toEqual({ contextAnchor: true });
+    expect(withContextAnchorRead({}, options)).toBe(options);
+    expect(withContextAnchorRead(undefined)).toBeUndefined();
   });
 });
 

@@ -3,7 +3,12 @@ import { getDefaultStore } from 'jotai';
 import { ContentTypes, request } from 'librechat-data-provider';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { activeGenerationCreatedAtByConvoId, ChatContext } from '@librechat/chat/react';
+import {
+  activeGenerationCreatedAtByConvoId,
+  ChatContext,
+  recordCompactionAtom,
+  useCompactionPhase,
+} from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ChatContract } from '../contract';
 import useCompactConversation, { compactingConversationAtom } from '../useCompactConversation';
@@ -124,6 +129,56 @@ describe('useCompactConversation', () => {
     expect(hook.result.current.isQueued).toBe(false);
     expect(hook.result.current.canCompact).toBe(true);
     queue.mockRestore();
+  });
+
+  it('does not show a queued row until accepted or resurrect it after compaction starts', async () => {
+    let accept = () => {};
+    const queue = jest.spyOn(request, 'post').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve({ queued: true });
+        }),
+    );
+    const store = getDefaultStore();
+    store.set(activeGenerationCreatedAtByConvoId('convo-1'), 125);
+    mockContext.isSubmitting = true;
+    const hook = renderHook(
+      () => ({
+        action: useCompactConversation(true),
+        phase: useCompactionPhase(mockContext.conversation?.conversationId ?? ''),
+      }),
+      { wrapper },
+    );
+
+    act(() => hook.result.current.action.compact());
+    await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
+    expect(hook.result.current.phase).toBeUndefined();
+    act(() => store.set(recordCompactionAtom, 'convo-1', 125, 'started'));
+    await act(async () => accept());
+    expect(hook.result.current.phase).toBe('started');
+    expect(hook.result.current.action.isQueued).toBe(false);
+    expect(hook.result.current.action.canCompact).toBe(false);
+
+    act(() => store.set(activeGenerationCreatedAtByConvoId('convo-1'), 126));
+    act(() => store.set(recordCompactionAtom, 'convo-1', 125, 'queued'));
+    expect(hook.result.current.phase).toBeUndefined();
+    expect(hook.result.current.action.canCompact).toBe(true);
+    queue.mockRestore();
+  });
+
+  it('shares an accepted queue across views of the same generation only', () => {
+    const store = getDefaultStore();
+    mockContext.isSubmitting = true;
+    store.set(activeGenerationCreatedAtByConvoId('convo-1'), 127);
+    store.set(recordCompactionAtom, 'convo-1', 127, 'queued');
+    const hook = renderHook(() => useCompactConversation(true), { wrapper });
+    expect(hook.result.current.isQueued).toBe(true);
+    expect(hook.result.current.canCompact).toBe(false);
+
+    mockContext.conversation = { conversationId: 'convo-2', endpoint: 'openAI' };
+    store.set(activeGenerationCreatedAtByConvoId('convo-2'), 127);
+    hook.rerender();
+    expect(hook.result.current.isQueued).toBe(false);
   });
 
   it('submits a compaction anchored on the leaf itself', () => {

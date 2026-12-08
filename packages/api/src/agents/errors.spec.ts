@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createServer } from 'node:http';
 import { Agent, errors, fetch } from 'undici';
 import { ErrorTypes } from 'librechat-data-provider';
@@ -20,6 +21,7 @@ import {
   isStepLimitError,
   getModelStreamFailure,
   resolveModelStreamError,
+  summarizeValidationIssues,
 } from './errors';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
@@ -655,5 +657,37 @@ describe('model stream failures', () => {
     );
 
     expect(getModelStreamFailure(hostile)).toBe('stalled');
+  });
+});
+
+describe('summarizeValidationIssues', () => {
+  it('keeps each code and a string top-level field, and nothing an issue quotes', () => {
+    const marker = 'submitted-text-marker';
+    const result = z
+      .object({
+        name: z.string(),
+        tool_options: z.record(z.string(), z.object({ enabled: z.boolean() })),
+        graph: z.string().refine(() => false, { message: `Graph "${marker}" is invalid` }),
+      })
+      .safeParse({ name: 42, tool_options: { [marker]: { enabled: marker } }, graph: marker });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+
+    const summary = summarizeValidationIssues(result.error.issues);
+
+    expect(summary).toEqual([
+      { code: 'invalid_type', field: 'name' },
+      { code: 'invalid_type', field: 'tool_options' },
+      { code: 'custom', field: 'graph' },
+    ]);
+    expect(JSON.stringify(summary)).not.toContain(marker);
+  });
+
+  it('omits the field when the first path segment is not a string', () => {
+    const result = z.array(z.string()).safeParse([1]);
+    expect(result.success).toBe(false);
+    if (result.success) return;
+
+    expect(summarizeValidationIssues(result.error.issues)).toEqual([{ code: 'invalid_type' }]);
   });
 });

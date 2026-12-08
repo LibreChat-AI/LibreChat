@@ -250,11 +250,32 @@ describe('error text', () => {
     expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     expect(panel).toHaveAttribute('data-expanded', 'false');
     expect(panel).toHaveClass('part-expand');
+    expect(panel?.firstElementChild).toHaveClass('min-w-0');
 
     fireEvent.click(disclosure);
 
     expect(disclosure).toHaveAttribute('aria-expanded', 'true');
     expect(panel).toHaveAttribute('data-expanded', 'true');
+  });
+
+  it('constrains unbreakable URLs and emails within the error alert box', () => {
+    const longUrl =
+      'https://example.com/workspaces/acme/projects/2026-q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved';
+    draw(<ErrorMessage text={`Upstream error at ${longUrl}`} message={row} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveClass('max-w-full', 'min-w-0', 'wrap-anywhere');
+    expect(alert).toHaveTextContent(longUrl);
+  });
+
+  it('allows long action button labels to wrap instead of overflowing narrow error boxes', () => {
+    draw(<ErrorText text={text({ type: ErrorTypes.NO_USER_KEY })} message={row} />, {
+      useErrorEnvironment: () => environment(),
+      renderSetKeyDialog: () => null,
+    });
+
+    const action = screen.getByRole('button');
+    expect(action).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
   });
 });
 
@@ -268,7 +289,7 @@ describe('a turn that never reached the server', () => {
 
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent(copy);
-    expect(alert).toHaveClass('text-text-secondary');
+    expect(alert).toHaveClass('text-text-secondary', 'max-w-full', 'wrap-anywhere');
     expect(alert).not.toHaveClass('text-status-error');
     onLine.mockRestore();
   });

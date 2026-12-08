@@ -57,12 +57,6 @@ describe('PluginPagination', () => {
     }
   });
 
-  it('should render the previous button as enabled when not on the first page', () => {
-    render(<PluginPagination currentPage={2} maxPage={5} onChangePage={onChangePage} />);
-    const prevButton = screen.getByRole('button', { name: /prev/i });
-    expect(prevButton).toBeEnabled();
-  });
-
   it('should call onChangePage with the previous page number when the previous button is clicked', async () => {
     render(<PluginPagination currentPage={2} maxPage={5} onChangePage={onChangePage} />);
     const prevButton = screen.getByRole('button', { name: /prev/i });

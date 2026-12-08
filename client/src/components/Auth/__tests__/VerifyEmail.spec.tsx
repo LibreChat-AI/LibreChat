@@ -186,4 +186,18 @@ describe('VerifyEmail', () => {
     expect(screen.queryByRole('button', { name: 'Verify email' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Resend Email' })).toBeInTheDocument();
   });
+
+  it('wraps long unhyphenated emails inside a width-constrained container', () => {
+    const longEmail =
+      'bartholomew.fitzgerald.engineering.operations@northwindindustriesholdings.example.com';
+    renderAt(`/verify?email=${encodeURIComponent(longEmail)}&token=raw-token`);
+
+    const heading = screen.getByRole('heading', { name: 'Verify your email address' });
+    const description = screen.getByText((content) => content.includes(longEmail));
+    const innerContainer = heading.parentElement;
+
+    expect(innerContainer).toHaveClass('w-full', 'max-w-md', 'min-w-0');
+    expect(heading).toHaveClass('w-full', 'wrap-anywhere');
+    expect(description).toHaveClass('w-full', 'wrap-anywhere');
+  });
 });

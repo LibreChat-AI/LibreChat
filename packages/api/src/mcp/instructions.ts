@@ -1,33 +1,26 @@
-import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import { isUserSourced, resolveServerInstructions, sortNames } from '~/mcp/utils';
+import { MCPManager } from '~/mcp/MCPManager';
+import { sortNames } from '~/agents/promptCache';
 
 /**
- * The instructions of the named MCP servers, in server-name order. Servers without
- * instructions, and the librechat.yaml servers hidden from `user`, are left out.
+ * The instructions of the named MCP servers, in server-name order, read as the MCP manager reads
+ * them for the system prompt (configured text, or the live connection's for `serverInstructions:
+ * true`). Servers without instructions, and the librechat.yaml servers hidden from `user`, are
+ * left out.
  */
 export async function getMCPServerInstructions(
   serverNames: readonly string[],
   configServers?: Record<string, ParsedServerConfig>,
   user?: MCPLookupUser | null,
+  options?: MCPInstructionsOptions,
 ): Promise<Record<string, string>> {
-  const registry = MCPServersRegistry.getInstance();
-  const [configs, hidden] = await Promise.all([
-    registry.getAllServerConfigs(undefined, configServers),
-    registry.getUserHiddenServerNames(user ?? undefined),
-  ]);
-  const instructions: Record<string, string> = {};
-  for (const name of sortNames(serverNames)) {
-    const config = configs[name];
-    if (config == null || (hidden.has(name) && !isUserSourced(config))) {
-      continue;
-    }
-    const resolved = resolveServerInstructions(config);
-    if (resolved != null) {
-      instructions[name] = resolved;
-    }
-  }
-  return instructions;
+  return MCPManager.getInstance().getInstructions(
+    sortNames(serverNames),
+    configServers,
+    user ?? undefined,
+    options,
+  );
 }
 
 /**

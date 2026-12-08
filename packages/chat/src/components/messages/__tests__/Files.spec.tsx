@@ -63,6 +63,28 @@ describe('MessageFiles', () => {
     });
   });
 
+  it.each([
+    ['missing dimensions', { width: undefined, height: undefined }],
+    ['partial width only', { width: 800, height: undefined }],
+    ['partial height only', { width: undefined, height: 600 }],
+    ['zero dimensions', { width: 0, height: 600 }],
+    ['negative dimensions', { width: -100, height: 400 }],
+    ['NaN dimensions', { width: Number.NaN, height: 400 }],
+  ])(
+    'leaves width and height undefined instead of fabricating 1080x1920 for %s',
+    (_label, dims) => {
+      const { renderImage } = renderFiles([{ ...image, ...dims }]);
+      expect(renderImage).toHaveBeenCalledWith({
+        alignRight: true,
+        className: 'border-surface-user-message mt-0 shadow-none',
+        imagePath: image.preview,
+        width: undefined,
+        height: undefined,
+        altText: image.filename,
+      });
+    },
+  );
+
   it('opens and closes extracted-image previews hydrated from the owner cache', () => {
     const { renderImage } = renderFiles([image], {
       image: { ...image, llmDeliveryPath: 'text' },

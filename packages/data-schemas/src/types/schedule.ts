@@ -1,4 +1,5 @@
 import type {
+  CodeWorkspaceSelection,
   ScheduleRunStatus,
   ScheduleDisabledReason,
   TScheduleCadence,
@@ -21,6 +22,7 @@ export interface ISchedule {
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   file_ids?: string[];
   tools?: string[];
   mcpConsent?: ScheduledMCPEnrollment;
@@ -126,6 +128,8 @@ export interface IScheduleRun {
   /** A started row used only to durably settle admission failure bookkeeping. It
    * never dispatched generation work and therefore does not consume capacity. */
   admissionOnly?: boolean;
+  /** False while a manual subscription reservation is awaiting its hourly debit. */
+  manualAdmitted?: boolean;
   /** When an abort was requested; capacity is held until settlement is confirmed. */
   abortRequestedAt?: Date;
   /** Who requested the abort: the interactive Stop route ('stop', which persists a
@@ -149,6 +153,8 @@ export interface IScheduleRun {
    * conditional update claimed it, so a replay or a second replica posts nothing.
    */
   reply?: IScheduleRunReply;
+  /** Concrete event item used for Stop, even on runs that cannot post a reply. */
+  stopItem?: string;
   /** A person asked the item an event subscription's run answers to stop, while it ran. */
   stopRequested?: boolean;
   stopRequestedAt?: Date;

@@ -1,7 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
+import { X, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { X, Info, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -586,9 +586,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
           >
             {localize('com_ui_channels_title')}
           </h3>
-          <InfoHoverCard text={localize('com_ui_channels_description')}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
+          <InfoHoverCard text={localize('com_ui_channels_description')} />
         </div>
         <Button
           type="button"
@@ -786,9 +784,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                         <Label htmlFor={`${id}-bot`} className="w-auto">
                           {localize('com_ui_channels_slack_bot')}
                         </Label>
-                        <InfoHoverCard text={localize('com_ui_channels_workspace_identity')}>
-                          <Info className="text-text-tertiary size-4" aria-hidden="true" />
-                        </InfoHoverCard>
+                        <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
                       </div>
                       {availableWorkspaces.length === 0 ? (
                         <Alert variant="info">

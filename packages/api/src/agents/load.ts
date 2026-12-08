@@ -18,6 +18,7 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPClientCapabilityProfile } from '~/mcp/capabilities';
+import type { PrimaryAgentRequest } from './authorized';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
   resolveEphemeralTools,
@@ -29,6 +30,7 @@ import { requiresEphemeralUserConnection, validateMCPServerConfig } from '~/mcp/
 import { orderNames } from '~/agents/promptCache';
 import { resolveMCPClientCapabilityProfile } from '~/mcp/capabilities';
 import { getLookupConcurrency } from '~/utils/concurrency';
+import { takeAuthorizedPrimaryAgent } from './authorized';
 import { getCustomEndpointConfig } from '~/app/config';
 import { mapWithConcurrency } from '~/utils/promise';
 
@@ -56,8 +58,7 @@ export interface LoadAgentDeps {
 }
 
 export interface LoadAgentParams {
-  req: {
-    user?: { id?: string; role?: string };
+  req: PrimaryAgentRequest & {
     config?: AppConfig;
     body?: {
       promptPrefix?: string;
@@ -229,4 +230,17 @@ export async function loadAgent(
 
   agent.version ??= agent.versions?.length ?? 0;
   return agent;
+}
+
+/** Resolve the primary chat agent after endpoint and model-spec options are applied. */
+export async function loadPrimaryAgent(
+  params: LoadAgentParams,
+  deps: LoadAgentDeps,
+): Promise<Agent | null> {
+  const { req, agent_id, endpoint } = params;
+  const agent = takeAuthorizedPrimaryAgent(req, agent_id);
+  if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
+    return agent;
+  }
+  return loadAgent(params, deps);
 }

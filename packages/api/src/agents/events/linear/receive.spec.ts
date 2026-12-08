@@ -98,7 +98,7 @@ function setup(listening: Subscription[] = [subscription()], now = SENT_AT) {
       ? CONNECTION
       : null,
   );
-  const cancel = jest.fn(async () => ({ stopped: 1, over: 0, failed: 0 }));
+  const cancel = jest.fn(async () => ({ withdrawn: 0, stopped: 1, over: 0, failed: 0 }));
   const receive = createReceive({
     connections: { resolve, record: jest.fn() },
     match: jest.fn(async () => listening),
@@ -151,6 +151,7 @@ describe('a signed Linear delivery', () => {
       CONNECTION,
       expect.objectContaining({ stop: true, item: expect.objectContaining({ kind: 'session' }) }),
       expect.anything(),
+      expect.objectContaining({ identity: expect.any(String), expiresAt: expect.any(Date) }),
     );
     // A prompt that is not a stop is a turn like any other.
     const prompt = await receive(settings(), 'linear', signed(sessionPrompted()));

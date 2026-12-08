@@ -1,34 +1,25 @@
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
+import { MCPManager } from '~/mcp/MCPManager';
 import { getHiddenMCPServerNames, getMCPServerInstructions } from './instructions';
 
 jest.mock('~/mcp/registry/MCPServersRegistry', () => ({
   MCPServersRegistry: { getInstance: jest.fn() },
 }));
+jest.mock('~/mcp/MCPManager', () => ({
+  MCPManager: { getInstance: jest.fn() },
+}));
 
 describe('getMCPServerInstructions', () => {
-  const getAllServerConfigs = jest.fn();
-  const getUserHiddenServerNames = jest.fn();
-
-  beforeEach(() => {
-    getAllServerConfigs.mockReset().mockResolvedValue({
-      files: { type: 'stdio', command: 'node', serverInstructions: 'Files rule' },
-      github: { type: 'sse', url: 'https://example.invalid', serverInstructions: 'GitHub rule' },
-      database: { type: 'sse', url: 'https://example.invalid' },
-    });
-    getUserHiddenServerNames.mockReset().mockResolvedValue(new Set());
-    (MCPServersRegistry.getInstance as jest.Mock).mockReturnValue({
-      getAllServerConfigs,
-      getUserHiddenServerNames,
-    });
-  });
-
-  it('leaves out the servers hidden from the acting user', async () => {
-    getUserHiddenServerNames.mockResolvedValue(new Set(['github']));
+  it('reads as the system prompt does, in server-name order, with the request connections', async () => {
+    const getInstructions = jest.fn().mockResolvedValue({ files: 'Files rule' });
+    (MCPManager.getInstance as jest.Mock).mockReturnValue({ getInstructions });
     const user = { id: 'u1', role: 'USER' };
-    expect(await getMCPServerInstructions(['files', 'github'], undefined, user)).toEqual({
-      files: 'Files rule',
-    });
-    expect(getUserHiddenServerNames).toHaveBeenCalledWith(user);
+    const options = { requestScopedConnections: { connections: new Map(), pending: new Map() } };
+    const configServers = {};
+    expect(
+      await getMCPServerInstructions(['github', 'files'], configServers, user, options as never),
+    ).toEqual({ files: 'Files rule' });
+    expect(getInstructions).toHaveBeenCalledWith(['files', 'github'], configServers, user, options);
   });
 });
 

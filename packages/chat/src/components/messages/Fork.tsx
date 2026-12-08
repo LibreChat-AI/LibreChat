@@ -213,7 +213,7 @@ function Fork({
           >
             {localize(showMore ? 'com_ui_fork_fewer_options' : 'com_ui_fork_more_options')}
             <ChevronDown
-              className={`size-4 transition-transform duration-300 ease-out motion-reduce:transition-none ${showMore ? 'rotate-180' : ''}`}
+              className={`size-4 transition-transform duration-200 ease-out motion-reduce:transition-none ${showMore ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
           </Button>
@@ -221,11 +221,11 @@ function Fork({
             id={`${groupId}-more`}
             aria-hidden={!showMore || undefined}
             {...(showMore ? {} : { inert: '' })}
-            className={`grid transition-all duration-300 ease-out motion-reduce:transition-none ${showMore ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
+            className={`transition-grid-rows grid duration-200 ease-out motion-reduce:transition-none ${showMore ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
           >
             <div className="relative -m-1 min-h-0 overflow-hidden">
               <div
-                className={`transition-opacity duration-300 ease-out motion-reduce:transition-none ${showMore ? 'opacity-100' : 'opacity-0'}`}
+                className={`transition-opacity duration-200 ease-out motion-reduce:transition-none ${showMore ? 'opacity-100' : 'opacity-0'}`}
               >
                 {/* The space under the link lives inside the reveal, so a collapsed region leaves no gap. */}
                 <div className="flex flex-col gap-3 p-1 pt-4">

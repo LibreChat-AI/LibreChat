@@ -5,9 +5,13 @@ import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import useWorkspacePresentation from '../useWorkspacePresentation';
 
 let mockConfigured: 'panel' | 'workspace' | undefined;
+let mockLoading = false;
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { interface: { sidebarPresentation: mockConfigured } } }),
+  useGetStartupConfig: () => ({
+    data: mockLoading ? undefined : { interface: { sidebarPresentation: mockConfigured } },
+    isSuccess: !mockLoading,
+  }),
 }));
 
 function run(preference: 'panel' | 'workspace') {
@@ -22,6 +26,12 @@ function run(preference: 'panel' | 'workspace') {
 describe('useWorkspacePresentation', () => {
   beforeEach(() => {
     mockConfigured = undefined;
+    mockLoading = false;
+    delete window.__LIBRECHAT_CONFIG__;
+  });
+
+  afterEach(() => {
+    delete window.__LIBRECHAT_CONFIG__;
   });
 
   it("follows the person's preference", () => {
@@ -34,5 +44,20 @@ describe('useWorkspacePresentation', () => {
     expect(run('workspace')).toBe(false);
     mockConfigured = 'workspace';
     expect(run('panel')).toBe(true);
+  });
+
+  it('uses the HTML shell bootstrap before /api/config resolves and prefers resolved config afterwards', () => {
+    mockLoading = true;
+    window.__LIBRECHAT_CONFIG__ = { sidebarPresentation: 'workspace' };
+    expect(run('panel')).toBe(true);
+
+    window.__LIBRECHAT_CONFIG__ = { sidebarPresentation: 'panel' };
+    expect(run('workspace')).toBe(false);
+
+    // Once /api/config resolves without an override, the browser preference wins over the shell.
+    mockLoading = false;
+    mockConfigured = undefined;
+    window.__LIBRECHAT_CONFIG__ = { sidebarPresentation: 'workspace' };
+    expect(run('panel')).toBe(false);
   });
 });

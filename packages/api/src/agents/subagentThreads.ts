@@ -87,6 +87,7 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { retainMCPRequestContext } from '~/mcp/request';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { recordPayload } from '~/telemetry/memory';
 import { InMemoryEventTransport } from '~/stream';
 import { aggregateEmittedUsage } from './usage';
 
@@ -441,22 +442,26 @@ function durableMessageTime(message: Pick<IMessage, 'createdAt'>, missingMessage
   return value;
 }
 
-function assertParentPersistence(
-  value: unknown,
+type ParentConversation = Pick<IConversation, 'conversationId' | 'user' | 'tenantId'>;
+
+type ParentPersistence = Promise<{
+  message?: Pick<IMessage, 'messageId' | 'conversationId'> | null;
+  conversation?: ParentConversation | { message: string } | null;
+}>;
+
+const parentPersistenceFailed = new SubagentThreadPublicError('Parent thread is unavailable.');
+
+function isParentConversation(
+  conversation: ParentConversation | { message: string } | null | undefined,
   scope: SubagentThreadScope,
-): asserts value is { message: { messageId: string; conversationId: string } } {
-  const message =
-    value != null && typeof value === 'object'
-      ? (value as { message?: unknown }).message
-      : undefined;
-  if (
-    message == null ||
-    typeof message !== 'object' ||
-    !isNonEmptyString((message as { messageId?: unknown }).messageId) ||
-    (message as { conversationId?: unknown }).conversationId !== scope.parentConversationId
-  ) {
-    throw new Error('The parent message was not persisted.');
-  }
+): boolean {
+  return (
+    conversation != null &&
+    'conversationId' in conversation &&
+    conversation.conversationId === scope.parentConversationId &&
+    conversation.user === scope.userId &&
+    matchesTenant(conversation.tenantId, scope.tenantId)
+  );
 }
 
 function selectLatestBranch(messages: ThreadMessage[]): ThreadMessage[] {
@@ -537,9 +542,12 @@ function serializeTranscript(
   if (resultMessages == null) {
     return undefined;
   }
+  const started = performance.now();
   const storedResult = mapChatMessagesToStoredMessages(resultMessages);
   const storedResultJson = JSON.stringify(storedResult);
-  if (Buffer.byteLength(storedResultJson, 'utf8') > MAX_TRANSCRIPT_BYTES) {
+  const resultBytes = Buffer.byteLength(storedResultJson);
+  recordPayload('child_transcript_result', resultBytes, performance.now() - started);
+  if (resultBytes > MAX_TRANSCRIPT_BYTES) {
     throw new SubagentThreadPublicError(
       'Subagent thread transcript is too large to persist safely.',
     );
@@ -592,8 +600,11 @@ function serializeTranscript(
       });
     }
   }
+  const rowStarted = performance.now();
   const messagesJson = JSON.stringify(messages);
-  if (Buffer.byteLength(messagesJson, 'utf8') > MAX_TRANSCRIPT_BYTES) {
+  const rowBytes = Buffer.byteLength(messagesJson);
+  recordPayload('child_transcript_row', rowBytes, performance.now() - rowStarted);
+  if (rowBytes > MAX_TRANSCRIPT_BYTES) {
     throw new SubagentThreadPublicError(
       'Subagent thread transcript is too large to persist safely.',
     );
@@ -775,7 +786,12 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
   private controlPersistenceStopping = false;
   private controlCommandAdmissionClosed = false;
 
-  private readonly parentPersistence = new Map<string, Promise<unknown>>();
+  private readonly parentPersistence = new Map<string, Promise<void>>();
+  private readonly requestParentPersistence = new WeakMap<
+    RequestScopedMCPConnectionStore,
+    Map<string, Promise<void>>
+  >();
+
   private readonly maxThreadDepth: number;
   private readonly leaseTtlMs: number;
   private readonly leaseHeartbeatMs: number;
@@ -1623,21 +1639,44 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     });
   }
 
-  /** Gates child creation on the ordinary parent write without retaining request state. */
-  registerParentPersistence(scopeId: string, persistence: Promise<unknown>): void {
+  /** Gates preparation on the parent write, scoped to the request when one is available. */
+  registerParentPersistence(
+    scopeId: string,
+    persistence: ParentPersistence,
+    existing?: ParentConversation | null,
+    context?: RequestScopedMCPConnectionStore,
+  ): void {
     const scope = parseScope(scopeId);
-    const gate = Promise.resolve(persistence).then((result) => {
-      assertParentPersistence(result, scope);
-      return result;
-    });
-    this.parentPersistence.set(scopeId, gate);
-    void gate
-      .then(() => {
-        if (this.parentPersistence.get(scopeId) === gate) {
-          this.parentPersistence.delete(scopeId);
+    // A failed metadata update does not make a previously loaded, eligible parent disappear.
+    const knownParent = isParentConversation(existing, scope);
+    const gate = persistence.then(
+      ({ message, conversation }) => {
+        if (
+          !isNonEmptyString(message?.messageId) ||
+          message?.conversationId !== scope.parentConversationId ||
+          (!knownParent && !isParentConversation(conversation, scope))
+        ) {
+          throw parentPersistenceFailed;
         }
-      })
-      .catch(() => undefined);
+      },
+      () => {
+        throw parentPersistenceFailed;
+      },
+    );
+    let gates = this.parentPersistence;
+    if (context != null) {
+      gates = this.requestParentPersistence.get(context) ?? new Map();
+      this.requestParentPersistence.set(context, gates);
+    }
+    gates.set(scopeId, gate);
+    void gate.then(
+      () => {
+        if (gates.get(scopeId) === gate) {
+          gates.delete(scopeId);
+        }
+      },
+      () => undefined,
+    );
   }
 
   override start(request: SubagentTaskStartRequest): SubagentTaskStartResult {
@@ -1645,7 +1684,10 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
       throw new Error('Subagent task kind must be agent or graph.');
     }
     const scope = parseScope(request.scopeId);
-    const parentReady = this.parentPersistence.get(request.scopeId);
+    const context = (request as HostSubagentTaskStartRequest).requestScopedConnections;
+    const parentReady = (
+      context == null ? this.parentPersistence : this.requestParentPersistence.get(context)
+    )?.get(request.scopeId);
     const requestedThreadId = request.threadId?.trim();
     const isContinuation = requestedThreadId != null && requestedThreadId !== '';
     const idempotencyKey = request.idempotencyKey.trim();
@@ -1674,7 +1716,6 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     let executionStarted = false;
     let releaseContext: (() => void) | undefined;
     try {
-      const context = (request as HostSubagentTaskStartRequest).requestScopedConnections;
       if (context) releaseContext = retainMCPRequestContext(context);
       started = super.start({
         ...request,
@@ -1971,6 +2012,10 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
               activityTerminal = 'completed';
               return result;
             } catch (error) {
+              // No child was prepared; failure persistence would probe for a thread that never started.
+              if (error === parentPersistenceFailed) {
+                throw error;
+              }
               /** A replay is already terminal in Mongo. A temporary wakeup-queue
                * outage must not overwrite that canonical result with a new error. */
               if (prepared?.replay != null) {
@@ -4337,7 +4382,10 @@ export function createSubagentThreadTaskStore(
 }
 
 type CompletionWakeupStore = SubagentTaskStore &
-  Pick<SubagentThreadTaskStore, 'claimTask' | 'controlTask' | 'hasTasks' | 'listTasks'>;
+  Pick<
+    SubagentThreadTaskStore,
+    'claimTask' | 'controlTask' | 'hasTasks' | 'listTasks' | 'registerParentPersistence'
+  >;
 
 const completionWakeupStores = new WeakMap<SubagentThreadTaskStore, CompletionWakeupStore>();
 
@@ -4367,6 +4415,8 @@ function completionWakeupStore(
       };
       return store.start(hostRequest);
     },
+    registerParentPersistence: (scopeId, persistence, existing) =>
+      store.registerParentPersistence(scopeId, persistence, existing, requestScopedConnections),
     get: (scopeId, taskId) => store.get(scopeId, taskId),
     list: (scopeId) => store.list(scopeId),
     claim: (scopeId, taskId) => store.claim(scopeId, taskId),

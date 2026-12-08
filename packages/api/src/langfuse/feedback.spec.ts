@@ -28,6 +28,13 @@ jest.mock('~/admin/secrets', () => ({
   ),
 }));
 
+/** `loadFeedback` resets the module registry for every test, which re-evaluated these two
+ * packages each time. They hold no state, so one copy serves every load. */
+const mockAgents = jest.requireActual('@librechat/agents');
+const mockDataProvider = jest.requireActual('librechat-data-provider');
+jest.mock('@librechat/agents', () => mockAgents);
+jest.mock('librechat-data-provider', () => mockDataProvider);
+
 const langfuseEnvKeys = [
   'LANGFUSE_PUBLIC_KEY',
   'LANGFUSE_SECRET_KEY',
@@ -1183,91 +1190,104 @@ describe('Langfuse feedback scores', () => {
     );
   });
 
-  it('attempts every destination and reports partial feedback score failures', async () => {
-    enableTenantFanout();
-    process.env.LANGFUSE_BASE_URL = 'http://central-langfuse:3000';
-    process.env.LANGFUSE_FANOUT_TENANT_DESTINATIONS = 'eu=http://tenant-langfuse:3000';
-    fetchMock
-      .mockResolvedValueOnce(new Response('central down', { status: 500 }))
-      .mockResolvedValueOnce(new Response(null, { status: 200 }));
-    const { sendFeedbackScore } = await loadFeedback();
-    const { logger } = await import('@librechat/data-schemas');
+  describe('two-destination dispatch failures', () => {
+    const central = 'https://central-score.invalid/api/public/scores';
+    const tenant = 'https://tenant-score.invalid/api/public/scores';
+    const raw = 'SYNTHETIC_RAW_FEEDBACK_MARKER';
+    const appConfig = appConfigWithLangfuse({
+      publicKey: 'tenant-public-key',
+      secretKey: encryptedTenantSecret(),
+      destination: 'eu',
+      privacy: { mode: 'metricsOnly' },
+    });
 
-    await expect(
-      sendFeedbackScore({
+    beforeEach(() => {
+      enableTenantFanout();
+      process.env.LANGFUSE_BASE_URL = 'https://central-score.invalid';
+      process.env.LANGFUSE_FANOUT_TENANT_DESTINATIONS = 'eu=https://tenant-score.invalid';
+    });
+
+    it('delivers a metrics-only score to the tenant while central is pending', async () => {
+      const failed = new Response(raw, { status: 503 });
+      const readBody = jest.spyOn(failed, 'text');
+      let resolveCentral!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveCentral = resolve;
+      });
+      fetchMock.mockImplementation(async (url) => (url === central ? pending : new Response()));
+      const { sendFeedbackScore } = await loadFeedback();
+      const { logger } = await import('@librechat/data-schemas');
+      const score = {
         traceId: 'trace-id',
-        feedback: { rating: 'thumbsUp' },
-        appConfig: appConfigWithLangfuse({
-          publicKey: 'tenant-public-key',
-          secretKey: encryptedTenantSecret(),
-          destination: 'eu',
-        }),
-      }),
-    ).rejects.toThrow('langfuse central score create failed: score create 500: central down');
+        scoreId: 'channel-score',
+        feedback: { rating: 'thumbsUp' as const, tag: raw, text: raw },
+        metadata: { sender: raw, endpoint: 'agents' },
+        appConfig,
+      };
+      const result = sendFeedbackScore(score);
+      const failure = 'central feedback score create failed: HTTP 503';
+      await new Promise((resolve) => setImmediate(resolve));
+      const calls = [...fetchMock.mock.calls];
+      resolveCentral(failed);
+      await expect(result).rejects.toHaveProperty('message', `langfuse ${failure}`);
 
-    expect(getFetchMock()).toHaveBeenCalledTimes(2);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('[langfuse] central feedback score send failed'),
-      expect.any(Error),
-    );
-  });
+      expect(calls.map(([url]) => url)).toEqual([central, tenant]);
+      for (const [, init] of calls) {
+        expect(init?.method).toBe('POST');
+        expect(JSON.parse(init?.body as string)).toMatchObject({
+          id: 'channel-score',
+          traceId: 'trace-id',
+          metadata: { rating: 'thumbsUp', endpoint: 'agents' },
+        });
+        expect(init?.body).not.toContain(raw);
+      }
+      expect(readBody).not.toHaveBeenCalled();
+      expect(jest.mocked(logger.error).mock.calls).toEqual([[`[langfuse] ${failure}`]]);
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('tenant feedback score sent'),
+      );
 
-  it('reports tenant feedback score failures after central succeeds', async () => {
-    enableTenantFanout();
-    process.env.LANGFUSE_BASE_URL = 'http://central-langfuse:3000';
-    process.env.LANGFUSE_FANOUT_TENANT_DESTINATIONS = 'eu=http://tenant-langfuse:3000';
-    fetchMock
-      .mockResolvedValueOnce(new Response(null, { status: 200 }))
-      .mockResolvedValueOnce(new Response('tenant down', { status: 503 }));
-    const { sendFeedbackScore } = await loadFeedback();
-    const { logger } = await import('@librechat/data-schemas');
+      fetchMock.mockClear().mockResolvedValue(new Response());
+      await expect(sendFeedbackScore(score)).resolves.toBeUndefined();
+      expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual(
+        calls.map(([, init]) => init?.body),
+      );
+    });
 
-    await expect(
-      sendFeedbackScore({
-        traceId: 'trace-id',
-        feedback: { rating: 'thumbsUp' },
-        appConfig: appConfigWithLangfuse({
-          publicKey: 'tenant-public-key',
-          secretKey: encryptedTenantSecret(),
-          destination: 'eu',
-        }),
-      }),
-    ).rejects.toThrow('langfuse tenant score create failed: score create 503: tenant down');
+    it('reports DELETE status and transport failure without retaining either raw error', async () => {
+      const failed = new Response(raw, { status: 500 });
+      const transport = new Error(raw, { cause: { detail: raw } });
+      fetchMock.mockResolvedValueOnce(failed).mockRejectedValueOnce(transport);
+      const { sendFeedbackScore } = await loadFeedback();
+      const { logger } = await import('@librechat/data-schemas');
+      const score = { traceId: 'trace-id', scoreId: 'channel/score', feedback: null, appConfig };
+      const failures = [
+        'central feedback score delete failed: HTTP 500',
+        'tenant feedback score delete failed: request failed',
+      ];
 
-    expect(getFetchMock()).toHaveBeenCalledTimes(2);
-    expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('[langfuse] central feedback score sent'),
-    );
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('[langfuse] tenant feedback score send failed'),
-      expect.any(Error),
-    );
-  });
+      const result = sendFeedbackScore(score);
+      await expect(result).rejects.toHaveProperty(
+        'message',
+        failures.map((failure) => `langfuse ${failure}`).join('; '),
+      );
+      await expect(result).rejects.not.toHaveProperty('cause');
+      expect(jest.mocked(logger.error).mock.calls).toEqual(
+        failures.map((failure) => [`[langfuse] ${failure}`]),
+      );
 
-  it('aggregates feedback score failures when every destination fails', async () => {
-    enableTenantFanout();
-    process.env.LANGFUSE_BASE_URL = 'http://central-langfuse:3000';
-    process.env.LANGFUSE_FANOUT_TENANT_DESTINATIONS = 'eu=http://tenant-langfuse:3000';
-    fetchMock
-      .mockResolvedValueOnce(new Response('central down', { status: 500 }))
-      .mockResolvedValueOnce(new Response('tenant down', { status: 503 }));
-    const { sendFeedbackScore } = await loadFeedback();
-
-    await expect(
-      sendFeedbackScore({
-        traceId: 'trace-id',
-        feedback: { rating: 'thumbsUp' },
-        appConfig: appConfigWithLangfuse({
-          publicKey: 'tenant-public-key',
-          secretKey: encryptedTenantSecret(),
-          destination: 'eu',
-        }),
-      }),
-    ).rejects.toThrow(
-      'langfuse central score create failed: score create 500: central down; langfuse tenant score create failed: score create 503: tenant down',
-    );
-
-    expect(getFetchMock()).toHaveBeenCalledTimes(2);
+      fetchMock
+        .mockClear()
+        .mockResolvedValueOnce(new Response(raw, { status: 404 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      jest.mocked(logger.error).mockClear();
+      await expect(sendFeedbackScore(score)).resolves.toBeUndefined();
+      expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+        [`${central}/channel%2Fscore`, 'DELETE'],
+        [`${tenant}/channel%2Fscore`, 'DELETE'],
+      ]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
   });
 
   it.each(['false', '0', 'no', 'off'])(

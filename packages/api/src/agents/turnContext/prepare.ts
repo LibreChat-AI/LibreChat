@@ -1,7 +1,7 @@
 import { TOOL_DISPATCHER_NAME } from '@librechat/agents';
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { MemoryScope } from 'librechat-data-provider';
-import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
@@ -58,12 +58,15 @@ export interface TurnContextPin {
 
 type MemoryContext = { withKeys?: string; withoutKeys?: string } | null | undefined;
 type ConfigServers = Record<string, ParsedServerConfig> | undefined;
+/** Resolves the request's MCP config once, on first use (`createMCPConfigResolver`). */
+type ResolveMCPConfig = () => Promise<ConfigServers>;
 
 /** Reads the instructions of MCP servers, by server name. */
 export type ServerInstructionsReader = (
   servers: string[],
   configServers?: ConfigServers,
   user?: MCPLookupUser | null,
+  options?: MCPInstructionsOptions,
 ) => Promise<Record<string, string>>;
 
 /** Reads the names of the MCP servers hidden from a user. */
@@ -123,8 +126,8 @@ let warnedAboutSdk = false;
  * agents SDK's dispatcher; without it the tools stay as loaded, with one warning.
  */
 async function sampleToolGroups(
-  agent: TurnContextAgent,
-  configServers: ConfigServers | Promise<ConfigServers>,
+  agent: TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>,
+  resolveMCPConfig: ResolveMCPConfig | undefined,
   {
     getServerInstructions = getMCPServerInstructions,
     getHiddenServers = getHiddenMCPServerNames,
@@ -140,12 +143,15 @@ async function sampleToolGroups(
     }
     return undefined;
   }
+  const { requestScopedConnections } = agent;
+  const options =
+    requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
   return collectToolGroups({
     agent,
     getHidden: () => getHiddenServers(user),
     getInstructions: async (servers) => {
       try {
-        return await getServerInstructions(servers, await configServers, user);
+        return await getServerInstructions(servers, await resolveMCPConfig?.(), user, options);
       } catch (error) {
         logger.warn('[turnContext] MCP server instructions unavailable', error);
         return {};
@@ -160,6 +166,16 @@ export function withContextAnchorSelect(
   select?: string,
 ): string | undefined {
   return isStableContextEnabled(config) ? `${select ?? ''} +contextAnchor`.trim() : select;
+}
+
+/** `getConvo` options for a conversation read that also feeds the turn context. */
+export function withContextAnchorRead<T extends { omitMessages?: boolean }>(
+  config: PromptCacheConfig | null | undefined,
+  options?: T,
+): (T & { contextAnchor?: boolean }) | undefined {
+  return isStableContextEnabled(config)
+    ? ({ ...options, contextAnchor: true } as T & { contextAnchor: boolean })
+    : options;
 }
 
 /**
@@ -204,8 +220,8 @@ interface TurnContextParams {
   reusedUserMessage?: ReusedUserMessage;
   /** The memories read at the start of the turn. */
   memories: Promise<MemoryContext>;
-  /** The MCP config resolved at the start of the turn, for the tool groups. */
-  configServers?: Promise<ConfigServers>;
+  /** The request's MCP config, resolved only when a tool group needs server instructions. */
+  resolveMCPConfig?: ResolveMCPConfig;
   readers?: ToolGroupReaders;
   conversationId?: string;
   /** A warm event actor continues from its checkpoint, not from the rendered history. */
@@ -244,7 +260,7 @@ async function planTurn({
   opts,
   reusedUserMessage,
   memories: memoriesPromise,
-  configServers,
+  resolveMCPConfig,
   conversationId,
   deferCurrent = false,
   db,
@@ -256,7 +272,7 @@ async function planTurn({
       return undefined;
     }),
     memoriesPromise,
-    sampleToolGroups(agent, configServers, readers, req.user),
+    sampleToolGroups(agent, resolveMCPConfig, readers, req.user),
   ]);
   if (conversationAnchor === undefined) {
     return undefined;
@@ -409,7 +425,7 @@ export async function prepareResumedTurnContext({
   conversationId,
   pin,
   db,
-  configServers,
+  resolveMCPConfig,
   readers = {},
 }: {
   req: TurnContextRequest;
@@ -417,7 +433,7 @@ export async function prepareResumedTurnContext({
   conversationId?: string;
   pin?: TurnContextPin | null;
   db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getMessages'>;
-  configServers?: ConfigServers | Promise<ConfigServers>;
+  resolveMCPConfig?: ResolveMCPConfig;
   readers?: ToolGroupReaders;
 }): Promise<ResumedTurnContext | undefined> {
   const userId = req.user?.id;
@@ -425,7 +441,7 @@ export async function prepareResumedTurnContext({
     return undefined;
   }
   try {
-    const toolGroups = sampleToolGroups(agent, configServers, readers, req.user);
+    const toolGroups = sampleToolGroups(agent, resolveMCPConfig, readers, req.user);
     let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
     if (anchor == null && pin.messageId == null) {
       anchor = await readConversationAnchor({ req, conversationId, db });

@@ -32,10 +32,12 @@ import {
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
 import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
+import { isWorktreeLifecycleTool } from '~/code/worktree-tools';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
 import { buildMcpIdentityMaps } from './mcpIdentity';
+import { unknownArguments } from '~/code/arguments';
 import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
@@ -60,6 +62,8 @@ export function workspaceFileOperation(name: string): CodeWorkspaceOperation | u
 }
 
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
+/** Marks artifact content meant for the model only, such as an image `read_file` returned. */
+export const MODEL_ONLY_ARTIFACT_KEY = '__librechat_model_only';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
@@ -96,7 +100,22 @@ export function isCodeSessionToolName(
 
 /** Host-only tool batches do not need live workspace capability discovery. */
 export function requiresCodeWorkspaceCapabilities(toolNames: readonly string[]): boolean {
-  return toolNames.some((name) => isCodeFileToolName(name) || isCodeSessionToolName(name));
+  return toolNames.some(
+    (name) =>
+      isCodeFileToolName(name) || isCodeSessionToolName(name) || isWorktreeLifecycleTool(name),
+  );
+}
+
+/** Standalone execution tools still need role and capability resolution. */
+export function requiresCodeExecutionCapabilities(names: readonly string[]): boolean {
+  return names.some(
+    (name) =>
+      name === AgentConstants.BASH_TOOL ||
+      name === Tools.execute_code ||
+      name === SEARCH_WORKSPACE_TOOL_NAME ||
+      name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+      isWorktreeLifecycleTool(name),
+  );
 }
 
 /** Tools that consume shared code, search, or image resources need current file records. */
@@ -120,6 +139,16 @@ export function isCodeArtifactToolOutput(output: { name: string; artifact?: unkn
       typeof artifact === 'object' &&
       HOST_FILE_AUTHORING_ARTIFACT_KEY in artifact &&
       artifact[HOST_FILE_AUTHORING_ARTIFACT_KEY] === true)
+  );
+}
+
+/** Reading a file gives the model its content; only deliberate outputs become chat attachments. */
+export function isModelOnlyArtifact(artifact: unknown): boolean {
+  return (
+    artifact != null &&
+    typeof artifact === 'object' &&
+    MODEL_ONLY_ARTIFACT_KEY in artifact &&
+    artifact[MODEL_ONLY_ARTIFACT_KEY] === true
   );
 }
 
@@ -1110,6 +1139,43 @@ const ATTACHED_SKILL_EDIT_FILE_DEF: LCTool = Object.freeze({
   description: ATTACHED_SKILL_EDIT_FILE_DESCRIPTION,
   parameters: attachedFileAuthoringParameters(SKILL_EDIT_FILE_PARAMETERS, true),
 }) as LCTool;
+
+/**
+ * Every top-level argument some variant of each host file tool declares, plus `workspace`, which
+ * the dispatcher reads to select an attached workspace. Derived from the definitions so a new
+ * parameter is accepted as soon as a variant advertises it.
+ */
+const FILE_TOOL_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  [
+    READ_FILE_DEF,
+    CODE_READ_FILE_DEF,
+    ATTACHED_CODE_READ_FILE_DEF,
+    ATTACHED_SKILL_READ_FILE_DEF,
+    SKILL_CREATE_FILE_DEF,
+    CODE_CREATE_FILE_DEF,
+    ATTACHED_CODE_CREATE_FILE_DEF,
+    ATTACHED_SKILL_CREATE_FILE_DEF,
+    SKILL_EDIT_FILE_DEF,
+    CODE_EDIT_FILE_DEF,
+    ATTACHED_CODE_EDIT_FILE_DEF,
+    ATTACHED_SKILL_EDIT_FILE_DEF,
+    SEARCH_WORKSPACE_TOOL_DEF,
+    LIST_WORKSPACE_FILES_TOOL_DEF,
+  ].reduce((names, def) => {
+    const keys = names.get(def.name) ?? new Set<string>(['workspace']);
+    Object.keys(def.parameters?.properties ?? {}).forEach((key) => keys.add(key));
+    return names.set(def.name, keys);
+  }, new Map<string, Set<string>>()),
+);
+
+/**
+ * Top-level arguments of a host file tool call that no variant of the tool declares. The handlers
+ * would ignore them, so a caller that meant one of them would act on the wrong target.
+ */
+export function unknownFileToolArguments(name: string, args: unknown): string[] {
+  const allowed = FILE_TOOL_ARGUMENTS.get(name);
+  return allowed == null ? [] : unknownArguments(args, allowed);
+}
 
 function buildReadFileDef(
   includeSkillFileInstructions: boolean,

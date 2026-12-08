@@ -19,6 +19,7 @@ const ctx: SettingsContextValue = {
   allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
+  hasEventConnections: false,
   hasPullRequestConnect: false,
   isTwoFactorPolicyProvider: true,
   twoFactorEnabled: false,

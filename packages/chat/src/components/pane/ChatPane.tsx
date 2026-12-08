@@ -131,7 +131,7 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
             isLanding
               ? 'bg-transparent'
               : 'bg-surface-canvas scrollbar-gutter-spacer [view-transition-name:chat-form]',
-            isLanding && 'max-w-3xl transition-all duration-200 xl:max-w-4xl',
+            isLanding && 'max-w-3xl xl:max-w-4xl',
           )}
         >
           {isLanding && starters}

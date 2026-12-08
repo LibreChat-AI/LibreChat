@@ -6,6 +6,8 @@ import type { FlowState, FlowMetadata, FlowManagerOptions } from './types';
 import { registerShutdownTask } from '../app/shutdown';
 import { math } from '~/utils/math';
 
+type CallbackClaim = 'claimed' | 'completed' | 'unavailable';
+
 type GuardedMutationResult = 'updated' | 'stale' | 'missing';
 
 export interface FlowLease {
@@ -63,7 +65,7 @@ local flow = data.value
 if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
 local state = flow.metadata and flow.metadata.state or ''
 if state ~= ARGV[2] then return -1 end
-if flow.status == 'COMPLETED' then return -1 end
+if flow.status ~= 'PENDING' then return -1 end
 flow.status = 'FAILED'
 flow.error = ARGV[3]
 flow.errorName = ARGV[6]
@@ -121,8 +123,32 @@ if raw then
   local state = flow.metadata and flow.metadata.state or ''
   if state ~= ARGV[4] then return 0 end
   if flow.status ~= ARGV[5] then return 0 end
+  if (flow.callbackClaimed == true) ~= (ARGV[6] == '1') then return 0 end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+return 1
+`;
+
+/** Keep the existing deadline and serialize the snapshot in JS to preserve empty JSON arrays. */
+const CLAIM_CALLBACK = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local data = cjson.decode(raw)
+local flow = data.value
+if flow.createdAt ~= tonumber(ARGV[1]) or not flow.metadata or flow.metadata.state ~= ARGV[2] then return 0 end
+if flow.status == 'COMPLETED' then return 2 end
+if flow.status ~= 'PENDING' or flow.callbackClaimed or flow.createdAt <= tonumber(ARGV[3]) then return 0 end
+local expires = data.expires and ',"expires":' .. cjson.encode(data.expires) or ''
+redis.call('SET', KEYS[1], '{"value":' .. ARGV[4] .. expires .. '}', 'KEEPTTL')
+return 1
+`;
+
+const RETIRE_CALLBACK_LOCATOR = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local flow = cjson.decode(raw).value
+if flow.status ~= 'PENDING' or not flow.metadata or flow.metadata.flowId ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 return 1
 `;
 
@@ -494,6 +520,7 @@ export class FlowStateManager<T = unknown> {
     expectedCreatedAt: number,
     expectedState: string,
     error: Error | string,
+    ttl: number = this.ttl,
   ): Promise<GuardedMutationResult> {
     const flowKey = this.getFlowKey(flowId, type);
     const message = error instanceof Error ? error.message : error;
@@ -506,7 +533,7 @@ export class FlowStateManager<T = unknown> {
         expectedState,
         message,
         String(failedAt),
-        String(this.ttl),
+        String(ttl),
         errorName,
       ]);
       return FlowStateManager.guardedResult(result);
@@ -518,7 +545,7 @@ export class FlowStateManager<T = unknown> {
       if (!FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState)) {
         return 'stale';
       }
-      if (current.status === 'COMPLETED') {
+      if (current.status !== 'PENDING') {
         return 'stale';
       }
       memoryEntry.envelope.value = {
@@ -528,7 +555,7 @@ export class FlowStateManager<T = unknown> {
         errorName,
         failedAt,
       };
-      memoryEntry.envelope.expires = failedAt + this.ttl;
+      memoryEntry.envelope.expires = failedAt + ttl;
       memoryEntry.store.set(memoryEntry.key, JSON.stringify(memoryEntry.envelope));
       return 'updated';
     }
@@ -540,7 +567,7 @@ export class FlowStateManager<T = unknown> {
     if (!FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState)) {
       return 'stale';
     }
-    if (current.status === 'COMPLETED') {
+    if (current.status !== 'PENDING') {
       return 'stale';
     }
     const updatedState: FlowState<T> = {
@@ -550,7 +577,7 @@ export class FlowStateManager<T = unknown> {
       errorName,
       failedAt,
     };
-    await this.keyv.set(flowKey, updatedState, this.ttl);
+    await this.keyv.set(flowKey, updatedState, ttl);
     return 'updated';
   }
 
@@ -697,6 +724,86 @@ export class FlowStateManager<T = unknown> {
     await this.keyv.set(flowKey, initialState, this.ttl);
   }
 
+  /** Installs an authorization attempt without replacing a concurrent winner. */
+  async initFlowIfCurrent(
+    flowId: string,
+    type: string,
+    metadata: FlowMetadata,
+    observed: FlowState<T> | null,
+  ): Promise<boolean> {
+    return this.claimFlow(
+      this.getFlowKey(flowId, type),
+      { type, status: 'PENDING', metadata, createdAt: Date.now() },
+      observed ?? undefined,
+    );
+  }
+
+  /** Replace the live locator with a bounded receipt that cannot admit another callback. */
+  async retireCallbackLocator(state: string, type: string, flowId: string): Promise<boolean> {
+    const key = this.getFlowKey(state, type);
+    const createdAt = Date.now();
+    const value: FlowState = {
+      type,
+      status: 'COMPLETED',
+      metadata: { replayFlowId: flowId },
+      createdAt,
+    };
+    const receipt = JSON.stringify({ value, expires: createdAt + this.ttl });
+    const redisKey = this.getRedisKey(key);
+    if (redisKey) {
+      const result = await this.evalRedisScript(RETIRE_CALLBACK_LOCATOR, redisKey, [
+        flowId,
+        receipt,
+        String(this.ttl),
+      ]);
+      return result === 1;
+    }
+    const entry = this.getInMemoryEntry(key);
+    const current = entry?.envelope.value;
+    if (!entry || current?.status !== 'PENDING' || current.metadata?.flowId !== flowId) {
+      return false;
+    }
+    entry.store.set(entry.key, receipt);
+    return true;
+  }
+
+  /** Claims the exact pending attempt without extending its deadline. */
+  async claimCallback(flowId: string, observed: FlowState<T>): Promise<CallbackClaim> {
+    const { type, createdAt, metadata } = observed;
+    const state = metadata?.state;
+    if (typeof state !== 'string' || !state || !Number.isFinite(createdAt)) {
+      return 'unavailable';
+    }
+    const flowKey = this.getFlowKey(flowId, type);
+    const cutoff = Date.now() - PENDING_STALE_MS;
+    const redisKey = this.getRedisKey(flowKey);
+    if (redisKey) {
+      const result = await this.evalRedisScript(CLAIM_CALLBACK, redisKey, [
+        String(createdAt),
+        state,
+        String(cutoff),
+        JSON.stringify({ ...observed, callbackClaimed: true }),
+      ]);
+      if (result === 1) return 'claimed';
+      return result === 2 ? 'completed' : 'unavailable';
+    }
+
+    const entry = this.getInMemoryEntry(flowKey);
+    const current = entry?.envelope.value;
+    if (!entry || !current || !FlowStateManager.isCurrentAttempt(current, createdAt, state)) {
+      return 'unavailable';
+    }
+    if (current.status === 'COMPLETED') {
+      return 'completed';
+    }
+    if (current.status !== 'PENDING' || current.callbackClaimed || createdAt <= cutoff) {
+      return 'unavailable';
+    }
+    current.callbackClaimed = true;
+    entry.store.set(entry.key, JSON.stringify(entry.envelope));
+    return 'claimed';
+  }
+
   /**
    * Creates a new flow and waits for its completion
    */
@@ -750,6 +857,7 @@ export class FlowStateManager<T = unknown> {
     ownsFlow = true,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      const flowId = flowKey.slice(type.length + 1);
       const checkInterval = 2000;
       let isCleanedUp = false;
       let intervalId: NodeJS.Timeout | null = null;
@@ -858,13 +966,15 @@ export class FlowStateManager<T = unknown> {
             const message = `${type} flow timed out`;
             if (this.retainedFailureTypes.has(type)) {
               const remainingTtl = Math.max(1, this.ttl - elapsedTime);
-              const timedOutState: FlowState<T> = {
-                ...flowState,
-                status: 'FAILED',
-                error: message,
-                failedAt: Date.now(),
-              };
-              await this.keyv.set(flowKey, timedOutState, remainingTtl);
+              const state = flowState.metadata?.state;
+              await this.failFlowIfCurrent(
+                flowId,
+                type,
+                flowState.createdAt,
+                typeof state === 'string' ? state : '',
+                message,
+                remainingTtl,
+              );
             } else {
               await this.keyv.delete(flowKey);
             }
@@ -1141,6 +1251,7 @@ export class FlowStateManager<T = unknown> {
         observed ? String(observed.createdAt) : '',
         observedState,
         observed?.status ?? '',
+        observed?.callbackClaimed ? '1' : '0',
       ]);
       return Number(claimed) === 1;
     }
@@ -1151,6 +1262,7 @@ export class FlowStateManager<T = unknown> {
         current &&
         (!observed ||
           current.envelope.value.status !== observed.status ||
+          Boolean(current.envelope.value.callbackClaimed) !== Boolean(observed.callbackClaimed) ||
           !FlowStateManager.isCurrentAttempt(
             current.envelope.value,
             observed.createdAt,

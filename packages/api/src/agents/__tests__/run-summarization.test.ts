@@ -2288,6 +2288,7 @@ describe('Azure deployment alias', () => {
     expect((agents[0].clientOptions as Record<string, unknown>).modelKwargs).toEqual({
       model: 'production-deployment',
       max_output_tokens: 2048,
+      text: { format: { type: 'text' } },
     });
     const { requests } = await compactSummary(agents);
     expect(requests).toHaveLength(1);
@@ -2296,6 +2297,7 @@ describe('Azure deployment alias', () => {
     expect(headers.get('api-key')).toBeNull();
     expect(body.model).toBe('gpt-4.1-mini');
     expect(body).not.toHaveProperty('include');
+    expect(body).not.toHaveProperty('text');
   });
 
   it.each([
@@ -6671,6 +6673,7 @@ describe('ask_user_question run wiring', () => {
           "clientOptions",
           "codeSessionKey",
           "contextPruningConfig",
+          "conversation_instructions",
           "discoveredTools",
           "endpoint",
           "graphTools",

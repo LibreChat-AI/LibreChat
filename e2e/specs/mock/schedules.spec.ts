@@ -9,11 +9,6 @@ type AgentSummary = { id: string; name?: string };
 type AgentList = { data?: AgentSummary[] };
 type Schedule = { id: string; name: string };
 
-/**
- * Ensures an agent exists (reusing one if present, else creating). Uses a real
- * Bearer token because the app authenticates with an access token, not a plain
- * cookie. Requires the page to be on the app origin. Returns id + name.
- */
 async function ensureAgent(page: Page, token: string): Promise<AgentSummary> {
   const list = await requestJson<AgentList>(page, { path: '/api/agents?limit=1', token }).catch(
     () => ({}) as AgentList,
@@ -33,7 +28,6 @@ async function ensureAgent(page: Page, token: string): Promise<AgentSummary> {
   return agent;
 }
 
-/** Seeds a schedule via the API so the UI test can exercise its lifecycle. */
 async function seedSchedule(page: Page, token: string, agentId: string): Promise<Schedule> {
   const name = uniqueName('E2E Schedule');
   const schedule = await requestJson<Schedule>(page, {
@@ -56,7 +50,9 @@ async function seedSchedule(page: Page, token: string, agentId: string): Promise
 }
 
 test.describe('scheduled chats', () => {
-  test('lists a schedule and toggles + deletes it on the Automations page', async ({ page }) => {
+  test('lists a schedule and toggles + deletes it in the Automations side panel', async ({
+    page,
+  }) => {
     test.setTimeout(120000);
     await page.goto('/c/new', { timeout: 15000 });
 
@@ -64,32 +60,33 @@ test.describe('scheduled chats', () => {
     const agent = await ensureAgent(page, token);
     const schedule = await seedSchedule(page, token, agent.id);
 
-    // The seeded schedule renders as a card on the Automations page (full backend round-trip).
-    await openAutomations(page);
-    const card = page.getByTestId('schedule-card').filter({ hasText: schedule.name });
-    await expect(card).toBeVisible({ timeout: 15000 });
+    const panel = await openAutomations(page);
+    const row = panel.locator(`[data-automation-id="${schedule.id}"]`);
+    await expect(row).toBeVisible({ timeout: 15000 });
 
-    // It survives a full reload (persisted through the real backend + DB).
+    // Survives a full reload (persisted through the real backend + DB).
     await page.reload();
-    await openAutomations(page);
-    const reloadedCard = page.getByTestId('schedule-card').filter({ hasText: schedule.name });
-    await expect(reloadedCard).toBeVisible({ timeout: 15000 });
+    const reloadedPanel = await openAutomations(page);
+    const reloadedRow = reloadedPanel.locator(`[data-automation-id="${schedule.id}"]`);
+    await expect(reloadedRow).toBeVisible({ timeout: 15000 });
 
-    // Toggling the enabled switch round-trips and re-reads from the server.
-    const toggle = reloadedCard.getByRole('switch', { name: 'Enabled' });
-    await expect(toggle).toBeChecked();
-    await toggle.click();
-    await expect(toggle).not.toBeChecked();
+    // Turn off via the row More menu and verify state round-trips.
+    await reloadedRow.hover();
+    const more = reloadedRow.getByRole('button', { name: `More options: ${schedule.name}` });
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Turn off' }).click();
+    await expect(reloadedRow).toContainText('Off');
 
-    // Delete via the kebab menu + confirmation dialog.
-    await reloadedCard.getByRole('button', { name: 'Schedule options' }).click();
+    // Delete via the row More menu + AlertDialog confirmation.
+    await reloadedRow.hover();
+    await more.click();
     await page.getByRole('menuitem', { name: 'Delete' }).click();
-    const confirm = page.getByRole('dialog', { name: /delete schedule/i });
+    const confirm = page.getByRole('alertdialog');
+    await expect(confirm).toBeVisible();
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
 
-    await expect(page.getByTestId('schedule-card').filter({ hasText: schedule.name })).toHaveCount(
-      0,
-      { timeout: 15000 },
-    );
+    await expect(reloadedPanel.locator(`[data-automation-id="${schedule.id}"]`)).toHaveCount(0, {
+      timeout: 15000,
+    });
   });
 });

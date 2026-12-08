@@ -241,6 +241,12 @@ export function getProxyUrlForUrl(targetUrl?: string | URL): string | undefined 
   return getProxyResolution(targetUrl).proxyUrl;
 }
 
+/** Select an explicit proxy for this target so the caller owns the direct fallback. */
+export function getProxyDispatcherForUrl(target: string | URL): Dispatcher | undefined {
+  const proxy = getProxyUrlForUrl(target);
+  return proxy ? getExplicitProxyDispatcher(proxy, {}) : undefined;
+}
+
 export function getHttpsProxyAgent(targetUrl?: string | URL): HttpsProxyAgentInstance | undefined {
   const url = parseUrl(targetUrl);
   if (url && url.protocol !== 'https:' && url.protocol !== 'wss:') return undefined;

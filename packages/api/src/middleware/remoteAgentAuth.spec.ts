@@ -55,7 +55,7 @@ import { SystemRoles } from 'librechat-data-provider';
 import { fetch as undiciFetch } from 'undici';
 import { getTenantId, logger, tenantStorage } from '@librechat/data-schemas';
 import { clearRemoteAgentAuthCache, createRemoteAgentAuth } from './remoteAgentAuth';
-import { findOpenIDUser, getOpenIdEmail } from '../auth/openid';
+import { findOpenIDUser } from '../auth/openid';
 import { isEnabled, math } from '~/utils';
 import { getEnvProxyDispatcher, getHttpsProxyAgent } from '~/utils/proxy';
 
@@ -539,7 +539,7 @@ describe('createRemoteAgentAuth', () => {
     });
 
     it('rejects a tenant context that conflicts with the resolved OIDC user', async () => {
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com' });
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', email_verified: true });
       const deps = makeDeps();
       deps.findUser = makeFindUser(
         makeUser({
@@ -594,7 +594,12 @@ describe('createRemoteAgentAuth', () => {
     });
 
     it('rejects OIDC auth when the resolved user tenant requires a missing scope', async () => {
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', scope: 'openid profile' });
+      setupOidcMocks({
+        sub: 'sub123',
+        email: 'agent@test.com',
+        email_verified: true,
+        scope: 'openid profile',
+      });
       const deps = makeDeps();
       deps.findUser = makeFindUser(
         makeUser({
@@ -630,7 +635,7 @@ describe('createRemoteAgentAuth', () => {
     });
 
     it('rejects OIDC auth when the resolved user tenant disables OIDC', async () => {
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com' });
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', email_verified: true });
       const deps = makeDeps();
       deps.findUser = makeFindUser(
         makeUser({
@@ -886,7 +891,7 @@ describe('createRemoteAgentAuth', () => {
     });
 
     it('returns 401 without API key fallback when OpenID user resolution is rejected', async () => {
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com' });
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', email_verified: true });
 
       const deps = makeDeps(makeConfig({}, { enabled: true }));
       deps.findUser
@@ -1444,16 +1449,14 @@ describe('createRemoteAgentAuth', () => {
       setupOidcMocks(claims);
 
       const deps = makeDeps();
-      deps.findUser
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(makeUser({ email: getOpenIdEmail(claims), openidId: claims.sub }));
+      deps.findUser.mockResolvedValue(null);
       await createRemoteAgentAuth(asDeps(deps))(
         makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
         makeRes().res,
         mockNext,
       );
 
-      return (deps.findUser.mock.calls[1]?.[0] as { email?: string } | undefined)?.email;
+      return mockFindOpenIDUser.mock.lastCall?.[0].email;
     }
 
     it('uses email claim', async () => {
@@ -1497,8 +1500,8 @@ describe('createRemoteAgentAuth', () => {
 
   describe('update user and migration scenarios', () => {
     it('persists openidId binding when migration is needed', async () => {
-      const mockUpdateUser = jest.fn().mockResolvedValue(undefined);
-      setupOidcMocks({ sub: 'sub-new', email: 'existing@test.com' });
+      const mockUpdateUser = jest.fn().mockResolvedValue({ _id: mockUser._id });
+      setupOidcMocks({ sub: 'sub-new', email: 'existing@test.com', email_verified: true });
 
       const deps = { ...makeDeps(), updateUser: mockUpdateUser };
       deps.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(
@@ -1522,13 +1525,17 @@ describe('createRemoteAgentAuth', () => {
           openidId: 'sub-new',
           openidIssuer: BASE_ISSUER,
         }),
+        expect.objectContaining({
+          email: 'existing@test.com',
+          openidId: { $in: [null, '', 'sub-new'] },
+        }),
       );
       expect(mockNext).toHaveBeenCalled();
     });
 
     it('returns 500 when migration update fails', async () => {
       const mockUpdateUser = jest.fn().mockRejectedValue(new Error('DB write failed'));
-      setupOidcMocks({ sub: 'sub-new', email: 'existing@test.com' });
+      setupOidcMocks({ sub: 'sub-new', email: 'existing@test.com', email_verified: true });
 
       const deps = { ...makeDeps(makeConfig({}, { enabled: true })), updateUser: mockUpdateUser };
       deps.findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(
@@ -1552,6 +1559,29 @@ describe('createRemoteAgentAuth', () => {
       expect(deps.apiKeyMiddleware).not.toHaveBeenCalled();
       expect(mockNext).not.toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      'rejects when verified=%s and no binding can be established',
+      async (verified) => {
+        setupOidcMocks({ sub: 'sub-new', email: 'existing@test.com', email_verified: verified });
+        const updateUser = jest.fn().mockResolvedValue(null);
+        const deps = { ...makeDeps(makeConfig({}, { enabled: false })), updateUser };
+        deps.findUser.mockImplementation(async (filter) =>
+          filter.email
+            ? makeUser({ email: 'existing@test.com', openidId: undefined, provider: 'openid' })
+            : null,
+        );
+        const { res, status } = makeRes();
+        await createRemoteAgentAuth(asDeps(deps))(
+          makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+          res,
+          mockNext,
+        );
+        expect(updateUser).toHaveBeenCalledTimes(verified ? 1 : 0);
+        expect(status).toHaveBeenCalledWith(401);
+        expect(mockNext).not.toHaveBeenCalled();
+      },
+    );
 
     it('does not call updateUser when migration is false and role exists', async () => {
       const mockUpdateUser = jest.fn();

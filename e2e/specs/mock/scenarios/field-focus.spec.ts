@@ -74,7 +74,9 @@ async function openAccount(page: Page): Promise<{ label: LabelType; field: Locat
 
 /** The field's edge, height, and whether any box shadow paints: a zeroed ring reads as none. */
 const focusOf = (field: Locator) =>
-  field.evaluate((node: HTMLElement) => {
+  field.evaluate(async (node: HTMLElement) => {
+    /** The field eases its edge and ring in, so they are read once that has settled. */
+    await Promise.all(node.getAnimations().map((animation) => animation.finished));
     const style = getComputedStyle(node);
     const shadows = style.boxShadow === 'none' ? [] : style.boxShadow.split(/,(?![^(]*\))/);
     const paints = shadows.some((shadow) => !/0px 0px 0px 0px\s*$/.test(shadow.trim()));

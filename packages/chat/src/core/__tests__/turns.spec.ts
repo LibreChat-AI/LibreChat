@@ -96,6 +96,23 @@ describe('buildTurn', () => {
     },
   );
 
+  it.each([
+    ['a model-only endpoint', EModelEndpoint.openAI, true],
+    ['an Assistants endpoint', EModelEndpoint.assistants, false],
+  ])(
+    'keeps the client user message id the queue anchors on for %s: %s',
+    (_case, endpoint, kept) => {
+      const turn = buildTurn(
+        input({ conversation: conversation({ endpoint, agent_id: undefined }) }),
+      );
+
+      expect(turn.submission.endpointOption.overrideUserMessageId).toBe(
+        kept ? `${turn.currentMsg.messageId}${Constants.COMMON_DIVIDER}0` : undefined,
+      );
+      expect(turn.initialResponse.clientQueueParentMessageId).toBe(turn.currentMsg.messageId);
+    },
+  );
+
   it('appends a user message and a response placeholder to the branch tail', () => {
     const turn = buildTurn(input());
 

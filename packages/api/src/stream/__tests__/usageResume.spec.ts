@@ -45,6 +45,24 @@ describe('GenerationJobManager usage resume state', () => {
     manager = undefined;
   });
 
+  test('restores a queued or deferred compaction only while its generation is active', async () => {
+    manager = createInMemoryManager();
+    const id = 'resume-compaction';
+    const store = manager.getJobStore();
+    const provider = 'compaction-provider';
+    const { createdAt } = await store.createJob(id, 'user-1', id, undefined, {
+      providerExecutionId: provider,
+    });
+    await store.updateQueuedCompaction!(id, createdAt, 'enable', provider);
+    expect((await manager.getResumeState(id, createdAt))?.pendingCompaction).toBeUndefined();
+    await store.updateQueuedCompaction!(id, createdAt, 'queue', provider);
+    expect((await manager.getResumeState(id, createdAt))?.pendingCompaction).toBe(true);
+    await store.updateQueuedCompaction!(id, createdAt, 'claim', provider);
+    expect((await manager.getResumeState(id, createdAt))?.pendingCompaction).toBe(true);
+    await store.updateJob(id, { status: 'aborted' }, createdAt);
+    expect((await manager.getResumeState(id, createdAt))?.pendingCompaction).toBeUndefined();
+  });
+
   test('accumulates persisted token usage events in resume state', async () => {
     manager = createInMemoryManager();
     const streamId = `usage-resume-${Date.now()}`;

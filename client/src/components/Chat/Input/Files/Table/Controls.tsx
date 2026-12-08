@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
@@ -45,12 +45,14 @@ function Menu({
       menuId={id}
       isOpen={open}
       setIsOpen={setOpen}
+      mountByState
       items={items}
       trigger={
         <MenuButton
           aria-label={title}
+          aria-pressed={active}
           disabled={disabled}
-          render={<Button variant={active ? 'secondary' : 'outline'} size="sm" />}
+          render={<Button variant="outline-toggle" size="sm" />}
         >
           {icon}
           <span className="hidden sm:inline">{title}</span>
@@ -60,7 +62,7 @@ function Menu({
   );
 }
 
-export function Controls({
+export const Controls = memo(function Controls({
   data,
   facets,
   source,
@@ -196,4 +198,4 @@ export function Controls({
       />
     </>
   );
-}
+});

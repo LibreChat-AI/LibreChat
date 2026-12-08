@@ -22,6 +22,7 @@ const {
   PrincipalModel,
   PrincipalType,
   ResourceType,
+  ErrorTypes,
   actionDelimiter,
   InstructionsPromptErrorCode,
 } = require('librechat-data-provider');
@@ -95,12 +96,14 @@ jest.mock('~/cache', () => ({
 
 const {
   createAgent: createAgentHandler,
+  createAgentForRequest,
   getAgent: getAgentHandler,
   getAgentExpanded,
   getAgentVersions: getAgentVersionsHandler,
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
-  updateAgent: updateAgentHandler,
+  updateAgent: routeUpdateAgent,
+  updateAgentForRequest,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
 } = require('./v1');
@@ -113,6 +116,8 @@ const {
 
 const {
   CONTENT_TRAVERSAL_MAX_DEPTH,
+  toUpdatableAgent,
+  createAgentAccessMiddleware,
   createAgentManagementAuth,
   createAgentManagementCreateHandler,
   createAgentManagementDeleteHandler,
@@ -127,6 +132,21 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { promptService } = require('~/server/services/Prompts');
 const db = require('~/models');
+
+/** The PATCH route authorizes and loads the agent before the handler runs, with the same
+ *  version-count loader as `routes/agents/v1.js`. These tests cover the handler, so the
+ *  authorization grants every agent and passes a missing one through. */
+const authorizeUpdate = createAgentAccessMiddleware(
+  { requiredPermission: PermissionBits.EDIT, includeVersionCount: true },
+  {
+    getAgentWithVersionCount: (agentId) =>
+      db.getAgentWithVersionCount({ id: agentId }).then(toUpdatableAgent),
+    hasCapability: async () => true,
+    checkPermission: async () => true,
+  },
+);
+const updateAgentHandler = (req, res) =>
+  authorizeUpdate(req, res, () => routeUpdateAgent(req, res));
 
 /**
  * @type {import('mongoose').Model<import('@librechat/data-schemas').IAgent>}
@@ -699,7 +719,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       const create = createAgentManagementCreateHandler({
         getRoleByName,
-        createAgent: createAgentHandler,
+        createAgent: createAgentForRequest,
       });
       const checkAgentPermission = async ({
         userId: accessibleUserId,
@@ -729,10 +749,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       const update = createAgentManagementUpdateHandler({
         getRoleByName,
-        getAgentWithVersionCount: db.getAgentWithVersionCount,
+        getAgentWithVersionCount: (search) =>
+          db.getAgentWithVersionCount(search).then(toUpdatableAgent),
         checkPermission: checkAgentPermission,
         hasCapability,
-        updateAgent: updateAgentHandler,
+        updateAgent: updateAgentForRequest,
       });
       const remove = createAgentManagementDeleteHandler({
         getRoleByName,
@@ -952,7 +973,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
             },
           },
         }),
-        createAgent: createAgentHandler,
+        createAgent: createAgentForRequest,
       });
       mockReq.user.tenantId = 'tenant-a';
       mockReq.body = {
@@ -1141,6 +1162,23 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(mockRes.status).toHaveBeenCalledWith(201);
       const createdAgent = mockRes.json.mock.calls[0][0];
       expect(createdAgent.tool_resources.file_search.file_ids).toEqual([ownedFileId]);
+    });
+
+    test('saves only the tools the creator may attach', async () => {
+      mockReq.body = {
+        provider: 'openai',
+        model: 'gpt-4',
+        name: 'Agent with Tools',
+        tools: ['web_search', 'unregistered_tool', 'search_mcp_example'],
+      };
+
+      await createAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      const createdAgent = mockRes.json.mock.calls[0][0];
+      expect(createdAgent.tools).toEqual(['web_search']);
+      const saved = await Agent.findOne({ id: createdAgent.id }).lean();
+      expect(saved.tools).toEqual(['web_search']);
     });
 
     test('hydrates owned file_ids before fail-close agent resource inspection', async () => {
@@ -1651,6 +1689,18 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(404);
     });
+
+    test('sends a generic 500 without the thrown message', async () => {
+      mockReq.params = { id: `agent_${uuidv4()}` };
+      jest
+        .spyOn(db, 'getAgentVersions')
+        .mockRejectedValueOnce(new Error('mongodb://admin:secret@db.internal failed'));
+
+      await getAgentVersionsHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+      expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to get agent versions' });
+    });
   });
 
   describe('updateAgentHandler', () => {
@@ -1950,6 +2000,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(mockRes.status).toHaveBeenLastCalledWith(400);
 
       workspaces.allowAdditionalWorkspaces = false;
+      mockRes.status.mockClear();
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect(mockRes.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({ code_additional_workspace_ids: ['project-b'] }),
+      );
+
       mockReq.body = { code_additional_workspace_ids: ['project-c'] };
       await updateAgentHandler(mockReq, mockRes);
       expect(mockRes.status).toHaveBeenLastCalledWith(400);
@@ -2458,7 +2516,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await updateAgentHandler(mockReq, mockRes);
 
       expect(mockRes.status).toHaveBeenCalledWith(404);
-      expect(mockRes.json).toHaveBeenCalledWith({ error: 'Agent not found' });
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'Not Found',
+        message: 'agent not found',
+        type: ErrorTypes.AGENT_NOT_FOUND,
+      });
     });
 
     test('should include version field in update response', async () => {
@@ -3285,6 +3347,79 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           code_environment_id: 'removed-vm',
           code_workspace_id: 'project-a',
         }),
+      );
+    });
+
+    describe('disabled additional workspace defaults', () => {
+      let configuration;
+
+      beforeEach(() => {
+        mockReq.config = {
+          endpoints: {
+            agents: {
+              statefulCodeSessions: {
+                environments: [
+                  {
+                    id: 'attached-vm',
+                    name: 'Attached VM',
+                    type: 'attached',
+                    baseURL: 'https://bridge.example.com/v1',
+                    configSchema: { workspaces: { allowAdditionalWorkspaces: false } },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        configuration = {
+          name: 'Agent with additional workspace defaults',
+          provider: 'openai',
+          model: 'gpt-4',
+          code_environment_id: 'attached-vm',
+          code_workspace_id: 'primary',
+          code_additional_workspace_ids: ['additional'],
+        };
+      });
+
+      test.each(['create', 'duplicate', 'revert'])(
+        'rejects %s without persisting disabled additional workspace defaults',
+        async (operation) => {
+          let source;
+          if (operation === 'create') {
+            mockReq.body = configuration;
+            await createAgentHandler(mockReq, mockRes);
+          } else {
+            source = await Agent.create({
+              id: `agent_${uuidv4()}`,
+              author: mockReq.user.id,
+              ...(operation === 'duplicate'
+                ? configuration
+                : {
+                    name: 'Current Agent',
+                    provider: 'openai',
+                    model: 'gpt-4',
+                    versions: [configuration],
+                  }),
+            });
+            mockReq.params.id = source.id;
+            if (operation === 'duplicate') {
+              await duplicateAgentHandler(mockReq, mockRes);
+            } else {
+              mockReq.body = { version_index: 0 };
+              await revertAgentVersionHandler(mockReq, mockRes);
+            }
+          }
+
+          expect(mockRes.status).toHaveBeenCalledWith(400);
+          expect(mockRes.json).toHaveBeenCalledWith({
+            error:
+              'Additional workspace defaults require distinct workspaces on an enabled attached machine with an explicit default workspace',
+          });
+          expect(await Agent.countDocuments()).toBe(source ? 1 : 0);
+          if (source) {
+            expect(await Agent.findOne({ id: source.id }).lean()).toEqual(source.toObject());
+          }
+        },
       );
     });
 
@@ -5213,6 +5348,28 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
     });
 
+    test('createAgentHandler should return 403 without VIEW on a subagent and create nothing', async () => {
+      mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+      mockReq.body = {
+        name: 'Subagent Parent',
+        provider: 'openai',
+        model: 'gpt-4',
+        subagents: { enabled: true, allowSelf: false, agent_ids: [targetAgent.id] },
+      };
+
+      await createAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'You do not have access to one or more agents referenced in subagents',
+        agent_ids: [targetAgent.id],
+      });
+      expect(getResourcePermissionsMap).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: mockReq.user.id, resourceType: ResourceType.AGENT }),
+      );
+      await expect(Agent.countDocuments({ name: 'Subagent Parent' })).resolves.toBe(0);
+    });
+
     test('createAgentHandler should rewrite a graph self placeholder to the generated ID', async () => {
       mockReq.config = {
         endpoints: { agents: { capabilities: ['subagents'] } },
@@ -5801,9 +5958,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           expect(mockRes.status).not.toHaveBeenCalledWith(403);
           const updated = mockRes.json.mock.calls[0][0];
           expect(updated.instructionsPrompt).toEqual(exactLink);
-          expect(
-            updated.versions.every((version) => version.instructionsPrompt?.restricted !== true),
-          ).toBe(true);
+          expect(updated).not.toHaveProperty('versions');
           mockRes.json.mockClear();
           await getAgentVersionsHandler(mockReq, mockRes);
           const versions = mockRes.json.mock.calls[0][0];
@@ -6182,7 +6337,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       });
 
-      test('redacts an inaccessible link inside versions[] in the PATCH response, without touching the persisted snapshot', async () => {
+      test('sends no versions[] in the PATCH response and redacts an inaccessible link in the history read, without touching the persisted snapshot', async () => {
         const { groupId: restrictedGroupId } = await createPromptGroupFixture(
           'Restricted History Group',
         );
@@ -6216,9 +6371,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         expect(mockRes.status).not.toHaveBeenCalledWith(403);
         const response = mockRes.json.mock.calls[0][0];
+        expect(response).not.toHaveProperty('versions');
+        expect(response.version).toBe(2);
+        mockRes.json.mockClear();
+        await getAgentVersionsHandler(mockReq, mockRes);
+        const versions = mockRes.json.mock.calls[0][0];
         // The agent carries no current link at all, so the redacted snapshot's link
         // cannot match it.
-        expect(response.versions[0].instructionsPrompt).toEqual({
+        expect(versions[0].instructionsPrompt).toEqual({
           source: 'native',
           restricted: true,
           matchesCurrent: false,
@@ -6227,7 +6387,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(persisted.versions[0].instructionsPrompt.groupId).toBe(restrictedGroupId);
       });
 
-      test('keeps a viewable link inside versions[] intact in the PATCH response', async () => {
+      test('keeps a viewable link inside versions[] intact in the history read after a PATCH', async () => {
         const { groupId } = await createPromptGroupFixture('Visible History Group');
         mockGroupVisibility(new Set([groupId]));
         const versionInstructionsPrompt = {
@@ -6259,7 +6419,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         await updateAgentHandler(mockReq, mockRes);
 
         const response = mockRes.json.mock.calls[0][0];
-        expect(response.versions[0].instructionsPrompt).toEqual(versionInstructionsPrompt);
+        expect(response).not.toHaveProperty('versions');
+        mockRes.json.mockClear();
+        await getAgentVersionsHandler(mockReq, mockRes);
+        const versions = mockRes.json.mock.calls[0][0];
+        expect(versions[0].instructionsPrompt).toEqual(versionInstructionsPrompt);
       });
 
       describe('save-time content scan when a link governs the agent', () => {

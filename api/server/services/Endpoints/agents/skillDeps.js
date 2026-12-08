@@ -248,6 +248,7 @@ function buildAgentToolContext({ agent, config }) {
      *  `agentToolContexts` is the one map that holds every agent — including
      *  pure subagents pruned from `agentConfigs` — so usage can be priced with
      *  the producing agent's config in multi-endpoint graphs. */
+    endpoint: config.endpoint,
     endpointTokenConfig: config.endpointTokenConfig,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,

@@ -350,7 +350,21 @@ test('setup is three steps: create the app, add credentials, review and activate
   // The bar starts empty on the first step, then half, then full.
   const bar = within(dialog).getByRole('progressbar', { name: 'com_ui_channels_setup_progress' });
   expect(bar).toHaveAttribute('aria-valuenow', '0');
-  expect(bar.firstElementChild).toHaveClass('transition-all', 'duration-500', 'ease-out');
+  expect(bar.firstElementChild).toHaveClass(
+    'w-full',
+    'origin-left',
+    'dir-rtl:origin-right',
+    'transition-transform',
+    'duration-250',
+    'ease-(--resize-ease)',
+    'motion-reduce:transition-none',
+  );
+  expect(bar.firstElementChild).not.toHaveClass('transition-all');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0)' });
+  const fallbackToggle = within(dialog).getByRole('button', {
+    name: 'com_ui_channels_manifest_fallback',
+  });
+  expect(fallbackToggle.querySelector('svg')).toHaveClass('motion-reduce:transition-none');
   const create = within(dialog).getByRole('link', { name: /com_ui_channels_create_in_slack/ });
   expect(create.getAttribute('href')).toContain(
     'https://api.slack.com/apps?new_app=1&manifest_json=',
@@ -372,6 +386,7 @@ test('setup is three steps: create the app, add credentials, review and activate
   // 2: credentials, which survive going back and forward
   await next(user);
   expect(bar).toHaveAttribute('aria-valuenow', '50');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0.5)' });
   expect(current()).toHaveTextContent('com_ui_channels_step_credentials');
   expect(within(dialog).getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
   // Each field previews the shape of its value before typing.

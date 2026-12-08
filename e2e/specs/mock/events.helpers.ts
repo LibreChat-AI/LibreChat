@@ -527,13 +527,13 @@ export async function stage(
   return { userId, agent, connection, cleanup };
 }
 
-/** Opens the agent builder on the agent and returns its Events section. */
+/** Opens the agent builder on the agent and returns its Automations section. */
 export async function openEvents(page: Page, agentName: string): Promise<Locator> {
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-  const region = page.getByRole('region', { name: 'Events' });
+  const region = page.getByRole('region', { name: 'Automations', exact: true });
   await region.scrollIntoViewIfNeeded();
   return region;
 }

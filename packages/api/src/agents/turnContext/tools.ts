@@ -9,7 +9,8 @@ import type { LCTool, LCToolRegistry, ToolDispatchOptions } from '@librechat/age
 import type { ContextEntry, ContextSource, TurnContextAgent } from './registry';
 import { builtinCapability, builtinRank, isUndispatchable, schemaProfile } from './builtins';
 import { getToolDefinition } from '~/tools/registry/definitions';
-import { formatMCPServerInstructions, sortNames } from '~/mcp/utils';
+import { formatMCPServerInstructions } from '~/mcp/utils';
+import { sortNames } from '~/agents/promptCache';
 import { toolkitParent } from '~/tools/toolkits/mapping';
 
 /**
