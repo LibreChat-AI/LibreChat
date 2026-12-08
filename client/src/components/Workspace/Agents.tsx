@@ -16,12 +16,12 @@ import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanel
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
-import EdgeFades from '~/components/ui/EdgeFades';
-import useScrollFade from '~/hooks/useScrollFade';
 import { NoMatches } from '~/components/ui';
 import { TileGrid, Tile } from './Tile';
+import { cn } from '~/utils';
 
 /** The editor lays out the whole page itself: its form, its preview and its own bar. */
 function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) => void }) {
@@ -39,7 +39,6 @@ function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) =
 
 export default function Agents() {
   const localize = useLocalize();
-  const { attach: attachFades, hasMore, hasAbove } = useScrollFade<HTMLDivElement>();
   const [params, setParams] = useSearchParams();
   const agentId = params.get('agent');
   /* The editor stays mounted when the URL follows it, as when a new agent is stored and the
@@ -151,7 +150,7 @@ export default function Agents() {
       ) : (
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div ref={attachFades} className="min-h-0 flex-1 overflow-y-auto">
+            <div className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}>
               {agents.isLoading && !offline && (
                 <div className="flex justify-center py-10">
                   <Spinner aria-label={localize('com_ui_loading')} />
@@ -208,7 +207,7 @@ export default function Agents() {
               )}
               {rows.length > 0 && agents.isError && errorCard}
             </div>
-            <EdgeFades above={hasAbove} below={hasMore} surface="page" />
+            <EdgeFades surface="page" />
           </div>
         </>
       )}

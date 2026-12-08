@@ -1,8 +1,8 @@
 import React from 'react';
 import type { ReactNode } from 'react';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { useLocalize, useScrollFade } from '~/hooks';
-import EdgeFades from './EdgeFades';
+import EdgeFades, { fadeInset } from './EdgeFades';
+import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 /**
@@ -12,7 +12,8 @@ import { cn } from '~/utils';
  * replacing them with a skeleton.
  *
  * Forwards a ref to the scroll container so panels that fetch on scroll can
- * attach their listener.
+ * attach their listener. It never scrolls sideways: content wider than the panel scrolls
+ * inside its own region instead of sliding the whole column.
  */
 const PanelContent = React.forwardRef<
   HTMLDivElement,
@@ -28,20 +29,6 @@ const PanelContent = React.forwardRef<
 >(({ isLoading, isEmpty, skeleton, empty, children, className }, ref) => {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const { attach, hasMore, hasAbove } = useScrollFade<HTMLDivElement>();
-
-  /** The caller's ref and the fade's both need the same node. */
-  const setNode = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      attach(node);
-      if (typeof ref === 'function') {
-        ref(node);
-      } else if (ref) {
-        ref.current = node;
-      }
-    },
-    [attach, ref],
-  );
 
   const renderContent = () => {
     if (isLoading) {
@@ -64,10 +51,11 @@ const PanelContent = React.forwardRef<
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        ref={setNode}
+        ref={ref}
         aria-busy={isLoading}
         className={cn(
-          'min-h-0 flex-1 overflow-y-auto',
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto',
+          fadeInset,
           className,
           /* The page column already sets the inset a narrow sidebar adds per panel. */
           workspace && 'px-0',
@@ -75,7 +63,7 @@ const PanelContent = React.forwardRef<
       >
         {renderContent()}
       </div>
-      <EdgeFades above={hasAbove} below={hasMore} surface={workspace ? 'page' : 'sidebar'} />
+      <EdgeFades surface={workspace ? 'page' : 'sidebar'} />
     </div>
   );
 });

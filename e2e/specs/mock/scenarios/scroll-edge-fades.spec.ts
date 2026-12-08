@@ -48,26 +48,36 @@ async function longMemories(page: Page) {
   });
 }
 
-test('a scrolled panel fades the edge it continues past, top as well as bottom @scenario:scroll-edge-fades', async ({
+test('the edge fades of a panel cover only its padding at rest, and it never scrolls sideways @scenario:scroll-edge-fades', async ({
   page,
 }) => {
   await longMemories(page);
   await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
   await openPanel(page, 'memories', 'Memories');
-  await expect(page.getByText('note_0', { exact: true })).toBeVisible({ timeout: 10_000 });
+  const first = page.getByText('note_0', { exact: true });
+  const last = page.getByText('note_29', { exact: true });
+  await expect(first).toBeVisible({ timeout: 10_000 });
 
   const scroller = page
     .locator('[aria-busy="false"].overflow-y-auto')
     .filter({ visible: true })
     .first();
   const fades = scroller.locator('xpath=..').locator(':scope > [aria-hidden="true"]');
-  const opacity = (index: number) =>
-    fades.nth(index).evaluate((node) => getComputedStyle(node).opacity);
+  const box = async (locator: typeof first) => (await locator.boundingBox())!;
 
-  await expect.poll(() => opacity(0)).toBe('0');
-  await expect.poll(() => opacity(1)).toBe('1');
+  /** At rest the first row starts below the top fade, so nothing reads as faded. */
+  const top = await box(fades.nth(0));
+  expect((await box(first)).y).toBeGreaterThanOrEqual(top.y + top.height);
 
+  /** Scrolled to the end, the last row ends above the bottom fade. */
   await scroller.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
-  await expect.poll(() => opacity(0)).toBe('1');
-  await expect.poll(() => opacity(1)).toBe('0');
+  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  const bottom = await box(fades.nth(1));
+  const end = await box(last);
+  expect(end.y + end.height).toBeLessThanOrEqual(bottom.y);
+
+  /** A sideways trackpad scroll leaves the column where it is. */
+  await page.mouse.move(top.x + top.width / 2, top.y + 120);
+  await page.mouse.wheel(200, 0);
+  await expect.poll(() => scroller.evaluate((node) => node.scrollLeft)).toBe(0);
 });

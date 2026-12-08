@@ -9,12 +9,11 @@ import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import { isAlphabeticalSort } from '~/components/Conversations/chatFilters';
 import { GridHeading, NoMatches, VirtualGrid } from '~/components/ui';
 import { DateLabel } from '~/components/Conversations/Conversations';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import Convo from '~/components/Conversations/Convo';
-import EdgeFades from '~/components/ui/EdgeFades';
-import useScrollFade from '~/hooks/useScrollFade';
+import { cn, groupConversations } from '~/utils';
 import { useActiveJobs } from '~/data-provider';
-import { groupConversations } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** A tile is a 40px mark beside three lines of text, plus its padding. */
@@ -88,15 +87,6 @@ function ChatList({
   );
   const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const { attach, hasMore, hasAbove } = useScrollFade<HTMLDivElement>();
-  /** The grid measures against the same node the fades watch. */
-  const setScroller = useCallback(
-    (node: HTMLDivElement | null) => {
-      scrollerRef.current = node;
-      attach(node);
-    },
-    [attach],
-  );
   const scrollKeyRef = useRef(scrollKey);
   scrollKeyRef.current = scrollKey;
   /** The scroller reports 0 while it mounts, before the saved place is applied.
@@ -273,8 +263,8 @@ function ChatList({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        ref={setScroller}
-        className="min-h-0 flex-1 overflow-y-auto"
+        ref={scrollerRef}
+        className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}
         aria-busy={isLoading || isFetchingNextPage}
         onScroll={(event) => {
           if (restoredKeyRef.current === scrollKeyRef.current) {
@@ -285,7 +275,7 @@ function ChatList({
       >
         {body}
       </div>
-      <EdgeFades above={hasAbove} below={hasMore} surface="page" />
+      <EdgeFades surface="page" />
     </div>
   );
 }

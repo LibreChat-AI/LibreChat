@@ -22,7 +22,6 @@ import {
   useAuthContext,
   useLocalStorage,
   useNavScrolling,
-  useScrollFade,
   useProjectsAccess,
 } from '~/hooks';
 import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
@@ -32,12 +31,12 @@ import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
-import { collectPinnedConversations } from '~/utils';
+import { cn, collectPinnedConversations } from '~/utils';
 import SearchBar from '~/components/Nav/SearchBar';
-import EdgeFades from '~/components/ui/EdgeFades';
 import store from '~/store';
 
 const chatsHeaderTrailing = <ChatFilterMenu />;
@@ -217,20 +216,6 @@ const ConversationsSection = memo(() => {
    *  as a single surface: the chats list is virtualized against this viewport
    *  rather than scrolling inside a pane of its own. */
   const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
-  const {
-    attach: attachScrollFade,
-    hasMore: hasMoreBelow,
-    hasAbove: hasMoreAbove,
-  } = useScrollFade<HTMLDivElement>();
-  /** The viewport is both the element sections measure against and the one that
-   *  scrolls, so the fade and the state setter share one callback ref. */
-  const setScrollViewportNode = useCallback(
-    (node: HTMLDivElement | null) => {
-      setScrollViewport(node);
-      attachScrollFade(node);
-    },
-    [attachScrollFade],
-  );
   const [scrollContent, setScrollContent] = useState<HTMLDivElement | null>(null);
 
   /** Searching replaces what the surface holds: Projects and Pinned leave and
@@ -279,8 +264,11 @@ const ConversationsSection = memo(() => {
             )}
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div
-                ref={setScrollViewportNode}
-                className="min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto"
+                ref={setScrollViewport}
+                className={cn(
+                  'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
+                  fadeInset,
+                )}
               >
                 {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats
                 list still claims the space below them when there is little to show. */}
@@ -323,7 +311,7 @@ const ConversationsSection = memo(() => {
                   />
                 </div>
               </div>
-              <EdgeFades above={hasMoreAbove} below={hasMoreBelow} surface="sidebar" />
+              <EdgeFades surface="sidebar" />
             </div>
           </>
         )}
