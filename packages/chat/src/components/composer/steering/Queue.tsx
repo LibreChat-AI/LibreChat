@@ -510,6 +510,12 @@ function QueueRow({
    *  exactly when cutting the reply short is wanted, and the epoch window is
    *  short enough that appearing and vanishing again just reads as a flicker. */
   const showEscalate = !isRecovered && (steering.pausedOnApproval || steering.duringRunActive);
+  let sendTitle: string | undefined;
+  if (steering.stopping) {
+    sendTitle = localize('com_ui_send_now_stopping');
+  } else if (!steering.canSendQueuedNow || reasoningRequiresNewGeneration) {
+    sendTitle = localize('com_ui_send_now_paused');
+  }
 
   /** The user's own hold keeps a row out of the run-end drain; a hold placed by a
    *  rejected steer belongs to its failure surface and is not released from here. */
@@ -699,7 +705,11 @@ function QueueRow({
         </IconButton>
         <QueuedIcon
           warning={isRejected || isUnconfirmed || isIndeterminate}
-          hint={steering.duringRunActive ? localize('com_ui_steer_queued_info') : undefined}
+          hint={
+            steering.duringRunActive && !steering.stopping
+              ? localize('com_ui_steer_queued_info')
+              : undefined
+          }
         />
         <span className="text-text-primary min-w-0 flex-1 truncate" title={message.text}>
           {message.text}
@@ -758,11 +768,7 @@ function QueueRow({
               shape="theme"
               disabled={sendDisabled}
               aria-disabled={sendDisabled}
-              title={
-                !steering.canSendQueuedNow || reasoningRequiresNewGeneration
-                  ? localize('com_ui_send_now_paused')
-                  : undefined
-              }
+              title={sendTitle}
               onClick={() => steering.sendQueuedNow(message)}
               className="shrink-0 disabled:pointer-events-auto disabled:cursor-not-allowed"
             >

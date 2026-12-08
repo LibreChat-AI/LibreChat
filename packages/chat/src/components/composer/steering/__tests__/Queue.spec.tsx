@@ -313,6 +313,22 @@ describe('Queue', () => {
     expect(mockSendQueuedNow).not.toHaveBeenCalled();
   });
 
+  it('holds send now until a stopped run has released, without promising a send at its end', () => {
+    renderQueue(
+      [queued()],
+      steeringWith({ stopping: true, canSteer: false, canSendQueuedNow: false }),
+    );
+    const sendButton = screen.getByRole('button', { name: 'Send now' });
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).toHaveAttribute('title', 'Available once the response has stopped');
+    expect(
+      screen.queryByRole('img', { name: 'Sends when this response finishes' }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(sendButton);
+    expect(mockSendQueuedNow).not.toHaveBeenCalled();
+  });
+
   /* Answer mode (and Assistants still generating) leave duringRunActive false
      while isSubmitting is true; sendQueuedNow would no-op, so the control must
      not look actionable. */

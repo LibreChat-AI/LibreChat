@@ -37,6 +37,7 @@ import {
   settledQueuedTurnReceiptsByConvoId,
   queuedMessagesByConvoId,
   pendingRunEndByConvoId,
+  stopRequestedByConvoId,
   drainAfterAbortByIndex,
   runEndByIndex,
   resetQueueFamilies,
@@ -3098,6 +3099,105 @@ describe('useSteering', () => {
       expect(result.current.queue).toEqual([queued]);
       expect(sendNow).not.toHaveBeenCalled();
       expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    it('sends a queued item as a new turn, not a steer, once a stopped run releases', () => {
+      const params: HookParams = {};
+      const { result, rerender, sendNow } = setupWithState(params, () => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
+      });
+      act(() => {
+        result.current.steering.enqueue('after the stop');
+      });
+      const queued = result.current.queue[0];
+
+      expect(result.current.steering.stopping).toBe(true);
+      expect(result.current.steering.canSteer).toBe(false);
+      expect(result.current.steering.canSendQueuedNow).toBe(false);
+      expect(result.current.steering.effectiveAction).toBe('queue');
+      act(() => {
+        result.current.steering.sendQueuedNow(queued);
+        expect(result.current.steering.interruptSteer('cut it short')).toBe(false);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([queued]);
+
+      params.isSubmitting = false;
+      rerender();
+      expect(result.current.steering.stopping).toBe(false);
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+      act(() => {
+        result.current.steering.sendQueuedNow(result.current.queue[0]);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).toHaveBeenCalledWith(
+        'after the stop',
+        [],
+        expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
+      );
+      expect(result.current.queue).toEqual([]);
+    });
+
+    it('still steers into a newer run than the one that was stopped', () => {
+      const { result } = setupWithState({}, () => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 40 });
+      });
+      expect(result.current.steering.stopping).toBe(false);
+      expect(result.current.steering.canSteer).toBe(true);
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+    });
+
+    it('decides a server row’s send on the run state after its cancel, not at the click', async () => {
+      let confirmCancel: (receipt: { status: 'cancelled' }) => void = () => undefined;
+      mockCancelQueuedTurn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            confirmCancel = resolve;
+          }),
+      );
+      const params: HookParams = {};
+      const { result, rerender, sendNow } = setupWithState(params);
+      const item: QueuedMessage = {
+        id: 'server-row',
+        text: 'sent before the stop',
+        createdAt: 1,
+        clientRequestId: 'client-server-row',
+        expectedPredecessorCreatedAt: 41,
+        server: { id: 'queued-turn-1', status: 'queued' },
+      };
+      act(() => {
+        result.current.setQueue([item]);
+      });
+      expect(result.current.steering.canSendQueuedNow).toBe(true);
+      act(() => {
+        result.current.steering.sendQueuedNow(item);
+      });
+      act(() => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
+      });
+      await act(async () => {
+        confirmCancel({ status: 'cancelled' });
+      });
+
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).not.toHaveBeenCalled();
+      expect(result.current.queue).toEqual([
+        expect.objectContaining({ id: 'server-row', text: 'sent before the stop' }),
+      ]);
+      expect(result.current.queue[0].server).toBeUndefined();
+
+      params.isSubmitting = false;
+      rerender();
+      act(() => {
+        result.current.steering.sendQueuedNow(result.current.queue[0]);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(sendNow).toHaveBeenCalledWith(
+        'sent before the stop',
+        [],
+        expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
+      );
     });
 
     it('does not lose a second queued item clicked before submitting state renders', () => {
