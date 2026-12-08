@@ -29,28 +29,32 @@ const envKeys = [
 ];
 const originalEnv = process.env;
 
-async function runMemory(overrides: Partial<Parameters<typeof createMemoryProcessor>[0]> = {}) {
+type ProcessorArgs = Parameters<typeof createMemoryProcessor>[0];
+
+const processorArgs = (overrides: Partial<ProcessorArgs> = {}): ProcessorArgs => ({
+  res: { write: jest.fn() } as unknown as Response,
+  userId: 'user-1',
+  user: { id: 'user-1', email: 'memory@example.com', role: 'USER' } as IUser,
+  messageId: 'message-1',
+  conversationId: 'conversation-1',
+  config: { llmConfig: { provider: Providers.OPENAI, model: 'memory-model' } },
+  memoryMethods: {
+    setMemory: jest.fn(),
+    deleteMemory: jest.fn(),
+    getUserMemories: jest.fn(),
+    getFormattedMemories: jest.fn().mockResolvedValue({
+      withKeys: '',
+      withoutKeys: '',
+      totalTokens: 0,
+    }),
+  },
+  ...overrides,
+});
+
+async function runMemory(overrides: Partial<ProcessorArgs> = {}) {
   const processStream = jest.fn().mockResolvedValue('done');
   const create = jest.spyOn(Run, 'create').mockResolvedValue({ processStream } as never);
-  const [, processMemory] = await createMemoryProcessor({
-    res: { write: jest.fn() } as unknown as Response,
-    userId: 'user-1',
-    user: { id: 'user-1', email: 'memory@example.com', role: 'USER' } as IUser,
-    messageId: 'message-1',
-    conversationId: 'conversation-1',
-    config: { llmConfig: { provider: Providers.OPENAI, model: 'memory-model' } },
-    memoryMethods: {
-      setMemory: jest.fn(),
-      deleteMemory: jest.fn(),
-      getUserMemories: jest.fn(),
-      getFormattedMemories: jest.fn().mockResolvedValue({
-        withKeys: '',
-        withoutKeys: '',
-        totalTokens: 0,
-      }),
-    },
-    ...overrides,
-  });
+  const [, processMemory] = await createMemoryProcessor(processorArgs(overrides));
   expect(processMemory).toBeDefined();
   await processMemory!([new HumanMessage('Synthetic memory input')]);
   expect(create).toHaveBeenCalledTimes(1);
@@ -146,27 +150,26 @@ describe('automatic memory tracing policy', () => {
     expect(stream.configurable.user_id).toBe('user-1');
   });
 
-  it.each([
-    ['temporary chat', { isTemporary: true }],
-    [
-      'forced ephemeral retention',
-      { appConfig: { interfaceConfig: { retentionMode: 'ephemeral' } } },
-    ],
-  ])(
-    'explicitly disables every trace destination for %s despite env credentials',
-    async (_name, options) => {
-      const { run } = await runMemory(options as Parameters<typeof runMemory>[0]);
-      expect(run.langfuse).toMatchObject({ enabled: false, deterministicTraceId: false });
-    },
-  );
-
-  it('honors explicit temporary-chat opt-in', async () => {
+  it('explicitly disables every trace destination under forced ephemeral retention', async () => {
     const { run } = await runMemory({
-      isTemporary: true,
-      appConfig: { langfuse: { trace: { temporaryChats: true } } } as AppConfig,
+      appConfig: { interfaceConfig: { retentionMode: 'ephemeral' } } as AppConfig,
     });
-    expect(run.langfuse).toMatchObject({ baseUrl: 'https://central.example.com' });
-    expect(run.langfuse?.enabled).not.toBe(false);
+    expect(run.langfuse).toMatchObject({ enabled: false, deterministicTraceId: false });
+  });
+
+  it.each([
+    ['without a tracing opt-in', {}],
+    [
+      'with temporary-chat tracing opted in',
+      { appConfig: { langfuse: { trace: { temporaryChats: true } } } as AppConfig },
+    ],
+  ])('runs no memory agent for a temporary chat %s', async (_name, overrides) => {
+    const create = jest.spyOn(Run, 'create');
+    const [, processMemory] = await createMemoryProcessor(
+      processorArgs({ isTemporary: true, ...overrides }),
+    );
+    expect(processMemory).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it.each([

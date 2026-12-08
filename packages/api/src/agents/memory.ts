@@ -46,6 +46,7 @@ import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
@@ -728,6 +729,10 @@ export async function isMemoryToolAllowed({
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
+  /** Temporary turns never change stored memories, whichever agent asks. */
+  if (isTemporaryTurn(req)) {
+    return false;
+  }
   const agentsCapabilities = req?.config?.endpoints?.[EModelEndpoint.agents]?.capabilities;
   if (
     !Array.isArray(agentsCapabilities) ||
@@ -1243,6 +1248,8 @@ export async function createMemoryProcessor({
   traceContext?: LangfuseTraceContext;
 }): Promise<
   | [undefined, undefined]
+  /** A temporary turn reads the memory context but gets no processor, so it writes nothing. */
+  | [string, undefined]
   | [
       string,
       (
@@ -1269,7 +1276,7 @@ export async function createMemoryProcessor({
       logger.error('[memory] Error loading automatic memory context', getSafeErrorMetadata(error));
       return undefined;
     }),
-    hasActivePiiPatterns(filters?.memories?.pii)
+    isTemporary !== true && hasActivePiiPatterns(filters?.memories?.pii)
       ? memoryMethods.getUserMemories({ userId, agentId })
       : Promise.resolve(undefined),
   ]);
@@ -1279,6 +1286,9 @@ export async function createMemoryProcessor({
     return [undefined, undefined];
   }
   const { withKeys, withoutKeys, totalTokens, tokenCountsByKey } = formatted;
+  if (isTemporary === true) {
+    return [withoutKeys, undefined];
+  }
 
   return [
     withoutKeys,
