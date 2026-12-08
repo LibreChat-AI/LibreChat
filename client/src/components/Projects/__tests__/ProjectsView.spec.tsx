@@ -4,6 +4,7 @@ import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ProjectsView from '../ProjectsView';
 import store from '~/store';
 
@@ -106,12 +107,15 @@ const createQueryClient = () =>
     },
   });
 
-const renderView = (queryClient = createQueryClient()) =>
+/** The page by default; `workspace: false` is the side panel. */
+const renderView = (queryClient = createQueryClient(), workspace = true) =>
   render(
     <QueryClientProvider client={queryClient}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
         <MemoryRouter>
-          <ProjectsView />
+          <WorkspaceContext.Provider value={workspace}>
+            <ProjectsView />
+          </WorkspaceContext.Provider>
         </MemoryRouter>
       </RecoilRoot>
     </QueryClientProvider>,
@@ -319,7 +323,9 @@ describe('ProjectsView', () => {
       <QueryClientProvider client={queryClient}>
         <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
           <MemoryRouter>
-            <ProjectsView />
+            <WorkspaceContext.Provider value={true}>
+              <ProjectsView />
+            </WorkspaceContext.Provider>
           </MemoryRouter>
         </RecoilRoot>
       </QueryClientProvider>,
@@ -362,5 +368,14 @@ describe('ProjectsView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_delete' }));
     expect(screen.getByRole('dialog', { name: 'delete-dialog' })).toHaveTextContent('Project 1');
+  });
+
+  it('opens a project from its side panel row', async () => {
+    handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
+
+    renderView(createQueryClient(), false);
+    fireEvent.click(await screen.findByRole('link', { name: 'Project 1' }));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-1'));
   });
 });
