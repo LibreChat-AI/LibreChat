@@ -1952,6 +1952,37 @@ export function getScheduleRunHistory(
   return request.get(endpoints.scheduleRuns(params));
 }
 
+export function getFixedSchedulePause(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<sch.TFixedSchedulePause> {
+  return request.get(endpoints.fixedSchedulePause(runId), { signal });
+}
+
+export function getFixedScheduleStop(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<sch.TFixedScheduleStop> {
+  return request.get(endpoints.fixedScheduleStop(runId), { signal });
+}
+
+export async function stopFixedSchedule(
+  runId: string,
+  conversationId: string,
+  stopRef: string,
+): Promise<void> {
+  const response = await request.authenticatedFetch(endpoints.fixedScheduleStop(runId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-librechat-fixed-stop-token': stopRef },
+    body: JSON.stringify({ conversationId }),
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error('Fixed schedule Stop failed'), {
+      response: { status: response.status },
+    });
+  }
+}
+
 export function queueLiveCompaction(payload: {
   conversationId: string;
   generationCreatedAt: number;

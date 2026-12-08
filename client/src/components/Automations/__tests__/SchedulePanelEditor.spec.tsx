@@ -106,6 +106,7 @@ jest.mock('librechat-data-provider', () => ({
     deleteSchedule: jest.fn(),
     runScheduleNow: jest.fn(),
     listAgents: jest.fn(),
+    listConversations: jest.fn(),
     getAgentById: jest.fn(),
     listProjects: jest.fn(),
     getStartupConfig: jest.fn(),
@@ -230,6 +231,48 @@ describe('SchedulePanelEditor', () => {
     }));
     service.runScheduleNow.mockResolvedValue({ started: true } as never);
     service.deleteSchedule.mockResolvedValue(undefined as never);
+  });
+
+  it('lets the owner opt into an eligible existing chat only on create', async () => {
+    const targetConversationId = '32c4f299-95af-45be-83ed-564370b6c036';
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, fixed: true },
+    });
+    service.listConversations.mockResolvedValue({
+      conversations: [
+        { conversationId: targetConversationId, title: 'Weekly planning', agent_id: 'agent-1' },
+        {
+          conversationId: 'expiring',
+          title: 'Expiring',
+          agent_id: 'agent-1',
+          retentionDeadline: '2030-01-01',
+        },
+        { conversationId: 'other', title: 'Other agent', agent_id: 'agent-2' },
+      ] as Awaited<ReturnType<typeof service.listConversations>>['conversations'],
+      nextCursor: null,
+    });
+    service.createSchedule.mockResolvedValueOnce({
+      ...sampleSchedule,
+      target: 'fixed',
+      targetConversationId,
+    });
+    renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Briefing' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), { target: { value: 'Summarize' } });
+    fireEvent.click(await screen.findByRole('combobox', { name: 'com_ui_schedule_destination' }));
+    const option = await screen.findByRole('option', { name: 'Weekly planning' });
+    expect(screen.queryByRole('option', { name: 'Expiring' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Other agent' })).not.toBeInTheDocument();
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(service.createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ target: 'fixed', targetConversationId }),
+      ),
+    );
+    expect(screen.queryByLabelText('com_ui_schedule_destination')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
   });
 
   it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {
@@ -519,6 +562,7 @@ describe('SchedulePanelEditor', () => {
     });
 
     const { jotaiStore } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    expect(screen.queryByLabelText('com_ui_schedule_destination')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release digest' } });
     fireEvent.change(screen.getByLabelText(/^Prompt/), {
       target: { value: 'Summarize release changes' },
@@ -536,6 +580,10 @@ describe('SchedulePanelEditor', () => {
 
     await waitFor(() => {
       expect(service.createSchedule).toHaveBeenCalledTimes(1);
+      expect(service.createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ target: 'new' }),
+      );
+      expect(service.createSchedule.mock.calls[0][0]).not.toHaveProperty('targetConversationId');
       expect(navigateAway).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();

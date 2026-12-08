@@ -468,6 +468,10 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
+export const chatResume = () => `${BASE_URL}/api/agents/chat/resume`;
+export const fixedScheduleStream = (conversationId: string) =>
+  `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
+
 export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
 
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
@@ -601,6 +605,10 @@ export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)
 /** One page of the caller's runs across their schedules, newest first. */
 export const scheduleRuns = (params: { before?: string; limit?: number } = {}) =>
   `${schedules()}/runs${buildQuery(params)}`;
+export const fixedSchedulePause = (runId: string) =>
+  `${schedules()}/runs/${encodeURIComponent(runId)}/pause`;
+export const fixedScheduleStop = (runId: string) =>
+  `${schedules()}/runs/${encodeURIComponent(runId)}/stop`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;

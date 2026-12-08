@@ -2,8 +2,8 @@ import { memo, useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
-import { useParams } from 'react-router-dom';
 import { Constants } from 'librechat-data-provider';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
 import {
   submissionByIndex,
@@ -20,7 +20,9 @@ import { AssistantsMapContext, useAssistantsMapContext } from '~/Providers/Assis
 import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { ComposerPreferencesContext } from '~/Providers/ComposerPreferencesContext';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
+import { FIXED_RUN_PARAM } from '~/components/Automations/fixed/route';
 import { ConversationFilesProvider } from '~/Providers/MediaContext';
+import FixedRunReview from '~/components/Automations/fixed/Review';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import { preloadMessages, renderMessages } from './Messages/load';
@@ -324,12 +326,16 @@ function ChatViewPane({
 function ChatView(props: ChatViewProps) {
   const { index = 0, historyReady = true } = props;
   const { conversationId } = useParams();
+  const [params] = useSearchParams();
 
   return (
     <ChatSessionProvider index={index} conversationId={conversationId} historyReady={historyReady}>
       <PlaygroundHost conversationId={conversationId}>
         <ChatViewPane {...props} conversationId={conversationId} />
       </PlaygroundHost>
+      {index === 0 && params.has(FIXED_RUN_PARAM) && (
+        <FixedRunReview conversationId={conversationId} pending={props.routePending} />
+      )}
     </ChatSessionProvider>
   );
 }

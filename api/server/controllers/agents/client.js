@@ -215,6 +215,7 @@ const {
   attachSubagentContent,
   getDynamicToolContexts,
   getSafeErrorMetadata,
+  fixedPauseExecution,
   createInitializedAgentContextFingerprint,
   getTemporalAgentInstructions,
   createSkillContentDigest,
@@ -4099,6 +4100,7 @@ class AgentClient extends BaseClient {
     }
     const pauseProjection = {
       expectedCreatedAt: this.jobCreatedAt,
+      ...fixedPauseExecution(staged.streamId, this.providerExecutionId),
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,

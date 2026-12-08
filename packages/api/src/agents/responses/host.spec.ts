@@ -151,6 +151,7 @@ async function fixture(
     execution: AgentExecutionEnrollment,
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
   let beforeReservation: (() => Promise<void>) | undefined;
+  let onExecution: ((execution: Promise<void>) => void) | undefined;
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
     decisions,
@@ -211,7 +212,7 @@ async function fixture(
         requestedStore: true,
         logger: { error: (message, metadata) => errors.push({ message, metadata }) },
       });
-      await executeAgentRun({
+      const execution = executeAgentRun({
         envelope,
         runId: runtime.responseId,
         conversationId: continuation.conversationId,
@@ -270,6 +271,8 @@ async function fixture(
           errors.push(error);
         },
       });
+      onExecution?.(execution);
+      await execution;
     },
     retrieve: (req, res) => {
       ordinaryRetrievals.push(req.params.id);
@@ -361,6 +364,9 @@ async function fixture(
       beforeReservation = callback;
     },
     stopQueue: () => service.stop(),
+    observeExecution: (observe: NonNullable<typeof onExecution>) => {
+      onExecution = observe;
+    },
     client,
     credential,
     inputs,
@@ -729,6 +735,11 @@ it('accepts a durable owner decision and recovers publication without resubmitti
 
 it('does not publish a completed response while its provider has durably paused for review', async () => {
   const f = await fixture();
+  const worker = Promise.withResolvers<void>();
+  void worker.promise.catch(() => {});
+  const persisted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.observeExecution((execution) => worker.resolve(execution));
   f.setGenerate(async (_signal, _context, execution) => {
     const job = await GenerationJobManager.getJob(execution.runId);
     if (!job?.metadata.conversationId) throw new Error('Missing admitted conversation');
@@ -799,6 +810,8 @@ it('does not publish a completed response while its provider has durably paused 
             },
           ]);
         }
+        persisted.resolve();
+        await release.promise;
       }))
     )
       throw new Error('Pause admission failed');
@@ -808,19 +821,23 @@ it('does not publish a completed response while its provider has durably paused 
     .post('/api/agents/v1/responses')
     .auth(f.credential.key, { type: 'bearer' })
     .send({ model: 'agent', input: 'Ask a question', background: true, store: true })
-    .expect(202);
-  let job = await GenerationJobManager.getJob(created.body.id);
-  for (
-    let attempt = 0;
-    attempt < 150 &&
-    (job?.status !== 'requires_action' ||
-      job.metadata.terminalPersistencePending !== false ||
-      job.metadata.providerDrained !== true);
-    attempt++
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    job = await GenerationJobManager.getJob(created.body.id);
+    .expect(202)
+    .catch((error: unknown) => {
+      release.resolve();
+      throw error;
+    });
+  try {
+    await Promise.race([persisted.promise, worker.promise]);
+    expect(await GenerationJobManager.getJob(created.body.id)).toMatchObject({
+      status: 'requires_action',
+      metadata: { providerDrained: false, terminalPersistencePending: true },
+    });
+  } finally {
+    release.resolve();
   }
+  // HTTP 202 only acknowledges admission. Await the worker's actual settlement.
+  await worker.promise;
+  const job = await GenerationJobManager.getJob(created.body.id);
   expect(job).toMatchObject({
     status: 'requires_action',
     metadata: { providerDrained: true, terminalPersistencePending: false },

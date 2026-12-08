@@ -32,6 +32,7 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
   createSubscriptionGrantStorage,
@@ -39,6 +40,11 @@ export {
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
 export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export {
+  fixedOccurrenceToken,
+  withFixedScheduleWriter,
+  FixedScheduleConflict,
+} from './methods/fixedSchedule';
 export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
@@ -213,6 +219,7 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';

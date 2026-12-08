@@ -58,6 +58,7 @@ jest.mock('@librechat/data-schemas', () => ({
   createModels: () => new Proxy({}, { get: (_target, prop) => mockModelFor(prop) }),
   createMethods: (_mongoose, deps) => ({ ...mockMethods, ...deps.toolFavorites }),
   createToolFavoriteMethods: () => mockMongoFavorites,
+  createFixedScheduleHold: () => ({ claim: jest.fn() }),
   runAsSystem: (operation) => operation(),
   tenantStorage: mockTenantStorage,
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),

@@ -220,6 +220,7 @@ jest.mock('~/server/services/MCPRequestContext', () => ({
 }));
 
 // Import after mocks
+const { tenantStorage } = require('@librechat/data-schemas');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
 const { captureCodeExecutionApprovalBinding } = require('@librechat/api');
 
@@ -505,7 +506,9 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       tenantStorage.run({ userId: req.user.id, tenantId: req.user.tenantId }, next);
     });
     app.post('/api/agents/chat/resume', (req, res, next) =>
-      ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
+      tenantStorage.run({ userId: USER_ID, tenantId: TENANT_ID }, () =>
+        ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
+      ),
     );
   });
 

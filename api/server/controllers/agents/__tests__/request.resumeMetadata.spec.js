@@ -259,6 +259,13 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
+  createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
+  admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
+  bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
+  canSettleScheduleInitialization:
+    jest.requireActual('@librechat/api').canSettleScheduleInitialization,
+  loadFixedOccurrence: jest.requireActual('@librechat/api').loadFixedOccurrence,
   beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
   sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
   publishHandoffTerminal: jest.requireActual('@librechat/api').publishHandoffTerminal,
@@ -5480,7 +5487,8 @@ describe('ResumableAgentController resume metadata', () => {
       body: {
         text: 'Read',
         messageId: 'read',
-        conversationId: 'conversation-123',
+        conversationId: 'new',
+        newConversationId: 'conversation-123',
         scheduleId: 'schedule',
         scheduledFor: '2026-10-03T00:00:00.000Z',
         endpointOption: { endpoint: 'agents', agent_id: 'root' },
@@ -5749,7 +5757,7 @@ describe('ResumableAgentController resume metadata', () => {
     async (_label, content, outcome) => {
       const userMessage = {
         messageId: 'user-msg',
-        parentMessageId: 'parent-msg',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
         conversationId: 'conversation-123',
         text: 'Run the scheduled digest.',
       };
@@ -5792,7 +5800,8 @@ describe('ResumableAgentController resume metadata', () => {
           text: userMessage.text,
           messageId: userMessage.messageId,
           parentMessageId: userMessage.parentMessageId,
-          conversationId: 'conversation-123',
+          conversationId: 'new',
+          newConversationId: 'conversation-123',
           scheduleId: 'schedule-1',
           scheduledFor: '2026-08-17T12:00:00.000Z',
           endpointOption: { endpoint: 'agents', agent_id: 'agent-1' },

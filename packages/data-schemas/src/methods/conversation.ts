@@ -35,6 +35,7 @@ import type {
   IUser,
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import type { MessageMethods } from './message';
 import {
   MAX_EXCLUDED_FILES,
@@ -71,7 +72,9 @@ import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
+import { fixedScheduleClaim } from './fixedSchedule';
 import logger from '~/config/winston';
 
 const ACTOR_CHECKPOINT_FIELDS = [
@@ -828,7 +831,8 @@ export interface ConversationMethods {
 }
 
 export interface ConversationMethodDeps
-  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'> {
+  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'>,
+    FixedScheduleWrites {
   /** Private data-schemas transaction for canonical response turn saves. */
   saveSession?: ClientSession;
   searchMessages?: MessageMethods['searchMessages'];
@@ -856,6 +860,7 @@ export function createConversationMethods(
   const { convertToTemporary, stampForcedRetention } = createConversationRetention(
     mongoose,
     deps?.saveSession,
+    deps,
   );
   const allowSharedLinks = deps?.allowSharedLinks !== false;
   const prepareResponseReplacement = createResponseConversationReplacement(mongoose);
@@ -2571,6 +2576,7 @@ export function createConversationMethods(
     },
     metadata?: Parameters<ConversationMethods['saveConvo']>[2],
   ) {
+    const claim = fixedScheduleClaim(deps);
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
       metadata?.noUpsert !== true
@@ -2618,7 +2624,13 @@ export function createConversationMethods(
       delete update.codeEnvironmentMode;
       delete update.codeWorkspaces;
       stripActorCheckpointFields(update);
-      stripFields(update, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
+      stripFields(update, [
+        'retentionAligned',
+        'retentionTags',
+        'retentionDeadline',
+        'fixedScheduleHold',
+        'fixedScheduleClaim',
+      ]);
       if (appendMessageIds == null) {
         update.messages = await getMessages({ conversationId, user: userId }, '_id');
       } else {
@@ -2640,7 +2652,13 @@ export function createConversationMethods(
       delete unsetFields.codeEnvironmentMode;
       delete unsetFields.codeWorkspaces;
       stripActorCheckpointFields(unsetFields);
-      stripFields(unsetFields, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
+      stripFields(unsetFields, [
+        'retentionAligned',
+        'retentionTags',
+        'retentionDeadline',
+        'fixedScheduleHold',
+        'fixedScheduleClaim',
+      ]);
       let chatProjectIdOnInsert: string | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
       const candidate = strictProject?.id ?? update.chatProjectId;
@@ -2727,6 +2745,11 @@ export function createConversationMethods(
 
       const responseDeadline =
         update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt;
+      const retention =
+        responseDeadline != null || interfaceConfig?.retentionMode === RetentionMode.ALL;
+      const claimWrite =
+        claim &&
+        (() => claim({ user: userId, conversationId }, { retention, session: deps?.saveSession }));
       /** Files the conversation lists are made safe before it is saved, as for a message. */
       await holdFiles(
         mongoose,
@@ -2767,12 +2790,14 @@ export function createConversationMethods(
           return { message: 'Conversation ID cannot be replaced after persistence.' };
         }
         const deadline = responseDeadline ?? stored?.expiredAt;
-        if (deadline)
+        if (deadline) {
+          if (claimWrite) await claimWrite();
           await retainResponses(
             responseOwner,
             newConversationId || conversationId,
             stored?.expiredAt && stored.expiredAt < deadline ? stored.expiredAt : deadline,
           );
+        }
         /* The write below would hide a stored chat while it still counted toward its bookmarks;
          * converting it first, as `stampForcedRetention` does, releases them once. */
         if (
@@ -2901,6 +2926,7 @@ export function createConversationMethods(
         }
       }
 
+      if (claimWrite) await claimWrite();
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
         /** DocumentDB documents no support for pipeline-form updates on any engine
@@ -3020,6 +3046,7 @@ export function createConversationMethods(
           interfaceConfig,
           conversation.isTemporary === true,
         );
+        if (claimWrite) await claimWrite();
         await retainResponses(
           { userId, tenantId: conversation.tenantId },
           conversationId,
@@ -3153,7 +3180,8 @@ export function createConversationMethods(
 
       return conversation.toObject();
     } catch (error) {
-      if (deps?.saveSession || strictProject != null) throw error;
+      if (deps?.saveSession || strictProject != null || error instanceof FixedScheduleConflict)
+        throw error;
       logger.error('[saveConvo] Error saving conversation', error);
       if (metadata?.context) {
         logger.info(`[saveConvo] ${metadata.context}`);
@@ -3898,7 +3926,13 @@ export function createConversationMethods(
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
-        stripFields(sanitized, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
+        stripFields(sanitized, [
+          'retentionAligned',
+          'retentionTags',
+          'retentionDeadline',
+          'fixedScheduleHold',
+          'fixedScheduleClaim',
+        ]);
         if (typeof sanitized.user === 'string' && typeof sanitized.chatProjectId === 'string') {
           if (ownedProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
             affectedProjectStats.set(`${sanitized.user}:${sanitized.chatProjectId}`, {
@@ -4264,7 +4298,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
@@ -4777,19 +4811,29 @@ export function createConversationMethods(
     ids: Types.ObjectId[],
   ): Promise<number> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const retain = (conversation: ArchiveCandidate, expiredAt: Date) =>
-      retainResponses(
+    const claim = fixedScheduleClaim(deps);
+    const retain = async (conversation: ArchiveCandidate, expiredAt: Date) => {
+      try {
+        if (claim)
+          await claim({ user, conversationId: conversation.conversationId }, { retention: true });
+      } catch (error) {
+        if (error instanceof FixedScheduleConflict) return false;
+        throw error;
+      }
+      await retainResponses(
         { userId: user, tenantId: conversation.tenantId },
         conversation.conversationId,
         expiredAt,
       );
+      return true;
+    };
 
     if (retention?.temporary) {
       /** One write per chat: converting releases the bookmarks of the document it replaced. */
       let converted = 0;
       await forEachInSlices(conversations, async (conversation) => {
         const expiredAt = conversation.expiredAt ?? retention.deadline;
-        await retain(conversation, expiredAt);
+        if (!(await retain(conversation, expiredAt))) return;
         const set = { isArchived: true, archivedAt };
         if (
           await convertToTemporary(user, conversation._id, expiredAt, {
@@ -4811,10 +4855,17 @@ export function createConversationMethods(
     let archived = 0;
     /** Under `all` a chat without a deadline gains the general-chat one; a held deadline stays. */
     const pending = retention ? conversations.filter(({ expiredAt }) => expiredAt == null) : [];
+    const denied = new Set<Types.ObjectId>();
     if (retention && pending.length > 0) {
-      await forEachInSlices(pending, (conversation) => retain(conversation, retention.deadline));
+      await forEachInSlices(pending, async (conversation) => {
+        if (!(await retain(conversation, retention.deadline))) denied.add(conversation._id);
+      });
       const stamped = await Conversation.updateMany(
-        { ...filter, _id: { $in: pending.map(({ _id }) => _id) }, expiredAt: null },
+        {
+          ...filter,
+          _id: { $in: pending.flatMap(({ _id }) => (denied.has(_id) ? [] : [_id])) },
+          expiredAt: null,
+        },
         {
           $set: { isArchived: true, archivedAt, isTemporary: false, expiredAt: retention.deadline },
         },
@@ -4823,7 +4874,7 @@ export function createConversationMethods(
       archived += stamped.modifiedCount ?? 0;
     }
     const result = await Conversation.updateMany(
-      { ...filter, _id: { $in: ids } },
+      { ...filter, _id: { $in: denied.size ? ids.filter((id) => !denied.has(id)) : ids } },
       { $set: { isArchived: true, archivedAt } },
       { timestamps: false },
     );

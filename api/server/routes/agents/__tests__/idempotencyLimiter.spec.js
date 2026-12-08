@@ -32,6 +32,11 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
+  authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
+  rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
+  rejectFixedStreamReference: jest.requireActual('@librechat/api').rejectFixedStreamReference,
   rejectBatchedAssistantSteer: (...args) =>
     jest.requireActual('@librechat/api').rejectBatchedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
