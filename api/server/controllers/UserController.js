@@ -26,6 +26,8 @@ const {
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
   finalizeMCPAuthorizationMutation,
+  getMCPAuthEntries,
+  saveMCPAuthEntries,
   clearSessionHintCookie,
   compareSecret,
   sanitizeUserForResponse,
@@ -175,9 +177,9 @@ const updateUserPluginsController = async (req, res) => {
       return res.status(200).send();
     }
 
-    let authEntries = Object.entries(auth);
-
     const isMCPTool = pluginKey.startsWith('mcp_') || pluginKey.includes(Constants.mcp_delimiter);
+    let authEntries =
+      isMCPTool && action === 'install' ? getMCPAuthEntries(auth) : Object.entries(auth);
 
     // Early exit condition:
     // If auth is empty (meaning auth: {} was likely sent for uninstall or install)
@@ -220,7 +222,24 @@ const updateUserPluginsController = async (req, res) => {
           : getWebSearchUninstallFields(webSearchConfig).map((field) => [field, '']);
     }
 
-    if (action === 'install') {
+    if (action === 'install' && isMCPTool) {
+      const saved = await saveMCPAuthEntries(authEntries, {
+        update: (field, value) =>
+          updateUserPluginAuth(
+            user.id,
+            field,
+            pluginKey,
+            value,
+            appConfig?.credentials?.writeFormat,
+          ),
+        remove: (field) => deleteUserPluginAuth(user.id, field, false, pluginKey),
+      });
+      mcpCredentialMutationResults.push(...saved.results);
+      if (saved.error) {
+        logger.error('[authService]', saved.error);
+        ({ status, message } = normalizeHttpError(saved.error));
+      }
+    } else if (action === 'install') {
       for (const [field, value] of authEntries) {
         authService =
           pluginKey === Tools.web_search && value === ''
@@ -238,9 +257,6 @@ const updateUserPluginsController = async (req, res) => {
           if (pluginKey === Tools.web_search) {
             break;
           }
-        }
-        if (isMCPTool) {
-          mcpCredentialMutationResults.push(authService);
         }
       }
     } else if (action === 'uninstall') {
