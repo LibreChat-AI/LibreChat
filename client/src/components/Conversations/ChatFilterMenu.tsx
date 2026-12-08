@@ -160,6 +160,18 @@ function clearAutoFocusOnDescendantFocus(
 }
 
 /**
+ * Ariakit's `Menu` answers Escape twice: it hides the menu tree at once, and its `Hovercard`
+ * base hides the menu again two animation frames later, without checking whether the menu was
+ * reopened in between. Opening the menu from the keyboard inside those frames lets that stale
+ * hide close it again. Hiding the tree here and reporting the key as unhandled keeps the
+ * immediate hide and skips the deferred one.
+ */
+function hideMenuTreeOnEscape(store: Ariakit.MenuStore): false {
+  store.hideAll();
+  return false;
+}
+
+/**
  * One facet of the list, collapsed to a single row that reads as a sentence:
  * "Sort: Updated". The choices live in the submenu, so the menu opens showing
  * what the list is doing rather than every option it could take.
@@ -180,6 +192,7 @@ const PropertyRow = ({
     (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(submenu, event),
     [submenu],
   );
+  const handleEscape = useCallback(() => hideMenuTreeOnEscape(submenu), [submenu]);
 
   return (
     <Ariakit.MenuProvider store={submenu}>
@@ -208,6 +221,7 @@ const PropertyRow = ({
         unmountOnHide={true}
         initialFocus={initialFocus}
         onFocus={handleFocus}
+        hideOnEscape={handleEscape}
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
         className="popover-ui pointer-events-auto max-w-72 min-w-48"
         style={{ zIndex }}
@@ -885,6 +899,7 @@ const ChatFilterMenu = () => {
     (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(menuStore, event),
     [menuStore],
   );
+  const handleMenuEscape = useCallback(() => hideMenuTreeOnEscape(menuStore), [menuStore]);
 
   const status = useAtomValue(chatFilterStatusAtom);
   const sort = useAtomValue(chatSortAtom);
@@ -990,6 +1005,7 @@ const ChatFilterMenu = () => {
         gutter={8}
         unmountOnHide={true}
         onFocus={handleMenuFocus}
+        hideOnEscape={handleMenuEscape}
         aria-label={localize('com_ui_filter_and_sort_chats')}
         className="popover-ui pointer-events-auto max-w-80 min-w-60"
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
