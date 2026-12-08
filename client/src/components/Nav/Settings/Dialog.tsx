@@ -13,6 +13,7 @@ import {
 import type { SectionId, SettingsTab } from './types';
 import type { TDialogProps } from '~/common';
 import { useSettingsContext } from './context';
+import { useSettledShow } from './transition';
 import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import Content from './Content';
@@ -59,6 +60,7 @@ export default function SettingsDialog({
   const [scrollKey, setScrollKey] = useState(0);
   const hasOpenedRef = useRef(open);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [show, dialogRef] = useSettledShow(open);
 
   if (open) {
     hasOpenedRef.current = true;
@@ -133,8 +135,8 @@ export default function SettingsDialog({
   }, [open, requestClose]);
 
   return (
-    <Transition appear show={open} afterLeave={onAfterLeave}>
-      <Dialog as="div" className="relative z-50" onClose={requestClose}>
+    <Transition appear show={show} afterLeave={onAfterLeave}>
+      <Dialog ref={dialogRef} as="div" className="relative z-50" onClose={requestClose}>
         <TransitionChild
           enter="transition-opacity duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           enterFrom="opacity-0"
