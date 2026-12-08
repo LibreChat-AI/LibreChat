@@ -143,6 +143,29 @@ it.each(['fork', 'fact'] as const)('never copies again after a lost %s acknowled
   }),
 );
 
+it('never grants generation admission from a copy whose fact acknowledgment was lost', () =>
+  tenantStorage.run(scope, async () => {
+    const { service, fork } = fixture();
+    const request = draft();
+    const { id } = await service().issue(scope, request);
+    const lost = service({
+      ...stores[0],
+      async record(...args) {
+        await stores[0].record(...args);
+        throw new Error('reply lost');
+      },
+    });
+    await expect(lost.prepare(scope, id, request.input)).resolves.toEqual({
+      status: 'unconfirmed',
+    });
+    const peer = service(stores[1]);
+    await expect(peer.prepare(scope, id, request.input)).resolves.toEqual({
+      status: 'copied',
+      fact: copied,
+    });
+    expect(fork).toHaveBeenCalledTimes(1);
+  }));
+
 it('does not call the fork when live scope is revoked after claim or the intent expires', () =>
   tenantStorage.run(scope, async () => {
     const { service, fork, authorize } = fixture();
@@ -217,7 +240,9 @@ it('binds only the copied anchor and settles only from the exact created turn', 
     const request = draft();
     const { id } = await handoff.issue(scope, request);
     const prepared = await handoff.prepare(scope, id, request.input);
-    if (prepared.status !== 'copied') throw new Error('Expected a copied branch');
+    if (prepared.status !== 'copied' || prepared.admission == null) {
+      throw new Error('Expected a newly acknowledged copy');
+    }
     expect(prepared.fact).toEqual(copied);
     await expect(
       prepared.admission.bind(
@@ -244,11 +269,11 @@ it('binds only the copied anchor and settles only from the exact created turn', 
     await expect(stores[1].read(scope, id)).resolves.toMatchObject({
       admission: { status: 'settled' },
     });
-    const replay = await service(stores[1]).prepare(scope, id, request.input);
-    if (replay.status !== 'copied') throw new Error('Expected the existing copy');
     await expect(
-      replay.admission.bind(scope, request.input, turn, new AbortController().signal),
+      prepared.admission.bind(scope, request.input, turn, new AbortController().signal),
     ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+    const replay = await service(stores[1]).prepare(scope, id, request.input);
+    expect(replay).toEqual({ status: 'copied', fact: copied });
     expect(fork).toHaveBeenCalledTimes(1);
   }));
 
@@ -271,7 +296,9 @@ it.each(['lost acknowledgment', 'revoked authority', 'abort'] as const)(
       const request = draft();
       const { id } = await handoff.issue(scope, request);
       const prepared = await handoff.prepare(scope, id, request.input);
-      if (prepared.status !== 'copied') throw new Error('Expected a copied branch');
+      if (prepared.status !== 'copied' || prepared.admission == null) {
+        throw new Error('Expected a newly acknowledged copy');
+      }
       await expect(
         prepared.admission.bind(scope, request.input, turn, controller.signal),
       ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
@@ -279,10 +306,7 @@ it.each(['lost acknowledgment', 'revoked authority', 'abort'] as const)(
         admission: { status: 'bound' },
       });
       const replay = await service(stores[1]).prepare(scope, id, request.input);
-      if (replay.status !== 'copied') throw new Error('Expected the existing copy');
-      await expect(
-        replay.admission.bind(scope, request.input, turn, new AbortController().signal),
-      ).rejects.toMatchObject({ code: 'HANDOFF_NOT_ADMITTED' });
+      expect(replay).toEqual({ status: 'copied', fact: copied });
       expect(fork).toHaveBeenCalledTimes(1);
     }),
 );
