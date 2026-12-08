@@ -139,11 +139,11 @@ export default function SavedMemories() {
         </div>
         {partition}
         <div className="ms-auto flex shrink-0 items-center gap-2">
-          {usage}
           {create}
           {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
         </div>
       </div>
+      {usage}
       {isLoading && <MemoryCardSkeleton />}
       {!isLoading && isError && <MemoryEmptyState isError onRetry={() => refetch()} />}
       {!isLoading && !isError && (
