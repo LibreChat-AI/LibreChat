@@ -28,6 +28,50 @@ const recordStarts = (page: Page) =>
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
 
+type Turns = { started: string[]; settled: string[] };
+
+/** Records which part of the composer palette button each rotate or transform transition runs
+ *  on, as it is created and as it ends, so a turn shorter than the gap between two polls is
+ *  still seen and the sequence can be read once the turn has finished. */
+const recordTurns = (page: Page) =>
+  page.evaluate(() => {
+    const turns: Turns = { started: [], settled: [] };
+    (window as unknown as { __turns: Turns }).__turns = turns;
+    const part = (event: TransitionEvent) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        !['rotate', 'transform'].includes(event.propertyName) ||
+        target.closest('[data-testid="composer-palette-button"]') == null
+      ) {
+        return null;
+      }
+      return target instanceof SVGElement ? 'glyph' : 'button';
+    };
+    const listen = (type: string, into: string[]) =>
+      document.addEventListener(
+        type,
+        (event) => {
+          const name = part(event as TransitionEvent);
+          if (name != null) {
+            into.push(name);
+          }
+        },
+        true,
+      );
+    listen('transitionrun', turns.started);
+    listen('transitionend', turns.settled);
+    listen('transitioncancel', turns.settled);
+  });
+const turns = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __turns?: Turns }).__turns ?? {
+        started: [],
+        settled: [],
+      },
+  );
+
 /** The lowest opacity the open dialog reaches before it leaves the page: an exit that runs but
  *  never changes anything draws no fade, and its `exit` animation name alone cannot tell. */
 const lowestOpacity = (page: Page) =>
@@ -87,21 +131,14 @@ test.describe('panel and dialog motion', () => {
   }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     const button = page.getByTestId('composer-palette-button');
-    const turning = () =>
-      button.evaluate((element) =>
-        element
-          .getAnimations({ subtree: true })
-          .filter(
-            (animation) =>
-              animation instanceof CSSTransition &&
-              ['rotate', 'transform'].includes(animation.transitionProperty),
-          )
-          .map((animation) =>
-            (animation.effect as KeyframeEffect).target instanceof SVGElement ? 'glyph' : 'button',
-          ),
-      );
+    await recordTurns(page);
     await button.click();
-    await expect.poll(turning).toEqual(['glyph']);
+    await expect.poll(async () => (await turns(page)).settled).toContain('glyph');
+    // One more turn length (`.animate-composer-icon`): a close or a second turn started after
+    // the first one settles is recorded before the sequence is read.
+    await page.waitForTimeout(260);
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect((await turns(page)).started).toEqual(['glyph']);
   });
 
   test.describe('reduced motion', () => {
