@@ -7,7 +7,7 @@
  * `run.generateActivityLabel()` against client options resolved from the
  * endpoint config. Those options carry the template's `baseURL`
  * (http://127.0.0.1:8889/v1), so a real server on that port serves label
- * calls — and only label calls — with no production seam. Every mock endpoint
+ * calls by default, plus opt-in native provider fixtures for output protection. Every mock endpoint
  * disables titles except the dedicated title-ownership endpoints.
  *
  * Beyond returning a label it RECORDS each request, which is what lets a spec
@@ -137,6 +137,39 @@ function sendStream(res, model, label) {
   res.end();
 }
 
+/** Script the model, not the saved Agent's calculator or output inspector. */
+function sendCalculatorTurn(res, body, prompt) {
+  if (!/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(prompt)) return false;
+  if (body.messages.at(-1)?.role === 'tool') {
+    sendStream(res, body.model, 'Calculation complete.');
+    return true;
+  }
+  const chunk = (delta, finish_reason) => ({
+    id: `chatcmpl-e2e-${labelCount}`,
+    object: 'chat.completion.chunk',
+    created: 0,
+    model: body.model,
+    choices: [{ index: 0, delta, finish_reason }],
+  });
+  const toolCall = {
+    index: 0,
+    id: 'call_e2e_calculator',
+    type: 'function',
+    function: {
+      name: 'calculator',
+      arguments: JSON.stringify({
+        input: prompt.includes(':withhold:') ? '73000 + 31' : '62000 + 27',
+      }),
+    },
+  };
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.write(
+    `data: ${JSON.stringify(chunk({ role: 'assistant', tool_calls: [toolCall] }, null))}\n\n`,
+  );
+  res.end(`data: ${JSON.stringify(chunk({}, 'tool_calls'))}\n\ndata: [DONE]\n\n`);
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 
@@ -221,7 +254,9 @@ const server = http.createServer(async (req, res) => {
 
     recorded.completed = true;
     if (body.stream === true) {
-      sendStream(res, body.model, assistantFixture ?? label);
+      if (!sendCalculatorTurn(res, body, lastUser)) {
+        sendStream(res, body.model, assistantFixture ?? label);
+      }
       return;
     }
     sendJson(res, 200, completionPayload(body.model, label));
