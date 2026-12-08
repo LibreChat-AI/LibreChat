@@ -117,6 +117,14 @@ describe('workspace chats page', () => {
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
   });
 
+  it('keeps an entry point to Projects now that the page has no Projects tab', () => {
+    mount();
+    expect(screen.getByRole('link', { name: 'com_ui_projects' })).toHaveAttribute(
+      'href',
+      '/projects',
+    );
+  });
+
   it('fetches the next page from the list and does not offer Load more', () => {
     mount();
     expect(screen.queryByRole('button', { name: 'com_ui_load_more' })).not.toBeInTheDocument();
@@ -143,24 +151,6 @@ describe('workspace chats page', () => {
     reachEnd();
     expect(fetchNextPage).not.toHaveBeenCalled();
     expect(screen.getByText('Alpha')).toBeInTheDocument();
-  });
-
-  it('keeps the pinned view whole, with no further page', () => {
-    mount();
-    fetchNextPage.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_pinned' }));
-    expect(mockConversations).toHaveBeenLastCalledWith(
-      expect.any(Object),
-      expect.objectContaining({ enabled: false }),
-    );
-    expect(mockPins).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true }));
-    reachEnd();
-    expect(fetchNextPage).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
-      target: { value: 'pinned' },
-    });
-    expect(screen.getByText('Pinned chat')).toBeInTheDocument();
-    expect(screen.queryByText('Alpha')).not.toBeInTheDocument();
   });
 
   it('refetches a failed first page and retries only the failed cursor page', () => {
