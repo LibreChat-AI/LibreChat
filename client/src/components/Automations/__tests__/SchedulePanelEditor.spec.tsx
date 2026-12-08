@@ -2,11 +2,18 @@ import { useRef } from 'react';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@librechat/client';
+import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { TSchedule, TUser } from 'librechat-data-provider';
+import {
+  dataService,
+  EModelEndpoint,
+  Permissions,
+  PermissionTypes,
+  QueryKeys,
+} from 'librechat-data-provider';
+import type { RunGrantView, TSchedule, TUser } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   leaveGuardAtom,
@@ -102,6 +109,8 @@ jest.mock('librechat-data-provider', () => ({
     getAgentById: jest.fn(),
     listProjects: jest.fn(),
     getStartupConfig: jest.fn(),
+    getScheduleMCPConsent: jest.fn(),
+    getScheduleMCPOffer: jest.fn(),
   },
 }));
 
@@ -151,9 +160,15 @@ function createQueryClient() {
 
 function renderEditor(
   props: Partial<Parameters<typeof SchedulePanelEditor>[0]> = {},
-  { canWrite = true }: { canWrite?: boolean } = {},
+  {
+    canWrite = true,
+    agentsEndpoint = false,
+  }: { canWrite?: boolean; agentsEndpoint?: boolean } = {},
 ) {
   const queryClient = createQueryClient();
+  if (agentsEndpoint) {
+    queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: {} });
+  }
   const jotaiStore = createStore();
   const onBack = jest.fn();
   const onDeleted = jest.fn();
@@ -656,5 +671,161 @@ describe('SchedulePanelEditor', () => {
         }),
       ),
     );
+  });
+
+  describe('workspace roots under tool consent', () => {
+    const storedRoots = [{ environmentId: 'worker', workspaceId: 'notes' }];
+    const withRoots: TSchedule = { ...sampleSchedule, codeWorkspaces: storedRoots };
+    const consentLimits = {
+      maxPerUser: 10,
+      minIntervalMinutes: 5,
+      requireProject: false,
+      placeholders: false,
+      mcpConsent: true,
+      codeWorkspaces: true,
+    };
+
+    const grantView = (overrides: Partial<RunGrantView> = {}): RunGrantView => ({
+      state: 'active',
+      revision: 'grant-1',
+      expiresAtMs: Date.now() + 60_000,
+      targets: [],
+      allowed: {},
+      changed: {},
+      asking: {},
+      tools: { offered: [], allowed: [] },
+      everything: true,
+      approval: false,
+      required: false,
+      requireAfterMs: null,
+      offer: { digest: 'offer-stored', maxLifetimeHours: 168, everything: true },
+      codeWorkspaces: storedRoots,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      service.getSchedules.mockResolvedValue({
+        schedules: [withRoots],
+        limits: consentLimits,
+      } as never);
+      service.getScheduleMCPConsent.mockResolvedValue(grantView());
+      service.getScheduleMCPOffer.mockResolvedValue(
+        grantView({
+          state: 'missing',
+          revision: null,
+          everything: false,
+          codeWorkspaces: null,
+          offer: {
+            digest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+            maxLifetimeHours: 168,
+            everything: true,
+          },
+        }),
+      );
+    });
+
+    const confirmBox = () =>
+      screen.queryByRole('checkbox', { name: 'com_ui_schedule_workspaces_confirm' });
+
+    it('asks to confirm cleared roots, then saves them with the tool choice for them', async () => {
+      renderEditor({ schedule: withRoots, consentEnabled: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      expect(confirmBox()).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_clear' }));
+
+      await waitFor(() =>
+        expect(service.getScheduleMCPOffer).toHaveBeenCalledWith('agent-1', {
+          scheduleId: 'sched-1',
+          codeWorkspaces: null,
+        }),
+      );
+      const confirm = await screen.findByRole('checkbox', {
+        name: 'com_ui_schedule_workspaces_confirm',
+      });
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.click(confirm);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', {
+          codeWorkspaces: null,
+          authorization: expect.objectContaining({
+            offerDigest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+            everything: true,
+          }),
+          expectedConfigRevision: 2,
+        }),
+      );
+    });
+
+    it('asks to confirm the roots when the agent changes, and saves the new agent with them', async () => {
+      const user = userEvent.setup();
+      service.listAgents.mockResolvedValue({
+        data: [
+          { id: 'agent-1', name: 'Daily Digest' },
+          { id: 'agent-2', name: 'Release Notes' },
+        ],
+      } as never);
+      renderEditor({ schedule: withRoots, consentEnabled: true }, { agentsEndpoint: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      expect(confirmBox()).not.toBeInTheDocument();
+
+      const agentPicker = screen.getByRole('combobox', { name: 'Agent' });
+      await waitFor(() => expect(agentPicker).toHaveTextContent('Daily Digest'));
+      await user.click(agentPicker);
+      await user.keyboard('Release');
+      await user.click(await screen.findByRole('option', { name: 'Release Notes' }));
+
+      await waitFor(() =>
+        expect(service.getScheduleMCPOffer).toHaveBeenCalledWith('agent-2', {
+          scheduleId: undefined,
+          codeWorkspaces: null,
+        }),
+      );
+      const confirm = await screen.findByRole('checkbox', {
+        name: 'com_ui_schedule_workspaces_confirm',
+      });
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      await user.click(confirm);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', {
+          agent_id: 'agent-2',
+          codeWorkspaces: null,
+          authorization: expect.objectContaining({
+            offerDigest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+          }),
+          expectedConfigRevision: 2,
+        }),
+      );
+    });
+
+    it('saves an edit that keeps the roots without asking to confirm them', async () => {
+      renderEditor({ schedule: withRoots, consentEnabled: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      await waitFor(() => expect(service.getScheduleMCPConsent).toHaveBeenCalledWith('sched-1'));
+
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Evening briefing' } });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      expect(confirmBox()).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+      const [, payload] = service.updateSchedule.mock.calls[0];
+      expect(payload).toEqual(
+        expect.objectContaining({ name: 'Evening briefing', expectedConfigRevision: 2 }),
+      );
+      expect(payload).not.toHaveProperty('codeWorkspaces');
+      expect(service.getScheduleMCPOffer).not.toHaveBeenCalled();
+    });
   });
 });
