@@ -1029,6 +1029,7 @@ describe('AgentClient - subagent parent persistence', () => {
     expect(registerParentPersistence).toHaveBeenCalledWith(
       'trusted-parent-scope',
       userMessagePromise,
+      undefined,
     );
     baseSend.mockRestore();
   });

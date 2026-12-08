@@ -1007,7 +1007,11 @@ class AgentClient extends BaseClient {
       getReqData: (data = {}) => {
         getReqData?.(data);
         if (data.userMessagePromise instanceof Promise) {
-          store.registerParentPersistence(subagentTasks.scopeId, data.userMessagePromise);
+          store.registerParentPersistence(
+            subagentTasks.scopeId,
+            data.userMessagePromise,
+            this.options.req?.resolvedConversation,
+          );
         }
       },
     });
