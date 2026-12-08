@@ -21,6 +21,7 @@ import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
+import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
 import { workspacePanel } from '~/components/Workspace/presentation';
@@ -283,7 +284,7 @@ function ExpandedPanel({
           aria-hidden={!showLabels}
           className="pointer-events-none absolute inset-y-0 start-2 end-12 flex items-center gap-2"
         >
-          <img src="assets/logo.svg" alt="" className="size-9 shrink-0 object-contain p-1" />
+          <Logo alt="" className="size-9 shrink-0 p-1" />
           <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
             {config?.appTitle || DEFAULT_APP_TITLE}
           </span>
