@@ -141,6 +141,10 @@ jest.mock('@librechat/api', () => ({
     pending: new Map(),
     cleanupStarted: false,
   })),
+  checkHandoffRequest: jest.requireActual('@librechat/api').checkHandoffRequest,
+  beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
+  sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
+  createHandoffTurn: jest.requireActual('@librechat/api').createHandoffTurn,
   handoffFailureWriter: (...args) =>
     jest.requireActual('@librechat/api').handoffFailureWriter(...args),
   createChatFinalization: (...args) =>

@@ -20,6 +20,8 @@ const {
   getTrustedNewConversationId,
   buildGenerationStartedResponse,
   checkHandoffRequest,
+  beginOrdinaryTurn,
+  sendEarlyGenerationStarted,
   createHandoffTurn,
   handoffFailureWriter,
   createConvoPersistenceSignal,
@@ -837,7 +839,7 @@ const ResumableAgentController = async (
   const submittedParent = parentMessageId;
 
   const isScheduledFire = isScheduleFireRequest(req);
-  if (handoff) checkHandoffRequest(req, isScheduledFire);
+  checkHandoffRequest(req, isScheduledFire, handoff);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
   const scheduledFor = isScheduledFire ? bodyScheduledFor : null;
   const scheduleConfigRevision = isScheduledFire ? bodyScheduleConfigRevision : undefined;
@@ -1949,7 +1951,8 @@ const ResumableAgentController = async (
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    if (!handoff) await finalization.begin();
+    const begin = beginOrdinaryTurn(handoff, finalization.begin);
+    if (begin) await begin;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -2005,9 +2008,7 @@ const ResumableAgentController = async (
       req,
       { conversationId, parentMessageId, isNewConvo },
     );
-    if (!handoff && !hasQueuedTurnAdmissionSource) {
-      sendGenerationStarted();
-    }
+    sendEarlyGenerationStarted(handoff, hasQueuedTurnAdmissionSource, sendGenerationStarted);
 
     await attachConversationCreatedAt(
       req,
@@ -2177,24 +2178,22 @@ const ResumableAgentController = async (
     });
     job.emitter.on('allSubscribersLeft', disconnectSnapshots.onDisconnect);
 
-    const handoffTurn =
-      handoff &&
-      createHandoffTurn(
-        handoff,
-        { userId, tenantId },
-        text,
-        {
-          conversationId,
-          parentMessageId,
-          clientRequestId,
-          userMessageId: preallocatedUserMessageId,
-          responseMessageId: preallocatedResponseMessageId,
-          generationId: streamId,
-          generationCreatedAt: jobCreatedAt,
-        },
-        job.abortController.signal,
-        finalization.begin,
-      );
+    const handoffTurn = createHandoffTurn(
+      handoff,
+      { userId, tenantId },
+      text,
+      {
+        conversationId,
+        parentMessageId,
+        clientRequestId,
+        userMessageId: preallocatedUserMessageId,
+        responseMessageId: preallocatedResponseMessageId,
+        generationId: streamId,
+        generationCreatedAt: jobCreatedAt,
+      },
+      job.abortController.signal,
+      finalization.begin,
+    );
 
     /** @type {{ client: TAgentClient; userMCPAuthMap?: Record<string, Record<string, string>> }} */
     const result = await initializeClient({
@@ -2292,8 +2291,7 @@ const ResumableAgentController = async (
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
 
-    handoffTurn?.assertAgent(verifiedInitialAgentId);
-    if (handoffTurn) sendGenerationStarted();
+    handoffTurn?.announce(verifiedInitialAgentId, sendGenerationStarted);
 
     const agentsConfig = req.config?.endpoints?.[EModelEndpoint.agents];
     const eventActorAgents = [
@@ -3689,14 +3687,16 @@ const ResumableAgentController = async (
       const initializationError = initializationFailure
         ? JSON.stringify(initializationFailure)
         : getUserFacingGenerationError(error, req.config, 'Failed to start generation');
-      const persistInitializationError =
-        !handoff &&
-        shouldPersistEventInitializationError(req, {
+      const persistInitializationError = shouldPersistEventInitializationError(
+        req,
+        {
           streamStarted,
           isNewConversation: isNewConvo,
           failureCode: initializationFailure?.code,
           hasValidatedDecision: req._codeEnvironmentDecision != null,
-        });
+        },
+        handoff,
+      );
       const completionPromise = persistInitializationError
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
             beforeErrorPublication: () =>

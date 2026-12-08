@@ -64,7 +64,12 @@ type Shape = {
   _isAgentTrigger?: boolean;
 };
 
-export function checkHandoffRequest(req: Shape, scheduled: boolean): void {
+export function checkHandoffRequest(
+  req: Shape,
+  scheduled: boolean,
+  handoff: HandoffAdmission | undefined,
+): void {
+  if (handoff == null) return;
   const body = req.body;
   if (
     scheduled ||
@@ -88,6 +93,21 @@ export function checkHandoffRequest(req: Shape, scheduled: boolean): void {
   ) {
     throw notAdmitted();
   }
+}
+
+export function beginOrdinaryTurn(
+  handoff: HandoffAdmission | undefined,
+  begin: () => Promise<void>,
+): Promise<void> | undefined {
+  if (handoff == null) return begin();
+}
+
+export function sendEarlyGenerationStarted(
+  handoff: HandoffAdmission | undefined,
+  queued: boolean,
+  send: () => void,
+): void {
+  if (handoff == null && !queued) send();
 }
 
 /** A refused handoff must not create synthetic history on the copy. */
@@ -121,7 +141,7 @@ export async function admitResolvedAgent(
 
 interface BoundTurn {
   admitAgent(agentId: string): Promise<void>;
-  assertAgent(agentId: string | null): void;
+  announce(agentId: string | null, send: () => void): void;
   verify(message: Message, response: string, historyLeaf: string | undefined): void;
   pauseReceipt(): [] | [undefined, string];
   complete(
@@ -133,13 +153,14 @@ interface BoundTurn {
 }
 
 export function createHandoffTurn(
-  handoff: HandoffAdmission,
+  handoff: HandoffAdmission | undefined,
   scope: HandoffScope,
   text: string,
   ids: Omit<HandoffTurn, 'agentId'>,
   signal: AbortSignal,
   begin: () => Promise<void>,
-): BoundTurn {
+): BoundTurn | undefined {
+  if (handoff == null) return;
   let attempted = false;
   let turn: HandoffTurn | undefined;
   let receipt: Receipt | undefined;
@@ -156,8 +177,9 @@ export function createHandoffTurn(
       turn = resolved;
       receipt = confirm;
     },
-    assertAgent(agentId: string | null) {
+    announce(agentId, send) {
       if (turn == null || agentId !== turn.agentId || signal.aborted) throw notAdmitted();
+      send();
     },
     verify(message: Message, response: string, historyLeaf: string | undefined) {
       if (

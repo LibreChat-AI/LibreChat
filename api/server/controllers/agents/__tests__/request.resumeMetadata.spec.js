@@ -259,6 +259,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
+  sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
   checkHandoffRequest: (...args) =>
     jest.requireActual('@librechat/api').checkHandoffRequest(...args),
   createHandoffTurn: (...args) => jest.requireActual('@librechat/api').createHandoffTurn(...args),
@@ -698,6 +700,7 @@ describe('ResumableAgentController resume metadata', () => {
     'no-start',
     'rejected',
     'unbound',
+    'startup-failed',
     'forged',
   ])('uses only trusted initialized handoff admission: %s', async (mode) => {
     mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
@@ -714,6 +717,11 @@ describe('ResumableAgentController resume metadata', () => {
     });
     const admission = { bind };
     const tools = jest.fn();
+    if (mode === 'startup-failed') {
+      mockResolveAgentTurnExecutionPlan.mockImplementationOnce(() => {
+        throw new Error('Execution plan unavailable');
+      });
+    }
     const terminal = ['completed', 'stale-terminal', 'failed-terminal'].includes(mode);
     const sendMessage = jest.fn((_text, options) => {
       expect(options.parentMessageId).toBe('mapped-anchor');
@@ -829,6 +837,18 @@ describe('ResumableAgentController resume metadata', () => {
       turn,
       expect.any(AbortSignal),
     );
+    if (mode === 'startup-failed') {
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        'conversation-123',
+        expect.any(String),
+        1000,
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalled();
+      return;
+    }
     expect(sendMessage).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
     expect(tools).toHaveBeenCalledTimes(mode === 'rejected' ? 0 : 1);
     if (mode === 'rejected')
