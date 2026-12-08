@@ -383,6 +383,9 @@ function scopedTransactions(
 }
 
 const tokenCount = { $ifNull: ['$tokenCount', 0] };
+/** A saved message joins its conversation's `messages` ids, so a conversation without any is
+ *  one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
+const withMessages = { 'messages.0': { $exists: true } };
 const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
 
 function bucketExpression(bucket: 'hour' | 'day', timeZone: string) {
@@ -486,8 +489,25 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       isTemporary: { $ne: true },
       subagentThread: { $exists: false },
       user: { $nin: [null, ''] },
+      ...withMessages,
     };
-    const messageMatch = { ...tenant, user: { $nin: [null, ''] }, isTemporary: { $ne: true } };
+    /** The agents scope drops subagent threads through its conversation join; the whole
+     *  deployment reads messages directly, so it leaves out the window's threads by id. Their
+     *  spend still counts: that work was paid for. */
+    const threads =
+      scope === 'all'
+        ? await Conversation.distinct('conversationId', {
+            ...tenant,
+            subagentThread: { $exists: true },
+            createdAt: both,
+          })
+        : [];
+    const messageMatch = {
+      ...tenant,
+      user: { $nin: [null, ''] },
+      isTemporary: { $ne: true },
+      ...(threads.length > 0 ? { conversationId: { $nin: threads } } : {}),
+    };
     const conversations = (createdAt: Record<string, Date>) =>
       scopedConversations({ ...conversationMatch, createdAt }, scope, agentIds);
     const messages = (match: Record<string, unknown>) =>
@@ -837,6 +857,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         isTemporary: { $ne: true },
         subagentThread: { $exists: false },
         user: { $nin: [null, ''] },
+        ...withMessages,
         createdAt: { $gte: from, $lte: to },
       },
       scope,

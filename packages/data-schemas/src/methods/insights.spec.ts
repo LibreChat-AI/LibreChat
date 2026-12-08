@@ -9,13 +9,20 @@ import { createUserModel } from '../models/user';
 let mongoServer: MongoMemoryServer;
 const selectedAgents = [{ id: 'agent-a', name: 'Agent A' }];
 
+/** A saved conversation lists its messages' ids; one without any is left out of Insights. */
+const written = () => ({ messages: [new mongoose.Types.ObjectId()] });
+
 const fixtures = {
   conversations: {
     insertOne: (document: Record<string, unknown>) =>
-      mongoose.models.Conversation.collection.insertOne({ agent_id: 'agent-a', ...document }),
+      mongoose.models.Conversation.collection.insertOne({
+        agent_id: 'agent-a',
+        ...written(),
+        ...document,
+      }),
     insertMany: (documents: Array<Record<string, unknown>>) =>
       mongoose.models.Conversation.collection.insertMany(
-        documents.map((document) => ({ agent_id: 'agent-a', ...document })),
+        documents.map((document) => ({ agent_id: 'agent-a', ...written(), ...document })),
       ),
   },
   messages: {
@@ -1108,34 +1115,50 @@ describe('Insights methods', () => {
         createdAt: at('2025-01-01T08:00:00Z'),
       },
     ]);
-    await mongoose.models.Conversation.collection.insertMany([
-      {
-        conversationId: 'direct',
-        user: recent.toString(),
-        endpoint: 'openAI',
-        createdAt: at('2026-02-10T09:00:00Z'),
-      },
-      {
-        conversationId: 'agent',
-        user: earlier.toString(),
-        endpoint: 'agents',
-        agent_id: 'agent-a',
-        createdAt: at('2026-02-10T09:30:00Z'),
-      },
-      {
-        conversationId: 'before',
-        user: veteran.toString(),
-        endpoint: 'openAI',
-        createdAt: at('2026-02-04T09:00:00Z'),
-      },
-      {
-        conversationId: 'scratch',
-        user: veteran.toString(),
-        endpoint: 'openAI',
-        isTemporary: true,
-        createdAt: at('2026-02-10T09:00:00Z'),
-      },
-    ]);
+    await mongoose.models.Conversation.collection.insertMany(
+      [
+        {
+          conversationId: 'direct',
+          user: recent.toString(),
+          endpoint: 'openAI',
+          createdAt: at('2026-02-10T09:00:00Z'),
+        },
+        {
+          conversationId: 'agent',
+          user: earlier.toString(),
+          endpoint: 'agents',
+          agent_id: 'agent-a',
+          createdAt: at('2026-02-10T09:30:00Z'),
+        },
+        {
+          conversationId: 'before',
+          user: veteran.toString(),
+          endpoint: 'openAI',
+          createdAt: at('2026-02-04T09:00:00Z'),
+        },
+        {
+          conversationId: 'scratch',
+          user: veteran.toString(),
+          endpoint: 'openAI',
+          isTemporary: true,
+          createdAt: at('2026-02-10T09:00:00Z'),
+        },
+        {
+          conversationId: 'thread',
+          user: recent.toString(),
+          endpoint: 'agents',
+          subagentThread: { parentConversationId: 'direct' },
+          createdAt: at('2026-02-10T09:20:00Z'),
+        },
+      ].map((conversation) => ({ ...conversation, ...written() })),
+    );
+    /** Nobody wrote in this one, so it is no conversation at all. */
+    await mongoose.models.Conversation.collection.insertOne({
+      conversationId: 'empty',
+      user: recent.toString(),
+      endpoint: 'google',
+      createdAt: at('2026-02-11T09:00:00Z'),
+    });
     const message = (
       id: string,
       conversationId: string,
@@ -1179,6 +1202,10 @@ describe('Insights methods', () => {
         isCreatedByUser: false,
         model: 'gpt-4.1',
         tokenCount: 5,
+      }),
+      message('t1', 'thread', recent, '2026-02-10T09:21:00Z', {
+        isCreatedByUser: true,
+        tokenCount: 500,
       }),
       message('s1', 'scratch', veteran, '2026-02-10T09:05:00Z', {
         isCreatedByUser: true,
@@ -1271,6 +1298,13 @@ describe('Insights methods', () => {
     expect(result.heatmap.flat().reduce((sum, value) => sum + value, 0)).toBe(2);
     expect(result.quality).toEqual({ responses: 2, errors: 1, positive: 1, negative: 1 });
     expect(result.timeline).toHaveLength(7);
+    const list = await createInsightsMethods(mongoose).getInsightsConversations({
+      scope: 'all',
+      range: 'custom',
+      fromTimestamp: '2026-02-08T00:00:00.000Z',
+      toTimestamp: '2026-02-14T23:59:59.999Z',
+    });
+    expect(list.conversations.map((row) => row.conversationId).sort()).toEqual(['agent', 'direct']);
     /** The comparison window pairs day for day: 2026-02-04 is its fourth day. */
     expect(result.previousTimeline).toHaveLength(7);
     expect(result.previousTimeline[3]).toEqual(
@@ -1330,6 +1364,7 @@ describe('Insights methods', () => {
         user,
         endpoint: 'openAI',
         createdAt: before,
+        ...written(),
       });
       await mongoose.models.Message.collection.insertMany([
         {
