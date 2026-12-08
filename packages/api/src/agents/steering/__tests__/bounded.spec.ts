@@ -1,11 +1,13 @@
 import mongoose from 'mongoose';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { createModels, tenantStorage } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   FileSources,
   PrincipalType,
+  PrincipalModel,
   PermissionBits,
   ResourceType,
 } from 'librechat-data-provider';
@@ -14,10 +16,13 @@ import type { Agent } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
 import type { InitializeAgentDbMethods } from '../../initialize';
+import { beginPrimaryAgentAccess, createPrimaryAgentAccess } from '../../authorized';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createChatFinalization } from '~/stream/chatFinalization';
-import { createPrimaryAgentAccess } from '../../authorized';
 import { createOwnedLiveSteerApproval } from '../owner';
+import { withLiveSteerDelivery } from '../delivery';
 import { withBoundedSteer } from '../bounded';
 import * as spend from '../spend';
 
@@ -114,6 +119,7 @@ afterEach(() => {
 async function fixture(
   replies: Reply[],
   invoke: (data: Awaited<ReturnType<typeof setup>>) => Promise<void>,
+  options?: { store: RedisJobStore; methods: ReturnType<typeof createMethods> },
 ) {
   const requests: Array<{ method?: string; url?: string; body: unknown }> = [];
   const server = createServer(async (req, res) => {
@@ -154,14 +160,14 @@ async function fixture(
     if (reply === 'partial') return req.socket.destroy();
     return res.end('data: [DONE]\n\n');
   });
-  const jobs = new GenerationJobManagerClass();
+  const jobs = new GenerationJobManagerClass({ jobStore: options?.store });
   try {
     await new Promise<void>((resolve, reject) =>
       server.once('error', reject).listen(0, '127.0.0.1', resolve),
     );
     mockPort = (server.address() as AddressInfo).port;
     await tenantStorage.run({ tenantId, userId: actor.id }, async () => {
-      await invoke(await setup(jobs, requests));
+      await invoke(await setup(jobs, requests, options?.methods));
     });
   } finally {
     server.closeAllConnections();
@@ -171,8 +177,12 @@ async function fixture(
   }
 }
 
-async function setup(jobs: GenerationJobManagerClass, requests: unknown[]) {
-  const conversationId = 'bounded-conversation';
+async function setup(
+  jobs: GenerationJobManagerClass,
+  requests: unknown[],
+  methods?: ReturnType<typeof createMethods>,
+) {
+  const conversationId = new mongoose.Types.ObjectId().toString();
   const job = await jobs.createJob(conversationId, actor.id, conversationId, {
     initialMetadata: { endpoint: 'agents', agent_id: agent.id, generationProtocolVersion: 2 },
   });
@@ -268,6 +278,62 @@ async function setup(jobs: GenerationJobManagerClass, requests: unknown[]) {
       continuation: (...args) => wrap(ledger.continuation(...args)),
     };
   });
+  const deliver = async (invoke: Parameters<typeof withLiveSteerDelivery>[4], cap = limits) => {
+    if (!methods) throw new Error('Requires Mongo methods');
+    const remember = beginPrimaryAgentAccess(req);
+    const saved = await methods.getAgentWithVersionCount({ id: agent.id, tenantId });
+    if (!saved || saved.provider !== EModelEndpoint.openAI)
+      throw new Error('Missing fixture agent');
+    const principals = await methods.getUserPrincipals({ userId: actor.id, role: user.role });
+    const allowed = await methods.findAccessibleResources(
+      principals,
+      ResourceType.AGENT,
+      PermissionBits.VIEW,
+      [saved._id],
+      true,
+    );
+    if (!allowed.length) throw new Error('Missing fixture VIEW grant');
+    remember(saved.id, {
+      ...agent,
+      id: saved.id,
+      tenantId: saved.tenantId,
+      provider: saved.provider,
+      model: saved.model,
+      text_only: saved.text_only,
+      instructions: saved.instructions,
+      version: saved.version,
+    });
+    try {
+      return await withLiveSteerDelivery(
+        req,
+        execution,
+        { text, limits: cap },
+        {
+          db: {
+            getUserById: methods.getUserById,
+            getRoleByName: methods.getRoleByName,
+            getAgent: methods.getAgent,
+            getUserPrincipals: methods.getUserPrincipals,
+            findAccessibleResources: methods.findAccessibleResources,
+            getProjectFiles: methods.getProjectFiles,
+            getUserKey: methods.getUserKey,
+            getUserKeyValues: methods.getUserKeyValues,
+            getConvoFiles: methods.getConvoFiles,
+            getToolFilesByIds: methods.getToolFilesByIds,
+            recordFilesUsage: methods.recordFilesUsage,
+            getFiles: async () => {
+              throw new Error('Unexpected file read');
+            },
+          },
+          jobs,
+          publicGlobalPricing: (key) => key === 'loopback-placeholder',
+        },
+        invoke,
+      );
+    } finally {
+      await finalization.drain();
+    }
+  };
   const run = async (
     invoke: Parameters<typeof withBoundedSteer>[4],
     options?: {
@@ -314,7 +380,7 @@ async function setup(jobs: GenerationJobManagerClass, requests: unknown[]) {
       await finalization.drain();
     }
   };
-  return { run, approve, requests, fetches, scope, acl: db.findAccessibleResources };
+  return { run, approve, deliver, requests, fetches, scope, acl: db.findAccessibleResources };
 }
 
 it('sends only the admitted initial turn and the exact one-shot owner-approved continuation', async () => {
@@ -424,5 +490,204 @@ it.each([
   await fixture([], async ({ run, requests }) => {
     await expect(run((legs) => legs.initial(), options)).rejects.toThrow();
     expect(requests).toEqual([]);
+  });
+});
+
+it('does no feature work by default', async () => {
+  const touch = jest.fn(() => {
+    throw new Error('disabled path touched a dependency');
+  });
+  const unused = new Proxy({}, { get: touch }) as never;
+  await expect(withLiveSteerDelivery(unused, unused, { text }, unused, touch)).resolves.toEqual({
+    ok: false,
+    code: 'DISABLED',
+  });
+  expect(touch).not.toHaveBeenCalled();
+});
+
+const integration = process.env.TEST_BOUNDED_STEER_REDIS === 'true' ? describe : describe.skip;
+integration('owner delivery with Mongo ACL and Redis job ownership', () => {
+  let mongo: MongoMemoryServer;
+  const methods = createMethods(mongoose);
+  let redis: ReturnType<typeof createRedisTestClient>;
+  let store: RedisJobStore;
+  let grant: mongoose.Types.ObjectId;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    redis = createRedisTestClient(`bounded-${new mongoose.Types.ObjectId()}:`);
+    await redis.connect();
+    await tenantStorage.run({ tenantId }, async () => {
+      await models.User.create({ _id: user._id, role: user.role, email: 'owner@example.test' });
+      await models.Role.create({ name: user.role, permissions: { AGENTS: { USE: true } } });
+      const saved = await models.Agent.create({ ...agent, author: user._id });
+      grant = (
+        await models.AclEntry.create({
+          principalType: PrincipalType.USER,
+          principalModel: PrincipalModel.USER,
+          principalId: user._id,
+          resourceType: ResourceType.AGENT,
+          resourceId: saved._id,
+          permBits: PermissionBits.VIEW,
+        })
+      )._id;
+    });
+  }, 60_000);
+
+  beforeEach(async () => {
+    store = new RedisJobStore(redis, { runningTtl: 60 });
+    await store.initialize();
+    await tenantStorage.run({ tenantId }, () =>
+      models.AclEntry.updateOne(
+        { _id: grant },
+        {
+          $set: { permBits: PermissionBits.VIEW },
+        },
+      ),
+    );
+  });
+
+  afterAll(async () => {
+    redis?.disconnect();
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+
+  it('matches one owner approval to one delivery without releasing the receipt to callers', async () => {
+    await fixture(
+      ['ok', 'ok'],
+      async ({ deliver, requests }) => {
+        await deliver(async ({ initial, approve, deliver }) => {
+          expect(await initial()).toBe('Answer.');
+          const expiresAt = Date.now() + 20_000;
+          const stranger = { ...actor, tenantId: 'other' };
+          await expect(
+            approve(stranger, steer, maxSpendMicrousd, expiresAt),
+          ).resolves.toMatchObject({ code: 'UNAUTHORIZED' });
+          const issuing = approve(actor, steer, maxSpendMicrousd, expiresAt);
+          await expect(approve(actor, steer, maxSpendMicrousd, expiresAt)).resolves.toMatchObject({
+            code: 'APPROVAL_USED',
+          });
+          const approval = await issuing;
+          if (!approval.ok) throw new Error(approval.code);
+          const { approvalId } = approval;
+          await expect(deliver(stranger, approvalId, steer)).resolves.toMatchObject({
+            code: 'UNAUTHORIZED',
+          });
+          await expect(deliver(actor, 'other', steer)).resolves.toMatchObject({
+            code: 'APPROVAL_REQUIRED',
+          });
+          await expect(deliver(actor, approvalId, 'different')).resolves.toMatchObject({
+            code: 'APPROVAL_MISMATCH',
+          });
+          const pending = deliver(actor, approvalId, steer);
+          await expect(deliver(actor, approvalId, steer)).resolves.toMatchObject({
+            code: 'APPROVAL_USED',
+          });
+          await expect(pending).resolves.toEqual({ ok: true, answer: 'Answer.' });
+        });
+        expect(requests).toHaveLength(2);
+      },
+      { store, methods },
+    );
+  });
+
+  it.each(['revoked', 'expired', 'replaced', 'paused', 'cap'] as const)(
+    'never sends the second leg after %s',
+    async (kind) => {
+      await fixture(
+        ['ok'],
+        async ({ deliver, requests, scope, fetches }) => {
+          await deliver(async ({ initial, approve, deliver }) => {
+            expect(await initial()).toBe('Answer.');
+            const expiresAt = Date.now() + 20_000;
+            const approval = await approve(
+              actor,
+              steer,
+              kind === 'cap' ? maxSpendMicrousd + 1 : maxSpendMicrousd,
+              expiresAt,
+            );
+            if (!approval.ok) throw new Error(approval.code);
+            if (kind === 'revoked') {
+              await models.AclEntry.updateOne({ _id: grant }, { $set: { permBits: 0 } });
+            } else if (kind === 'replaced') {
+              await store.updateJob(scope.conversationId, {
+                providerExecutionOwnerId: 'replacement',
+              });
+            } else if (kind === 'paused') {
+              await store.updateJob(scope.conversationId, { status: 'requires_action' });
+            } else if (kind === 'expired') {
+              jest.spyOn(Date, 'now').mockReturnValue(expiresAt);
+            }
+            const pending = deliver(actor, approval.approvalId, steer);
+            if (kind === 'expired') {
+              await expect(pending).resolves.toMatchObject({ code: 'APPROVAL_EXPIRED' });
+              jest.restoreAllMocks();
+            } else {
+              await expect(pending).rejects.toThrow();
+              await expect(fetches[1].mock.results[0].value).rejects.toMatchObject({
+                code: kind === 'cap' ? 'SPEND_LIMIT' : 'SPEND_APPROVAL',
+              });
+            }
+          });
+          expect(requests).toHaveLength(1);
+        },
+        { store, methods },
+      );
+    },
+  );
+
+  it('does not transfer an approval ID to a different owner invocation', async () => {
+    let stale = '';
+    await fixture(
+      ['ok'],
+      async ({ deliver, requests }) => {
+        await deliver(async ({ initial, approve }) => {
+          expect(await initial()).toBe('Answer.');
+          const approval = await approve(actor, steer, maxSpendMicrousd, Date.now() + 20_000);
+          if (!approval.ok) throw new Error(approval.code);
+          stale = approval.approvalId;
+        });
+        expect(requests).toHaveLength(1);
+      },
+      { store, methods },
+    );
+    store = new RedisJobStore(redis, { runningTtl: 60 });
+    await store.initialize();
+    await fixture(
+      ['ok'],
+      async ({ deliver, requests }) => {
+        await deliver(async ({ initial, approve, deliver }) => {
+          expect(await initial()).toBe('Answer.');
+          const approval = await approve(actor, steer, maxSpendMicrousd, Date.now() + 20_000);
+          if (!approval.ok) throw new Error(approval.code);
+          await expect(deliver(actor, stale, steer)).resolves.toMatchObject({
+            code: 'APPROVAL_REQUIRED',
+          });
+        });
+        expect(requests).toHaveLength(1);
+      },
+      { store, methods },
+    );
+  });
+
+  it('does not send an initial leg over its pre-established cap', async () => {
+    await fixture(
+      [],
+      async ({ deliver, requests, fetches }) => {
+        await expect(
+          deliver((owner) => owner.initial(), {
+            ...limits,
+            initialMicrousd: initialMicrousd - 1,
+          }),
+        ).rejects.toThrow();
+        await expect(fetches[0].mock.results[0].value).rejects.toMatchObject({
+          code: 'SPEND_LIMIT',
+        });
+        expect(requests).toEqual([]);
+      },
+      { store, methods },
+    );
   });
 });

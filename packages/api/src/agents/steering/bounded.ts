@@ -61,6 +61,7 @@ export async function withBoundedSteer<T>(
 ): Promise<T> {
   const owner = Object.freeze({ ...execution });
   const { text } = input;
+  const limits = { ...input.limits };
   const { db, jobs, publicGlobalPricing } = deps;
   const { user, config } = req;
   const agent = takeAuthorizedPrimaryAgent(req, owner.agentId);
@@ -155,7 +156,7 @@ export async function withBoundedSteer<T>(
   const transport = resolveModelTransportTimeouts(config?.endpoints?.agents);
   let pool: Pool | undefined;
   let active = true;
-  const spend = createSteerRunSpend(owner, input.limits, {
+  const spend = createSteerRunSpend(owner, limits, {
     apiKey,
     initialMessages: messages,
     attest: () => {
