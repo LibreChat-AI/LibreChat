@@ -1,15 +1,17 @@
-const { EventEmitter } = require('node:events');
+const undici = require('undici');
+const { EventEmitter, once } = require('node:events');
+const { createServer } = require('node:http');
 const { tenantStorage } = require('@librechat/data-schemas');
 const {
   GenerationJobManager: jobs,
   createPrimaryAgentAccess,
+  createBoundedSteerTransport,
   loadPrimaryAgent,
 } = require('@librechat/api');
 const db = require('~/models');
 const BaseClient = require('~/app/clients/BaseClient');
 const controller = require('../request');
 
-const mockWire = jest.fn();
 jest.mock('~/models', () => ({
   getMessages: jest.fn(async () => []),
   getConvo: jest.fn(async (user, conversationId) => ({ user, conversationId, tenantId: 'tenant' })),
@@ -120,6 +122,10 @@ const modes = [
   'ambiguous-write',
   'over-budget',
   'unsupported-transport',
+  'missing-proof',
+  'unavailable-proof',
+  'proof-timeout',
+  'stop-during-proof',
   'disabled',
 ];
 
@@ -157,9 +163,19 @@ it.each(modes)(
       return { ...message, _id: message.messageId };
     });
     const calls = [];
-    mockWire.mockImplementation(async (request) => {
-      const body = await request.json();
-      calls.push(body);
+    let disconnected = false;
+    let closedAtReview;
+    let initialSocket;
+    let clientClosed = false;
+    const server = createServer(async (request, response) => {
+      if (calls.length === 0) {
+        request.socket.once('close', () => {
+          disconnected = true;
+        });
+      }
+      const chunks = [];
+      for await (const part of request) chunks.push(part);
+      calls.push(JSON.parse(Buffer.concat(chunks).toString()));
       const chunk = {
         id: 'bounded-loopback',
         object: 'chat.completion.chunk',
@@ -173,10 +189,52 @@ it.each(modes)(
           },
         ],
       };
-      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-        headers: { 'content-type': 'text/event-stream' },
+      // Keep the peer open so the observation measures client retirement, not server teardown.
+      response.shouldKeepAlive = true;
+      response.writeHead(200, {
+        'content-type': 'text/event-stream',
+        connection: 'keep-alive',
       });
+      response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
     });
+    const dial = undici.buildConnector({});
+    const connect = (target, callback) => {
+      if (target.hostname !== 'api.openai.com' || target.protocol !== 'https:') {
+        return callback(new Error('Unexpected socket target'), null);
+      }
+      return dial(
+        { hostname: '127.0.0.1', protocol: 'http:', port: String(server.address().port) },
+        (error, socket) => {
+          if (!error && initialSocket == null) {
+            initialSocket = socket;
+            socket.once('close', () => {
+              clientClosed = true;
+            });
+          }
+          callback(error, socket);
+        },
+      );
+    };
+    const dispatcher = new undici.Agent({ connections: 1, connect });
+    const transport = createBoundedSteerTransport({}, { connect, shared: dispatcher });
+    if (mode === 'unsupported-transport') transport.noReplay = false;
+    if (mode === 'missing-proof') delete transport.startInitial;
+    let stop;
+    if (['unavailable-proof', 'proof-timeout', 'stop-during-proof'].includes(mode)) {
+      const start = transport.startInitial;
+      transport.startInitial = (request) => {
+        const initial = start(request);
+        return {
+          ...initial,
+          async retire() {
+            await initial.retire();
+            if (mode === 'unavailable-proof') return false;
+            if (mode === 'stop-during-proof') stop = jobs.abortJob(conversationId);
+            return new Promise(() => {});
+          },
+        };
+      };
+    }
     const claim = jest.spyOn(jobs, 'claimTerminalJob');
     if (mode === 'lost-claim') claim.mockResolvedValueOnce(null);
     const publish = jest.spyOn(jobs, 'publishTerminalClaim');
@@ -196,6 +254,11 @@ it.each(modes)(
     let proof;
     let approvalId;
     const decision = jest.fn(async ({ approve, context, answer }) => {
+      closedAtReview = {
+        peer: disconnected,
+        client: clientClosed,
+        destroyed: initialSocket?.destroyed,
+      };
       expect(context).toBe('fresh_text');
       expect(answer).toBe('Answer 1');
       expect(calls).toHaveLength(1);
@@ -222,52 +285,60 @@ it.each(modes)(
       approvalId = approval.approvalId;
       return { actor, approvalId, text: steer };
     });
-    await tenantStorage.run({ tenantId: actor.tenantId, userId: actor.id }, async () => {
-      req.params = {};
-      Object.assign(req.body, { endpoint: 'agents', agent_id: agent.id });
-      await createPrimaryAgentAccess({
-        checkAdded: async (_req, _res, next) => next(),
-        resourceMiddleware: () => async (access, _res, next) => {
-          access.resourceAccess = { resourceInfo: agent };
-          await next();
-        },
-        logError: (error) => {
-          throw error;
-        },
-      })(req, res, () => {});
-      const readAgent = jest.fn(async () => {
-        throw new Error('Unexpected agent reread');
-      });
-      const loaded = await loadPrimaryAgent(
-        { req, agent_id: agent.id, endpoint: 'agents' },
-        { getAgent: readAgent },
-      );
-      expect(loaded).toBe(agent);
-      expect(readAgent).not.toHaveBeenCalled();
-      await controller(
-        req,
-        res,
-        jest.fn(),
-        async () => ({ client }),
-        null,
-        undefined,
-        mode === 'disabled'
-          ? undefined
-          : {
-              limits: { initialMicrousd: 408_900, runMicrousd: 818_900 },
-              publicGlobalPricing: (key) => key === 'fixture',
-              db: methods,
-              transport: {
-                noReplay: mode !== 'unsupported-transport',
-                noRedirects: true,
-                send: mockWire,
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      await tenantStorage.run({ tenantId: actor.tenantId, userId: actor.id }, async () => {
+        req.params = {};
+        Object.assign(req.body, { endpoint: 'agents', agent_id: agent.id });
+        await createPrimaryAgentAccess({
+          checkAdded: async (_req, _res, next) => next(),
+          resourceMiddleware: () => async (access, _res, next) => {
+            access.resourceAccess = { resourceInfo: agent };
+            await next();
+          },
+          logError: (error) => {
+            throw error;
+          },
+        })(req, res, () => {});
+        const readAgent = jest.fn(async () => {
+          throw new Error('Unexpected agent reread');
+        });
+        const loaded = await loadPrimaryAgent(
+          { req, agent_id: agent.id, endpoint: 'agents' },
+          { getAgent: readAgent },
+        );
+        expect(loaded).toBe(agent);
+        expect(readAgent).not.toHaveBeenCalled();
+        await controller(
+          req,
+          res,
+          jest.fn(),
+          async () => ({ client }),
+          null,
+          undefined,
+          mode === 'disabled'
+            ? undefined
+            : {
+                limits: { initialMicrousd: 408_900, runMicrousd: 818_900 },
+                publicGlobalPricing: (key) => key === 'fixture',
+                db: methods,
+                transport,
+                decisionMs: { 'proof-timeout': 25, 'stop-during-proof': 1_000 }[mode],
+                decide: decision,
               },
-              decide: decision,
-            },
-      );
-      expect(res.json.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ status: 'started' }));
-      await drained;
-    });
+        );
+        expect(res.json.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ status: 'started' }));
+        await drained;
+        if (stop) await expect(stop).resolves.toMatchObject({ success: true });
+      });
+      expect(dispatcher.closed).toBe(false);
+      expect(dispatcher.destroyed).toBe(false);
+    } finally {
+      await dispatcher.destroy();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
     if (mode === 'disabled') {
       expect(calls).toHaveLength(0);
       expect(decision).not.toHaveBeenCalled();
@@ -276,13 +347,32 @@ it.each(modes)(
     }
     expect(jobs.readLiveSteerExecution(conversationId)).toBeUndefined();
     expect(client.sendCompletion).not.toHaveBeenCalled();
-    if (mode === 'unsupported-transport') {
-      expect(calls).toHaveLength(0);
+    if (
+      [
+        'unsupported-transport',
+        'missing-proof',
+        'unavailable-proof',
+        'proof-timeout',
+        'stop-during-proof',
+      ].includes(mode)
+    ) {
+      expect(calls).toHaveLength(
+        mode === 'unsupported-transport' || mode === 'missing-proof' ? 0 : 1,
+      );
       expect(decision).not.toHaveBeenCalled();
-      expect(publish.mock.calls.some(([, event]) => event?.responseMessage)).toBe(false);
+      expect(
+        writes.some(
+          ({ message }) =>
+            message.isCreatedByUser === false && message.unfinished === false && !message.error,
+        ),
+      ).toBe(false);
       return;
     }
     expect(decision).toHaveBeenCalledTimes(1);
+    if (mode === 'complete') {
+      // The remote peer can observe FIN later; the local close event is the proof.
+      expect(closedAtReview).toMatchObject({ client: true, destroyed: true });
+    }
     const first = { role: 'developer', content: agent.instructions };
     expect(calls.map((call) => call.messages)).toEqual([
       [first, { role: 'user', content: text }],

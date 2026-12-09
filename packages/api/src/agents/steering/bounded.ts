@@ -21,6 +21,7 @@ import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { createAgentExecutionContext } from '../runtime';
 import { takeBoundedPrimaryAgent } from '../authorized';
 import { isOwnedLiveSteerApproval } from './owner';
+import { detachOnAbort } from '~/utils/promises';
 import { initializeAgent } from '../initialize';
 
 const provider = Providers.OPENAI;
@@ -48,6 +49,7 @@ export async function withBoundedSteer<T>(
     db: InitializeAgentDbMethods;
     jobs: Jobs;
     transport?: BoundedSteerTransport;
+    teardownMs?: number;
     /** Deployment-owned proof for this exact credential. Unknown pricing is ineligible. */
     publicGlobalPricing: (apiKey: string) => boolean;
   },
@@ -67,6 +69,7 @@ export async function withBoundedSteer<T>(
     transport?.noReplay !== true ||
     transport.noRedirects !== true ||
     typeof transport.send !== 'function' ||
+    typeof transport.startInitial !== 'function' ||
     invalidLiveSteerTarget(owner) ||
     agent.provider !== provider ||
     agent.model !== steerModel ||
@@ -153,7 +156,7 @@ export async function withBoundedSteer<T>(
 
   const lifetime = new AbortController();
   const signal = AbortSignal.any([owner.signal, lifetime.signal]);
-  const send = transport.send.bind(transport);
+  let initialRequest: ReturnType<BoundedSteerTransport['startInitial']> | undefined;
   let active = true;
   const spend = createSteerRunSpend(owner, limits, {
     apiKey,
@@ -173,7 +176,11 @@ export async function withBoundedSteer<T>(
       return { path: 'primary', publicGlobalPricing: true, noTransportReplay: true };
     },
     signal,
-    send,
+    send: (request) => transport.send(request),
+    sendInitial: (request) => {
+      initialRequest = transport.startInitial(request);
+      return initialRequest.response;
+    },
   });
 
   const run = async (
@@ -256,7 +263,22 @@ export async function withBoundedSteer<T>(
         return (initial = (async () => {
           const target = await readLiveSteerTarget(jobs.getJobStore(), owner);
           if (!target.ok || !active) unsupported();
-          return run(spend.initial, [new HumanMessage(text)]);
+          let answer: string;
+          try {
+            answer = await run(spend.initial, [new HumanMessage(text)]);
+          } catch (error) {
+            void initialRequest?.retire().catch(() => undefined);
+            throw error;
+          }
+          const duration = deps.teardownMs ?? 30_000;
+          const expires = performance.now() + duration;
+          const teardown = AbortSignal.any([signal, AbortSignal.timeout(duration)]);
+          const closed = await detachOnAbort(initialRequest?.retire(), teardown);
+          teardown.throwIfAborted();
+          if (closed !== true || performance.now() >= expires) {
+            throw new Error('STEER_TEARDOWN_UNCONFIRMED');
+          }
+          return answer;
         })());
       },
       async continue(steer, approval) {

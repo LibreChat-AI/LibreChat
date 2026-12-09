@@ -27,7 +27,6 @@ import { createBoundedSteerTransport } from '../transport';
 import { createOwnedLiveSteerApproval } from '../owner';
 import { withLiveSteerDelivery } from '../delivery';
 import { withBoundedSteer } from '../bounded';
-import * as proxy from '~/utils/proxy';
 import * as spend from '../spend';
 
 const models = createModels(mongoose);
@@ -91,7 +90,6 @@ async function fixture(
   replies: Reply[],
   invoke: (
     data: Awaited<ReturnType<typeof setup>> & {
-      sockets: Set<Socket>;
       dispatcher: Dispatcher;
       received: Promise<Socket>;
     },
@@ -99,7 +97,6 @@ async function fixture(
   options?: { store: RedisJobStore; methods: ReturnType<typeof createMethods> },
 ) {
   const requests: Array<{ method?: string; url?: string; body: unknown }> = [];
-  const sockets = new Set<Socket>();
   const { promise: received, resolve: receive } = Promise.withResolvers<Socket>();
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -143,38 +140,30 @@ async function fixture(
     if (reply === 'partial') return req.socket.destroy();
     return res.end('data: [DONE]\n\n');
   });
-  server.on('connection', (socket) => {
-    sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
-  });
   const jobs = new GenerationJobManagerClass({ jobStore: options?.store });
-  const connect = buildConnector({});
-  const dispatcher = new Dispatcher({
-    connections: 1,
-    connect(target, callback) {
-      if (target.hostname !== 'api.openai.com' || target.protocol !== 'https:') {
-        return callback(new Error('Unexpected socket target'), null);
-      }
-      return connect(
-        {
-          hostname: '127.0.0.1',
-          protocol: 'http:',
-          port: String((server.address() as AddressInfo).port),
-        },
-        callback,
-      );
-    },
-  });
+  const dial = buildConnector({});
+  const connect: ReturnType<typeof buildConnector> = (target, callback) => {
+    if (target.hostname !== 'api.openai.com' || target.protocol !== 'https:') {
+      return callback(new Error('Unexpected socket target'), null);
+    }
+    return dial(
+      {
+        hostname: '127.0.0.1',
+        protocol: 'http:',
+        port: String((server.address() as AddressInfo).port),
+      },
+      callback,
+    );
+  };
+  const dispatcher = new Dispatcher({ connections: 1, connect });
   try {
     await new Promise<void>((resolve, reject) =>
       server.once('error', reject).listen(0, '127.0.0.1', resolve),
     );
-    jest.spyOn(proxy, 'getDirectDispatcher').mockReturnValue(dispatcher);
-    const transport = createBoundedSteerTransport({});
+    const transport = createBoundedSteerTransport({}, { connect, shared: dispatcher });
     await tenantStorage.run({ tenantId, userId: actor.id }, async () => {
       await invoke({
         ...(await setup(jobs, requests, transport, options?.methods)),
-        sockets,
         dispatcher,
         received,
       });
@@ -538,7 +527,7 @@ it('aborts a live request when its host exits without closing the dispatcher', a
 });
 
 it('resets the initial connection without closing the shared dispatcher before the next leg', async () => {
-  await fixture(['ok', 'ok'], async ({ deliver, requests, sockets, dispatcher }) => {
+  await fixture(['ok', 'ok'], async ({ deliver, requests, dispatcher }) => {
     await deliver(async (owner) => {
       const expires = () => Date.now() + 5_000;
       await expect(owner.approve(actor, steer, maxSpendMicrousd, expires())).resolves.toMatchObject(
@@ -548,16 +537,6 @@ it('resets the initial connection without closing the shared dispatcher before t
       );
       expect(requests).toHaveLength(0);
       expect(await owner.initial()).toBe('Answer.');
-      // Let the loopback server observe the request connection closing.
-      await Promise.all(
-        [...sockets].map(
-          (socket) =>
-            new Promise<void>((resolve) => {
-              socket.once('close', resolve);
-            }),
-        ),
-      );
-      expect(sockets.size).toBe(0);
       expect(dispatcher.closed).toBe(false);
       expect(dispatcher.destroyed).toBe(false);
       await expect(owner.deliver(actor, 'missing', steer)).resolves.toMatchObject({

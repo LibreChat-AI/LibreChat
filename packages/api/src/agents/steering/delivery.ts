@@ -61,7 +61,7 @@ export async function withLiveSteerDelivery<T>(
     req,
     owner,
     { text: input.text, limits: input.limits },
-    deps,
+    { ...deps, teardownMs: duration },
     async (legs) => {
       let active = true;
       let deadline: number | undefined;
