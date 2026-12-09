@@ -155,6 +155,10 @@ function isExternal(group: PromptGroupRecord): boolean {
   return group.source !== 'native';
 }
 
+/** A Marketplace copy a security takedown disabled is not readable through the prompt library. */
+const isDisabled = (group: PromptGroupRecord | null): boolean =>
+  group?.marketplace?.disabled === true;
+
 function inspect(
   input: Parameters<typeof inspectPromptContent>[0],
   filters: FiltersConfig | undefined,
@@ -249,6 +253,9 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
     },
 
     async getPrompts({ groupId, filters }) {
+      if (isDisabled(await readGroup(groupId))) {
+        return [];
+      }
       // Keyed by groupId against the native `Prompt` collection: a Langfuse group has no
       // rows there, so this already resolves to `[]` for one without a source check.
       const prompts = await withPromptStage('read', () => store.getPrompts(groupId));
@@ -325,7 +332,7 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
 
     async getPromptGroup({ groupId, loadedGroup, filters }) {
       const group = await readGroup(groupId, loadedGroup);
-      if (group == null) {
+      if (group == null || isDisabled(group)) {
         return null;
       }
       return (
@@ -338,7 +345,7 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
 
     async getPrompt({ promptId, loadedRevision, filters }) {
       const revision = await readPrompt(promptId, loadedRevision);
-      if (revision == null) {
+      if (revision == null || isDisabled(await readGroup(revision.groupId))) {
         return null;
       }
       return inspect({ prompt: revision }, filters) ?? { ok: true, value: revision };

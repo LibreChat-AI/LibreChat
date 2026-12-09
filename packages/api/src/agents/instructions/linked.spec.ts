@@ -132,11 +132,15 @@ function makeLogger(): LinkedInstructionsLogger & { warn: jest.Mock; error: jest
   return { warn: jest.fn(), error: jest.fn() };
 }
 
-function makePromptService(
-  overrides: Partial<Pick<PromptService, 'resolvePrompt' | 'incrementPromptGroupUsage'>> = {},
-): Pick<PromptService, 'resolvePrompt' | 'incrementPromptGroupUsage'> {
+type LinkedPromptService = Pick<
+  PromptService,
+  'resolvePrompt' | 'readPromptGroup' | 'incrementPromptGroupUsage'
+>;
+
+function makePromptService(overrides: Partial<LinkedPromptService> = {}): LinkedPromptService {
   return {
     resolvePrompt: jest.fn().mockResolvedValue({ ok: true, value: makeResolvedPrompt() }),
+    readPromptGroup: jest.fn().mockResolvedValue(null),
     incrementPromptGroupUsage: jest.fn().mockResolvedValue({ numberOfGenerations: 1 }),
     ...overrides,
   };
@@ -148,6 +152,33 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 describe('createLinkedInstructionsResolver', () => {
   beforeEach(() => {
     mockAssertModelBoundContent.mockImplementation(actualAssertModelBoundContent);
+  });
+
+  it('treats a cached Marketplace copy as missing once a takedown disables it', async () => {
+    const cache = new FakeCache();
+    const group = { _id: groupId, marketplace: { disabled: false } };
+    const readPromptGroup = jest.fn().mockResolvedValue(group);
+    const promptService = makePromptService({
+      readPromptGroup,
+      resolvePrompt: jest
+        .fn()
+        .mockResolvedValue({ ok: true, value: makeResolvedPrompt({ marketplace: true }) }),
+    });
+    const resolver = createLinkedInstructionsResolver({
+      promptService,
+      cache,
+      logger: makeLogger(),
+    });
+    await resolver({ link: productionLink });
+    await flush();
+
+    expect((await resolver({ link: productionLink })).status).toBe('resolved');
+    group.marketplace.disabled = true;
+
+    expect(await resolver({ link: productionLink })).toEqual({
+      status: 'unavailable',
+      reason: 'unavailable_selection',
+    });
   });
 
   it('resolves the production selection on a cache miss and caches the result', async () => {

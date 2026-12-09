@@ -83,7 +83,10 @@ export interface LinkedInstructionsLogger {
 }
 
 export interface CreateLinkedInstructionsResolverDeps {
-  promptService: Pick<PromptService, 'resolvePrompt' | 'incrementPromptGroupUsage'>;
+  promptService: Pick<
+    PromptService,
+    'resolvePrompt' | 'readPromptGroup' | 'incrementPromptGroupUsage'
+  >;
   cache: LinkedInstructionsCache;
   logger: LinkedInstructionsLogger;
 }
@@ -104,6 +107,8 @@ interface CachedLinkedPrompt {
   readonly promptId: string;
   readonly prompt: string;
   readonly type: NativeResolvedPrompt['type'];
+  /** A Marketplace copy: a cache hit re-reads the group, because a takedown can disable it meanwhile. */
+  readonly marketplace?: true;
 }
 
 class LinkedInstructionsTimeoutError extends Error {
@@ -341,6 +346,28 @@ export function createLinkedInstructionsResolver(
       }
     };
 
+    if (cached?.marketplace) {
+      /** A disabled copy is treated as missing, as on a fresh resolve. */
+      let disabled = true;
+      try {
+        const group = await runBounded(
+          promptService.readPromptGroup(link.groupId),
+          remainingMs(deadline),
+          signal,
+        );
+        disabled = group == null || group.marketplace?.disabled === true;
+      } catch (error) {
+        signal?.throwIfAborted();
+        logger.warn('[linkedInstructions] Marketplace copy check failed', {
+          groupId: link.groupId,
+          errorName: errorName(error),
+        });
+      }
+      if (disabled) {
+        return { status: 'unavailable', reason: 'unavailable_selection' };
+      }
+    }
+
     if (cached) {
       const blockCheck = checkPromptBlocked(cached.prompt, isPromptBlocked);
       if (blockCheck !== 'ok') {
@@ -422,6 +449,7 @@ export function createLinkedInstructionsResolver(
             promptId: fetched.promptId,
             prompt: fetched.prompt,
             type: fetched.type,
+            ...(fetched.marketplace && { marketplace: true as const }),
           },
           cacheTtlMs,
         )
