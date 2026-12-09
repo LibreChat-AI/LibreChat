@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { atom, useAtomValue } from 'jotai';
+import { useCallback, useMemo } from 'react';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { InsightsRange, InsightsScope, TInsightsParams } from 'librechat-data-provider';
 
 export type InsightsPeriod = Exclude<InsightsRange, 'custom'>;
@@ -55,4 +55,33 @@ export function useInsightsParams(scopes: InsightsScope[]): TInsightsParams {
     }
     return { ...params, range: filters.range };
   }, [filters, scopes]);
+}
+
+/**
+ * Applies an old Insights link's filters: the whole deployment when it asked for it, one agent
+ * when it named one, every agent the viewer reads when it named several, since the picker
+ * chooses one at a time. Returns whether the link carried any.
+ */
+export function useApplyInsightsLink(): (params: URLSearchParams) => boolean {
+  const setFilters = useSetAtom(insightsFiltersAtom);
+  return useCallback(
+    (params: URLSearchParams) => {
+      const agentIds = [...new Set(params.getAll('agentIds').filter(Boolean))];
+      const scope = params.get('scope');
+      let next: ScopeChoice | null = null;
+      if (scope === 'all') {
+        next = 'all';
+      } else if (agentIds.length === 1) {
+        next = `agent:${agentIds[0]}`;
+      } else if (agentIds.length > 1 || scope === 'agents') {
+        next = 'agents';
+      }
+      if (next != null) {
+        const chosen = next;
+        setFilters((current) => ({ ...current, scope: chosen }));
+      }
+      return next != null;
+    },
+    [setFilters],
+  );
 }

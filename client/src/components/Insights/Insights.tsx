@@ -1,12 +1,13 @@
 import { useEffect, useId } from 'react';
 import { useSetAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { BarChart3, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
 import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { insightsFiltersAtom, useInsightsParams } from './state';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -124,6 +125,19 @@ export default function Insights() {
   const panel = !workspace;
   /** A phone and the side panel get short labels and the compact heatmap. */
   const narrow = panel || mobile;
+
+  /** A link to the page with old filters on it applies them, then leaves a clean address. */
+  const [search, setSearch] = useSearchParams();
+  const applyLink = useApplyInsightsLink();
+  useEffect(() => {
+    if (!workspace || !applyLink(search)) {
+      return;
+    }
+    const next = new URLSearchParams(search);
+    next.delete('scope');
+    next.delete('agentIds');
+    setSearch(next, { replace: true });
+  }, [applyLink, search, setSearch, workspace]);
 
   /** The page names the tab; beside the chat, the conversation keeps its own title. */
   const title = `${localize('com_insights_title')} | LibreChat`;
