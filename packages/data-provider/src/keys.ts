@@ -103,6 +103,8 @@ export enum QueryKeys {
   reportedListings = 'reportedListings',
   listingReports = 'listingReports',
   listingReviews = 'listingReviews',
+  listingJobs = 'listingJobs',
+  incompleteListingJobs = 'incompleteListingJobs',
   roles = 'roles',
   rolesList = 'rolesList',
   conversationTags = 'conversationTags',

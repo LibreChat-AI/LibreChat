@@ -10,6 +10,7 @@ import {
   rejectVersionRequestSchema,
   approveVersionRequestSchema,
   promoteListingRequestSchema,
+  takedownListingRequestSchema,
 } from 'librechat-data-provider';
 import type {
   ListingCapability,
@@ -20,6 +21,8 @@ import type {
   TReportedPage,
   TListingReport,
   TListingReview,
+  TListingJob,
+  TListingJobPage,
 } from 'librechat-data-provider';
 import type { ModerationResult } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
@@ -44,7 +47,7 @@ export interface MarketplaceModerationDeps {
   hasCapability: HasCapabilityFn;
   checkPermission: (params: PermissionParams) => Promise<boolean>;
   recordAuditEntry?: RecordAuditEntry;
-  /** Whether approve, reject and promotion refuse to run without their audit entry. */
+  /** Whether approve, reject, takedown and promotion refuse to run without their audit entry. */
   auditFailClosed?: boolean;
   /** Runs after a version is approved; later links register the kinds that need it. */
   onApproved?: (approved: ApprovedListing) => Promise<void>;
@@ -99,6 +102,11 @@ function decodeReportsCursor(raw: unknown): { reports: number; id: string } | nu
     : null;
 }
 
+function decodeJobsCursor(raw: unknown): string | null {
+  const value = parseCursor(raw);
+  return typeof value?.id === 'string' && /^[a-f0-9]{24}$/i.test(value.id) ? value.id : null;
+}
+
 const moderation = (req: Request) =>
   getMarketplaceConfig((req as ServerRequest).config?.config?.marketplace).moderation;
 /** Whether `me` owns the listing or cut the version (co-maintainers submit versions too). */
@@ -109,8 +117,8 @@ const pageSize = (req: Request): number => moderation(req).queuePageSize;
 const grace = (req: Request): number => moderation(req).landingGraceMs;
 
 /**
- * Moderation and listing lifecycle routes. The queue, approve, reject and promotion routes need
- * `manage:marketplace`; unlist and relist are the listing owner's (EDIT on the
+ * Moderation and listing lifecycle routes. The queue, approve, reject, promotion, takedown and job
+ * routes need `manage:marketplace`; unlist and relist are the listing owner's (EDIT on the
  * listing) or a moderator's; reporting needs only that the caller can see the listing.
  * `createMarketplaceRouter` mounts it behind the enabled gate and `MARKETPLACE.USE`.
  */
@@ -549,6 +557,87 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         });
       }
       return res.json({ ok: true });
+    }),
+  );
+
+  router.post(
+    '/listings/:id/takedown',
+    route(true, async (req, res) => {
+      const parsed = takedownListingRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return sendFailure(res, ListingErrorCodes.INVALID);
+      }
+      const id = req.params.id;
+      const done = await audited(
+        req,
+        res,
+        {
+          action: 'marketplace.takedown',
+          target: target(id),
+          severity: 'warning',
+          metadata: { disableCopies: parsed.data.disableCopies },
+        },
+        () =>
+          deps.db.takedownListing({
+            listingId: id,
+            reason: parsed.data.reason,
+            disableCopies: parsed.data.disableCopies,
+          }),
+      );
+      return done ? res.json({ ok: true }) : undefined;
+    }),
+  );
+
+  /** Takedowns still running or failed, most recent first. */
+  router.get(
+    '/jobs',
+    route(true, async (req, res) => {
+      const raw = req.query.cursor;
+      const after = raw === undefined ? null : decodeJobsCursor(raw);
+      if (raw !== undefined && !after) {
+        return sendFailure(res, ListingErrorCodes.INVALID);
+      }
+      const page = await deps.db.listIncompleteJobs({ limit: pageSize(req), after });
+      const body: TListingJobPage = {
+        items: page.items.map((job) => ({
+          id: job.id,
+          type: job.type,
+          state: job.state,
+          disableCopies: job.disableCopies === true,
+          steps: job.steps ?? [],
+          attempts: job.attempts ?? 0,
+          ...(job.lastError ? { lastError: job.lastError } : {}),
+          ...(job.updatedAt ? { updatedAt: job.updatedAt.toISOString() } : {}),
+          listing: job.listing,
+        })),
+        nextCursor: encodeCursor(page.next ? { id: page.next } : null),
+      };
+      return res.json(body);
+    }),
+  );
+
+  router.get(
+    '/listings/:id/jobs',
+    route(true, async (req, res) => {
+      const jobs = await deps.db.getListingJobs(req.params.id);
+      const body: TListingJob[] = jobs.map((job) => ({
+        type: job.type,
+        state: job.state,
+        disableCopies: job.disableCopies === true,
+        steps: job.steps ?? [],
+        attempts: job.attempts ?? 0,
+        ...(job.lastError ? { lastError: job.lastError } : {}),
+        ...(job.updatedAt ? { updatedAt: job.updatedAt.toISOString() } : {}),
+      }));
+      return res.json(body);
+    }),
+  );
+
+  router.post(
+    '/listings/:id/jobs/retry',
+    route(true, async (req, res) => {
+      const result = await deps.db.retryListingJob(req.params.id);
+      return result.ok ? res.json({ ok: true }) : sendFailure(res, STATE_CODE[result.code]);
     }),
   );
 

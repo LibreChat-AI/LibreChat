@@ -1334,6 +1334,20 @@ export const demoteListing = (id: string): Promise<{ ok: true }> =>
 export const reportListing = (id: string, body: mod.TReportListingRequest): Promise<{ ok: true }> =>
   request.post(endpoints.reportListing(id), body);
 
+export const takedownListing = (
+  id: string,
+  body: mod.TTakedownListingRequest,
+): Promise<{ ok: true }> => request.post(endpoints.takedownListing(id), body);
+
+export const getListingJobs = (id: string): Promise<mod.TListingJob[]> =>
+  request.get(endpoints.listingJobs(id));
+
+export const getIncompleteListingJobs = (cursor?: string): Promise<mod.TListingJobPage> =>
+  request.get(endpoints.incompleteListingJobs(cursor));
+
+export const retryListingJob = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.retryListingJob(id));
+
 /* Tools */
 
 export const getAvailableAgentTools = (): Promise<s.TPlugin[]> =>
