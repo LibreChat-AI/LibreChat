@@ -3039,6 +3039,24 @@ describe('createRolePermissionsUpdateHandler', () => {
     );
   });
 
+  it('turns on the people picker lookup a sharing scope needs before the scope itself', async () => {
+    const { deps, handler } = setup(
+      mockRole({
+        name: 'USER',
+        permissions: { PROMPTS: { SHARE: false }, PEOPLE_PICKER: { VIEW_USERS: false } },
+      } as Partial<IRole>),
+    );
+    const { req, res, status } = createSendReqRes({ SHARE: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(deps.setRolePermissions.mock.calls.map(([, type, flags]) => [type, flags])).toEqual([
+      ['PEOPLE_PICKER', { VIEW_USERS: true }],
+      ['PROMPTS', { SHARE: true }],
+    ]);
+  });
+
   it('skips the audit entry when nothing changed', async () => {
     const { deps, handler } = setup(
       mockRole({ name: 'USER', permissions: { PROMPTS: { USE: true } } } as Partial<IRole>),

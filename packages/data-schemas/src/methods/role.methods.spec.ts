@@ -679,6 +679,27 @@ describe('initializeRoles - SHARE permission preservation', () => {
     expect(userRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBe(true);
   });
 
+  it('gives a role stored before SHARE_GROUPS the group sharing its SHARE allowed, once', async () => {
+    await new Role({
+      name: SystemRoles.USER,
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
+      },
+    }).save();
+
+    await initializeRoles();
+    const migrated = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(migrated?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(true);
+    await Role.updateOne(
+      { name: SystemRoles.USER },
+      { $set: { [`permissions.${PermissionTypes.AGENTS}.${Permissions.SHARE_GROUPS}`]: false } },
+    );
+    await initializeRoles();
+
+    const userRole = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(userRole?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(false);
+  });
+
   it('fills missing fields without clobbering a present SHARE:true on USER AGENTS', async () => {
     await new Role({
       name: SystemRoles.USER,

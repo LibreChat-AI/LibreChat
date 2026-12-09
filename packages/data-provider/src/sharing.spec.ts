@@ -1,0 +1,74 @@
+import { ShareScope, getShareScopes, resolveSharingUpdate } from './sharing';
+import { Permissions, PermissionTypes } from './permissions';
+
+const lookupsOff = {
+  [PermissionTypes.PEOPLE_PICKER]: {
+    [Permissions.VIEW_USERS]: false,
+    [Permissions.VIEW_GROUPS]: false,
+    [Permissions.VIEW_ROLES]: false,
+  },
+};
+
+describe('resolveSharingUpdate', () => {
+  it('turns on the lookups a scope needs when the update turns the scope on', () => {
+    const result = resolveSharingUpdate(lookupsOff, {
+      [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+        [PermissionTypes.PEOPLE_PICKER]: {
+          [Permissions.VIEW_USERS]: true,
+          [Permissions.VIEW_GROUPS]: true,
+          [Permissions.VIEW_ROLES]: true,
+        },
+      },
+    });
+  });
+
+  it('refuses an update that turns a scope on and its lookup off', () => {
+    const result = resolveSharingUpdate(lookupsOff, {
+      [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
+      [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: false },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error.conflicts).toEqual([
+      {
+        permissionType: PermissionTypes.AGENTS,
+        scope: ShareScope.PEOPLE,
+        lookup: Permissions.VIEW_USERS,
+      },
+    ]);
+  });
+
+  it('refuses turning a lookup off while a stored scope of another resource needs it', () => {
+    const result = resolveSharingUpdate(
+      {
+        [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: false, [Permissions.SHARE_GROUPS]: true },
+        [PermissionTypes.PEOPLE_PICKER]: {
+          [Permissions.VIEW_USERS]: true,
+          [Permissions.VIEW_GROUPS]: true,
+          [Permissions.VIEW_ROLES]: true,
+        },
+      },
+      { [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_GROUPS]: false } },
+    );
+
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe('getShareScopes', () => {
+  it('lets a role stored before SHARE_GROUPS keep sharing with groups through SHARE', () => {
+    expect(
+      getShareScopes({ [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: false }),
+    ).toEqual({
+      [ShareScope.PEOPLE]: true,
+      [ShareScope.GROUPS]: true,
+      [ShareScope.EVERYONE]: false,
+    });
+  });
+});
