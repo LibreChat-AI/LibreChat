@@ -32,6 +32,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
+  useClockFormat: () => false,
   useSkillPermissions: () => ({
     isLoading: false,
     canEdit: mockCanEdit,

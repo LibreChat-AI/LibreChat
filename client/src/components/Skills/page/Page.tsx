@@ -15,7 +15,7 @@ import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import { useLocalize, useSkillPermissions } from '~/hooks';
+import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -136,6 +136,7 @@ function SkillForm({
   onRefetch: () => void;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const workspace = useWorkspace();
   const f = useSkillForm({ skill, permissions, onOpen, onRefetch });
   const { formId, isNew, readOnly, openFile, saving, failed, warnings, saveLabel, saveDisabled } =
@@ -243,7 +244,9 @@ function SkillForm({
               )}
               {skill != null && <Details skill={skill} />}
               {/* Revisions keep earlier copies of the skill, which only its author may read. */}
-              {skill != null && permissions.isOwner && !readOnly && <History skill={skill} />}
+              {skill != null && permissions.isOwner && !readOnly && (
+                <History skill={skill} hour12={hour12} />
+              )}
             </div>
           </div>
         </form>

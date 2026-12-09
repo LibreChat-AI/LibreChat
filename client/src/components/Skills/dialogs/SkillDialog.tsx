@@ -8,7 +8,7 @@ import useSkillForm, { SKILL_FORM_ID } from '~/components/Skills/page/form';
 import SkillState from '~/components/Skills/display/SkillState';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import { useLocalize, useSkillPermissions } from '~/hooks';
+import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import Settings from '~/components/Skills/page/Settings';
 import Details from '~/components/Skills/page/Details';
 import History from '~/components/Skills/page/History';
@@ -110,6 +110,7 @@ function SkillDialogForm({
   onRefetch: () => void;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const [deleting, setDeleting] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const f = useSkillForm({ skill, permissions, onOpen, onRefetch });
@@ -175,7 +176,9 @@ function SkillDialogForm({
             </div>
             <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
-            {skill != null && permissions.isOwner && !readOnly && <History skill={skill} />}
+            {skill != null && permissions.isOwner && !readOnly && (
+              <History skill={skill} hour12={hour12} />
+            )}
           </form>
         </FormProvider>
       }

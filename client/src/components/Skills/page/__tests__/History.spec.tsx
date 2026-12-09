@@ -32,7 +32,6 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useGetAgentsConfig: () => ({ agentsConfig: null }),
-  useClockFormat: () => false,
 }));
 
 const skill = {
@@ -72,7 +71,7 @@ function mount(current: TSkill = skill) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <History skill={current} />
+        <History skill={current} hour12={false} />
       </MemoryRouter>
     </QueryClientProvider>,
   );

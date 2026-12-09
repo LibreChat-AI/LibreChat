@@ -8,7 +8,7 @@ import {
   useDeleteSkillRevisionMutation,
   useRestoreSkillRevisionMutation,
 } from '~/data-provider';
-import { useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
+import { useLocalize } from '~/hooks';
 import { Disclosure } from '~/components/Workspace/Page/Section';
 import { ErrorCard } from '~/components/ui';
 import { restoreError } from './errors';
@@ -17,26 +17,20 @@ import Revision from './Revision';
 /** The edits an agent made to this skill and the restores since, newest first, each of which can
  *  be read against the skill now, restored or deleted. Folded until asked for, and offered to the
  *  skill's author alone, because revisions keep earlier copies of content only they may read. */
-export default function History({ skill }: { skill: TSkill }) {
+export default function History({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
   const localize = useLocalize();
-  const { agentsConfig } = useGetAgentsConfig();
-
-  /* A skill that has a learning mode keeps its history after the admin turns learning off, so
-     what was recorded can still be restored or deleted. */
-  if (agentsConfig?.skills?.learning?.enabled !== true && skill.learning == null) {
-    return null;
-  }
+  /* Shown whatever the admin's learning setting is now, so a recorded edit can always be read,
+     restored or deleted. */
   return (
     <Disclosure title={localize('com_ui_skill_history')}>
-      <Revisions skill={skill} />
+      <Revisions skill={skill} hour12={hour12} />
     </Disclosure>
   );
 }
 
-function Revisions({ skill }: { skill: TSkill }) {
+function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
-  const hour12 = useClockFormat();
   const { showToast } = useToastContext();
   const query = useSkillRevisionsQuery(skill._id);
   const restore = useRestoreSkillRevisionMutation();
