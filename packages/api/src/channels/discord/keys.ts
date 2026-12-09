@@ -25,7 +25,10 @@ export interface DiscordKeyring {
   open(purpose: DiscordSealPurpose, value: string, aad: string): Promise<string>;
   /** Whether a stored value was sealed with the current key, so a save can keep it as is. */
   fresh(value: string): boolean;
-  /** Inbox routing keys, current first: a redelivery matches a fingerprint under either key. */
+  /**
+   * Inbox routing keys, current first: a redelivery matches a fingerprint under any of them, and
+   * new fingerprints use the first.
+   */
   routes(): Buffer[];
   mac(purpose: DiscordMacPurpose, data: string): Buffer;
   verify(purpose: DiscordMacPurpose, data: string, mac: Buffer): boolean;
@@ -104,6 +107,8 @@ export function createDiscordKeyring(deps: {
   current: () => string | undefined;
   previous?: () => string | undefined;
   legacy?: (value: string) => Promise<string[]>;
+  /** Routing keys of releases before derived keys, accepted for duplicates only. */
+  legacyRoutes?: () => Buffer[];
 }): DiscordKeyring {
   const masters = new Map<string, Master>();
   function master(secret: string | undefined): Master | null {
@@ -176,7 +181,7 @@ export function createDiscordKeyring(deps: {
       return value.startsWith('v4:' + current().kid + ':');
     },
     routes() {
-      return readers().map((key) => key.subkey('route'));
+      return [...readers().map((key) => key.subkey('route')), ...(deps.legacyRoutes?.() ?? [])];
     },
     mac(purpose, data) {
       return sign(current().subkey(purpose), data);
@@ -205,6 +210,12 @@ export function createDiscordDeploymentKeys(
   return createDiscordKeyring({
     current: () => env.CREDS_KEY,
     previous: () => env.CREDS_KEY_PREVIOUS,
+    // Earlier releases fingerprinted queued interactions with the raw key: a redelivery that
+    // crosses the upgrade is still recognized for as long as such rows are retained.
+    legacyRoutes: () =>
+      typeof env.CREDS_KEY === 'string' && /^[a-f0-9]{64}$/i.test(env.CREDS_KEY)
+        ? [Buffer.from(env.CREDS_KEY, 'hex')]
+        : [],
     legacy: async (value) => {
       const parts = earlier.exec(value);
       if (!parts) return [await decryptCredential(value)];
