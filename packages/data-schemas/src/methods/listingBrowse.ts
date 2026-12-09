@@ -147,16 +147,18 @@ export interface ListingViewer {
 
 export type ListingDetailRecord = {
   listing: ListingRow;
-  version: Pick<
-    IListingVersion,
-    | 'version'
-    | 'createdAt'
-    | 'changelog'
-    | 'payload'
-    | 'capabilities'
-    | 'requires'
-    | 'approvedTools'
-  > | null;
+  version:
+    | (Pick<
+        IListingVersion,
+        | 'version'
+        | 'createdAt'
+        | 'changelog'
+        | 'payload'
+        | 'capabilities'
+        | 'requires'
+        | 'approvedTools'
+      > & { _id: Types.ObjectId })
+    | null;
   versions: Array<Pick<IListingVersion, 'version' | 'createdAt' | 'changelog'>>;
 };
 
@@ -306,7 +308,7 @@ export interface ListingBrowseMethods {
   ) => Promise<Map<string, { name?: string; username?: string }>>;
 }
 
-type VersionRow = NonNullable<ListingDetailRecord['version']> & { _id: Types.ObjectId };
+type VersionRow = NonNullable<ListingDetailRecord['version']>;
 
 export function createListingBrowseMethods(
   mongoose: typeof import('mongoose'),
