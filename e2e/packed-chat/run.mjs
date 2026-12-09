@@ -38,6 +38,7 @@ try {
     'tsconfig.json',
     'vite.config.mjs',
     'types.cts',
+    'public.tsx',
   ]) {
     await cp(join(source, name), join(root, name));
   }
@@ -47,11 +48,11 @@ try {
   if (extracted.status !== 0) throw new Error(extracted.stderr);
   const manifest = JSON.parse(extracted.stdout);
   if (manifest.name !== name) throw new Error(`Unexpected package in ${file}`);
-  const dependencies = Object.fromEntries(
-    Object.entries(manifest.peerDependencies).filter(
-      ([peer]) => !manifest.peerDependenciesMeta?.[peer]?.optional,
-    ),
-  );
+  const peers = Object.keys(manifest.peerDependencies ?? {}).sort();
+  if (peers.join(',') !== 'react,react-dom') {
+    throw new Error(`Expected only React peers, found ${peers.join(', ')}`);
+  }
+  const dependencies = {};
   if (prior) {
     await cp(prior, join(root, 'previous.tgz'));
     dependencies[name] = 'file:./previous.tgz';
@@ -87,9 +88,18 @@ try {
       },
     }),
   );
+  await writeFile(
+    join(root, 'tsconfig.public.json'),
+    JSON.stringify({
+      extends: './tsconfig.json',
+      include: ['public.tsx', 'types.cts'],
+    }),
+  );
   const yarn = ['--yes', '--package=@yarnpkg/cli-dist@4.14.1', '--', 'yarn'];
   run('npx', ...yarn, 'install');
   if (prior) {
+    console.log(`Checking public API against previous tarball: ${basename(prior)}`);
+    run('npx', ...yarn, 'tsc', '--noEmit', '-p', 'tsconfig.public.json');
     await cp(file, join(root, basename(file)));
     run('npx', ...yarn, 'add', `${name}@file:./${basename(file)}`);
   }
@@ -122,13 +132,13 @@ try {
     }
   }
   const versions = {};
-  for (const peer of Object.keys(manifest.peerDependencies)) {
-    if (!dependencies[peer]) continue;
+  for (const peer of peers) {
     const data = await readFile(join(root, 'node_modules', peer, 'package.json'), 'utf8');
     versions[peer] = JSON.parse(data).version;
   }
   console.log('Fixture toolchain:', process.version, 'Yarn 4.14.1, TypeScript 6.0.3, Vite 7.3.1');
   console.log('Resolved peers:', JSON.stringify(versions));
+  console.log(`Checking public API against candidate tarball: ${basename(file)}`);
   run('npx', ...yarn, 'build');
   run('npx', ...yarn, 'test');
 } finally {

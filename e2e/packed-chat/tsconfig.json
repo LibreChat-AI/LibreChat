@@ -10,5 +10,5 @@
     "types": ["vite/client"],
     "skipLibCheck": true
   },
-  "include": ["main.tsx", "transport.ts", "types.cts"]
+  "include": ["main.tsx", "transport.ts", "types.cts", "public.tsx"]
 }

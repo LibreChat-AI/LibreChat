@@ -66,12 +66,25 @@ jobs:
         with:
           node-version: 22.23.4
       - if: steps.version.outputs.ready == 'true'
-        run: node e2e/packed-chat/run.mjs "$RUNNER_TEMP"
+        name: Verify upgrade from the previous next release
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/previous-chat"
+          mkdir "$previous"
+          npm pack @librechat/chat@next --ignore-scripts --pack-destination "$previous"
+          node e2e/packed-chat/run.mjs "$RUNNER_TEMP" "$previous"
+      - if: steps.version.outputs.ready == 'true'
+        name: Generate release notes
+        run: |
+          node scripts/chat-release-notes.mjs > "$RUNNER_TEMP/chat-release-notes.md"
+          cat "$RUNNER_TEMP/chat-release-notes.md" >> "$GITHUB_STEP_SUMMARY"
       - if: steps.version.outputs.ready == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: librechat-chat-next
-          path: ${{ runner.temp }}/librechat-chat-*-next.*.tgz
+          path: |
+            ${{ runner.temp }}/librechat-chat-*-next.*.tgz
+            ${{ runner.temp }}/chat-release-notes.md
           if-no-files-found: error
 
   publish-npm:

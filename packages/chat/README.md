@@ -1,11 +1,8 @@
 # @librechat/chat
 
-The chat state, transport and message components LibreChat's own app renders, as a package another
-React app can render too. It draws with [`@librechat/client`](../client/src/theme/README.md), which
-supplies the primitives, the theme and the color roles.
-
-The package is prepared for the `next` prerelease channel. What it leaves to the app is listed
-[at the end](#what-the-app-supplies).
+`@librechat/chat` contains LibreChat's chat state, transport and message components. For the
+supported install and upgrade contract, see [External React host](#external-react-host).
+The implementation reference below is for LibreChat maintainers and is not a public API promise.
 
 ## Entries
 
@@ -487,20 +484,54 @@ npm publish ./librechat-chat-0.1.0-next.0.tgz --access public --tag next
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
 repository `LibreChat-AI/LibreChat`, workflow `chat.yml`, environment `publish`. Subsequent
-prereleases publish through OIDC from `main`. Use `next`, not `latest`, until the stable release.
+prereleases publish through OIDC with npm provenance from `main`. Add the version section to
+[CHANGELOG.md](./CHANGELOG.md); the workflow generates release notes from that section.
+Use `next`, not `latest`, until the stable release.
 
 ## External React host
 
-The standalone tarball includes the LibreChat UI primitives and protocol code used by chat. It
-requires neither companion package nor Tailwind. Import `@librechat/chat/standalone.css` once.
-`ChatRoot` creates the `.librechat` style boundary and keeps themed portals inside it.
+Install `@librechat/chat@next` and import `@librechat/chat/standalone.css` once. The tarball
+includes the UI primitives, protocol code, styles, and fonts. It needs no Tailwind or other
+LibreChat packages. React and React DOM are the only peers.
 
-The low-level `createChatBackend({ baseUrl, headers })` transport uses a LibreChat server's
-`/api/agents/chat` start, stream, status and abort routes, using generation protocol v2. `baseUrl`
-includes any deployment path but not `/api`. `headers` returns current request headers and runs
-again on reattachment. The adapter also reads conversation history, messages and the agent catalog. The caller's server must allow those requests (including SSE and their
-headers) from the host origin. Other server versions and the full embed surface are not yet
-claimed compatible.
+```tsx
+import { ChatRoot } from '@librechat/chat/host';
+import { Markdown } from '@librechat/chat/markdown';
+import '@librechat/chat/standalone.css';
+
+<ChatRoot theme={{ mode: 'dark' }}>
+  <Markdown content="**Assistant reply**" isLatestMessage={false} />
+</ChatRoot>;
+```
+
+`ChatRoot` scopes stores, translations, drag and drop, theme and portals to its `.librechat` root.
+
+### Supported public API
+
+| Entry                            | Supported exports                                        |
+| -------------------------------- | -------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions` |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`                              |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                              |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                      |
+
+Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
+and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
+migration note in [CHANGELOG.md](./CHANGELOG.md). CI typechecks the same public API before and
+after installing the candidate over the previous published `next`, when one exists.
+
+### Compatibility
+
+| Chat           | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
+| -------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.0` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+
+Server compatibility is based on capabilities, not the server's version label. No other server
+release or protocol version has been certified. The fixture uses a mock server, not a live release.
+The adapter reads `/api/convos`, `/api/messages/:id`, and `/api/agents`, and uses `/api/agents/chat`
+for generation start, SSE, status, resume, and abort. Pass the server URL, including any deployment
+path but not `/api`, and a `headers` callback that returns the current request headers. A server on
+another origin must allow these requests and headers from the host origin.
 
 ### Full chat migration
 
@@ -517,9 +548,3 @@ claimed compatible.
 
 The full embed will take only a backend URL, a request header hook, and theme mapping. The
 low-level components above are not a substitute for that surface.
-
-For plain assistant replies, import `ChatRoot` from `@librechat/chat/host` and `Markdown` from
-`@librechat/chat/markdown`. Wrap the renderer in `ChatRoot` and pass `content` and
-`isLatestMessage={false}` to `Markdown`. `ChatRoot` owns Jotai, React Query, translations and drag
-and drop. The external React host only supplies React and React DOM as peers; its Jotai version
-is independent of the package's.

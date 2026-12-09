@@ -27,6 +27,7 @@ jobs:
         with:
           node-version: '24.22.3'
           cache: npm
+      - run: node scripts/chat-release-notes.mjs
       - run: npm ci --no-audit --no-fund
       - run: npm run build:data-provider && npm run build:client-package
       - working-directory: packages/chat
