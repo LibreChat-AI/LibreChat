@@ -48,7 +48,10 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
       return null;
     }
     const Listing = mongoose.models.Listing as Model<IListing>;
-    return Listing.findById(id, { kind: 1, state: 1, ownerId: 1 }).lean<ListingShareView>();
+    /** From the primary: a listing just unlisted or taken down must not read as still published. */
+    return Listing.findById(id, { kind: 1, state: 1, ownerId: 1 })
+      .read('primary')
+      .lean<ListingShareView>();
   }
 
   /**
