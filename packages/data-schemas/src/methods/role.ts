@@ -662,7 +662,8 @@ export function createRoleMethods(
       }
 
       for (const [permissionType, permissions] of Object.entries(updates)) {
-        const currentTypePermissions = currentPermissions[permissionType] || {};
+        /** Start from the migrated block, so a type moved up from the legacy top level keeps its flags. */
+        const currentTypePermissions = updatedPermissions[permissionType] || {};
         updatedPermissions[permissionType] = { ...currentTypePermissions };
 
         for (const [permission, value] of Object.entries(permissions)) {

@@ -179,6 +179,29 @@ describe('findRolesByNames', () => {
 });
 
 describe('updateAccessPermissions', () => {
+  it('keeps the other flags of a type moved up from the legacy top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-picker',
+      permissions: {},
+      [PermissionTypes.PEOPLE_PICKER]: {
+        [Permissions.VIEW_USERS]: false,
+        [Permissions.VIEW_GROUPS]: true,
+        [Permissions.VIEW_ROLES]: true,
+      },
+    });
+
+    await updateAccessPermissions('legacy-picker', {
+      [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true },
+    });
+
+    const role = await Role.findOne({ name: 'legacy-picker' }).lean();
+    expect(role?.permissions?.[PermissionTypes.PEOPLE_PICKER]).toEqual({
+      [Permissions.VIEW_USERS]: true,
+      [Permissions.VIEW_GROUPS]: true,
+      [Permissions.VIEW_ROLES]: true,
+    });
+  });
+
   it('should update permissions when changes are needed', async () => {
     await new Role({
       name: SystemRoles.USER,
