@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
-import type { Model, ClientSession, FilterQuery } from 'mongoose';
+import type { Model, ClientSession, QueryFilter } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
 import {
   scoreSearchMatch,
@@ -40,7 +40,7 @@ const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
 
-const TENANTLESS_GROUP_FILTER: FilterQuery<IGroup> = {
+const TENANTLESS_GROUP_FILTER: QueryFilter<IGroup> = {
   $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }],
 };
 
@@ -1234,8 +1234,8 @@ export function createUserGroupMethods(
   function buildGroupQuery(filter: {
     source?: 'local' | 'entra';
     search?: string;
-  }): FilterQuery<IGroup> {
-    const query: FilterQuery<IGroup> = {};
+  }): QueryFilter<IGroup> {
+    const query: QueryFilter<IGroup> = {};
     if (filter.source) {
       query.source = filter.source;
     }

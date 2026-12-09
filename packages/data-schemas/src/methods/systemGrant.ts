@@ -1,5 +1,5 @@
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
-import type { Types, Model, ClientSession, FilterQuery } from 'mongoose';
+import type { Types, Model, ClientSession, QueryFilter } from 'mongoose';
 import type { ISystemGrant, SystemGrantMove } from '~/types';
 import type { SystemCapability } from '~/types/admin';
 import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities';
@@ -160,11 +160,11 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<void>;
 } {
   /** The grants of exactly one scope: `tenantId`'s, or the platform-level ones without it. */
-  function grantScope(tenantId?: string): FilterQuery<ISystemGrant> {
+  function grantScope(tenantId?: string): QueryFilter<ISystemGrant> {
     return tenantId != null ? { tenantId } : { tenantId: { $exists: false } };
   }
 
-  function tenantCondition(tenantId?: string): FilterQuery<ISystemGrant> {
+  function tenantCondition(tenantId?: string): QueryFilter<ISystemGrant> {
     return tenantId != null
       ? { $and: [{ $or: [{ tenantId }, { tenantId: { $exists: false } }] }] }
       : { tenantId: { $exists: false } };
@@ -207,7 +207,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return false;
     }
 
-    const query: FilterQuery<ISystemGrant> = {
+    const query: QueryFilter<ISystemGrant> = {
       $and: [
         { $or: principalClauses(principalsQuery) },
         { capability: CONFIG_READ_ACCESS_PATTERN },
@@ -257,7 +257,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const allMatches = [capability, ...impliedBy, ...parents];
     const capabilityQuery = allMatches.length > 1 ? { $in: allMatches } : capability;
 
-    const query: FilterQuery<ISystemGrant> = {
+    const query: QueryFilter<ISystemGrant> = {
       $or: principalClauses(principalsQuery),
       capability: capabilityQuery,
       ...tenantCondition(tenantId),
@@ -355,7 +355,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       capability,
@@ -425,7 +425,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       capability,
@@ -453,7 +453,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
   }): Promise<ISystemGrant[]> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizePrincipalId(principalId, principalType),
       ...tenantCondition(tenantId),
@@ -474,7 +474,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const limit = Math.min(GRANTS_MAX_LIMIT, Math.max(1, options?.limit ?? GRANTS_DEFAULT_LIMIT));
     const offset = options?.offset ?? 0;
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       ...(options?.principalTypes?.length && { principalType: { $in: options.principalTypes } }),
       ...tenantCondition(options?.tenantId),
     };
@@ -491,7 +491,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalTypes?: PrincipalType[];
   }): Promise<number> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       ...(options?.principalTypes?.length && { principalType: { $in: options.principalTypes } }),
       ...tenantCondition(options?.tenantId),
     };
@@ -522,7 +522,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return [];
     }
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       $or: principalClauses(principalsQuery),
       ...tenantCondition(tenantId),
     };
@@ -602,7 +602,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       ...grantScope(options?.tenantId),

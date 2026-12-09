@@ -4,7 +4,7 @@ import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-prov
 import { ResourceCapabilityMap, logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import type { IAgent, SystemCapability } from '@librechat/data-schemas';
-import type { FilterQuery, ProjectionType, Types } from 'mongoose';
+import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
 import {
   isTokenRetired,
@@ -57,7 +57,7 @@ export interface ImageAuthorizationDeps {
   findSession: (query: { userId: string; refreshToken: string }) => Promise<unknown | null>;
   getUserById: (userId: string, select: string) => Promise<ImageUser | null>;
   getAgent: (
-    query: FilterQuery<IAgent>,
+    query: QueryFilter<IAgent>,
     projection?: ProjectionType<IAgent>,
   ) => Promise<Pick<IAgent, '_id'> | null>;
   getImageConfig?: (params: { userId: string; user: ImageUser }) => Promise<{

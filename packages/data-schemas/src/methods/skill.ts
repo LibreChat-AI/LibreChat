@@ -9,7 +9,7 @@ import {
   SKILL_NAME_PATTERN as SKILL_NAME_PATTERN_SHARED,
 } from 'librechat-data-provider';
 import type { CodeEnvRef } from 'librechat-data-provider';
-import type { Model, Types, FilterQuery } from 'mongoose';
+import type { Model, Types, QueryFilter } from 'mongoose';
 import type {
   ISkill,
   ISkillDocument,
@@ -1107,8 +1107,8 @@ export function createSkillMethods(
       ListSkillsByAccessParams,
       'accessibleIds' | 'category' | 'search' | 'manageTenantId'
     >,
-  ): FilterQuery<ISkillDocument> {
-    const filter: FilterQuery<ISkillDocument> = params.manageTenantId
+  ): QueryFilter<ISkillDocument> {
+    const filter: QueryFilter<ISkillDocument> = params.manageTenantId
       ? { tenantId: params.manageTenantId, deletingAt: { $exists: false } }
       : { _id: { $in: params.accessibleIds }, deletingAt: { $exists: false } };
     if (params.category && params.category.length > 0) {
@@ -1371,9 +1371,9 @@ export function createSkillMethods(
     const baseFilter = buildSkillFilter(params);
     const cursor = decodeCursor(params.cursor);
 
-    let filter: FilterQuery<ISkillDocument> = baseFilter;
+    let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
-      const cursorCondition: FilterQuery<ISkillDocument> = {
+      const cursorCondition: QueryFilter<ISkillDocument> = {
         $or: [
           { updatedAt: { $lt: cursor.updatedAt } },
           { updatedAt: cursor.updatedAt, _id: { $gt: cursor._id } },
@@ -1434,16 +1434,16 @@ export function createSkillMethods(
     }
     const limit = Math.min(Math.max(1, params.limit || 20), 100);
 
-    const baseFilter: FilterQuery<ISkillDocument> = {
+    const baseFilter: QueryFilter<ISkillDocument> = {
       _id: { $in: params.accessibleIds },
       alwaysApply: true,
       deletingAt: { $exists: false },
     };
     const cursor = decodeCursor(params.cursor);
 
-    let filter: FilterQuery<ISkillDocument> = baseFilter;
+    let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
-      const cursorCondition: FilterQuery<ISkillDocument> = {
+      const cursorCondition: QueryFilter<ISkillDocument> = {
         $or: [
           { updatedAt: { $lt: cursor.updatedAt } },
           { updatedAt: cursor.updatedAt, _id: { $gt: cursor._id } },
@@ -1848,7 +1848,7 @@ export function createSkillMethods(
     tenantId?: string;
   }): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const tenantFilter: FilterQuery<ISkillDocument> = params.tenantId
+    const tenantFilter: QueryFilter<ISkillDocument> = params.tenantId
       ? { tenantId: params.tenantId }
       : { $or: [{ tenantId: { $exists: false } }, { tenantId: null }] };
     const doc = await Skill.findOne({

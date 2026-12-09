@@ -7,7 +7,7 @@ import {
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
   removeNullishValues,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { CacheStore, IRole, IUser, RoleRenameJournal } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
@@ -176,7 +176,7 @@ export function createRoleMethods(
    * tenant's own role of that name; the role reads and writes by name below keep to the same
    * partition for the same reason.
    */
-  function roleMembersFilter(roleName: string, operation: string): FilterQuery<IUser> {
+  function roleMembersFilter(roleName: string, operation: string): QueryFilter<IUser> {
     return { role: roleName, ...tenantPartitionFilter(operation) };
   }
 
@@ -188,7 +188,7 @@ export function createRoleMethods(
     roleName: string,
     operation: string,
     id?: string,
-  ): FilterQuery<IRole> {
+  ): QueryFilter<IRole> {
     return id
       ? { name: roleName, _id: id }
       : { name: roleName, ...tenantPartitionFilter(operation) };
@@ -823,7 +823,7 @@ export function createRoleMethods(
    */
   async function reassignBatch(
     User: Model<IUser>,
-    members: FilterQuery<IUser>,
+    members: QueryFilter<IUser>,
     assignments: { _id: string; roleToken: string | null }[],
     reassigned: Set<string>,
   ): Promise<void> {
@@ -895,7 +895,7 @@ export function createRoleMethods(
    */
   async function withLateMembers(
     roleName: string,
-    partitioned: FilterQuery<IRole>,
+    partitioned: QueryFilter<IRole>,
     moved: string[],
   ): Promise<string[]> {
     const Role = mongoose.models.Role;
@@ -1223,7 +1223,7 @@ export function createRoleMethods(
   }
 
   async function moveRemainingAuthorization(
-    current: FilterQuery<IRole>,
+    current: QueryFilter<IRole>,
     journal: RoleRenameJournal,
     from: string,
     to: string,

@@ -14,7 +14,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   UpdateWithAggregationPipeline,
-  RootFilterQuery,
+  QueryFilter,
   QueryOptions,
   UpdateQuery,
   Model,
@@ -3795,7 +3795,7 @@ describe('Agent Methods', () => {
 
       const realFindOne = Agent.findOne.bind(Agent);
       const spy = jest.spyOn(Agent, 'findOne').mockImplementationOnce(((
-        filter: RootFilterQuery<IAgent>,
+        filter: QueryFilter<IAgent>,
       ) =>
         realFindOne(filter).then(async (agent) => {
           await new Promise((resolve) => setTimeout(resolve, 5));
@@ -9370,7 +9370,7 @@ function mockFindOneAndUpdateError(errorOnCall = 1) {
     return original.apply(
       Agent,
       args as [
-        filter?: RootFilterQuery<IAgent> | undefined,
+        filter?: QueryFilter<IAgent> | undefined,
         update?: UpdateQuery<IAgent> | undefined,
         options?: QueryOptions<IAgent> | null | undefined,
       ],

@@ -7,7 +7,7 @@ import {
   FileSources,
   isConfiguredSender,
 } from 'librechat-data-provider';
-import type { AnyKeys, FilterQuery, Model } from 'mongoose';
+import type { AnyKeys, QueryFilter, Model } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type * as t from '~/types';
 import {
@@ -76,7 +76,7 @@ type ShareKey = { conversationId: string; user: string; targetMessageId?: string
  * The active links that hold a create's key: every link in the conversation for a whole-chat
  * key, as the existence check reads it, or the links of the same message.
  */
-const keyFilter = (key: ShareKey): FilterQuery<t.ISharedLink> => ({
+const keyFilter = (key: ShareKey): QueryFilter<t.ISharedLink> => ({
   conversationId: key.conversationId,
   user: key.user,
   ...activeExpirationFilter<t.ISharedLink>(),
@@ -450,7 +450,7 @@ function buildSharedLinksCursorClauses(
   cursor: SharedLinksCursor,
   sortBy: string,
   descending: boolean,
-): FilterQuery<t.ISharedLink>[] {
+): QueryFilter<t.ISharedLink>[] {
   const op = descending ? '$lt' : '$gt';
   const boundaryId = { [op]: new Types.ObjectId(cursor.id) };
 
@@ -458,24 +458,24 @@ function buildSharedLinksCursorClauses(
     /* Descending puts the titleless rows last, so only their own tail remains;
        ascending puts them first, so every titled row still follows. */
     return descending
-      ? [{ [sortBy]: null, _id: boundaryId } as FilterQuery<t.ISharedLink>]
+      ? [{ [sortBy]: null, _id: boundaryId } as QueryFilter<t.ISharedLink>]
       : [
-          { [sortBy]: null, _id: boundaryId } as FilterQuery<t.ISharedLink>,
-          { [sortBy]: { $ne: null } } as FilterQuery<t.ISharedLink>,
+          { [sortBy]: null, _id: boundaryId } as QueryFilter<t.ISharedLink>,
+          { [sortBy]: { $ne: null } } as QueryFilter<t.ISharedLink>,
         ];
   }
 
   const primaryValue = sortBy === 'createdAt' ? new Date(cursor.primary) : cursor.primary;
-  const clauses: FilterQuery<t.ISharedLink>[] = [
-    { [sortBy]: { [op]: primaryValue } } as FilterQuery<t.ISharedLink>,
-    { [sortBy]: primaryValue, _id: boundaryId } as FilterQuery<t.ISharedLink>,
+  const clauses: QueryFilter<t.ISharedLink>[] = [
+    { [sortBy]: { [op]: primaryValue } } as QueryFilter<t.ISharedLink>,
+    { [sortBy]: primaryValue, _id: boundaryId } as QueryFilter<t.ISharedLink>,
   ];
 
   /* `$lt`/`$gt` are type-bracketed: compared against a string they never match a
      missing field. Descending sorts those rows after every title, so they need a
      clause of their own or the page after the last title comes back empty. */
   if (descending && typeof primaryValue === 'string') {
-    clauses.push({ [sortBy]: null } as FilterQuery<t.ISharedLink>);
+    clauses.push({ [sortBy]: null } as QueryFilter<t.ISharedLink>);
   }
 
   return clauses;
@@ -521,7 +521,7 @@ function showsConfiguredSender(message: t.IMessage): boolean {
  */
 async function persistBackfilledSnapshots(
   SharedLink: Model<t.ISharedLink>,
-  filter: FilterQuery<t.ISharedLink>,
+  filter: QueryFilter<t.ISharedLink>,
   version: number | undefined,
   fileSnapshots: t.SharedFileSnapshot[],
 ): Promise<t.SharedFileSnapshot[]> {
@@ -1472,7 +1472,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
       const Conversation = mongoose.models.Conversation as SchemaWithMeiliMethods;
-      const query: FilterQuery<t.ISharedLink> = {
+      const query: QueryFilter<t.ISharedLink> = {
         user,
         ...activeExpirationFilter<t.ISharedLink>(),
       };
@@ -1487,7 +1487,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           query.$and = [
             {
               $or: buildSharedLinksCursorClauses(cursor, sortBy, sortDirection === 'desc'),
-            } as FilterQuery<t.ISharedLink>,
+            } as QueryFilter<t.ISharedLink>,
           ];
         } else {
           query[sortBy] = { [op]: pageParam };

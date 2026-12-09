@@ -7,7 +7,7 @@ import {
   isForcedTemporaryRetention,
   RetentionMode,
 } from 'librechat-data-provider';
-import type { ClientSession, DeleteResult, FilterQuery, Model, Types, UpdateQuery } from 'mongoose';
+import type { ClientSession, DeleteResult, QueryFilter, Model, Types, UpdateQuery } from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -394,7 +394,7 @@ function getSaveTimestamps(
 
 async function findOneAndMergeMessageProvenance(
   Message: Model<IMessage>,
-  identity: FilterQuery<IMessage>,
+  identity: QueryFilter<IMessage>,
   update: Record<string, unknown>,
   userSubmittedPaths: readonly string[],
   userSubmittedMessageFieldPaths: readonly UserSubmittedMessageFieldPath[],
@@ -1032,7 +1032,7 @@ export interface MessageMethods {
     claimId: string;
   }): Promise<boolean>;
   getMessages(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     select?: string,
     options?: MessageQueryOptions,
   ): Promise<IMessage[]>;
@@ -1067,7 +1067,7 @@ export interface MessageMethods {
     options?: PublicationRead,
   ): Promise<BranchLinkRow[]>;
   getMessagesByCursor(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     options?: {
       ownership?: Promise<PublicationView | null>;
       sortField?: string;
@@ -1083,7 +1083,7 @@ export interface MessageMethods {
     searchOptions: SearchParams,
     hydrate?: boolean,
   ): Promise<Awaited<ReturnType<SchemaWithMeiliMethods['meiliSearch']>>>;
-  deleteMessages(filter: FilterQuery<IMessage>): Promise<DeleteResult>;
+  deleteMessages(filter: QueryFilter<IMessage>): Promise<DeleteResult>;
   deleteMessage(
     input: {
       user: string;
@@ -1129,7 +1129,7 @@ function buildCursorFilter(
   op: '$gt' | '$lt',
   value: string | Date,
   position: { value: string; id?: Types.ObjectId },
-): FilterQuery<IMessage> {
+): QueryFilter<IMessage> {
   if (position.id == null) {
     return { [sortField]: { [op]: value } };
   }
@@ -1276,7 +1276,7 @@ export function createMessageMethods(
 
   /** One admission owner for save, edit, record and import. No size heuristics or stale closures. */
   async function writeMessage(
-    identity: FilterQuery<IMessage>,
+    identity: QueryFilter<IMessage>,
     input: Record<string, unknown>,
     options: {
       upsert: boolean;
@@ -1581,7 +1581,7 @@ export function createMessageMethods(
         const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
-      let identity: FilterQuery<IMessage>;
+      let identity: QueryFilter<IMessage>;
       if (target && fence) {
         identity = {
           _id: target,
@@ -1674,7 +1674,7 @@ export function createMessageMethods(
         identity.unfinished = true;
       }
       const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
-      const write = (filter: FilterQuery<IMessage>, fresh = false) =>
+      const write = (filter: QueryFilter<IMessage>, fresh = false) =>
         writeMessage(
           filter,
           {
@@ -2824,7 +2824,7 @@ export function createMessageMethods(
         ? { generationId: requestedGenerationId }
         : {}),
     };
-    const claimFilter: FilterQuery<IMessage> = {
+    const claimFilter: QueryFilter<IMessage> = {
       user: userId,
       conversationId,
       messageId: resolvedMessageId,
@@ -3220,7 +3220,7 @@ export function createMessageMethods(
     const Message = mongoose.models.Message as Model<IMessage>;
     const recordsTerminalRejection =
       receipt.status === 'rejected' && receipt.reason === 'task_not_running';
-    const identity = {
+    const identity: QueryFilter<IMessage> = {
       user: userId,
       conversationId,
       ...(tenantId == null ? { tenantId: { $exists: false } } : { tenantId }),
@@ -3456,7 +3456,7 @@ export function createMessageMethods(
     }
     const Message = mongoose.models.Message as Model<IMessage>;
     const messageId = `${taskId}:assistant`;
-    const terminal = ['completed', 'error', 'cancelled'];
+    const terminal = ['completed', 'error', 'cancelled'] as const;
     const claim = {
       kind,
       claimId,
@@ -3599,7 +3599,7 @@ export function createMessageMethods(
    * Retrieves messages from the database.
    */
   async function getMessages(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     select?: string,
     options: MessageQueryOptions = {},
     witness?: RowWitness,
@@ -5152,7 +5152,7 @@ export function createMessageMethods(
     await journal.finish(messageId);
   }
 
-  async function deleteMessages(filter: FilterQuery<IMessage>) {
+  async function deleteMessages(filter: QueryFilter<IMessage>) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       if (typeof filter.messageId === 'string' && !/:(user|assistant)$/.test(filter.messageId)) {
@@ -5213,11 +5213,16 @@ export function createMessageMethods(
       const removed = await Message.deleteMany(filter);
       if (wholeScope && typeof filter.user === 'string') {
         const value = filter.conversationId;
-        if (value == null || typeof value === 'string' || Array.isArray(value.$in)) {
+        if (
+          value == null ||
+          typeof value === 'string' ||
+          (typeof value === 'object' && '$in' in value && Array.isArray(value.$in))
+        ) {
           const tenant = typeof filter.tenantId === 'string' ? filter.tenantId : undefined;
+          const scope = value as string | { $in: string[] } | undefined;
           await Promise.all([
-            clearDeletionJournal(mongoose, filter.user, value, tenant),
-            clearGenerationFences(mongoose, filter.user, value, tenant),
+            clearDeletionJournal(mongoose, filter.user, scope, tenant),
+            clearGenerationFences(mongoose, filter.user, scope, tenant),
           ]);
         }
       }
@@ -5232,7 +5237,7 @@ export function createMessageMethods(
    * Retrieves paginated messages with custom sorting and cursor support.
    */
   async function getMessagesByCursor(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     options: {
       sortField?: string;
       sortOrder?: 1 | -1;
@@ -5258,7 +5263,7 @@ export function createMessageMethods(
       select,
       maxBytes,
     } = options;
-    const queryFilter: FilterQuery<IMessage> = { ...filter };
+    const queryFilter: QueryFilter<IMessage> = { ...filter };
     const position = cursor ? parseMessageCursor(cursor) : null;
     if (position != null) {
       const op = sortOrder === 1 ? '$gt' : '$lt';
@@ -5422,7 +5427,7 @@ export function createMessageMethods(
   }
 
   function readHistory<T>(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     load: (witness?: RowWitness) => Promise<T>,
     options?: PublicationRead,
   ): Promise<T> {

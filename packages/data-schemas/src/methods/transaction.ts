@@ -1,5 +1,5 @@
 import { isBalanceRefillDue } from 'librechat-data-provider';
-import type { AnyBulkWriteOperation, FilterQuery, Model, Types } from 'mongoose';
+import type { AnyBulkWriteOperation, QueryFilter, Model, Types } from 'mongoose';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type {
   BalanceReservationRequest,
@@ -140,12 +140,12 @@ export function createTransactionMethods(
     fields: IBalanceUpdate,
     insertOnly?: IBalanceUpdate,
   ) => Promise<IBalance | null>;
-  getTransactions: (filter: FilterQuery<ITransaction>) => Promise<ITransaction[]>;
+  getTransactions: (filter: QueryFilter<ITransaction>) => Promise<ITransaction[]>;
   deleteTransactions: (
-    filter: FilterQuery<ITransaction>,
+    filter: QueryFilter<ITransaction>,
   ) => Promise<import('mongodb').DeleteResult>;
   deleteBalancesForUser: (userId: string) => Promise<import('mongodb').DeleteResult>;
-  deleteBalances: (filter: FilterQuery<IBalance>) => Promise<import('mongodb').DeleteResult>;
+  deleteBalances: (filter: QueryFilter<IBalance>) => Promise<import('mongodb').DeleteResult>;
   createTransaction: (_txData: TxData) => Promise<TransactionResult | undefined>;
   reserveBalance: (request: BalanceReservationRequest) => Promise<BalanceReservationResult | null>;
   renewBalanceReservation: (params: BalanceReservationRenewal) => Promise<void>;
@@ -462,7 +462,7 @@ export function createTransactionMethods(
    * survives.
    */
   async function removeReservations(
-    filter: FilterQuery<IBalance>,
+    filter: QueryFilter<IBalance>,
     reservations: Array<Pick<IBalanceReservation, 'id' | 'amount'>>,
     expiredBy?: Date,
   ): Promise<void> {
@@ -756,7 +756,7 @@ export function createTransactionMethods(
   /**
    * Queries and retrieves transactions based on a given filter.
    */
-  async function getTransactions(filter: FilterQuery<ITransaction>): Promise<ITransaction[]> {
+  async function getTransactions(filter: QueryFilter<ITransaction>): Promise<ITransaction[]> {
     try {
       const Transaction = mongoose.models.Transaction;
       return await Transaction.find(filter).lean<ITransaction[]>();
@@ -825,7 +825,7 @@ export function createTransactionMethods(
 
   /** Deletes transactions matching a filter. */
   async function deleteTransactions(
-    filter: FilterQuery<ITransaction>,
+    filter: QueryFilter<ITransaction>,
   ): Promise<import('mongodb').DeleteResult> {
     const Transaction = mongoose.models.Transaction;
     return Transaction.deleteMany(filter);
@@ -837,7 +837,7 @@ export function createTransactionMethods(
 
   /** Deletes balance records matching a filter. */
   async function deleteBalances(
-    filter: FilterQuery<IBalance>,
+    filter: QueryFilter<IBalance>,
   ): Promise<import('mongodb').DeleteResult> {
     const Balance = mongoose.models.Balance as Model<IBalance>;
     return Balance.deleteMany(filter);

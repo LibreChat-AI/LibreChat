@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type { AdminExchangeResponse } from '~/auth/exchange';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { serializeUserForExchange } from '~/auth/exchange';
@@ -29,7 +29,7 @@ export interface MintedGoogleAdminToken {
 
 export interface GoogleAdminRefreshDeps {
   findUsers: (
-    filter: FilterQuery<IUser>,
+    filter: QueryFilter<IUser>,
     projection: string,
     options: { sort: Record<string, 1 | -1>; limit: number },
   ) => Promise<IUser[]>;
@@ -212,7 +212,7 @@ async function resolveAdminUser(
 
   const filter = (
     options.tenantId ? { googleId, tenantId: options.tenantId } : { googleId }
-  ) as FilterQuery<IUser>;
+  ) as QueryFilter<IUser>;
   const matches = await deps.findUsers(filter, SAFE_USER_PROJECTION, {
     sort: { updatedAt: -1 },
     limit: 2,

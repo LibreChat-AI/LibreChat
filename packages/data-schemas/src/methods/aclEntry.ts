@@ -515,7 +515,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       }
     }
 
-    const update = {
+    const update: import('mongoose').UpdateQuery<IAclEntry> = {
       $set: {
         permBits,
         grantedAt: new Date(),

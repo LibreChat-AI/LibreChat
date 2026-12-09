@@ -2,7 +2,6 @@ import mongoose from 'mongoose';
 import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { MongoDBSaver } from '@langchain/langgraph-checkpoint-mongodb';
 import { emptyCheckpoint, ERROR, INTERRUPT } from '@langchain/langgraph-checkpoint';
 import {
   getAgentCheckpointer,
@@ -93,7 +92,7 @@ afterEach(async () => {
 });
 
 describe('checkpointer (mongodb-memory-server integration)', () => {
-  it('builds a real MongoDBSaver when Mongo is connected', async () => {
+  it('builds a durable saver when Mongo is connected', async () => {
     const saver = await getAgentCheckpointer(MONGO_CFG);
     expect(saver).toBeDefined();
     // setup() created the checkpoint collection with a TTL index on `upserted_at`.
@@ -883,7 +882,6 @@ describe('LazyMongoSaver (lazy persistence — mongodb-memory-server)', () => {
         })
         .addEdge(START, 'a')
         .addEdge('a', END)
-        // version skew between checkpoint-mongodb's BaseCheckpointSaver and langgraph's.
         .compile({ checkpointer: saver as never });
 
     // Clean run → nothing persisted.
@@ -1019,16 +1017,9 @@ describe('LazyMongoSaver checkpoint size guard (mongodb-memory-server integratio
   // serialized state on the persist path, WARNS past a soft threshold, and REJECTS past a hard
   // limit BEFORE the write — a typed CheckpointTooLargeError instead of a raw BSONObjectTooLarge.
   // Thresholds are shrunk here so payloads stay tiny while exercising the real serde + Mongo.
-  const clientForSaver = () =>
-    // mongoose vends the live MongoClient; the driver type resolves to a different `mongodb` copy
-    // than checkpoint-mongodb's, so the cast mirrors buildMongoSaver in checkpointer.ts.
-    mongoose.connection.getClient() as unknown as ConstructorParameters<
-      typeof MongoDBSaver
-    >[0]['client'];
-
   const makeSaver = (overrides?: { warnBytes?: number; hardLimitBytes?: number }) =>
     new LazyMongoSaver({
-      client: clientForSaver(),
+      client: mongoose.connection.getClient(),
       checkpointCollectionName: 'agent_checkpoints',
       checkpointWritesCollectionName: 'agent_checkpoint_writes',
       ttl: 3600,
@@ -1213,16 +1204,11 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
   /** Amazon DocumentDB: "Existing index build in progress on the same collection." */
   const INDEX_BUILD_ALREADY_IN_PROGRESS = 40333;
 
-  const clientForSaver = () =>
-    mongoose.connection.getClient() as unknown as ConstructorParameters<
-      typeof MongoDBSaver
-    >[0]['client'];
-
   /** Bound to Mongoose's database the way `buildMongoSaver` binds it, so the
    * index assertions below read the collections the saver actually built. */
   const makeSaver = () =>
     new LazyMongoSaver({
-      client: clientForSaver(),
+      client: mongoose.connection.getClient(),
       dbName: mongoose.connection.db?.databaseName,
       checkpointCollectionName: CHECKPOINTS,
       checkpointWritesCollectionName: WRITES,

@@ -4,7 +4,7 @@ import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import { logger, tenantStorage, createMethods, createModels } from '@librechat/data-schemas';
 import type { IUser, AppConfig, UserMethods } from '@librechat/data-schemas';
 import type { CommandStartedEvent } from 'mongodb';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import {
   findOpenIDUser,
   getOpenIdEmail,
@@ -986,7 +986,7 @@ describe('findOpenIDUser Mongo compatibility', () => {
     expect(result.user?.email).toBe('target@example.com');
     expect(filters).toEqual([{ openidId: 'target-sub', openidIssuer: issuer }]);
 
-    const explain = await User.findOne(filters[0] as FilterQuery<IUser>).explain('executionStats');
+    const explain = await User.findOne(filters[0] as QueryFilter<IUser>).explain('executionStats');
     expect(planContainsStage(explain, 'IXSCAN')).toBe(true);
     expect(getTotalDocsExamined(explain)).toBeLessThanOrEqual(1);
   });

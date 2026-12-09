@@ -7,7 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { TReasoningOverride } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentQueuedTurnActiveRecord,
   AgentQueuedTurnClaim,
@@ -1652,7 +1652,7 @@ export function createAgentQueuedTurnMethods(
     ) {
       throw new TypeError('Agent queued turn reconciliation lease is invalid');
     }
-    const eligible: FilterQuery<IAgentQueuedTurnDocument> = {
+    const eligible: QueryFilter<IAgentQueuedTurnDocument> = {
       admissionId: { $exists: true },
       admissionStartedAt: { $exists: true },
       deliveryKey: { $exists: true },

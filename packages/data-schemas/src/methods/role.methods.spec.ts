@@ -877,7 +877,7 @@ describe('createRoleByName', () => {
 function aroundRoleDelete(around: (remove: () => Promise<unknown>) => Promise<unknown>) {
   const real = Role.findOneAndDelete.bind(Role);
   return jest.spyOn(Role, 'findOneAndDelete').mockImplementationOnce(((
-    filter: mongoose.FilterQuery<IRole>,
+    filter: mongoose.QueryFilter<IRole>,
   ) => {
     const query = real(filter);
     const exec = query.exec.bind(query);
@@ -924,7 +924,7 @@ describe('deleteRoleByName', () => {
     let first = true;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -974,7 +974,7 @@ describe('deleteRoleByName', () => {
     let overlapping: Awaited<ReturnType<typeof deleteRoleByName>> = null;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1020,7 +1020,7 @@ describe('deleteRoleByName', () => {
     let readded = false;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1059,7 +1059,7 @@ describe('deleteRoleByName', () => {
     let joined = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1106,7 +1106,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1143,7 +1143,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1185,7 +1185,7 @@ describe('deleteRoleByName', () => {
       let danaId = '';
       const realUpdateMany = User.updateMany.bind(User);
       const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-        filter: mongoose.FilterQuery<IUser>,
+        filter: mongoose.QueryFilter<IUser>,
         update: mongoose.UpdateQuery<IUser>,
         options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
       ) =>
@@ -1236,7 +1236,7 @@ describe('deleteRoleByName', () => {
     let writes = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1428,7 +1428,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) => {
@@ -1466,7 +1466,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1479,7 +1479,7 @@ describe('deleteRoleByName', () => {
       })()) as unknown as typeof User.updateMany);
     const realFind = User.find.bind(User);
     const findSpy = jest.spyOn(User, 'find').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       ...rest: unknown[]
     ) => {
       if (filter && '_roleReassignment' in filter) {

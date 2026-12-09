@@ -2,7 +2,7 @@ import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
 
 import type { IUser } from '@librechat/data-schemas';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type { AdminExchangeResponse } from '~/auth/exchange';
 
 import {
@@ -43,7 +43,7 @@ export interface MintedToken {
 
 export interface AdminRefreshDeps {
   findUsers: (
-    filter: FilterQuery<IUser>,
+    filter: QueryFilter<IUser>,
     projection: string,
     options: { sort: Record<string, 1 | -1>; limit: number },
   ) => Promise<IUser[]>;
@@ -141,15 +141,15 @@ export function buildOpenIDRefreshParams(): OpenIDRefreshParams {
 }
 
 function applyTenantFilter(
-  filter: FilterQuery<IUser>,
+  filter: QueryFilter<IUser>,
   tenantId: string | undefined,
-): FilterQuery<IUser> {
-  return tenantId ? ({ ...filter, tenantId } as FilterQuery<IUser>) : filter;
+): QueryFilter<IUser> {
+  return tenantId ? ({ ...filter, tenantId } as QueryFilter<IUser>) : filter;
 }
 
 async function findLatestAdminUser(
   deps: AdminRefreshDeps,
-  filters: FilterQuery<IUser>[],
+  filters: QueryFilter<IUser>[],
   tenantId: string | undefined,
 ): Promise<IUser | undefined> {
   let latestUser: IUser | undefined;
@@ -213,7 +213,7 @@ async function resolveAdminUser(
 
   const issuerBound = getIssuerBoundConditions('openidId', openidId, normalizedIssuer);
   const filters =
-    issuerBound.length > 0 ? issuerBound : ([{ openidId }] as Array<FilterQuery<IUser>>);
+    issuerBound.length > 0 ? issuerBound : ([{ openidId }] as Array<QueryFilter<IUser>>);
 
   return findLatestAdminUser(deps, filters, expectedTenantId);
 }

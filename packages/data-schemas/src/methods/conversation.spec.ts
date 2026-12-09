@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import mongoose, { type FilterQuery } from 'mongoose';
+import mongoose, { type QueryFilter } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { EModelEndpoint, RetentionMode, UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type {
@@ -4653,7 +4653,7 @@ describe('Conversation Operations', () => {
             select: () => ({ lean: () => Promise.reject(new Error('stepdown')) }),
           };
         }
-        return realFind(filter as FilterQuery<IConversation>);
+        return realFind(filter as QueryFilter<IConversation>);
       }) as typeof Conversation.find);
 
       await expect(deleteConvos('user123', { conversationId: parentId })).rejects.toThrow(

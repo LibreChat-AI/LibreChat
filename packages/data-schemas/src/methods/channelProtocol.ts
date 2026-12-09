@@ -74,7 +74,7 @@ export function stopScopeKey(scope: ChannelLaneScope): string {
     externalChannelId: scope.admission.externalChannelId,
   });
 }
-export const activeStates: string[] = [
+export const activeStates: ChannelRunRecord['state'][] = [
   'queued',
   'executing',
   'requires_action',

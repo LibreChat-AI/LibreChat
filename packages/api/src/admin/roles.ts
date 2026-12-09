@@ -23,7 +23,7 @@ import type {
   RoleRenameJournal,
   ConfigMoveOptions,
 } from '@librechat/data-schemas';
-import type { FilterQuery, Types } from 'mongoose';
+import type { QueryFilter, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import type { CapabilityUser } from '~/middleware/capabilities';
@@ -174,7 +174,7 @@ export interface AdminRolesDeps {
   deleteRoleByName: RoleMethods['deleteRoleByName'];
   getRoleForDeletion?: RoleMethods['getRoleForDeletion'];
   findUser: (
-    criteria: FilterQuery<IUser>,
+    criteria: QueryFilter<IUser>,
     fields?: string | string[] | null,
   ) => Promise<IUser | null>;
   /** `expectedState` makes the write conditional: it resolves to null when the user no longer matches. */

@@ -225,22 +225,17 @@ export function applyTenantIsolation(schema: Schema): void {
     tenantStampStates.delete(this as unknown as TenantSaveDocument);
   });
 
-  schema.post('save', { errorHandler: true }, function (error: Error, _document, next): void {
+  schema.post('save', { errorHandler: true }, function (error: Error): void {
     restoreTenantStamp(this as unknown as TenantSaveDocument);
-    next(error);
+    throw error;
   });
 
-  schema.pre('insertMany', function (next, docs) {
-    try {
-      const scope = resolveTenantScope('insertMany');
-      if (Array.isArray(docs)) {
-        for (const doc of docs) {
-          stampTenantOnDocument(scope, doc as TenantDocument);
-        }
+  schema.pre('insertMany', function (docs) {
+    const scope = resolveTenantScope('insertMany');
+    if (Array.isArray(docs)) {
+      for (const doc of docs) {
+        stampTenantOnDocument(scope, doc as TenantDocument);
       }
-    } catch (error) {
-      return next(error as Error);
     }
-    next();
   });
 }

@@ -563,7 +563,7 @@ export function createPromptMethods(
         { $setOnInsert: { ...prompt, author, groupId: newPromptGroup!._id } },
         { new: true, upsert: true },
       )
-        .lean()
+        .lean<IPrompt & { _id: Types.ObjectId } & Record<string, unknown>>()
         .select('-__v')
         .exec();
 

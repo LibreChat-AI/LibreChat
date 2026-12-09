@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { ManualSubscriptionRun } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
   AgentEventActorDetachedAction,
@@ -92,7 +92,7 @@ const UNDELIVERED_STATUSES: IAgentTriggerDelivery['status'][] = [
  * are the states a requeue accepts. A `capability_pending` row whose private lifecycle still
  * reads `dead` is not one of them: a pre-shield replica requeued it, and it is waiting to run.
  */
-const DEAD_SCOPE = {
+const DEAD_SCOPE: QueryFilter<IAgentTriggerDelivery> = {
   $or: [
     { status: { $in: ['dead', 'capability_dead'] } },
     {
@@ -156,7 +156,7 @@ function isStagingDelivery(
  * Rows still being published. A join-only row is staged as `joining`, which a publisher from
  * before join-only admission never selects, so it cannot publish one as a turn of its own.
  */
-const stagingDeliveryScope = {
+const stagingDeliveryScope: QueryFilter<IAgentTriggerDelivery> = {
   $or: [
     { status: { $in: ['staging', 'capability_staging', 'joining'] } },
     { capabilityStatus: 'publishing' },
@@ -755,7 +755,7 @@ type DeadLetterRow = Pick<
 };
 
 /** Rows of one tenant partition: the tenant's own, or the tenantless ones when none is named. */
-function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function tenantPartition(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
     return { tenantId };
   }
@@ -763,7 +763,7 @@ function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTrigge
 }
 
 /** Dead roots of one tenant partition. A batch member is reached through its root. */
-function deadLetterFilter(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function deadLetterFilter(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   return { $and: [DEAD_SCOPE, tenantPartition(tenantId)], batchRootId: { $exists: false } };
 }
 
@@ -1953,7 +1953,7 @@ export function createAgentTriggerDeliveryMethods(
     if (workerCapabilities.some((value) => value.length === 0 || value.length > 128)) {
       throw new TypeError('Agent trigger worker capability is invalid');
     }
-    const capabilityConditions =
+    const capabilityConditions: QueryFilter<IAgentTriggerDelivery>[] =
       workerCapabilities.length === 0
         ? []
         : [
@@ -1990,7 +1990,7 @@ export function createAgentTriggerDeliveryMethods(
               availableAt: { $lte: input.now },
             },
           ];
-    const claimableFilter: FilterQuery<IAgentTriggerDelivery> = {
+    const claimableFilter: QueryFilter<IAgentTriggerDelivery> = {
       $or: [
         {
           requiredWorkerCapability: { $exists: false },
@@ -2435,21 +2435,25 @@ export function createAgentTriggerDeliveryMethods(
     return recovered;
   }
 
-  const ordinaryFence = (input: AgentTriggerDeliveryFence) => ({
+  const ordinaryFence = (input: AgentTriggerDeliveryFence): QueryFilter<IAgentTriggerDelivery> => ({
     status: 'leased' as const,
     requiredWorkerCapability: { $exists: false },
     leaseBy: input.workerId,
     claimToken: input.claimToken,
   });
 
-  const legacyCapabilityFence = (input: AgentTriggerDeliveryFence) => ({
+  const legacyCapabilityFence = (
+    input: AgentTriggerDeliveryFence,
+  ): QueryFilter<IAgentTriggerDelivery> => ({
     status: 'capability_leased',
     requiredWorkerCapability: { $exists: true },
     leaseBy: input.workerId,
     claimToken: input.claimToken,
   });
 
-  const shieldCapabilityFence = (input: AgentTriggerDeliveryFence) => ({
+  const shieldCapabilityFence = (
+    input: AgentTriggerDeliveryFence,
+  ): QueryFilter<IAgentTriggerDelivery> => ({
     status: 'leased' as const,
     requiredWorkerCapability: { $exists: true },
     capabilityStatus: 'leased' as const,
@@ -2457,7 +2461,7 @@ export function createAgentTriggerDeliveryMethods(
     capabilityClaimToken: input.claimToken,
   });
 
-  const fence = (input: AgentTriggerDeliveryFence) => ({
+  const fence = (input: AgentTriggerDeliveryFence): QueryFilter<IAgentTriggerDelivery> => ({
     _id: input.id,
     $or: [ordinaryFence(input), legacyCapabilityFence(input), shieldCapabilityFence(input)],
   });
@@ -2682,7 +2686,7 @@ export function createAgentTriggerDeliveryMethods(
       'envelope.event.source.id': subscription,
     };
     // A retry can acknowledge the same generation without proving admission.
-    const provisional = {
+    const provisional: QueryFilter<IAgentTriggerDelivery> = {
       status: 'succeeded',
       'result.mode': 'fire',
       'result.status': { $in: ['started', 'resumed', 'settled'] },
@@ -2984,7 +2988,7 @@ export function createAgentTriggerDeliveryMethods(
       /** Legacy rows keep results only on the parent message. */
       requiredWorkerCapability: { $in: BACKGROUND_RECEIPT_CAPABILITIES },
     };
-    const read = (filter: FilterQuery<IAgentTriggerDelivery>) =>
+    const read = (filter: QueryFilter<IAgentTriggerDelivery>) =>
       Delivery()
         .find({ ...scope, ...filter })
         .select(
@@ -4399,7 +4403,7 @@ export function createAgentTriggerDeliveryMethods(
     const action = buildAction(0);
     const tenantScope =
       input.tenantId == null ? { tenantId: { $exists: false } } : { tenantId: input.tenantId };
-    const reservationOwner = {
+    const reservationOwner: QueryFilter<IAgentTriggerDelivery> = {
       $or: [
         {
           status: { $in: ['leased', 'capability_leased'] },

@@ -1,5 +1,5 @@
 import { FileContext } from 'librechat-data-provider';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type {
   FileStorageClaim,
   FileStorageDeleteClaim,
@@ -9,7 +9,7 @@ import type {
 
 import { fileContentUpdate } from './fileContent';
 
-function claimFilter(data: FileStorageClaim): FilterQuery<IMongoFile> {
+function claimFilter(data: FileStorageClaim): QueryFilter<IMongoFile> {
   if (
     typeof data.file_id !== 'string' ||
     data.file_id.trim().length === 0 ||
@@ -58,7 +58,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   async function releaseFileProvision(data: FileStorageClaim): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const scope = claimFilter(data);
-    const disposable: FilterQuery<IMongoFile> = {
+    const disposable: QueryFilter<IMongoFile> = {
       context: FileContext.execute_code_snapshot,
       filepath: { $exists: false },
       bytes: { $exists: false },

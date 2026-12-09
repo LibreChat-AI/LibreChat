@@ -5,7 +5,7 @@ import {
   PermissionBits,
   normalizeServerName,
 } from 'librechat-data-provider';
-import type { Model, RootFilterQuery, Types } from 'mongoose';
+import type { Model, QueryFilter, Types } from 'mongoose';
 import type { MCPOptions } from 'librechat-data-provider';
 import type { MCPServerDocument } from '../types';
 import { runAsSystem } from '~/config/tenantContext';
@@ -97,7 +97,7 @@ export function createMCPServerMethods(
     after,
   }: {
     ids?: Types.ObjectId[];
-    otherParams?: RootFilterQuery<MCPServerDocument>;
+    otherParams?: QueryFilter<MCPServerDocument>;
     limit?: number | null;
     after?: string | null;
   }) => Promise<{
@@ -293,7 +293,7 @@ export function createMCPServerMethods(
     after = null,
   }: {
     ids?: Types.ObjectId[];
-    otherParams?: RootFilterQuery<MCPServerDocument>;
+    otherParams?: QueryFilter<MCPServerDocument>;
     limit?: number | null;
     after?: string | null;
   }): Promise<{
@@ -308,7 +308,7 @@ export function createMCPServerMethods(
       : null;
 
     // Build base query combining accessible servers with other filters
-    const baseQuery: RootFilterQuery<MCPServerDocument> = { ...otherParams, _id: { $in: ids } };
+    const baseQuery: QueryFilter<MCPServerDocument> = { ...otherParams, _id: { $in: ids } };
 
     // Add cursor condition
     if (after) {

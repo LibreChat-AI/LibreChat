@@ -6,7 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { ScheduleRunStatus, ScheduleDisabledReason } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
-import type { Model, Types, AnyBulkWriteOperation, FilterQuery } from 'mongoose';
+import type { Model, Types, AnyBulkWriteOperation, QueryFilter } from 'mongoose';
 import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
@@ -411,7 +411,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   });
 
   // Keep the explicit tenant predicate even when the tenant plugin injects its own.
-  const fixedDelivery = (ref: FixedDelivery) => {
+  const fixedDelivery = (ref: FixedDelivery): QueryFilter<IScheduleRun> => {
     const { fixedScheduleTarget: _target, ...identity } = fixedRun(ref);
     return { $and: [{ ...identity, deliveryKey: ref.deliveryKey }], kind: null };
   };
@@ -449,7 +449,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       fixedScheduleTarget: ref.conversationId,
       conversationId: ref.conversationId,
       configRevision: ref.configRevision ?? null,
-      status: 'started',
+      status: 'started' as const,
     };
     const claimed = await ScheduleRun().updateOne(
       { ...match, fixedScheduleAdmission: 'pending', abortRequestedAt: null },
@@ -487,7 +487,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return admitted.acknowledged && admitted.modifiedCount === 1;
   }
 
-  const declinedHold = (ref: FixedDelivery) => ({
+  const declinedHold = (ref: FixedDelivery): QueryFilter<IScheduleRun> => ({
     ...fixedDelivery(ref),
     status: 'interrupted',
     jobCreatedAt: null,
@@ -688,7 +688,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   type AnchorScope = Parameters<ScheduleMethods['getFixedScheduleAnchor']>[0];
 
-  function fixedAnchor(scope: AnchorScope): FilterQuery<IMessage> {
+  function fixedAnchor(scope: AnchorScope): QueryFilter<IMessage> {
     return {
       user: scope.userId,
       tenantId: scope.tenantId ?? null,
@@ -1048,7 +1048,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.modifiedCount === 1 ? attempt : false;
   }
 
-  const fixedStop = (ref: FixedScheduleStop) => ({
+  const fixedStop = (ref: FixedScheduleStop): QueryFilter<IScheduleRun> => ({
     $and: [fixedRun(ref)],
     jobCreatedAt: new Date(ref.createdAt),
     fixedScheduleAdmission: 'admitted',
