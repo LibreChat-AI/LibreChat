@@ -1076,7 +1076,8 @@ export const baseEndpointSchema = z.object({
   /**
    * Send a deterministic `prompt_cache_key` derived from the agent's stable prefix (instructions,
    * tools, delegation and handoff tools, output format, API mode) on first-party OpenAI and Azure
-   * OpenAI. Ignored elsewhere: a gateway or custom endpoint shares the request shape but not the
+   * OpenAI, and on xAI's own host (`api.x.ai`, Chat Completions) for a custom endpoint. Ignored
+   * elsewhere: a gateway, OpenRouter or other custom endpoint shares the request shape but not the
    * caching contract. Disabled unless set to `true`.
    */
   promptCacheKey: z.boolean().optional(),
