@@ -135,7 +135,7 @@ describe('automatic skill learning', () => {
     expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'ask', reason });
   });
 
-  it('applies an edit to a skill an earlier turn loaded', async () => {
+  it('applies an edit to a skill an earlier turn loaded and read', async () => {
     const { hook, run, signal } = setup({
       used: false,
       branch: {
@@ -143,7 +143,14 @@ describe('automatic skill learning', () => {
           {
             role: 'assistant',
             content: [
-              { type: 'tool_call', tool_call: { name: 'skill', args: '{}', skillId: 'skill_1' } },
+              {
+                type: 'tool_call',
+                tool_call: { name: 'skill', args: '{"skillName":"style"}', skillId: 'skill_1' },
+              },
+              {
+                type: 'tool_call',
+                tool_call: { name: 'read_file', args: '{"path":"skills/style/notes.md"}' },
+              },
             ],
           },
         ],

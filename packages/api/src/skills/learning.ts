@@ -384,6 +384,8 @@ function isTrustedTool(
   state: SkillLearningState,
   toolName: string,
   toolInput?: Record<string, unknown>,
+  /** Skills earlier turns of the branch loaded, checked by id once the scan ends. */
+  loaded?: ReadonlySet<string>,
 ): boolean {
   if (toolName === Constants.SKILL_TOOL) {
     return true;
@@ -393,6 +395,9 @@ function isTrustedTool(
     return true;
   }
   if (name != null && toolName === Constants.READ_FILE) {
+    if (loaded?.has(name)) {
+      return true;
+    }
     for (const used of usedByRequest.get(req)?.values() ?? []) {
       if (used.name === name) {
         return true;
@@ -423,6 +428,7 @@ function scanBranch(
   branch?: SkillLearningBranch,
 ): { taint?: TaintSource; skillIds: Set<string> } {
   const skillIds = new Set<string>();
+  const loaded = new Set<string>();
   if (branch?.messages == null) {
     return { taint: 'unknown', skillIds };
   }
@@ -453,9 +459,13 @@ function scanBranch(
           return 'skill';
         }
         skillIds.add(call.skillId);
+        const skillName = parseArgs(call.args)?.skillName;
+        if (typeof skillName === 'string') {
+          loaded.add(skillName);
+        }
         continue;
       }
-      if (!isTrustedTool(req, state, call.name, parseArgs(call.args))) {
+      if (!isTrustedTool(req, state, call.name, parseArgs(call.args), loaded)) {
         return 'tool';
       }
     }
