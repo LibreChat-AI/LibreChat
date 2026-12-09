@@ -165,6 +165,7 @@ import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
 import { applyContextToAgent } from '../context';
+import { formatChatProjectInstructions } from '../../projects/context';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
@@ -725,6 +726,27 @@ describe('initializeAgent: ChatProject context', () => {
     );
     expect(agent.additional_instructions).toBe(originalAdditionalInstructions);
   });
+
+  it('keeps the project text once when the agent tail already carries it', async () => {
+    const { agent, loadTools, db } = createMocks();
+    const projectText = formatChatProjectInstructions(projectContext);
+    agent.additional_instructions = `Agent dynamic guidance.\n\n${projectText}`;
+
+    const result = await initializeAgent(
+      {
+        runtime: projectRuntime(),
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toBe(`Agent dynamic guidance.\n\n${projectText}`);
+  });
+
   it('propagates Project guidance and files to a discovered child through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.id = 'child-agent';

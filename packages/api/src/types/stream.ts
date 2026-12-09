@@ -13,7 +13,6 @@ import type {
 } from '../agents/triggers/types';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
-import type { TurnContextPin } from '~/agents/turnContext';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { AuthoredSkillBinding } from '~/agents/authored';
@@ -143,8 +142,6 @@ export interface GenerationJobMetadata {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
-  /** The paused turn's context anchor (`promptCache.stableContext`), so the resume renders the same system prompt. */
-  turnContextAnchor?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** Partial output from this generation is display-only. */

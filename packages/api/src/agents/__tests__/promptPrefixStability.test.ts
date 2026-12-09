@@ -1,47 +1,19 @@
 /**
- * Provider payload stability across the turns of a conversation.
- *
- * Builds each turn through the real `createRun` and the provider chat model
- * classes, captures the serialized request right before it would leave the
- * process, and aborts it there: fetch-based clients (OpenAI and OpenAI-
- * compatible endpoints, Anthropic, Google) through a mocked global `fetch`,
- * Bedrock through an injected runtime client whose `send` records the command
- * input. No request reaches the network.
- *
- * Runs with `endpoints.agents.promptCache.stableContext` on, except where a
- * test says otherwise.
- *
- * Covered: OpenAI, an OpenAI-compatible custom endpoint (vLLM), Anthropic with
- * and without prompt caching, OpenRouter with prompt caching, Bedrock with
- * prompt caching, and Google. Cache markers move to the newest messages every
- * turn and are not prompt content, so they are stripped before comparing
- * histories.
- *
- * With Anthropic and OpenRouter prompt caching the SDK moves a non-empty
- * `additional_instructions` into a message before the newest user message,
- * and that position shifts every turn. `createRun` passes the conversation-
- * stable part as `conversation_instructions` instead, a system block right
- * after the instructions that never moves, so the history comparison is
- * strict. The SDK drops that block's own breakpoint once a moved part adds one
- * after it, and on Bedrock once the history takes a second cache point (the
- * request keeps four), so system prompts are compared without cache markers too.
- * Per-turn parts (memory and RAG context, contributed as `turn` parts) stay in
- * `additional_instructions` and is moved on purpose; merging it would change
- * the system prompt every turn and uncache the whole history.
- *
- * The history goes through the same helpers `AgentClient.buildMessages` uses
- * (`planTurnContext` and `createHistoryContextNote`), and the per-chat
- * system context through the same builders as agent initialization, so a
- * change to any of them that moves bytes inside a cached prefix fails here.
+ * Catches a change that moves bytes inside a cached prefix across the turns of a conversation:
+ * tools, system prompt and history of each turn must start with the previous turn's request.
+ * Each turn runs through the real `createRun`, the history helpers of `AgentClient.buildMessages`
+ * (`createHistoryContextNote`) and the provider clients (OpenAI, a vLLM custom
+ * endpoint, Anthropic, OpenRouter, Bedrock, Google); the request is captured before the network.
+ * `promptCache.stableContext` is on unless a test says otherwise. Cache markers are stripped
+ * before comparing: they move to the newest messages by design.
  */
 import { tool } from '@langchain/core/tools';
 import { replaceSpecialVars } from 'librechat-data-provider';
 import { formatAgentMessages, formatMessage, Providers } from '@librechat/agents';
-import type { ContextEntry, TurnContextMessage } from '../turnContext';
+import type { ContextUpdateMessage } from '../contextUpdates';
 import { createHistoryContextNote, AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { buildWebSearchContext, buildWebSearchDynamicContext } from '~/tools/toolkits/web';
 import { ContextPartKeys, contributeContext } from '../systemParts';
-import { planTurnContext } from '../turnContext';
 import { prependContextText } from '../client';
 import { createRun } from '../run';
 
@@ -82,18 +54,14 @@ const appConfigFor = (stableContext: boolean, includeTimestamps = false) => ({
   },
 });
 
-/**
- * Plays the turns up to `turn` through the history pass. With `stableContext` the turn context
- * ledger renders with the date notes, storing each turn's entries.
- */
+/** Plays the turns up to `turn` through the history pass. */
 function buildHistory(
   conversation: Conversation,
   turn: number,
   includeTimestamps: boolean,
   stableContext: boolean,
 ) {
-  const rows: Array<Record<string, unknown> & TurnContextMessage> = [];
-  let anchor: ContextEntry[] | undefined;
+  const rows: Array<Record<string, unknown> & ContextUpdateMessage> = [];
   let updates: Array<string | undefined> = [];
   for (let i = 0; i < turn; i++) {
     rows.push({
@@ -103,14 +71,6 @@ function buildHistory(
       text: `Question ${i + 1}`,
       createdAt: conversation.turnStarts[i],
     });
-    const plan = stableContext
-      ? planTurnContext({
-          messages: rows,
-          conversationAnchor: anchor,
-          currentIndex: rows.length - 1,
-          snapshot: { agent: {} },
-        })
-      : undefined;
     const note = createHistoryContextNote({
       req: {
         conversationCreatedAt: conversation.startedAt,
@@ -120,13 +80,8 @@ function buildHistory(
       },
       messages: rows,
       agents: [{ dynamicToolContextMap: { web_search: 'stated' } }],
-      ledger: plan,
     });
     updates = rows.map((message, index) => note?.(message, index));
-    if (plan != null) {
-      rows[rows.length - 1].contextUpdates = plan.currentEntries;
-      anchor ??= plan.anchor;
-    }
     if (i < turn - 1) {
       rows.push({
         messageId: `a${i + 1}`,
