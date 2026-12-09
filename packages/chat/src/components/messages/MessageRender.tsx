@@ -197,10 +197,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       label={authored != null ? authored.label : (messageLabel ?? '')}
       showAuthor={authored != null}
       labelAdornment={
-        authored == null &&
-        !msg.isCreatedByUser &&
-        agent?.is_official === true &&
-        !hasConfiguredSender
+        authored == null && !msg.isCreatedByUser && agent?.is_official === true
           ? host.renderOfficialAgentAdornment?.()
           : undefined
       }

@@ -303,9 +303,9 @@ describe('Marketplace controls and agent results', () => {
     const officialFilter = screen.getByRole('button', { name: 'Official' });
     expect(officialFilter).toHaveClass('h-8', 'rounded-full');
     expect(
-      officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /Productivity/ })),
+      officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /All category/ })),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(officialFilter.parentElement).toContainElement(screen.getByRole('tablist'));
+    expect(screen.getByRole('tablist')).toContainElement(officialFilter);
 
     fireEvent.click(officialFilter);
 

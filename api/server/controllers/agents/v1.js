@@ -46,6 +46,7 @@ const {
   validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
+  marketplaceOfficialFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
   instructionsContentForScan,
@@ -1212,7 +1213,7 @@ const deleteAgentHandler = async (req, res) => {
 const getListAgentsHandler = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { category, search, limit = 100, cursor, promoted, is_official } = req.query;
+    const { category, search, limit = 100, cursor, promoted } = req.query;
     const listQuery = resolveMarketplaceListQuery(req.query);
     const sortMode = listQuery.sort;
     let requiredPermission = req.query.requiredPermission;
@@ -1240,13 +1241,10 @@ const getListAgentsHandler = async (req, res) => {
       filter.is_promoted = { $ne: true };
     }
 
-    if (is_official === 'true') {
-      filter.is_official = true;
-    }
-
     // "Only my agents": the contribution comes from `marketplaceMineFilter`, which owns
     // what the filter says; this merges it on top of the ACL-resolved `accessibleIds`.
     Object.assign(filter, marketplaceMineFilter(listQuery, userId));
+    Object.assign(filter, marketplaceOfficialFilter(listQuery));
 
     // Handle search filter (escape regex and cap length)
     if (search && search.trim() !== '') {

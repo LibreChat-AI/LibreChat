@@ -16,10 +16,11 @@ const SORT_OPTIONS = new Set<string>(AGENT_SORT_OPTIONS);
 
 const isAgentSortOption = (value: string): value is AgentSortOption => SORT_OPTIONS.has(value);
 
-/** Raw `?sort=` / `?mine=` values as Express hands them over. */
+/** Raw `?sort=`, `?mine=` and `?is_official=` values as Express hands them over. */
 export interface MarketplaceListQuery {
   sort?: string | string[];
   mine?: string | string[];
+  is_official?: string | string[];
 }
 
 export interface MarketplaceListSelection {
@@ -33,6 +34,8 @@ export interface MarketplaceListSelection {
   sort?: AgentSortOption;
   /** True only for `?mine=1`. */
   mineOnly: boolean;
+  /** True only for `?is_official=true`. */
+  officialOnly: boolean;
 }
 
 /**
@@ -42,10 +45,11 @@ export interface MarketplaceListSelection {
  * 400-ing.
  */
 export function resolveMarketplaceListQuery(query: MarketplaceListQuery): MarketplaceListSelection {
-  const { sort, mine } = query;
+  const { sort, mine, is_official } = query;
   return {
     sort: typeof sort === 'string' && isAgentSortOption(sort) ? sort : undefined,
     mineOnly: mine === '1',
+    officialOnly: is_official === 'true',
   };
 }
 
@@ -59,6 +63,13 @@ export function marketplaceMineFilter(
   callerId: string,
 ): { author?: string } {
   return selection.mineOnly ? { author: callerId } : {};
+}
+
+/** What `?is_official=true` adds to the list filter; other values leave it unchanged. */
+export function marketplaceOfficialFilter(
+  selection: MarketplaceListSelection,
+): { is_official?: true } {
+  return selection.officialOnly ? { is_official: true } : {};
 }
 
 export interface MarketplaceListErrorResponse {

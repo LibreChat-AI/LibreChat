@@ -176,13 +176,18 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
                   activeTab={activeCategory}
                   isLoading={categoriesQuery.isLoading}
                   onChange={handleTabChange}
-                  leadingContent={
-                    officialStatusEnabled && (
-                      <OfficialAgentsFilter
-                        checked={official}
-                        onCheckedChange={handleOfficialChange}
-                      />
-                    )
+                  contentBeforeCategory={
+                    officialStatusEnabled
+                      ? {
+                          category: 'all',
+                          content: (
+                            <OfficialAgentsFilter
+                              checked={official}
+                              onCheckedChange={handleOfficialChange}
+                            />
+                          ),
+                        }
+                      : undefined
                   }
                 />
               </div>

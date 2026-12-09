@@ -1020,7 +1020,7 @@ describe('side-panel update handler', () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
-      error: 'Agent changed during Action update; reload and try again',
+      error: 'Agent changed during update; reload and try again',
     });
   });
 
