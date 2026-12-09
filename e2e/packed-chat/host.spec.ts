@@ -107,6 +107,23 @@ test('uses a bundled deployment theme and its packaged font', async ({ page }) =
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'clickhouse');
 });
 
+test('retries startup config and applies the deployment theme without remounting', async ({
+  page,
+}) => {
+  await page.goto('/?theme=bundled');
+  const config = '**/deployment/api/config';
+  const statuses: number[] = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname === '/deployment/api/config') {
+      statuses.push(response.status());
+    }
+  });
+  await page.route(config, (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  expect(statuses).toEqual([503, 200]);
+});
+
 for (const [theme, color] of [
   ['inline', 'rgb(24, 35, 46)'],
   ['override', 'rgb(47, 58, 69)'],

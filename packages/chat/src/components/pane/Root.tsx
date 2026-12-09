@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { createDragDropManager } from 'dnd-core';
+import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librechat/client';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
@@ -76,6 +77,19 @@ function Scope({
   );
 }
 
+// Query keys must serialize without credentials and distinguish even two backends at the same URL.
+const backendIds = new WeakMap<NonNullable<ChatRootProps['backend']>, number>();
+let nextBackendId = 0;
+
+function backendId(backend: ChatRootProps['backend']): number | undefined {
+  if (!backend) return;
+  const existing = backendIds.get(backend);
+  if (existing !== undefined) return existing;
+  const id = ++nextBackendId;
+  backendIds.set(backend, id);
+  return id;
+}
+
 function DeploymentTheme({
   root,
   theme,
@@ -83,23 +97,17 @@ function DeploymentTheme({
   children,
 }: ChatRootProps & { root: HTMLElement }): ReactElement {
   const override = useMemo(() => resolveDeploymentTheme(theme), [theme]);
-  const [loaded, setLoaded] = useState<{ backend: typeof backend; definition?: ThemeDefinition }>();
-  useEffect(() => {
-    if (!backend || override) return;
-    const controller = new AbortController();
-    void backend.getStartupConfig(controller.signal).then(
-      (config) => {
-        if (!controller.signal.aborted) {
-          setLoaded({ backend, definition: resolveDeploymentTheme(config?.interface?.theme) });
-        }
-      },
-      () => {
-        if (!controller.signal.aborted) setLoaded({ backend });
-      },
-    );
-    return () => controller.abort();
-  }, [backend, override]);
-  const definition = override ?? (loaded?.backend === backend ? loaded?.definition : undefined);
+  const { data: deployment } = useQuery({
+    queryKey: [QueryKeys.chatDeploymentTheme, backendId(backend)],
+    enabled: backend != null && override == null,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      if (!backend) return null;
+      const config = await backend.getStartupConfig(signal);
+      return resolveDeploymentTheme(config?.interface?.theme) ?? null;
+    },
+  });
+  const definition = override ?? deployment ?? undefined;
   return (
     <ThemeProvider target={root} themeDefinition={definition}>
       {children}
