@@ -14,7 +14,8 @@ export interface CalendarLabels {
 export interface RangeCalendarProps {
   /** The committed or pending range; `end` may be missing while the second day is chosen. */
   value: { start?: Date; end?: Date };
-  onChange: (value: { start: Date; end?: Date }) => void;
+  /** Receives an empty range when new bounds rule out a start still waiting for its end. */
+  onChange: (value: { start?: Date; end?: Date }) => void;
   locale: string;
   labels: CalendarLabels;
   /** Months side by side; the second follows the first. */
@@ -133,6 +134,18 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
   );
 
   const choosingEnd = value.start != null && value.end == null;
+  /** Bounds that move past a start still waiting for its end would leave nothing to pick, so
+   *  the unfinished range clears and a new start can be chosen. */
+  const strandedStart =
+    choosingEnd &&
+    value.start != null &&
+    ((min != null && startOfDay(value.start) < startOfDay(min)) ||
+      (max != null && startOfDay(value.start) > startOfDay(max)));
+  React.useEffect(() => {
+    if (strandedStart) {
+      onChange({});
+    }
+  }, [strandedStart, onChange]);
   /** The furthest an end may sit from the start, in days, counting the start itself. */
   const reach = maxDays != null ? maxDays - 1 : null;
   const disabled = (day: Date) => {

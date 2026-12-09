@@ -158,4 +158,15 @@ describe('DateRangePicker', () => {
     rerender(<DateRangePicker {...props} max={today} maxDays={7} />);
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
   });
+
+  it('clears a start that new limits rule out so another can be picked', () => {
+    const props = { onApply: jest.fn(), locale: 'en-US', labels, maxDays: 7 };
+    const { rerender } = render(<DateRangePicker {...props} max={today} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+    fireEvent.click(day(today));
+
+    rerender(<DateRangePicker {...props} max={new Date(2026, 10, 30)} />);
+    expect(screen.getByText('Pick a start date')).toBeInTheDocument();
+    expect(day(new Date(2026, 10, 20))).toBeEnabled();
+  });
 });

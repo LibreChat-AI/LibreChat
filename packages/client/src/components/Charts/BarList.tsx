@@ -19,7 +19,9 @@ export const BarList: React.FC<{ rows: BarListRow[]; label: string; className?: 
   label,
   className,
 }) => {
-  const maximum = Math.max(1, ...rows.map((row) => row.value));
+  /** The largest row is the whole track whatever the unit; 1 only stands in when none is above
+   *  zero. */
+  const maximum = Math.max(0, ...rows.map((row) => row.value)) || 1;
   return (
     <ul aria-label={label} className={cn('flex flex-col gap-3.5', className)}>
       {rows.map((row) => (
