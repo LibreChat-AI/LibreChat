@@ -156,6 +156,33 @@ test('recovers conversation history after a failed first request', async ({ page
   await expect(history.getByRole('button', { name: 'First conversation' })).toBeVisible();
 });
 
+test('retries the failed history cursor without reloading the first page', async ({ page }) => {
+  const first = 'First conversation';
+  const cursors: (string | null)[] = [];
+  let fail = true;
+  await page.route(
+    (url) => url.pathname === '/deployment/api/convos',
+    (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      cursors.push(cursor);
+      return cursor && fail ? route.fulfill({ status: 503 }) : route.continue();
+    },
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const history = page.getByRole('region', { name: 'Conversations' });
+  await history.getByRole('button', { name: 'Charger davantage' }).click();
+  const retry = history.getByRole('button', { name: 'Réessayer' });
+  await expect(retry).toBeEnabled({ timeout: 15_000 });
+  await expect(history.getByRole('alert')).toBeVisible();
+  await expect(history.getByRole('button', { name: first })).toBeVisible();
+  cursors.length = 0;
+  fail = false;
+  await retry.click();
+  await expect(history.getByRole('button', { name: 'Fixture history' })).toBeVisible();
+  expect(cursors).toEqual(['fixture+next']);
+});
+
 test('sends from the packed composer and reloads tool and MCP cards from history', async ({
   page,
 }) => {

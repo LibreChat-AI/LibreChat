@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { Button, useLocalize } from '@librechat/client';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -27,6 +27,15 @@ export function ChatHistory({
       backend.listConversations(typeof pageParam === 'string' ? pageParam : undefined, signal),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+  const [failed, setFailed] = useState<{ backend: typeof backend; error: typeof history.error }>();
+  const pageFailed =
+    history.isError && failed?.backend === backend && failed.error === history.error;
+
+  async function next() {
+    const result = await history.fetchNextPage({ cancelRefetch: false });
+    setFailed(result.isError ? { backend, error: result.error } : undefined);
+  }
+
   const rows = useMemo(() => {
     const rows = new Map<string, string | null | undefined>();
     for (const page of history.data?.pages ?? []) {
@@ -62,18 +71,14 @@ export function ChatHistory({
         <p>{localize('com_ui_workspace_no_chats')}</p>
       )}
       {history.isError && <p role="alert">{localize('com_ui_chats_load_error')}</p>}
-      {history.isError && !history.isFetchNextPageError && (
+      {history.isError && !pageFailed && (
         <Button type="button" disabled={history.isFetching} onClick={() => void history.refetch()}>
           {localize('com_ui_retry')}
         </Button>
       )}
       {history.hasNextPage && (
-        <Button
-          type="button"
-          disabled={history.isFetching}
-          onClick={() => void history.fetchNextPage()}
-        >
-          {localize(history.isFetchNextPageError ? 'com_ui_retry' : 'com_ui_load_more')}
+        <Button type="button" disabled={history.isFetching} onClick={() => void next()}>
+          {localize(pageFailed ? 'com_ui_retry' : 'com_ui_load_more')}
         </Button>
       )}
     </section>
