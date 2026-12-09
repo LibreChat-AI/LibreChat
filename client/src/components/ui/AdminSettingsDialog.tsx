@@ -181,6 +181,7 @@ const SharingSection: React.FC<SharingSectionProps> = ({
             id={masterId}
             checked={enabled}
             onCheckedChange={handleMaster}
+            aria-label={label}
             aria-describedby={`${masterId}-hint`}
           />
         </div>
@@ -204,7 +205,7 @@ const SharingSection: React.FC<SharingSectionProps> = ({
                       {text}
                     </Label>
                     {'badgeKey' in row && (
-                      <Chip tone="success" aria-hidden="true">
+                      <Chip id={`${id}-badge`} tone="success">
                         {localize(row.badgeKey)}
                       </Chip>
                     )}
@@ -222,6 +223,7 @@ const SharingSection: React.FC<SharingSectionProps> = ({
                         onCheckedChange={field.onChange}
                         disabled={!enabled}
                         aria-label={text}
+                        aria-describedby={'badgeKey' in row ? `${id}-badge` : undefined}
                       />
                     )}
                   />

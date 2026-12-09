@@ -232,7 +232,7 @@ describe('AdminSettingsDialog sharing section', () => {
   it('clears every scope in the saved payload when the master switch is turned off', async () => {
     await renderSharing({ VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true });
 
-    await toggle('Allow sharing Agents');
+    await toggle('Allow users to share agents');
     await save();
 
     expect(mockMutate).toHaveBeenCalledWith({
