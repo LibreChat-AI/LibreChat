@@ -10,3 +10,36 @@ it('classifies a failed network request without masking HTTP errors', async () =
     response: { status: 403, data: { code: 'denied' } },
   });
 });
+
+it('reads the session through the configured backend with fresh auth and encoded parameters', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
+  let token = 'first';
+  const backend = createChatBackend({
+    baseUrl: 'https://example.test/deployment/',
+    headers: () => ({ Authorization: `Bearer ${token}` }),
+  });
+  await backend.listConversations('next&page');
+  token = 'second';
+  await backend.listAgents('next?page');
+  const signal = new AbortController().signal;
+  await backend.loadMessages('id/slash', signal);
+  expect(fetch).toHaveBeenNthCalledWith(
+    1,
+    'https://example.test/deployment/api/convos?isArchived=false&cursor=next%26page',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer first' }),
+    }),
+  );
+  expect(fetch).toHaveBeenNthCalledWith(
+    2,
+    'https://example.test/deployment/api/agents?requiredPermission=1&cursor=next%3Fpage',
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer second' }),
+    }),
+  );
+  expect(fetch).toHaveBeenNthCalledWith(
+    3,
+    'https://example.test/deployment/api/messages/id%2Fslash',
+    expect.objectContaining({ signal }),
+  );
+});

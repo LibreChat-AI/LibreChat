@@ -498,14 +498,14 @@ requires neither companion package nor Tailwind. Import `@librechat/chat/standal
 The low-level `createChatBackend({ baseUrl, headers })` transport uses a LibreChat server's
 `/api/agents/chat` start, stream, status and abort routes, using generation protocol v2. `baseUrl`
 includes any deployment path but not `/api`. `headers` returns current request headers and runs
-again on reattachment. The caller's server must allow those requests (including SSE and their
+again on reattachment. The adapter also reads conversation history, messages and the agent catalog. The caller's server must allow those requests (including SSE and their
 headers) from the host origin. Other server versions and the full embed surface are not yet
 claimed compatible.
 
 ### Full chat migration
 
-- **Session and requests:** move the app's `ChatHostContext` and `StreamHostContext` adapters for
-  selection, history cache, files, attachments, approvals and follow-up actions behind the package's
+- **Session and requests:** wire the package's authenticated reads into a standalone session, and move the
+  app adapters for selection, history cache, files, attachments, approvals and follow-up actions behind the package's
   authenticated backend and per-instance state.
 - **Composer:** compose the package's field, frame and actions with the app's `ChatForm` turn and
   draft handling. Move the required providers, target readiness and keyboard behavior with it.

@@ -9,6 +9,18 @@ export async function cycle(): Promise<string> {
     baseUrl: `${window.location.origin}/deployment/`,
     headers: () => ({ Authorization: 'Bearer fixture-token' }),
   });
+  const [history, agents, messages] = await Promise.all([
+    transport.listConversations(),
+    transport.listAgents(),
+    transport.loadMessages(chatId),
+  ]);
+  if (
+    history.conversations[0]?.conversationId !== chatId ||
+    agents.data[0]?.id !== 'fixture-agent' ||
+    messages[0]?.text !== 'Prior reply'
+  ) {
+    throw new Error('Session data missing');
+  }
   const result = await transport.sendMessages({
     trigger: 'submit-message',
     chatId,

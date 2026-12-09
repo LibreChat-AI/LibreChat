@@ -1,3 +1,9 @@
+import { PermissionBits } from 'librechat-data-provider';
+import type {
+  AgentListResponse,
+  ConversationListResponse,
+  TMessage,
+} from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
 import { generationProtocolHeaders } from '../protocol';
@@ -10,7 +16,13 @@ export type ChatBackendOptions = {
   headers: () => Record<string, string>;
 };
 
-export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): ChatTransport {
+export type ChatBackend = ChatTransport & {
+  listConversations(cursor?: string, signal?: AbortSignal): Promise<ConversationListResponse>;
+  listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
+  loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
+};
+
+export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): ChatBackend {
   const base = baseUrl.replace(/\/+$/, '');
   const path = `${base}/api/agents/chat`;
   async function request<T>(url: string, payload?: object, signal?: AbortSignal): Promise<T> {
@@ -38,7 +50,7 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
     }
     return response.json();
   }
-  return createGenerationTransport({
+  const transport = createGenerationTransport({
     baseUrl: base,
     wire: () => createSSETransport({ headers }),
     start: ({ payload }, options) =>
@@ -51,4 +63,24 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
         generationCreatedAt,
       }),
   });
+  return {
+    ...transport,
+    listConversations(cursor, signal) {
+      const query = new URLSearchParams({ isArchived: 'false' });
+      if (cursor) query.set('cursor', cursor);
+      return request(`${base}/api/convos?${query}`, undefined, signal);
+    },
+    listAgents(cursor, signal) {
+      const query = new URLSearchParams({ requiredPermission: String(PermissionBits.VIEW) });
+      if (cursor) query.set('cursor', cursor);
+      return request(`${base}/api/agents?${query}`, undefined, signal);
+    },
+    loadMessages(conversationId, signal) {
+      return request(
+        `${base}/api/messages/${encodeURIComponent(conversationId)}`,
+        undefined,
+        signal,
+      );
+    },
+  };
 }
