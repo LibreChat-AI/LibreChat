@@ -23,15 +23,33 @@ const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
   restore: 'com_ui_skill_revision_actor_restore',
 };
 
-/** The parts of a skill a restore writes back that a reader can compare as text. */
-type Content = { name: string; description: string; body: string };
+/** What a restore writes back: name, description, settings and instructions. */
+type Content = {
+  name: string;
+  description: string;
+  body: string;
+  frontmatter?: object;
+  alwaysApply?: boolean;
+};
 
-const text = ({ name, description, body }: Content) =>
-  `name: ${name}\ndescription: ${description}\n\n${body}`;
+/** One text per side, settings as `key: value` lines in a stable order, so every part a restore
+ *  would change shows in the comparison. */
+const text = ({ name, description, body, frontmatter = {}, alwaysApply = false }: Content) =>
+  [
+    `name: ${name}`,
+    `description: ${description}`,
+    `always-apply: ${alwaysApply}`,
+    ...Object.entries(frontmatter)
+      .filter(([key]) => key !== 'name' && key !== 'description')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => `${key}: ${JSON.stringify(value)}`),
+    '',
+    body,
+  ].join('\n');
 
-/** What a revision changed: its saved name, description and body against the skill's now, so a
- *  restore that would rename the skill shows it. Fetched when the row opens, since the list leaves
- *  the content out. */
+/** What a revision changed: everything a restore would write, against the skill now, so a
+ *  restore that would rename the skill or change how it is invoked shows it. Fetched when the row
+ *  opens, since the list leaves the content out. */
 function Changes({ skillId, id, current }: { skillId: string; id: string; current: Content }) {
   const localize = useLocalize();
   const query = useSkillRevisionQuery(skillId, id);

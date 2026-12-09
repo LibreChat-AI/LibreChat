@@ -38,8 +38,14 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
   const [deleting, setDeleting] = useState<TSkillRevisionSummary | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const current = useMemo(
-    () => ({ name: skill.name, description: skill.description ?? '', body: skill.body }),
-    [skill.name, skill.description, skill.body],
+    () => ({
+      name: skill.name,
+      description: skill.description ?? '',
+      body: skill.body,
+      frontmatter: skill.frontmatter,
+      alwaysApply: skill.alwaysApply,
+    }),
+    [skill.name, skill.description, skill.body, skill.frontmatter, skill.alwaysApply],
   );
   const clock = useMemo(
     () =>
