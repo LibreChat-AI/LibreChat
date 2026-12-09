@@ -243,6 +243,8 @@ const nonPrefixModelKwargsKeys = normalizedKeySet([
   'logit_bias',
   'top_logprobs',
   'stream_options',
+  /** Derived from the authenticated user (GPT-6 Cyber), so a shared scope must not hash it. */
+  'safety_identifier',
   /** And the cache levers themselves, which route the key without shaping it. */
   ...PROMPT_CACHE_WIRE_FIELDS,
   ...PROMPT_CACHE_ADMIN_FIELDS,
