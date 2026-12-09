@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, CopyCheck } from 'lucide';
 import { Share2Icon, Users, UserCheck, AlertCircle } from 'lucide-react';
-import { AccessRoleIds, ResourceType, SystemRoles } from 'librechat-data-provider';
+import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import {
   Alert,
   Label,
@@ -20,12 +20,12 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
-  usePeoplePickerPermissions,
   useResourcePermissionState,
   useCopyToClipboard,
-  useCanSharePublic,
   useAuthContext,
+  useShareScopes,
   useLocalize,
 } from '~/hooks';
 import { computeShareChanges, dedupeNewShares, principalKey } from './shareChanges';
@@ -35,6 +35,14 @@ import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
 import { cn } from '~/utils';
+
+const adminNames: Partial<Record<ResourceType, TranslationKeys>> = {
+  [ResourceType.AGENT]: 'com_ui_share_admin_agents',
+  [ResourceType.REMOTE_AGENT]: 'com_ui_share_admin_agents',
+  [ResourceType.PROMPTGROUP]: 'com_ui_share_admin_prompts',
+  [ResourceType.MCPSERVER]: 'com_ui_share_admin_mcp',
+  [ResourceType.SKILL]: 'com_ui_share_admin_skills',
+};
 
 export default function GenericGrantAccessDialog({
   resourceName,
@@ -82,14 +90,25 @@ export default function GenericGrantAccessDialog({
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const roleSharesPublic = useCanSharePublic(resourceType);
-  const canSharePublic = roleSharesPublic || sharePublic === true;
+  const scopes = useShareScopes(resourceType);
+  const canSharePublic = scopes.everyone || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
-  const { hasPeoplePickerAccess, peoplePickerTypeFilter } = usePeoplePickerPermissions();
-  const canManagePrincipals = hasPeoplePickerAccess || canEditAgentInsights;
+  /** Agent admins keep every principal type whatever their role's sharing scopes say. */
+  const canGrant = canEditAgentInsights ? undefined : scopes.canGrant;
+  const typeFilter = canEditAgentInsights ? null : scopes.filter;
+  const canManagePrincipals = canEditAgentInsights || scopes.types.length > 0;
+  /** Sharing with specific people is off but sharing with everyone is on: say so instead of a dead picker. */
+  const peopleUnavailable = scopes.scoped && !canManagePrincipals;
+  const peopleOff = scopes.scoped && !canEditAgentInsights && !scopes.canGrant(PrincipalType.USER);
+  const groupsOff =
+    scopes.scoped &&
+    !canEditAgentInsights &&
+    !scopes.canGrant(PrincipalType.GROUP) &&
+    !scopes.canGrant(PrincipalType.ROLE);
+  const adminName = localize(adminNames[resourceType] ?? 'com_ui_share_admin_agents');
 
-  /** User can use the dialog if they can manage principals or share publicly. */
+  /** Nothing grantable at all keeps the dialog closed, as before: it would have nothing to do. */
   const canUseShareDialog = canManagePrincipals || canSharePublic;
 
   const {
@@ -397,12 +416,12 @@ export default function GenericGrantAccessDialog({
           className="min-h-0 flex-1 overflow-y-auto px-5 py-3 sm:px-6 sm:py-4"
           aria-busy={isLoadingPermissions}
         >
-          {canManagePrincipals && (
+          {(canManagePrincipals || peopleUnavailable) && (
             <section aria-labelledby={peopleSectionId} className="w-full min-w-0">
               <div className="flex items-center justify-between gap-3 px-1 pb-3">
                 <h3
                   id={peopleSectionId}
-                  className="text-text-primary flex min-w-0 items-center gap-2 text-sm font-semibold"
+                  className="text-text-primary flex min-w-0 items-center gap-2 text-sm font-semibold tracking-wide uppercase"
                 >
                   <UserCheck className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">{localize('com_ui_user_group_permissions')}</span>
@@ -422,13 +441,34 @@ export default function GenericGrantAccessDialog({
                   </div>
                 ) : (
                   <>
-                    <UnifiedPeopleSearch
-                      onAddPeople={handleAddFromSearch}
-                      label={localize('com_ui_search_people_placeholder')}
-                      placeholder={localize('com_ui_search_people_placeholder')}
-                      typeFilter={peoplePickerTypeFilter}
-                      excludeIds={allShares.map((s) => s.idOnTheSource)}
-                    />
+                    {canManagePrincipals && (
+                      <UnifiedPeopleSearch
+                        onAddPeople={handleAddFromSearch}
+                        label={localize('com_ui_search_people_placeholder')}
+                        placeholder={localize('com_ui_search_people_placeholder')}
+                        typeFilter={typeFilter}
+                        excludeIds={allShares.map((s) => s.idOnTheSource)}
+                      />
+                    )}
+
+                    {peopleUnavailable && (
+                      <Alert role="status" variant="info">
+                        <p className="font-medium">{localize('com_ui_share_people_disabled')}</p>
+                        <p className="mt-0.5">
+                          {localize('com_ui_share_people_disabled_hint', { 0: adminName })}
+                        </p>
+                      </Alert>
+                    )}
+                    {canManagePrincipals && peopleOff && (
+                      <Alert role="status" variant="info">
+                        {localize('com_ui_share_people_off_role')}
+                      </Alert>
+                    )}
+                    {canManagePrincipals && groupsOff && (
+                      <Alert role="status" variant="info">
+                        {localize('com_ui_share_groups_off_role')}
+                      </Alert>
+                    )}
 
                     {!hasAtLeastOneOwner && hasChanges && (
                       <Alert id={ownerErrorId} variant="error">
@@ -437,23 +477,26 @@ export default function GenericGrantAccessDialog({
                     )}
 
                     {allShares.length === 0 ? (
-                      <div className="border-border-light rounded-xl border border-dashed px-5 py-8 text-center">
-                        <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
-                          <Users className="size-5" aria-hidden="true" />
+                      canManagePrincipals && (
+                        <div className="border-border-light rounded-xl border border-dashed px-5 py-8 text-center">
+                          <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
+                            <Users className="size-5" aria-hidden="true" />
+                          </div>
+                          <p className="text-text-primary mt-3 text-sm font-medium">
+                            {localize('com_ui_no_individual_resource_access')}
+                          </p>
+                          <p className="text-text-secondary mt-1 text-xs">
+                            {localize('com_ui_search_above_to_add_people')}
+                          </p>
                         </div>
-                        <p className="text-text-primary mt-3 text-sm font-medium">
-                          {localize('com_ui_no_individual_resource_access')}
-                        </p>
-                        <p className="text-text-secondary mt-1 text-xs">
-                          {localize('com_ui_search_above_to_add_people')}
-                        </p>
-                      </div>
+                      )
                     ) : (
                       <SelectedPrincipalsList
                         principles={allShares}
                         onRemoveHandler={handleRemoveShare}
                         resourceType={resourceType}
                         onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}
+                        canGrant={canGrant}
                         showInsightsAccess={canEditAgentInsights}
                         onInsightsAccessChange={handleInsightsChange}
                       />
@@ -470,13 +513,15 @@ export default function GenericGrantAccessDialog({
                     onPublicToggle={handlePublicToggle}
                     onPublicRoleChange={handlePublicRoleChange}
                     resourceType={resourceType}
+                    orgScope={scopes.scoped}
+                    withPeople={canManagePrincipals}
                   />
                 </div>
               )}
             </section>
           )}
 
-          {canSharePublic && !canManagePrincipals && (
+          {canSharePublic && !canManagePrincipals && !peopleUnavailable && (
             <section className="w-full">
               <PublicSharingToggle
                 isPublic={isPublic}
