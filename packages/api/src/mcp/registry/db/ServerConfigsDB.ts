@@ -246,6 +246,30 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
     userId?: string,
     reservedServerNames?: Iterable<string>,
   ): Promise<AddServerResult> {
+    return this.create(serverName, config, userId, reservedServerNames);
+  }
+
+  /**
+   * Creates the server a marketplace listing materializes. It is stored like any user server but
+   * gets no OWNER row: nobody edits or shares it outside a new approved version, and the only ACL
+   * rows on it are the installers' VIEW grants. `authorId` names the publishing user for display.
+   */
+  public async addForListing(
+    config: ParsedServerConfig,
+    authorId: string,
+    listingId: string,
+    reservedServerNames?: Iterable<string>,
+  ): Promise<AddServerResult> {
+    return this.create('listing', config, authorId, reservedServerNames, listingId);
+  }
+
+  private async create(
+    serverName: string,
+    config: ParsedServerConfig,
+    userId?: string,
+    reservedServerNames?: Iterable<string>,
+    listingId?: string,
+  ): Promise<AddServerResult> {
     logger.debug(
       `[ServerConfigsDB.add] Creating DB-backed server from config title. Placeholder: ${serverName}; userId: ${userId}`,
     );
@@ -265,11 +289,15 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
       config: encryptedConfig,
       author: userId,
       reservedServerNames,
+      ...(listingId ? { listingId } : {}),
     });
     const created = {
       serverName: createdServer.serverName,
       config: await this.mapDBServerToParsedConfig(createdServer),
     };
+    if (listingId) {
+      return created;
+    }
     try {
       await this._aclService.grantPermission({
         principalType: PrincipalType.USER,

@@ -39,4 +39,6 @@ export interface TListingInstall {
   error?: { code: string };
   latestVersion?: number;
   updateAvailable: boolean;
+  /** MCP installs: the marketplace server's name, the identity the client connects to. */
+  serverName?: string;
 }
