@@ -135,3 +135,29 @@ export interface IListingReport {
 }
 
 export type IListingReportDocument = IListingReport & Document<Types.ObjectId>;
+
+/** The durable work a takedown leaves behind, one row per listing, resumable by its cursor. */
+export interface IListingJob {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  type: 'takedown';
+  state: 'pending' | 'running' | 'done' | 'failed';
+  /** Security takedown: mark every copy disabled rather than leaving it with a banner. */
+  disableCopies: boolean;
+  reason?: string;
+  rerun?: boolean;
+  /** Each step's progress; a step resumes after the last id it finished. */
+  cursors: Record<string, string>;
+  steps: string[];
+  attempts: number;
+  nextAttemptAt: Date;
+  leaseUntil?: Date;
+  leaseOwner?: string;
+  /** Stable code of the last failure; never an error message. */
+  lastError?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingJobDocument = IListingJob & Document<Types.ObjectId>;
