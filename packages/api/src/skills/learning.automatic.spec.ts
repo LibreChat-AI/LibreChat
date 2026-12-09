@@ -174,6 +174,14 @@ describe('automatic skill learning', () => {
     expect(run.state.ledger.get('call_1')?.reason).toBe('tainted');
   });
 
+  it('stops applying once a skill from elsewhere loads after an earlier automatic edit', async () => {
+    const { req, hook, run, signal } = setup();
+    expect(await hook(edit('call_1'), signal)).toEqual({});
+    noteSkillUsed(req, { _id: 'skill_9', name: 'synced', author: USER, source: 'github' });
+    expect((await hook(edit('call_2'), signal)).decision).toBe('ask');
+    expect(run.state.ledger.get('call_2')?.reason).toBe('tainted');
+  });
+
   it('applies at most the per-turn cap from one parallel batch', async () => {
     const { hook, run, signal } = setup();
     const outputs = await Promise.all(

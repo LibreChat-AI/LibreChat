@@ -623,7 +623,8 @@ async function holdReason({
 }): Promise<SkillLearningHoldReason | undefined> {
   const userId = req.user?.id;
   const skillId = row._id.toString();
-  if (agentId != null && state.primaryAgentId != null && agentId !== state.primaryAgentId) {
+  /** An unattributed call cannot be shown to come from the agent the user talks to. */
+  if (agentId == null || agentId !== state.primaryAgentId) {
     return 'subagent';
   }
   if (userId == null || row.author?.toString() !== userId) {
@@ -642,7 +643,8 @@ async function holdReason({
   if (taint === 'unresolved') {
     return 'unresolved';
   }
-  if (taint != null || state.taint != null) {
+  /** Skills can load after the cached branch check, so their owners are checked every time. */
+  if (taint != null || state.taint != null || foreignSkill(req)) {
     return 'tainted';
   }
   /** The branch check above also records the skills earlier turns loaded. */
