@@ -424,6 +424,19 @@ describe('private text submission boundary', () => {
     expect(() => createPrivateTextCipher('cd'.repeat(32)).open(envelope, binding)).toThrow();
     expect(() => cipher.open(envelope.slice(0, -4) + 'abcd', binding)).toThrow();
     await expect(savePrivateTextMessage(save, req, { userId: 'other' }, message)).rejects.toThrow();
+    await expect(
+      savePrivateTextMessage(save, req, { userId: 'owner' }, { ...message, tenantId: 'tenant-b' }),
+    ).rejects.toThrow();
+    await expect(
+      savePrivateTextMessage(save, req, { userId: 'owner' }, { ...message, text: original }),
+    ).rejects.toThrow();
+    await expect(savePrivateTextMessage(save, {}, { userId: 'owner' }, message)).rejects.toThrow();
+    expect(() => stampPrivateTextMessage(req, { ...message, text: original })).toThrow();
+    expect(save).toHaveBeenCalledTimes(1);
+    await expect(savePrivateTextMessage(save, req, { userId: 'owner' }, message)).resolves.toEqual(
+      stored,
+    );
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   it('does not release main provider admission until persistence finishes', async () => {

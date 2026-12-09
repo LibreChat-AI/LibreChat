@@ -1,4 +1,9 @@
-import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
+import {
+  ErrorTypes,
+  ContentTypes,
+  decideDestinationWrite,
+  destinationPolicyVersion,
+} from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
@@ -279,14 +284,27 @@ export function stampPrivateTextMessage<T extends PrivateTextMessage>(
   willPersist = true,
 ): T & { privacyRevision?: string } {
   const capture = req == null ? undefined : captures.get(req);
+  if (capture == null || message.isCreatedByUser !== true) return message;
+  const principal = (req as Request | undefined)?.user;
+  const write = {
+    destination: 'interactive_output',
+    scope: 'owner',
+    source: 'user_message',
+    payload: 'canonical_text',
+    binding: policyBinding(principal?.id ?? '', principal?.tenantId ?? '', capture.revision),
+  } as const;
   if (
-    willPersist &&
-    capture != null &&
-    message.isCreatedByUser === true &&
-    message.text === capture.text
-  ) {
-    message.privacyRevision = capture.revision;
-  }
+    capture.admissionState() === false ||
+    message.text !== capture.text ||
+    !decideDestinationWrite(write, {
+      ...write,
+      binding: policyBinding(capture.userId, capture.tenantId, capture.revision),
+      version: destinationPolicyVersion,
+      proof: 'redacted',
+    }).ok
+  )
+    throw unavailable();
+  if (willPersist) message.privacyRevision = capture.revision;
   return message;
 }
 
@@ -355,22 +373,38 @@ export function stampPreliminaryPrivateTextMessage<T extends PrivateTextMessage>
   return message;
 }
 
+function policyBinding(userId: string, tenantId: string, writeId: string) {
+  return {
+    tenantId: tenantId === '' ? 'standalone' : `tenant:${tenantId}`,
+    scopeId: userId,
+    writeId,
+  };
+}
+
 /** Encrypts against final server-resolved message identity, then commits both views in one write. */
 export async function savePrivateTextMessage(
   save: MessageMethods['saveMessage'],
   req: object | undefined,
   ...args: Parameters<MessageMethods['saveMessage']>
 ): ReturnType<MessageMethods['saveMessage']> {
-  const [ctx, message, metadata] = args;
+  const [ctx, message, metadata, reservation] = args;
   const capture = req == null ? undefined : captures.get(req);
-  if (capture == null || message.isCreatedByUser !== true) {
+  if (message.isCreatedByUser !== true) return save(...args);
+  if (capture == null) {
+    if (message.privacyRevision != null) throw unavailable();
     return save(...args);
   }
-  if (capture.admissionState() === false || message.text !== capture.text) {
+  const principal = (req as Request | undefined)?.user;
+  if (
+    capture.admissionState() === false ||
+    message.text !== capture.text ||
+    principal?.id !== capture.userId ||
+    (principal.tenantId ?? '') !== capture.tenantId
+  ) {
     throw unavailable();
   }
   if (
-    ctx.userId !== capture.userId ||
+    (message.tenantId != null && message.tenantId !== capture.tenantId) ||
     !message.messageId ||
     !message.conversationId ||
     message.newMessageId
@@ -378,6 +412,21 @@ export async function savePrivateTextMessage(
     throw unavailable();
   }
   const revision = capture.revision;
+  const writeId = JSON.stringify([message.conversationId, message.messageId, revision]);
+  const write = {
+    destination: 'persisted_message',
+    scope: 'owner',
+    source: 'user_message',
+    payload: 'canonical_text',
+    binding: policyBinding(ctx.userId, capture.tenantId, writeId),
+  } as const;
+  const evidence = {
+    ...write,
+    binding: policyBinding(capture.userId, capture.tenantId, writeId),
+    version: destinationPolicyVersion,
+    proof: 'redacted',
+  } as const;
+  if (!decideDestinationWrite(write, evidence).ok) throw unavailable();
   const original = capture.cipher.open(capture.envelope, [
     capture.userId,
     capture.tenantId,
@@ -387,6 +436,12 @@ export async function savePrivateTextMessage(
     original,
     privateTextBinding(capture.userId, capture.tenantId, { ...message, privacyRevision: revision }),
   );
+  const sidecar = { ...write, payload: 'owner_original' } as const;
+  if (
+    !decideDestinationWrite(sidecar, { ...evidence, payload: 'owner_original', proof: 'sealed' }).ok
+  ) {
+    throw unavailable();
+  }
   const saved = await save(
     ctx,
     { ...message, tenantId: capture.tenantId || undefined },
@@ -394,6 +449,7 @@ export async function savePrivateTextMessage(
       ...metadata,
       privateText: { envelope, revision },
     },
+    reservation,
   );
   if (
     saved?.privacyRevision !== revision ||
