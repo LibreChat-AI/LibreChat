@@ -3,6 +3,7 @@ export * from './Agents';
 export * from './Responses';
 export * from './Endpoints';
 export * from './Skills';
+export * from './Marketplace';
 export * from './Files';
 export * from './Langfuse';
 export * from './Insights';
