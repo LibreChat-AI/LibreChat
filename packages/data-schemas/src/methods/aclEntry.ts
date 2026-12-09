@@ -544,13 +544,13 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     };
 
     try {
-      return await AclEntry.findOneAndUpdate(query, update, options);
+      return await AclEntry.findOneAndUpdate<IAclEntry>(query, update, options).exec();
     } catch (error) {
       /** A duplicate key aborts a transaction, so only a standalone write can be replayed. */
       if (!uniqueEntry || session?.inTransaction() || !isDuplicateKeyError(error)) {
         throw error;
       }
-      return await AclEntry.findOneAndUpdate(query, update, options);
+      return await AclEntry.findOneAndUpdate<IAclEntry>(query, update, options).exec();
     }
   }
 
