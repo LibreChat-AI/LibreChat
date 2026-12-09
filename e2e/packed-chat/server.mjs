@@ -19,6 +19,7 @@ const initial = {
   content: [{ type: 'text', text: 'Stored reply' }],
 };
 let parityRows = [initial];
+let finishParity;
 
 const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
 function json(res, code, body) {
@@ -92,6 +93,11 @@ async function handle(req, res, next) {
   ) {
     return json(res, 200, { agents: ['fixture-model'] });
   }
+  if (req.method === 'POST' && url.pathname === `${api}/fixture/finish`) {
+    if (!finishParity) return json(res, 409, {});
+    finishParity();
+    return json(res, 200, { success: true });
+  }
   if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
     return json(res, 200, parityRows);
   if (
@@ -101,8 +107,54 @@ async function handle(req, res, next) {
     parityRows.length === 2
   ) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-    send(res, { message: true, text: 'Streaming fixture reply' });
-    const timer = setTimeout(() => {
+    const prompt = parityRows[1];
+    const runId = 'parity-reply';
+    send(res, {
+      created: true,
+      message: { ...prompt, responseMessageId: runId },
+      turn: { responseMessageId: runId },
+    });
+    send(res, {
+      event: 'on_run_step',
+      data: {
+        id: 'text-step',
+        runId,
+        index: 0,
+        type: 'message_creation',
+        stepDetails: { type: 'message_creation', message_creation: { message_id: 'text-step' } },
+        usage: null,
+      },
+    });
+    send(res, {
+      event: 'on_message_delta',
+      data: {
+        id: 'text-step',
+        delta: { content: [{ type: 'text', text: 'Streaming fixture reply' }] },
+      },
+    });
+    const tool = { id: 'fixture-lookup', name: 'lookup_records', args: '{}', type: 'tool_call' };
+    send(res, {
+      event: 'on_run_step',
+      data: {
+        id: 'lookup-step',
+        runId,
+        index: 1,
+        type: 'tool_calls',
+        stepDetails: { type: 'tool_calls', tool_calls: [tool] },
+        usage: null,
+      },
+    });
+    send(res, {
+      event: 'on_run_step_completed',
+      data: {
+        result: {
+          id: 'lookup-step',
+          index: 1,
+          tool_call: { ...tool, output: 'Records found' },
+        },
+      },
+    });
+    const finish = () => {
       const reply = {
         conversationId: parityId,
         messageId: 'parity-reply',
@@ -152,10 +204,19 @@ async function handle(req, res, next) {
         ],
       };
       parityRows.push(reply);
-      send(res, { final: true, terminalStatus: 'complete' });
+      send(res, {
+        final: true,
+        terminalStatus: 'complete',
+        requestMessage: prompt,
+        responseMessage: reply,
+        conversation: { conversationId: parityId },
+      });
       res.end();
-    }, 750);
-    res.on('close', () => clearTimeout(timer));
+    };
+    finishParity = finish;
+    res.once('close', () => {
+      if (finishParity === finish) finishParity = undefined;
+    });
     return;
   }
   if (req.method === 'POST' && url.pathname === `${base}/agents`) {
@@ -164,6 +225,7 @@ async function handle(req, res, next) {
       if (
         payload.agent_id !== 'fixture-second' ||
         payload.text !== 'Send parity' ||
+        payload.parentMessageId !== initial.messageId ||
         payload.fixtureContext !== 'external'
       )
         return json(res, 400, {});
@@ -172,8 +234,9 @@ async function handle(req, res, next) {
         {
           ...initial,
           messageId: 'parity-prompt',
-          parentMessageId: 'prior',
+          parentMessageId: payload.parentMessageId,
           isCreatedByUser: true,
+          text: payload.text,
           content: [{ type: 'text', text: payload.text }],
         },
       ];

@@ -1,3 +1,4 @@
+import { createEventApplier } from '@librechat/chat';
 import { useEffect, useRef, useState } from 'react';
 import {
   ComposerField,
@@ -32,7 +33,6 @@ export function Parity({ backend }: { backend: ChatBackend }) {
   const [agent, setAgent] = useState('');
   const [id, setId] = useState('');
   const [draft, setDraft] = useState('');
-  const [live, setLive] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -69,11 +69,13 @@ export function Parity({ backend }: { backend: ChatBackend }) {
 
   async function open(conversationId: string) {
     const request = begin();
-    setId(conversationId);
-    setLive('');
+    setId('');
+    setMessages([]);
     try {
       const rows = await backend.loadMessages(conversationId, request.signal);
-      if (!request.signal.aborted) setMessages(rows);
+      if (request.signal.aborted) return;
+      setMessages(rows);
+      setId(conversationId);
     } catch {
       if (!request.signal.aborted) setError('Could not load history');
     }
@@ -81,7 +83,20 @@ export function Parity({ backend }: { backend: ChatBackend }) {
 
   async function send() {
     if (!agent || !id || sending) return;
+    const leaf = messages.at(-1);
+    if (!leaf || leaf.conversationId !== id) return;
     const request = begin();
+    const applier = createEventApplier();
+    let rows = messages;
+    const transcript = {
+      get messages() {
+        return rows;
+      },
+      write(next: TMessage[]) {
+        rows = next;
+        setMessages(next);
+      },
+    };
     setSending(true);
     try {
       const result = await backend.sendMessages({
@@ -92,6 +107,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
           endpoint: EModelEndpoint.agents,
           agent_id: agent,
           conversationId: id,
+          parentMessageId: leaf.messageId,
           text: draft,
           isContinued: false,
           isTemporary: false,
@@ -101,17 +117,18 @@ export function Parity({ backend }: { backend: ChatBackend }) {
       setDraft('');
       try {
         for await (const event of result.stream) {
-          if (event.type === 'text') setLive(event.data.text ?? '');
+          if (request.signal.aborted) return;
+          applier.applyEvent(event, transcript);
           if (event.type === 'error') throw new Error('Generation failed');
           if (event.type === 'final') {
             const rows = await backend.loadMessages(id, request.signal);
             if (!request.signal.aborted) {
               setMessages(rows);
-              setLive('');
             }
           }
         }
       } finally {
+        applier.reset();
         result.stream.close();
       }
     } catch {
@@ -151,7 +168,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
             </button>
           ),
       )}
-      {messages.map((message) => (
+      {messages.map((message, index) => (
         <ContentParts
           key={message.messageId}
           messageId={message.messageId}
@@ -161,11 +178,10 @@ export function Parity({ backend }: { backend: ChatBackend }) {
           slots={cards}
           isCreatedByUser={message.isCreatedByUser}
           showThinking={false}
-          isLast
-          isSubmitting={false}
+          isLast={index === messages.length - 1}
+          isSubmitting={sending && index === messages.length - 1 && !message.isCreatedByUser}
         />
       ))}
-      <output aria-live="polite">{live}</output>
       {error && <p role="alert">{error}</p>}
       <form
         onSubmit={(event) => {
@@ -182,7 +198,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
           locked={false}
           textareaProps={{ value: draft, onChange: (event) => setDraft(event.target.value) }}
         />
-        <SendButton disabled={!agent || !id || sending} text={draft} />
+        <SendButton disabled={!agent || !id || messages.length === 0 || sending} text={draft} />
       </form>
     </>
   );

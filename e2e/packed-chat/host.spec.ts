@@ -132,8 +132,17 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
   await page.getByTestId('send-button').click();
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
-  await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+  const finish = await page.request.post('/deployment/api/fixture/finish', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByTestId('custom-result')).toHaveText('Custom summary');
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();
