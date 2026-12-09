@@ -1055,6 +1055,33 @@ describe('AclEntry Model Tests', () => {
     });
   });
 
+  describe('revokePermission', () => {
+    test("removes one user's entry given string ids and keeps another user's", async () => {
+      const other = new mongoose.Types.ObjectId();
+      for (const principal of [userId.toString(), other.toString()]) {
+        await methods.grantPermission(
+          PrincipalType.USER,
+          principal,
+          ResourceType.MCPSERVER,
+          resourceId,
+          PermissionBits.VIEW,
+          grantedById,
+        );
+      }
+
+      const removed = await methods.revokePermission({
+        principalType: PrincipalType.USER,
+        principalId: userId.toString(),
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: resourceId.toString(),
+      });
+
+      expect(removed).toBe(1);
+      expect(await AclEntry.countDocuments({ principalId: userId })).toBe(0);
+      expect(await AclEntry.countDocuments({ principalId: other })).toBe(1);
+    });
+  });
+
   describe('deletePrincipalAclEntries', () => {
     const grantTo = (principalType: PrincipalType, principalId: string | mongoose.Types.ObjectId) =>
       methods.grantPermission(

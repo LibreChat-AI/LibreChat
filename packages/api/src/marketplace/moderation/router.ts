@@ -29,18 +29,13 @@ import type { Request, Response, Router } from 'express';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { PermissionParams } from '../publish/service';
+import type { BeforeApprove } from '../approval';
 import type { ServerRequest } from '~/types';
 import type { ModerationDb } from './db';
+import { runApprovalCommit, runBeforeApprove } from '../approval';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sendFailure } from '../http';
-
-/** A listing that has just been approved, for kinds that act on approval (an MCP server). */
-export interface ApprovedListing {
-  listingId: string;
-  versionId: string;
-  kind: string;
-}
 
 export interface MarketplaceModerationDeps {
   db: ModerationDb;
@@ -49,8 +44,12 @@ export interface MarketplaceModerationDeps {
   recordAuditEntry?: RecordAuditEntry;
   /** Whether approve, reject, takedown and promotion refuse to run without their audit entry. */
   auditFailClosed?: boolean;
-  /** Runs after a version is approved; later links register the kinds that need it. */
-  onApproved?: (approved: ApprovedListing) => Promise<void>;
+  /**
+   * Runs before a version is approved, for kinds whose approval changes a live resource. A throw
+   * with a string `code` refuses the approval with that code and changes nothing users reach; the
+   * step it returns applies the change once the approval has landed.
+   */
+  beforeApprove?: BeforeApprove;
 }
 
 const STATE_CODE: Record<string, string> = {
@@ -193,7 +192,8 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
     const result = await run();
     await emit(request, { ...event, outcome: result.ok ? 'success' : 'failure' });
     if (!result.ok) {
-      sendFailure(res, STATE_CODE[result.code] ?? ListingErrorCodes.INVALID);
+      const code = result.code.startsWith('LISTING_') ? result.code : STATE_CODE[result.code];
+      sendFailure(res, code ?? ListingErrorCodes.INVALID);
       return null;
     }
     return result as { ok: true; value: T };
@@ -397,6 +397,14 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
       if (self && !config.moderation.allowSelfApproval) {
         return sendFailure(res, ModerationErrorCodes.SELF_APPROVAL_DISABLED);
       }
+      const prepared = await runBeforeApprove(deps.beforeApprove, {
+        listingId: pending.value.listingId,
+        versionId: pending.value.versionId,
+        kind: pending.value.kind,
+      });
+      if ('refused' in prepared) {
+        return sendFailure(res, prepared.refused);
+      }
       const done = await audited(
         req,
         res,
@@ -414,18 +422,14 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
             notes: parsed.data.notes,
             graceMs: grace(req),
           });
-          return result.ok ? { ok: true, value: undefined } : { ok: false, code: result.code };
+          if (!result.ok) {
+            return { ok: false, code: result.code };
+          }
+          const failed = await runApprovalCommit(prepared.commit);
+          return failed ? { ok: false, code: failed } : { ok: true, value: undefined };
         },
       );
-      if (!done) {
-        return;
-      }
-      await deps.onApproved?.({
-        listingId: pending.value.listingId,
-        versionId: pending.value.versionId,
-        kind: pending.value.kind,
-      });
-      return res.json({ ok: true });
+      return done ? res.json({ ok: true }) : undefined;
     }),
   );
 

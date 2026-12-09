@@ -27,6 +27,8 @@ export interface MarketplaceJobsDeps {
   /** The ban middleware the routes mount; repair runs it for the install's user. */
   checkBan: Parameters<typeof createInstallBanCheck>[0];
   getUserPrincipals?: InstallRepairDeps['getUserPrincipals'];
+  /** Takedown steps owned by other kinds (an MCP listing's server). */
+  steps?: ListingJobRunnerDeps['steps'];
 }
 
 /**
@@ -42,11 +44,14 @@ export function startMarketplaceJobs(
   startListingJobs(config, {
     db,
     lock,
-    steps: createCopyTakedownSteps(
-      db,
-      batchSize,
-      deps.promptCache && createPromptCacheHooks(deps.promptCache).onRemoved,
-    ),
+    steps: {
+      ...createCopyTakedownSteps(
+        db,
+        batchSize,
+        deps.promptCache && createPromptCacheHooks(deps.promptCache).onRemoved,
+      ),
+      ...deps.steps,
+    },
   } satisfies ListingJobRunnerDeps);
   startInstallRepair(config, {
     db,

@@ -1,0 +1,65 @@
+import { logger } from '@librechat/data-schemas';
+import { ListingErrorCodes } from 'librechat-data-provider';
+import { getSafeErrorMetadata } from '~/utils/errors';
+
+/** A version about to be approved, for kinds that must act first (an MCP server). */
+export interface ApprovedListing {
+  listingId: string;
+  versionId: string;
+  kind: string;
+}
+
+/** Applies what a kind prepared, once the approval itself has landed. */
+/** `held` reports whether the caller still holds the listing's lock; a lost one writes nothing. */
+export type ApprovalCommit = (held?: () => boolean) => Promise<void>;
+
+/**
+ * What may run before a version is approved; see `MarketplaceModerationDeps.beforeApprove`. It
+ * must not change anything users already reach: it validates and stages, and returns the step
+ * that applies the staged change after the approval succeeds.
+ */
+export type BeforeApprove = (approved: ApprovedListing) => Promise<ApprovalCommit | void>;
+
+/** Only a stable code reaches the client, never an error message. */
+function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('LISTING_')
+    ? code
+    : ListingErrorCodes.SERVER_UNAVAILABLE;
+}
+
+/** Runs a kind's pre-approval step: the code that refuses the approval, or its commit step. */
+export async function runBeforeApprove(
+  hook: BeforeApprove | undefined,
+  approved: ApprovedListing,
+): Promise<{ refused: string } | { commit?: ApprovalCommit }> {
+  if (!hook) {
+    return {};
+  }
+  try {
+    return { commit: (await hook(approved)) || undefined };
+  } catch (error) {
+    logger.warn('[marketplace] pre-approval step refused', getSafeErrorMetadata(error));
+    return { refused: failureCode(error) };
+  }
+}
+
+/**
+ * Runs the commit step after the approval landed; returns the failure code, or null. A failure
+ * leaves the approval in place with the previous server config still live; approving a later
+ * version applies its config again.
+ */
+export async function runApprovalCommit(
+  commit: ApprovalCommit | undefined,
+): Promise<string | null> {
+  if (!commit) {
+    return null;
+  }
+  try {
+    await commit();
+    return null;
+  } catch (error) {
+    logger.error('[marketplace] post-approval step failed', getSafeErrorMetadata(error));
+    return failureCode(error);
+  }
+}
