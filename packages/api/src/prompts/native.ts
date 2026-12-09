@@ -95,7 +95,14 @@ export function createNativePromptAdapter(
           error: { type: 'unavailable_selection', reason: selectionUnavailableReason(selection) },
         };
       }
-      return { ok: true, value: { source: 'native', ...resolved } };
+      return {
+        ok: true,
+        value: {
+          source: 'native',
+          ...resolved,
+          ...(group.marketplace && { marketplace: true as const }),
+        },
+      };
     },
 
     listRevisions: async ({ group }) => {

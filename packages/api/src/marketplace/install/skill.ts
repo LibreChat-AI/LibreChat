@@ -129,7 +129,7 @@ export interface SkillInstallDeps {
     mimeType: string;
     executable: boolean;
   }) => Promise<unknown>;
-  getListingBlob: (sha256: string) => Promise<string | null>;
+  getListingBlobs: (sha256s: string[]) => Promise<Map<string, string>>;
   /** The user's explicit active state for a skill; the copy starts off. */
   setSkillState: (
     userId: string,
@@ -195,20 +195,17 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
     );
     /** Every file is read and held to the filters before the first is written, so a blocked one leaves the copy as it was. */
     const pending: Array<{ path: string; sha256: string; content: string }> = [];
-    /** Reads run a few at a time; a file a resumed install already wrote is skipped. */
-    const loaded = await mapWithConcurrency(
+    /** Existence checks run a few at a time; a file a resumed install already wrote is skipped. */
+    const present = await mapWithConcurrency(
       context.version.files,
       getMarketplaceConfig(context.req.config?.config?.marketplace).skills.installReads,
       async (file) =>
-        !replace && (await deps.getSkillFileByPath(context.targetId, file.path))
-          ? null
-          : { file, content: await deps.getListingBlob(file.sha256) },
+        replace ? false : Boolean(await deps.getSkillFileByPath(context.targetId, file.path)),
     );
-    for (const entry of loaded) {
-      if (!entry) {
-        continue;
-      }
-      const { file, content } = entry;
+    const wanted = context.version.files.filter((_, index) => !present[index]);
+    const blobs = await deps.getListingBlobs([...new Set(wanted.map((file) => file.sha256))]);
+    for (const file of wanted) {
+      const content = blobs.get(file.sha256);
       if (content == null) {
         return { ok: false, code: ListingErrorCodes.SOURCE_UNAVAILABLE };
       }
