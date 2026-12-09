@@ -21,6 +21,7 @@ import LoginLayout from './Layouts/Login';
 import dashboardRoutes from './Dashboard';
 import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
+import landingRoute from './Landing';
 import ChatRoute from './ChatRoute';
 import Moved from './Moved';
 import Root from './Root';
@@ -213,10 +214,7 @@ export const router = createBrowserRouter(
               path: '/',
               element: <Root />,
               children: [
-                {
-                  index: true,
-                  element: <Navigate to="/c/new" replace={true} />,
-                },
+                landingRoute,
                 {
                   path: 'c/:conversationId?',
                   element: <ChatRoute />,
