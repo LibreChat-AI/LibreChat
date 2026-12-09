@@ -32,6 +32,8 @@ const {
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
   rejectBatchedAssistantSteer,
+  omitProviderItemsFromEvent,
+  toClientResumeState,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -319,7 +321,7 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     }
     if (!res.writableEnded) {
       const eventName = options.eventName ?? 'message';
-      const payload = `event: ${eventName}\ndata: ${JSON.stringify(event)}\n\n`;
+      const payload = `event: ${eventName}\ndata: ${JSON.stringify(omitProviderItemsFromEvent(event))}\n\n`;
       res.write(payload);
       streamTelemetry.recordWrite(payload, { final: options.final });
       if (typeof res.flush === 'function') {
@@ -590,6 +592,7 @@ const chatStatus = async (req, res) => {
     }
   }
 
+  const clientResumeState = toClientResumeState(resumeState);
   res.json({
     active: isActive,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
@@ -597,11 +600,11 @@ const chatStatus = async (req, res) => {
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
     status: job.status,
-    aggregatedContent: resumeState?.aggregatedContent ?? [],
+    aggregatedContent: clientResumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
     isTemporary: isTemporaryGeneration(req, job.metadata),
-    resumeState,
+    resumeState: clientResumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
     // the prompt, not just the knowledge that the stream is paused. Client-safe

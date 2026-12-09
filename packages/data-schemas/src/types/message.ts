@@ -140,6 +140,13 @@ export interface IMessage extends Document {
   };
   plugins?: unknown[];
   content?: unknown[];
+  /**
+   * Provider output items of this response, written by `saveMessage` and read only to replay
+   * the response as it was sent: the items of its tool rounds by tool call id (OpenAI Responses
+   * ids, status and encrypted reasoning), and the signed reasoning of its `think` parts by
+   * `think:<content index>` with a hash of the part's text.
+   */
+  providerItems?: Record<string, unknown>;
   iconURL?: string;
   addedConvo?: boolean;
   metadata?: Record<string, unknown>;

@@ -1,3 +1,4 @@
+import { thinkReplayHash } from '@librechat/data-schemas';
 import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
@@ -10,8 +11,13 @@ import {
   getPreliminaryResponseMessageId,
   isValidMessageId,
   MAX_MESSAGE_ID_LENGTH,
+  stripProviderItems,
+  omitProviderItemsFromEvent,
+  omitReasoningReplayFromDelta,
   withoutServerRecords,
 } from './message';
+import { attachProviderItems } from './providerItems';
+import { sendEvent } from './events';
 
 /** Cast to string for type compatibility with ThreadMessage */
 const NO_PARENT = Constants.NO_PARENT as string;
@@ -1019,6 +1025,133 @@ describe('bounded turn message identities', () => {
   );
 });
 
+describe('provider output items', () => {
+  const providerItems = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+  const content = () => [
+    { type: 'text', text: 'Looking it up.' },
+    { type: 'tool_call', tool_call: { id: 'call_1', name: 'lookup', args: '{}', providerItems } },
+  ];
+  const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+
+  it('touches nothing else, however deep a key named like them sits', () => {
+    const event = { data: { output: { providerItems: 'a tool result field' } } };
+    expect(omitProviderItemsFromEvent(event)).toBe(event);
+    const plain = { final: true, responseMessage: { content: [{ type: 'text', text: 'x' }] } };
+    expect(omitProviderItemsFromEvent(plain)).toBe(plain);
+    expect(omitProviderItemsFromEvent(undefined)).toBeUndefined();
+    expect(omitProviderItemsFromEvent('text')).toBe('text');
+  });
+
+  it('leaves them out of a sent event', () => {
+    const write = jest.fn();
+    sendEvent(
+      { write } as never,
+      { final: true, responseMessage: { content: content() } } as never,
+    );
+    expect(write.mock.calls[0][0]).toContain('call_1');
+    expect(write.mock.calls[0][0]).not.toContain('opaque');
+  });
+
+  it('strips them from content without touching the input', () => {
+    const input = content();
+    const stripped = stripProviderItems(input);
+    expect(stripped[1]).toEqual({ type: 'tool_call', tool_call: toolCall });
+    expect(stripped[0]).toBe(input[0]);
+    expect(input[1].tool_call?.providerItems).toBe(providerItems);
+  });
+
+  it('returns a row without stored items, or without list content, as it is', () => {
+    const plain = { content: [{ type: 'text', text: 'x' }] };
+    expect(attachProviderItems(plain)).toBe(plain);
+    const text = { content: 'x', providerItems: { call_1: providerItems } };
+    expect(attachProviderItems(text)).toBe(text);
+  });
+});
+
+describe('signed reasoning of think parts', () => {
+  const replay = {
+    anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+  };
+  const live = () => [
+    { type: 'think', think: 'plan', provider_replay: replay },
+    { type: 'text', text: 'answer' },
+  ];
+
+  it('strips it from content without touching the input', () => {
+    const input = live();
+    const stripped = stripProviderItems(input);
+    expect(stripped[0]).toEqual({ type: 'think', think: 'plan' });
+    expect(stripped[1]).toBe(input[1]);
+    expect(input[0]).toHaveProperty('provider_replay');
+  });
+
+  it('leaves it out of a reasoning delta for the client, and returns a plain delta as it is', () => {
+    const delta = { id: 'step_1', delta: { content: live().slice(0, 1) } };
+    const forwarded = omitReasoningReplayFromDelta(delta);
+    expect(JSON.stringify(forwarded)).not.toContain('SIG_1');
+    expect(forwarded.delta.content[0]).toEqual({ type: 'think', think: 'plan' });
+    expect(delta.delta.content[0]).toHaveProperty('provider_replay');
+    const plain = { id: 'step_1', delta: { content: [{ type: 'think', think: 'x' }] } };
+    expect(omitReasoningReplayFromDelta(plain)).toBe(plain);
+    expect(omitReasoningReplayFromDelta(undefined)).toBeUndefined();
+  });
+
+  it('walks the parts of a reasoning delta once', () => {
+    const walks: PropertyKey[] = [];
+    const parts = new Proxy(live().slice(0, 1), {
+      get(target, key, receiver) {
+        if (key === 'some' || key === 'forEach' || key === 'map') {
+          walks.push(key);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    omitReasoningReplayFromDelta({ id: 'step_1', delta: { content: parts } });
+    expect(walks).toHaveLength(1);
+  });
+
+  it('puts the stored replay back on its part while the text is the one it was stored with', () => {
+    const row = {
+      content: [
+        { type: 'think', think: 'plan' },
+        { type: 'text', text: 'answer' },
+      ],
+      providerItems: { 'think:0': { hash: thinkReplayHash('plan'), replay } },
+    };
+    const attached = attachProviderItems(row);
+    expect(attached.content[0]).toEqual({ type: 'think', think: 'plan', provider_replay: replay });
+    expect(row.content[0]).toEqual({ type: 'think', think: 'plan' });
+  });
+
+  it('does not put it back on a part whose text was edited, or that moved', () => {
+    const items = { 'think:0': { hash: thinkReplayHash('plan'), replay } };
+    const edited = attachProviderItems({
+      content: [{ type: 'think', think: 'plan, edited' }],
+      providerItems: items,
+    });
+    expect(edited.content[0]).toEqual({ type: 'think', think: 'plan, edited' });
+    const moved = attachProviderItems({
+      content: [
+        { type: 'text', text: 'new first part' },
+        { type: 'think', think: 'plan' },
+      ],
+      providerItems: items,
+    });
+    expect(JSON.stringify(moved.content)).not.toContain('SIG_1');
+  });
+});
+
+describe('message utilities in client code', () => {
+  it('load without @librechat/data-schemas, which would pull mongoose into the client bundle and its tests', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@librechat/data-schemas', () => {
+        throw new Error('@librechat/data-schemas loaded with the message utilities');
+      });
+      expect(() => jest.requireActual('./message')).not.toThrow();
+    });
+  });
+});
+
 describe('withoutServerRecords', () => {
   it('drops the records only the server writes and keeps what the client sent', () => {
     const posted = {
@@ -1039,5 +1172,22 @@ describe('withoutServerRecords', () => {
       messageId: 'plain',
       langfuseSampled: false,
     });
+  });
+
+  it('drops provider items, the field and those on tool call parts', () => {
+    const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+    const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+    const posted = {
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: { ...toolCall, providerItems: items } }],
+      providerItems: { call_1: items },
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: toolCall }],
+      langfuseSampled: false,
+    });
+    expect(posted.content[0].tool_call.providerItems).toBe(items);
   });
 });
