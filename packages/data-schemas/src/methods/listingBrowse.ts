@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import {
   ResourceType,
+  PrincipalType,
   PermissionBits,
   ListingErrorCodes,
   ListingCursorErrorCodes,
@@ -10,6 +11,7 @@ import type { Model } from 'mongoose';
 import type { IListing, IUser, IListingVersion } from '~/types';
 import {
   buildSearchTokenFilter,
+  buildSearchExactFilter,
   LISTING_SEARCH_TOKEN_FIELDS,
   scoreSearchMatch,
 } from '~/utils/search';
@@ -27,9 +29,9 @@ export const LISTING_PROMOTED_CAP = 24;
  * It covers clock disagreement and write latency; a listing inside it is at worst served twice,
  * which the client drops.
  */
-const RISE_MARGIN_MS = 5_000;
+export const LISTING_RISE_MARGIN_MS = 5_000;
 /** Most listings one popular page serves again because they climbed past its cursor. */
-const CATCH_UP_LIMIT = 200;
+export const LISTING_CATCH_UP_LIMIT = 200;
 /**
  * Cursor version. It is part of the ordering identity: bump it whenever an ordering's meaning
  * changes, and cursors of the old version fail as `cursor_ordering_mismatch`.
@@ -82,7 +84,33 @@ const plain = <T extends { _id: Types.ObjectId; ownerId: Types.ObjectId }>(
   ownerId: row.ownerId.toString(),
 });
 
-type Principal = { principalType: string; principalId?: string | Types.ObjectId };
+export type ListingPrincipal = { principalType: string; principalId?: string };
+type Principal = ListingPrincipal;
+export type AclPrincipal = { principalType: PrincipalType; principalId?: string | Types.ObjectId };
+
+const PRINCIPAL_TYPES = new Set<string>(Object.values(PrincipalType));
+const isPrincipalType = (type: string): type is PrincipalType => PRINCIPAL_TYPES.has(type);
+
+/**
+ * String principal ids as the ACL stores them: ObjectIds for users and groups, names for roles.
+ * A principal of an unknown type matches no ACL row, so it is left out.
+ */
+export const toAcl = (principals: Principal[]): AclPrincipal[] =>
+  principals.flatMap(({ principalType, principalId }) =>
+    isPrincipalType(principalType)
+      ? [
+          {
+            principalType,
+            principalId:
+              principalId != null &&
+              principalType !== PrincipalType.ROLE &&
+              Types.ObjectId.isValid(principalId)
+                ? new Types.ObjectId(principalId)
+                : principalId,
+          },
+        ]
+      : [],
+  );
 type Fail = { ok: false; error: { code: ListingCursorErrorCode } };
 
 export interface BrowseListingsParams {
@@ -100,6 +128,10 @@ export interface BrowseListingsParams {
   maxSharedIds?: number;
   /** `marketplace.browse.maxSearchCandidates`; defaults to `LISTING_SEARCH_CANDIDATES`. */
   maxSearchCandidates?: number;
+  /** `marketplace.browse.riseMarginMs`; defaults to `LISTING_RISE_MARGIN_MS`. */
+  riseMarginMs?: number;
+  /** `marketplace.browse.catchUpLimit`; defaults to `LISTING_CATCH_UP_LIMIT`. */
+  catchUpLimit?: number;
 }
 
 export type BrowseListingsResult =
@@ -134,10 +166,12 @@ export type ListingDetailResult =
 
 export interface ListingBrowseDeps {
   findAccessibleResources: (
-    principals: Principal[],
-    resourceType: string,
+    principals: AclPrincipal[],
+    resourceType: ResourceType,
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
+    readPrimary?: boolean,
+    limit?: number,
   ) => Promise<Types.ObjectId[]>;
 }
 
@@ -206,6 +240,10 @@ function atOrBeforePosition(pos: Position): Record<string, unknown> {
   };
 }
 
+/** Latest instant a Date holds, less the widest rise margin a read subtracts from `at`. */
+const MAX_TIME = 8.64e15 - 600_000;
+const inRange = (value: number): boolean => Number.isFinite(value) && Math.abs(value) <= MAX_TIME;
+
 function isPosition(value: unknown): value is Position | null | undefined {
   if (value == null) {
     return true;
@@ -213,7 +251,7 @@ function isPosition(value: unknown): value is Position | null | undefined {
   const pos = value as Position;
   return (
     typeof pos.k === 'number' &&
-    Number.isFinite(pos.k) &&
+    inRange(pos.k) &&
     typeof pos.id === 'string' &&
     /^[0-9a-f]{24}$/i.test(pos.id)
   );
@@ -248,7 +286,7 @@ function decodeCursor(raw: string | undefined, ordering: string): Decoded {
     return { ok: false, error: { code: ListingCursorErrorCodes.ORDERING_MISMATCH } };
   }
   const offsetOk = parsed.off === undefined || (Number.isInteger(parsed.off) && parsed.off >= 0);
-  const atOk = parsed.at === undefined || Number.isFinite(parsed.at);
+  const atOk = parsed.at === undefined || (typeof parsed.at === 'number' && inRange(parsed.at));
   if (!isPosition(parsed.a) || !isPosition(parsed.b) || !offsetOk || !atOk) {
     return { ok: false, error: { code: ListingCursorErrorCodes.INVALID } };
   }
@@ -284,18 +322,19 @@ export function createListingBrowseMethods(
       .lean<RawRow[]>()
       .then((rows) => rows.map(plain));
 
-  /** The caller's viewable listing ids, newest created first, capped. */
+  /** The caller's viewable listing ids, newest created first, capped in the ACL read itself. */
   async function viewableIds(principals: Principal[], cap: number) {
+    /** Tenant-wide listings are Branch A's; their PUBLIC rows would only crowd out direct shares. */
     const found = await deps.findAccessibleResources(
-      principals,
+      toAcl(principals).filter(({ principalType }) => principalType !== PrincipalType.PUBLIC),
       ResourceType.LISTING,
       PermissionBits.VIEW,
+      undefined,
+      false,
+      cap + 1,
     );
     const truncated = found.length > cap;
-    const ids = truncated
-      ? [...found].sort((a, b) => (a.toString() < b.toString() ? 1 : -1)).slice(0, cap)
-      : found;
-    return { ids, truncated };
+    return { ids: truncated ? found.slice(0, cap) : found, truncated };
   }
 
   /**
@@ -315,11 +354,11 @@ export function createListingBrowseMethods(
     if (search && !tokenFilter) {
       return { ok: true, value: { items: [], nextCursor: null, truncated: false } };
     }
-    const filters: Record<string, unknown> = {
+    const base: Record<string, unknown> = {
       ...(params.kind && { kind: params.kind }),
       ...(params.category && { 'card.category': params.category }),
-      ...tokenFilter,
     };
+    const filters: Record<string, unknown> = { ...base, ...tokenFilter };
     const suffix = params.shared ? ':shared' : '';
     /** A search cursor names the sort that breaks its score ties, so it never replays under another. */
     const ordering = params.mine ? 'mine' : `${search ? `relevance:${sort}` : sort}${suffix}`;
@@ -353,7 +392,7 @@ export function createListingBrowseMethods(
       return { ok: true, value: { items, nextCursor, truncated: false } };
     }
 
-    const published = { state: 'published', ...filters };
+    const published = { state: 'published' as const, ...filters };
     const order: WalkOrder = sort === 'popular' ? 'popular' : 'newest';
     const size = search ? (params.maxSearchCandidates ?? LISTING_SEARCH_CANDIDATES) : limit + 1;
     const branchA = (pos?: Position | null) =>
@@ -371,19 +410,35 @@ export function createListingBrowseMethods(
       branchA(search ? null : cursor?.a),
       viewableIds(principals, params.maxSharedIds ?? LISTING_SHARED_ID_CAP),
     ]);
-    const rowsB =
+    const branchB = (extra: Record<string, unknown>, filter: Record<string, unknown>) =>
       shared.ids.length === 0
-        ? []
-        : await run(
+        ? Promise.resolve([] as ListingRow[])
+        : run(
             {
-              ...published,
+              state: 'published' as const,
+              ...filter,
               _id: { $in: shared.ids },
               ...(params.shared && { ownerId: { $ne: owner } }),
-              ...(!search && cursor?.b && afterPosition(order, cursor.b)),
+              ...extra,
             },
             order,
             size,
           );
+    const rowsB = await branchB(
+      !search && cursor?.b ? afterPosition(order, cursor.b) : {},
+      filters,
+    );
+    /** A search's newest-first window can cut an older exact match, so those are read beside it. */
+    const exact = search ? buildSearchExactFilter(LISTING_SEARCH_TOKEN_FIELDS, search) : null;
+    const exactFilters = { ...base, ...exact };
+    const [exactA, exactB] = exact
+      ? await Promise.all([
+          params.shared
+            ? Promise.resolve([] as ListingRow[])
+            : run({ state: 'published', ...exactFilters, visibility: 'tenant' }, order, size),
+          branchB({}, exactFilters),
+        ])
+      : [[], []];
 
     const pool = new Map<string, ListingRow>();
     const fromA = new Set<string>();
@@ -391,6 +446,8 @@ export function createListingBrowseMethods(
     for (const [rows, mark] of [
       [rowsA, fromA],
       [rowsB, fromB],
+      [exactA, fromA],
+      [exactB, fromB],
     ] as const) {
       for (const row of rows) {
         const id = row._id.toString();
@@ -423,7 +480,8 @@ export function createListingBrowseMethods(
     }
 
     const caughtUp = new Set<string>();
-    let capped = false;
+    const riseMargin = params.riseMarginMs ?? LISTING_RISE_MARGIN_MS;
+    const catchUpLimit = params.catchUpLimit ?? LISTING_CATCH_UP_LIMIT;
     const furthest = [cursor?.a, cursor?.b]
       .filter((pos): pos is Position => pos != null)
       .sort((x, y) => x.k - y.k || (x.id < y.id ? -1 : 1))[0];
@@ -434,7 +492,7 @@ export function createListingBrowseMethods(
             ...published,
             /** "Shared with me" never lists the caller's own listings, here as in Branch B. */
             ...(params.shared && { ownerId: { $ne: owner } }),
-            updatedAt: { $gte: new Date(cursor.at - RISE_MARGIN_MS) },
+            installsRaisedAt: { $gte: new Date(cursor.at - riseMargin) },
             $and: [
               atOrBeforePosition(furthest),
               {
@@ -448,10 +506,13 @@ export function createListingBrowseMethods(
           BROWSE_PROJECTION,
         )
         .sort({ 'stats.installs': -1, _id: -1 })
-        .limit(CATCH_UP_LIMIT)
+        .limit(catchUpLimit + 1)
         .lean<RawRow[]>()
         .then((rows) => rows.map(plain));
-      capped = rose.length >= CATCH_UP_LIMIT;
+      /** More climbers than one page can carry: the walk restarts from the top, as agents do. */
+      if (rose.length > catchUpLimit) {
+        return { ok: false, error: { code: ListingCursorErrorCodes.ORDERING_MISMATCH } };
+      }
       for (const row of rose) {
         const id = row._id.toString();
         if (!pool.has(id)) {
@@ -481,8 +542,7 @@ export function createListingBrowseMethods(
           o: ordering,
           a: advance(fromA, cursor?.a),
           b: advance(fromB, cursor?.b),
-          /** A capped catch-up leaves risen rows unserved: keep the old mark so the next page finds them. */
-          ...(order === 'popular' && { at: capped && cursor?.at != null ? cursor.at : readAt }),
+          ...(order === 'popular' && { at: readAt }),
         })
       : null;
     return { ok: true, value: { items, nextCursor, truncated: shared.truncated } };
@@ -517,9 +577,10 @@ export function createListingBrowseMethods(
     if (!listing) {
       return notFound;
     }
-    const open =
-      listing.ownerId.toString() === viewer.userId ||
-      (listing.state === 'published' && listing.visibility === 'tenant');
+    const owned = listing.ownerId.toString() === viewer.userId;
+    const open = owned || (listing.state === 'published' && listing.visibility === 'tenant');
+    /** A taken-down listing keeps its ACL rows, so only its owner and moderators may still read it. */
+    const hidden = listing.state === 'removed' && !owned;
     const Version = mongoose.models.ListingVersion as Model<IListingVersion>;
     /** Only the shown version carries its payload; the history lists numbers and changelogs. */
     const [versions, shown, allowed] = await Promise.all([
@@ -547,12 +608,15 @@ export function createListingBrowseMethods(
       open
         ? true
         : (async () => {
+            if (hidden) {
+              return viewer.canManage();
+            }
             const [granted, manage] = await Promise.all([
               viewer
                 .principals()
                 .then((principals) =>
                   deps.findAccessibleResources(
-                    principals,
+                    toAcl(principals),
                     ResourceType.LISTING,
                     PermissionBits.VIEW,
                     [new Types.ObjectId(listing._id)],

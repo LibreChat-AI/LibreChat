@@ -50,6 +50,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
       installs: { type: Number, default: 0, min: 0 },
       reports: { type: Number, default: 0, min: 0 },
     },
+    /** When `stats.installs` last went up; the popular walk's catch-up reads it, never `updatedAt`. */
+    installsRaisedAt: { type: Date },
     promoted: { type: Boolean, default: false },
     promotedRank: { type: Number },
     materializedId: { type: Schema.Types.ObjectId },
@@ -99,6 +101,11 @@ listingSchema.index(
   { partialFilterExpression: { promoted: { $eq: true } } },
 );
 listingSchema.index({ tenantId: 1, ownerId: 1, updatedAt: -1 });
+/** Only listings ever installed carry the field, so the catch-up index stays small. */
+listingSchema.index(
+  { tenantId: 1, installsRaisedAt: 1 },
+  { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
+);
 listingSchema.index(
   { tenantId: 1, 'source.type': 1, 'source.id': 1 },
   { unique: true, partialFilterExpression: { 'source.id': { $exists: true } } },
