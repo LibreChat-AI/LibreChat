@@ -1033,7 +1033,7 @@ function Palette({
             style={style}
             role="row"
             aria-rowindex={index + 1}
-            className={cn('flex gap-0.5 pe-1', arrived && 'animate-composer-palette-row')}
+            className={cn('flex gap-0.5 pe-1.5', arrived && 'animate-composer-palette-row')}
           >
             <div
               role="columnheader"
@@ -1071,10 +1071,12 @@ function Palette({
                   index === activeIndex && 'bg-surface-hover',
                 )}
               >
+                {/* Ends where the check mark of the rows below ends, and its snug size keeps the
+                    pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
                   variant="section-action"
-                  size="xs"
+                  size="snug-xs"
                   tabIndex={-1}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}

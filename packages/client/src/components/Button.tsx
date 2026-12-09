@@ -80,6 +80,7 @@ type ButtonVariantOptions =
         | 'auth-action'
         | 'wide'
         | 'snug'
+        | 'snug-xs'
         | 'bare'
         | 'bare-xs'
         | 'theme'
@@ -385,6 +386,9 @@ const buttonVariantRecipe = cva(
         wide: 'h-theme-button px-8',
         /** Default height with a snug pad, for a text action that sits close to its neighbors. */
         snug: 'h-theme-button p-1',
+        /** The `xs` height and text with a snug pad, for a text action set among a list's icon
+         *  columns, such as a section's Show all, so its fill stays clear of the column before them. */
+        'snug-xs': 'h-theme-button-xs rounded-md px-1 text-xs',
         /** Sized by its own text with no pad, for an action set inside a sentence. */
         bare: 'h-auto p-0',
         /** `bare` at the small text size with a tight gap, for an inline toggle beside its glyph
