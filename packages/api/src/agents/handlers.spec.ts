@@ -3696,6 +3696,73 @@ describe('createToolExecuteHandler', () => {
       expect(grantSkillOwner).toHaveBeenCalledWith({ req, skillId: SKILL_ID });
     });
 
+    it.each([
+      { chat: 'a regular chat', isTemporary: false, outcome: 'allows' },
+      { chat: 'a temporary chat', isTemporary: true, outcome: 'refuses' },
+    ])('$outcome skill writes in $chat', async ({ isTemporary }) => {
+      const document = (name: string, text: string) =>
+        `---\nname: ${name}\ndescription: Use for ${name}\n---\n${text}\n`;
+      const record = (name: string, body: string, version = 1) => ({
+        _id: new Types.ObjectId(),
+        name,
+        body,
+        version,
+        fileCount: 0,
+      });
+      const skills = new Map([['notes', record('notes', document('notes', '# Notes'))]]);
+      const handler = makeAuthoringHandler(
+        {
+          getSkillByName: jest.fn(async (name: string) => skills.get(name) ?? null),
+          createSkill: jest.fn(async ({ name, body }: { name: string; body: string }) => {
+            const skill = record(name, body);
+            skills.set(name, skill);
+            return { skill };
+          }) as unknown as ToolExecuteOptions['createSkill'],
+          updateSkill: jest.fn(async ({ update }: { update: { body: string } }) => {
+            const skill = record('notes', update.body, 2);
+            skills.set('notes', skill);
+            return { status: 'updated', skill };
+          }) as unknown as ToolExecuteOptions['updateSkill'],
+          readSandboxFile: jest.fn(async () => {
+            throw new Error('cat: /mnt/data/note.txt: No such file or directory');
+          }),
+          writeSandboxFile: jest.fn(async () => ({
+            stdout: 'WROTE 5 bytes to /mnt/data/note.txt\n',
+          })),
+        },
+        {
+          req: { ...(req as Record<string, unknown>), body: { isTemporary } },
+          activeSkillNames: new Set(['notes']),
+          codeEnvAvailable: true,
+        },
+      );
+      const call = async (name: string, args: Record<string, unknown>) =>
+        (await invokeHandler(handler, [{ id: `call_${name}`, name, args }]))[0];
+
+      const created = await call('create_file', {
+        path: 'skills/fresh/SKILL.md',
+        content: document('fresh', '# Fresh'),
+      });
+      const edited = await call('edit_file', {
+        path: 'skills/notes/SKILL.md',
+        old_text: '# Notes',
+        new_text: '# Revised',
+      });
+      /** Reading a skill and writing a sandbox file are not skill writes, so both stay available. */
+      const read = await call(Constants.READ_FILE, { path: 'skills/notes/SKILL.md' });
+      const note = await call('create_file', { path: '/mnt/data/note.txt', content: 'hello' });
+
+      const written = isTemporary ? 'error' : 'success';
+      expect([created.status, edited.status]).toEqual([written, written]);
+      expect([read.status, note.status]).toEqual(['success', 'success']);
+      expect([...skills.keys()]).toEqual(isTemporary ? ['notes'] : ['notes', 'fresh']);
+      expect(read.content).toContain(isTemporary ? '# Notes' : '# Revised');
+      if (isTemporary) {
+        expect(created.errorMessage).toContain('temporary chat');
+        expect(edited.errorMessage).toContain('temporary chat');
+      }
+    });
+
     it('retries dependent cleanup when create_file cannot grant ownership', async () => {
       const createSkill = jest.fn(async () => ({
         skill: { _id: SKILL_ID, name: 'permission-failure', body: '# Test', version: 1 },
