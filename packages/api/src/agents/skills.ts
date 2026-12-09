@@ -15,9 +15,9 @@ import type { CodeFileLocation } from '~/files/code/priming';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
+import { appendAgentInstructionTail } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
-import { appendAgentInstructionTail } from './context';
 import { mapWithConcurrency } from '~/utils/promise';
 import { logAxiosError } from '~/utils';
 

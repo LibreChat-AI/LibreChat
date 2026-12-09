@@ -121,7 +121,7 @@ import {
   appendAgentInstructionTail,
   recordConfiguredInstructions,
   captureConfiguredAdditionalInstructions,
-} from './context';
+} from './instructionTail';
 import {
   normalizeServerName,
   requiresEphemeralUserConnection,
