@@ -64,6 +64,16 @@ export function isListingCapability(value: string): value is ListingCapability {
   return SIMPLE_CAPABILITIES.has(value) || PREFIXED_CAPABILITY.test(value);
 }
 
+/**
+ * Hard ceiling on `marketplace.skills.maxFiles`, also the bound of the stored payload shape.
+ * Kept under the content traversal node budget so a stored version is always fully scanned.
+ */
+export const SKILL_FILES_CEILING = 4000;
+/** Hard ceilings on the payload limits a tenant may raise, also the bounds of the stored shapes. */
+export const PROMPT_LENGTH_CEILING = 1_000_000;
+export const SKILL_TOOLS_CEILING = 1000;
+export const SKILL_TOOL_LENGTH_CEILING = 1000;
+
 /** Stable failure codes the marketplace returns; the UI maps each to localized copy. */
 export const ListingErrorCodes = {
   NOT_FOUND: 'LISTING_NOT_FOUND',
@@ -76,6 +86,18 @@ export const ListingErrorCodes = {
   HOST_UNRESOLVED: 'LISTING_HOST_UNRESOLVED',
   DEPENDENCY_MISSING: 'INSTALL_DEPENDENCY_MISSING',
   NAME_CONFLICT: 'INSTALL_NAME_CONFLICT',
+  INVALID: 'LISTING_INVALID',
+  REMOVED: 'LISTING_REMOVED',
+  NAME_RESERVED: 'LISTING_NAME_RESERVED',
+  KIND_DISABLED: 'LISTING_KIND_DISABLED',
+  ALREADY_LISTED: 'LISTING_ALREADY_LISTED',
+  SOURCE_UNAVAILABLE: 'LISTING_SOURCE_UNAVAILABLE',
+  CONTENT_BLOCKED: 'LISTING_CONTENT_BLOCKED',
+  BINARY_FILE: 'LISTING_BINARY_FILE',
+  FILE_TOO_LARGE: 'LISTING_FILE_TOO_LARGE',
+  VERSION_TOO_LARGE: 'LISTING_VERSION_TOO_LARGE',
+  WARNINGS_UNACKNOWLEDGED: 'LISTING_WARNINGS_UNACKNOWLEDGED',
+  LIMIT_REACHED: 'LISTING_LIMIT_REACHED',
 } as const;
 export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
 
@@ -152,12 +174,12 @@ export const marketplaceConfigSchema = z
       .prefault({}),
     skills: z
       .object({
-        /** Largest text file a skill version may snapshot. */
+        /** Largest text file a skill version may snapshot; one blob document must stay under MongoDB's 16 MiB limit. */
         maxFileBytes: z
           .number()
           .int()
           .min(1)
-          .max(50 * 1024 * 1024)
+          .max(15 * 1024 * 1024)
           .default(1024 * 1024),
         /** Largest total of a skill version's files. */
         maxVersionBytes: z
@@ -166,6 +188,19 @@ export const marketplaceConfigSchema = z
           .min(1)
           .max(200 * 1024 * 1024)
           .default(5 * 1024 * 1024),
+        /** Most bundled files a skill version may snapshot. */
+        maxFiles: z.number().int().min(0).max(SKILL_FILES_CEILING).default(200),
+        /** Most `allowedTools` entries a skill version may carry. */
+        maxAllowedTools: z.number().int().min(0).max(SKILL_TOOLS_CEILING).default(100),
+        /** Longest single `allowedTools` entry. */
+        maxAllowedToolLength: z.number().int().min(1).max(SKILL_TOOL_LENGTH_CEILING).default(200),
+      })
+      .strict()
+      .prefault({}),
+    prompts: z
+      .object({
+        /** Longest prompt text a listing version may carry. */
+        maxLength: z.number().int().min(1).max(PROMPT_LENGTH_CEILING).default(200_000),
       })
       .strict()
       .prefault({}),
@@ -193,4 +228,10 @@ export interface TListingCard {
   iconFileId?: string;
   category: string;
   tags: string[];
+}
+
+/** A scan finding: where it is and which rule matched, never the matched value. */
+export interface TListingScanFinding {
+  path: string;
+  rule: string;
 }

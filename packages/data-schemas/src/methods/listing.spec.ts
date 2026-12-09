@@ -1,7 +1,11 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, ResourceType } from 'librechat-data-provider';
-import { createListingModel, createListingVersionModel } from '~/models/listing';
+import {
+  createListingModel,
+  createListingBlobModel,
+  createListingVersionModel,
+} from '~/models/listing';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
@@ -60,6 +64,7 @@ beforeAll(async () => {
   createAclEntryModel(mongoose);
   Listing = createListingModel(mongoose);
   createListingVersionModel(mongoose);
+  createListingBlobModel(mongoose);
   acl = createAclEntryMethods(mongoose);
   listings = createListingMethods(mongoose);
 }, 60_000);
@@ -143,5 +148,39 @@ describe('syncListingVisibility', () => {
       expect(await listings.syncListingVisibility(id)).toBeNull();
     });
     expect((await inTenant('t1', () => listings.getListingById(id)))?.state).toBe('published');
+  });
+});
+
+describe('listing blobs', () => {
+  it('stores a text once per tenant and never serves it across tenants', async () => {
+    const sha256 = 'a'.repeat(64);
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256, content: 'first' }]);
+      await listings.saveListingBlobs([{ sha256, content: 'second' }]);
+      expect(await listings.getListingBlob(sha256)).toBe('first');
+    });
+    await inTenant('t2', async () => {
+      expect(await listings.getListingBlob(sha256)).toBeNull();
+    });
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256: 'b'.repeat(64), content: '' }]);
+      expect(await listings.getListingBlob('b'.repeat(64))).toBe('');
+    });
+  });
+
+  it('stores the new texts of a batch that repeats and overlaps existing ones', async () => {
+    const [x, y, z] = ['c', 'd', 'e'].map((char) => char.repeat(64));
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256: x, content: 'x' }]);
+      await listings.saveListingBlobs([
+        { sha256: y, content: 'y' },
+        { sha256: x, content: 'other' },
+        { sha256: y, content: 'again' },
+        { sha256: z, content: 'z' },
+      ]);
+      expect(await listings.getListingBlob(x)).toBe('x');
+      expect(await listings.getListingBlob(y)).toBe('y');
+      expect(await listings.getListingBlob(z)).toBe('z');
+    });
   });
 });
