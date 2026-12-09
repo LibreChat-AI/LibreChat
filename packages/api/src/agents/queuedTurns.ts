@@ -6,6 +6,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -718,6 +719,25 @@ function createAgentQueuedTurnResolver({
       );
     }
     const parentMessage = latestAssistantDescendant(messages, claim.parentMessageId);
+    if (
+      claim.sessionTarget &&
+      (String(conversation._id) !== claim.sessionTarget.document ||
+        (conversation.messageHistoryRevision ?? null) !== claim.sessionTarget.revision ||
+        conversation.lastResponseMessageId !== claim.parentMessageId ||
+        parentMessage?.messageId !== claim.parentMessageId ||
+        (generation != null &&
+          generation.createdAt !== claim.expectedPredecessorCreatedAt &&
+          generation.metadata?.idempotencyClientRequestId !== context.idempotencyKey))
+    ) {
+      await deadClaim(
+        methods,
+        envelope,
+        claim,
+        'SESSION_TARGET_CHANGED',
+        'The approved conversation changed before execution.',
+      );
+      return { status: 'settled' };
+    }
     if (parentMessage == null) {
       await deadClaim(
         methods,
@@ -891,11 +911,20 @@ function createAgentQueuedTurnResolver({
  * row's reserved delivery nor claim it.
  */
 function deliveryVersion(
-  turn: Pick<AgentQueuedTurnRecord, 'codeApprovalMode' | 'steerSource' | 'ephemeralRun'>,
+  turn: Pick<
+    AgentQueuedTurnRecord,
+    'codeApprovalMode' | 'steerSource' | 'ephemeralRun' | 'sessionTarget'
+  >,
 ): {
   capability: string;
   eventId: (queuedTurnId: string) => string;
 } {
+  if (turn.sessionTarget != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+      eventId: (id) => `${id}:session`,
+    };
+  }
   if (turn.ephemeralRun != null) {
     return {
       capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
@@ -934,6 +963,7 @@ function deliveryEnvelope(
     | 'codeApprovalMode'
     | 'steerSource'
     | 'ephemeralRun'
+    | 'sessionTarget'
   >,
 ) {
   const occurredAt = turn.createdAt.getTime();

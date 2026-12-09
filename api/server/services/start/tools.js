@@ -7,6 +7,7 @@ const { Tools, ImageVisionTool } = require('librechat-data-provider');
 const {
   getToolkitKey,
   getGitHubCompareCatalogTools,
+  getSessionSendCatalogTools,
   isToolModuleFile,
   oaiToolkit,
   geminiToolkit,
@@ -107,7 +108,11 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
     tools.push(formattedTool);
   }
 
-  tools.push(ImageVisionTool, ...getGitHubCompareCatalogTools(adminIncluded, adminFilter));
+  tools.push(
+    ImageVisionTool,
+    ...getGitHubCompareCatalogTools(adminIncluded, adminFilter),
+    ...getSessionSendCatalogTools(adminIncluded, adminFilter),
+  );
 
   return tools.reduce((map, tool) => {
     map[tool.function.name] = tool;

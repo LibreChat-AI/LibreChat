@@ -143,6 +143,8 @@ export interface SerializableJobData {
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  sessionMessageCapable?: true;
+  sessionMessage?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
   /** Saver-level checkpoint scope for this exact generation. New jobs use a
    * globally unique opaque identity; LangGraph still sees an empty root
@@ -624,6 +626,7 @@ export type JobMetadataPatch = Partial<
     | 'providerExecutionId'
     | 'providerDrained'
     | 'providerWriteEpoch'
+    | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
   >
@@ -655,6 +658,7 @@ export function isPendingActionStale(job: Pick<SerializableJobData, 'pendingActi
  * PostToolBatch hook at the next tool-batch boundary.
  */
 export interface SteerQueueItem {
+  sessionExecutionId?: string;
   steerId: string;
   /** Client-generated correlation id. It lets a terminal event that beats the
    *  202 ACK match the server item to its optimistic local chip. */

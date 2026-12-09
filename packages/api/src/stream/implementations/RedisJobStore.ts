@@ -1340,6 +1340,8 @@ const STEER_ENQUEUE_RECEIPT_LUA =
   'receipt.state = "leftover" existing = cjson.encode(receipt) ' +
   'redis.call("HSET", KEYS[3], ARGV[5], existing) end ' +
   'return existing end ' +
+  'local item = cjson.decode(ARGV[1]) ' +
+  'if item.sessionExecutionId and (redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" or redis.call("HGET", KEYS[1], "sessionMessageCapable") ~= "1" or redis.call("HGET", KEYS[1], "providerExecutionId") ~= item.sessionExecutionId) then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" then ' +
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
@@ -1358,7 +1360,7 @@ const STEER_ENQUEUE_RECEIPT_LUA =
   'if redis.call("HGET", KEYS[1], "steersClosed") == "1" then return -1 end ' +
   'if redis.call("LLEN", KEYS[2]) >= tonumber(ARGV[3]) then return -2 end ' +
   'if redis.call("ZCARD", KEYS[4]) >= tonumber(ARGV[9]) then return -3 end ' +
-  'local item = cjson.decode(ARGV[1]) ' +
+  'if item.sessionExecutionId then redis.call("HSET", KEYS[1], "sessionMessage", "1") end ' +
   'if item.quotes then local qexec = redis.call("HGET", KEYS[1], "steerQuotesExecutionId") if not qexec or qexec == "" or qexec ~= redis.call("HGET", KEYS[1], "providerExecutionId") then item.quotes = nil end end ' +
   'if ARGV[7] == "1" then ' +
   'item.preemptRevision = 1 ' +
@@ -6315,6 +6317,8 @@ export class RedisJobStore implements IJobStoreV2 {
        *  Redis read reports the owner quote-incapable, so admission would drop
        *  all steer quotes (and their echo) in EVERY Redis deployment. */
       steerQuotesExecutionId: data.steerQuotesExecutionId || undefined,
+      ...(data.sessionMessageCapable === '1' && { sessionMessageCapable: true }),
+      ...(data.sessionMessage === '1' && { sessionMessage: true }),
       providerAbortReady:
         data.providerAbortReady != null ? data.providerAbortReady === '1' : undefined,
       providerExecutionId: data.providerExecutionId || undefined,

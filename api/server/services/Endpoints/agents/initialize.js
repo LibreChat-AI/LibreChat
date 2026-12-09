@@ -3,6 +3,9 @@ const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
   createSessionReadTools,
+  createSessionSend,
+  SEND_MESSAGE,
+  isEnabled,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
   resolveAdmittedCodeEnvironmentDecision,
@@ -2181,6 +2184,32 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionSend: createSessionSend(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(SEND_MESSAGE),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        queue: {
+          methods: db,
+          lifecycle: {
+            schedule: (...args) =>
+              require('~/server/services/Agents/triggers').scheduleAgentQueuedTurn(...args),
+            cancel: (...args) =>
+              require('~/server/services/Agents/triggers').cancelAgentQueuedTurn(...args),
+          },
+        },
+      },
+    ),
     watch: await resolveWatchTools({ user: req.user, agentId: primaryConfig.id, conversationId }),
     sdkFiles: createChatSdkFileSession({
       audit: (event) => logger.warn('[agents:sdk-files]', event),

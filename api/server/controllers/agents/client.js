@@ -94,6 +94,7 @@ const {
   resolveRunPause,
   waitsUnattended,
   showsApprovalCard,
+  sessionSendApprovalAsks,
   resolveAgentBuilderRunApproval,
   resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
@@ -4481,11 +4482,14 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
-        asks: resolveAgentBuilderRunApproval({
-          config: agentsEConfig,
-          agents: topLevelAgents,
-          approvalCard: showsApprovalCard(this.options.req),
-        }).asks,
+        asks: sessionSendApprovalAsks(
+          resolveAgentBuilderRunApproval({
+            config: agentsEConfig,
+            agents: topLevelAgents,
+            approvalCard: showsApprovalCard(this.options.req),
+          }).asks,
+          this.options.sessionSend,
+        ),
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -4509,8 +4513,10 @@ class AgentClient extends BaseClient {
       const runCanPause = canAgentGraphPause({
         policy: effectiveToolApprovalPolicy,
         agents: topLevelAgents,
-        hostGeneratedToolNames:
-          this.options.subagentTasks == null ? undefined : [Constants.CHECK_BACKGROUND_TASK],
+        hostGeneratedToolNames: sessionSendApprovalAsks(
+          this.options.subagentTasks == null ? [] : [Constants.CHECK_BACKGROUND_TASK],
+          this.options.sessionSend,
+        ),
         resolvedProgrammaticHooks: admissionToolApprovalHooks,
         pluginHookSource: getPluginHookSource(),
         askUserQuestionAdminDisabled,
@@ -5033,6 +5039,7 @@ class AgentClient extends BaseClient {
           runFiles: this.options.runFiles,
           watch: this.options.watch,
           sessionReads: this.options.sessionReads,
+          sessionSend: this.options.sessionSend,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5356,6 +5363,7 @@ class AgentClient extends BaseClient {
   async resumeCompletion({
     resumeValue,
     reviewedToolApprovals,
+    sessionSendApproval,
     seedContent = [],
     runSteps = [],
     storedMessages = [],
@@ -5869,6 +5877,8 @@ class AgentClient extends BaseClient {
         runFiles: this.options.runFiles,
         watch: this.options.watch,
         sessionReads: this.options.sessionReads,
+        sessionSend: this.options.sessionSend,
+        sessionSendApproval,
       });
 
       if (!run) {
