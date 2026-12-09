@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
+  createMarketplaceAwareAgentLoader,
   createSessionReadTools,
   createSessionSend,
   createSessionStart,
@@ -145,6 +146,11 @@ const {
 } = require('./backgroundCompletion');
 const { logViolation, getLogStores } = require('~/cache');
 const db = require('~/models');
+
+/** Agents a run loads as subagents or graph members; a marketplace-disabled copy reads as missing. */
+const loadAgentCopy = createMarketplaceAwareAgentLoader((query) =>
+  db.getAgentWithVersionCount(query),
+);
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { getAppConfig } = require('~/server/services/Config');
 const resolveWatchTools = require('~/server/services/Events/watch');
@@ -983,7 +989,7 @@ const initializeClientWithProvider = async ({
       memoryAvailable,
     },
     {
-      getAgent: db.getAgent,
+      getAgent: loadAgentCopy,
       checkPermission,
       logViolation,
       db: {
@@ -1365,7 +1371,7 @@ const initializeClientWithProvider = async ({
   };
 
   const loadViewableSubagent = createViewableSubagentLoader({
-    getAgent: (agentId) => db.getAgentWithVersionCount({ id: agentId }),
+    getAgent: (agentId) => loadAgentCopy({ id: agentId }),
     canView: (agent, agentId) => hasSubagentViewAccess(agent, agentId),
   });
 
@@ -1602,7 +1608,7 @@ const initializeClientWithProvider = async ({
     codeWorkspaceUnavailable,
   }) => {
     throwIfAborted(context.signal);
-    const agent = await waitForAbort(db.getAgentWithVersionCount({ id: agentId }), context.signal);
+    const agent = await waitForAbort(loadAgentCopy({ id: agentId }), context.signal);
     return initializeLoadedSubagent({
       agent,
       agentId,
@@ -1795,7 +1801,7 @@ const initializeClientWithProvider = async ({
     if (skippedAgentIds.has(memberId)) return null;
     assertSubagentGraphRoom(memberId);
     subagentGraphIds.add(memberId);
-    const agent = await waitForAbort(db.getAgentWithVersionCount({ id: memberId }), signal);
+    const agent = await waitForAbort(loadAgentCopy({ id: memberId }), signal);
     if (!agent || !(await hasSubagentViewAccess(agent, memberId, signal))) {
       skippedAgentIds.add(memberId);
       return null;
@@ -1841,8 +1847,7 @@ const initializeClientWithProvider = async ({
     getShared: (memberId) => graphMemberConfigsById.get(memberId),
     isSkipped: (memberId) => skippedAgentIds.has(memberId),
     skip: (memberId) => skippedAgentIds.add(memberId),
-    getAgent: (memberId, graphSignal) =>
-      waitForAbort(db.getAgentWithVersionCount({ id: memberId }), graphSignal),
+    getAgent: (memberId, graphSignal) => waitForAbort(loadAgentCopy({ id: memberId }), graphSignal),
     canView: (agent, memberId, graphSignal) => hasSubagentViewAccess(agent, memberId, graphSignal),
     initialize: (input) => initializeMember({ ...input, pinned: true }),
     isFatal: (error, graphSignal) =>

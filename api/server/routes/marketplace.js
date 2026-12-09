@@ -5,6 +5,7 @@ const {
   createKindRegistry,
   createPromptKind,
   createSkillKind,
+  createAgentKind,
   createMCPServerKind,
   createSkillFileReader,
   createMarketplaceRouter,
@@ -44,6 +45,7 @@ router.use(
     kinds: createKindRegistry([
       createPromptKind(db),
       createMCPServerKind(db),
+      createAgentKind(db),
       createSkillKind({
         ...db,
         readSkillFile: createSkillFileReader({ getStrategyFunctions }),

@@ -5,7 +5,7 @@ import type { TakedownDb } from './db';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** The resource types whose copies carry a `marketplace.disabled` flag the runtime reads. */
-const FLAGGED: ResourceType[] = [ResourceType.PROMPTGROUP, ResourceType.SKILL];
+const FLAGGED: ResourceType[] = [ResourceType.PROMPTGROUP, ResourceType.SKILL, ResourceType.AGENT];
 
 const leaseLost = () => Object.assign(new Error('Takedown lease lost'), { code: 'lease_lost' });
 

@@ -72,6 +72,8 @@ export interface IAgent extends Omit<Document, 'model'> {
   /** MCP server names extracted from tools for efficient querying */
   mcpServerNames?: string[];
   mcpServerGrants?: AgentMCPGrant[];
+  /** Marketplace copies only: the listing it came from and whether a takedown disabled it. */
+  marketplace?: { listingId: Types.ObjectId; disabled?: boolean };
   /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
   tool_options?: AgentToolOptions;
   /** Subagent spawning configuration — isolated-context child agents. */
