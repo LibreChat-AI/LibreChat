@@ -270,6 +270,23 @@ describe('manage dialog', () => {
     expect(within(revoked).queryByRole('button')).not.toBeInTheDocument();
   });
 
+  test('holds Disconnect all until a summary that failed to refresh is read again', async () => {
+    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    const counts = service.getChannelLinksSummary.getMockImplementation();
+    service.getChannelLinksSummary.mockRejectedValue(new Error('offline'));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    const retry = await within(dialog).findByRole('button', { name: 'Retry' });
+    expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeDisabled();
+    service.getChannelLinksSummary.mockImplementation(counts);
+    await user.click(retry);
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeEnabled(),
+    );
+  });
+
   test('keeps focus on a row confirmation opened while Disconnect all was asking', async () => {
     service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();

@@ -16,7 +16,13 @@ import type {
   ChannelLinkProvider,
 } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import { useProviderLinks, useRevokeLink, useRevokeAll, failureLabel } from './queries';
+import {
+  useRevokeAll,
+  failureLabel,
+  useRevokeLink,
+  useLinksSummary,
+  useProviderLinks,
+} from './queries';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
@@ -78,6 +84,10 @@ export default function Manage({
   // After a failed read (a reconciling reread included) the rows may hold revisions the server
   // already moved past, so writes wait for a successful Retry; closing the dialog does not.
   const locked = busy || links.isError;
+  // Disconnect all sends the summary's active count; a summary that failed to refresh may count
+  // links already revoked, so the bulk action waits until it is read again.
+  const counts = useLinksSummary(principalKey);
+  const stale = locked || counts.isError;
   const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
@@ -208,6 +218,12 @@ export default function Manage({
               }}
             />
           )}
+          {counts.isError && !links.isError && (
+            <ErrorCard
+              message={localize(failureLabel(counts.error))}
+              action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
+            />
+          )}
           {links.isSuccess && items.length === 0 && (
             <p className="text-text-secondary text-sm">{localize('com_ui_channel_link_empty')}</p>
           )}
@@ -281,7 +297,7 @@ export default function Manage({
                 ref={bulkConfirmRef}
                 variant="destructive"
                 size="sm"
-                disabled={locked}
+                disabled={stale}
                 onClick={() =>
                   revokeAll.mutate(summary.activeCount, {
                     onSuccess: () => {
@@ -303,7 +319,7 @@ export default function Manage({
                 ref={bulkRef}
                 variant="outline"
                 className="me-auto"
-                disabled={locked}
+                disabled={stale}
                 onClick={() => {
                   revoke.reset();
                   revokeAll.reset();
