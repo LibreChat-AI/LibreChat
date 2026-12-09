@@ -93,6 +93,9 @@ export const BarChart: React.FC<BarChartProps> = ({
     const moves: Record<string, number> = {
       ArrowLeft: rtl ? forward : back,
       ArrowRight: rtl ? back : forward,
+      /** Up and down step the way a slider's value does, whatever the reading direction. */
+      ArrowUp: forward,
+      ArrowDown: back,
       Home: 0,
       End: last,
     };

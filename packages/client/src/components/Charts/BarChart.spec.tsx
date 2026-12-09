@@ -34,4 +34,14 @@ describe('BarChart', () => {
     fireEvent.keyDown(slider, { key: 'End' });
     expect(slider).toHaveAttribute('aria-valuenow', '0');
   });
+
+  it('steps between columns with the up and down arrows as a slider does', () => {
+    render(chart(['Mon', 'Tue', 'Wed']));
+    const slider = screen.getByRole('slider', { name: 'Messages' });
+    fireEvent.focus(slider);
+    fireEvent.keyDown(slider, { key: 'ArrowDown' });
+    expect(slider).toHaveAttribute('aria-valuenow', '1');
+    fireEvent.keyDown(slider, { key: 'ArrowUp' });
+    expect(slider).toHaveAttribute('aria-valuenow', '2');
+  });
 });
