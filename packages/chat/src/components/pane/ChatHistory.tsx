@@ -8,21 +8,29 @@ import { backendId } from './backend';
 
 export type ChatHistoryProps = {
   backend: Pick<ChatBackend, 'listConversations'>;
+  /** Non-secret session identifier. Change it with account or tenant changes, not token refreshes. */
+  sessionKey: string;
   conversationId?: string;
   disabled?: boolean;
   onSelect: (conversationId: string) => void;
 };
 
 /** Authenticated conversation picker for use inside ChatRoot. Navigation stays with the host. */
-export function ChatHistory({
+export function ChatHistory(props: ChatHistoryProps): ReactElement {
+  return <History key={JSON.stringify([backendId(props.backend), props.sessionKey])} {...props} />;
+}
+
+function History({
   backend,
+  sessionKey,
   conversationId,
   disabled,
   onSelect,
 }: ChatHistoryProps): ReactElement {
   const localize = useLocalize();
   const history = useInfiniteQuery({
-    queryKey: [QueryKeys.allConversations, backendId(backend)],
+    queryKey: [QueryKeys.allConversations, backendId(backend), sessionKey],
+    cacheTime: 0,
     queryFn: ({ pageParam, signal }) =>
       backend.listConversations(typeof pageParam === 'string' ? pageParam : undefined, signal),
     getNextPageParam: (last) => last.nextCursor ?? undefined,

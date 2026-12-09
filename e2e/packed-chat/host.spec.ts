@@ -183,6 +183,65 @@ test('retries the failed history cursor without reloading the first page', async
   expect(cursors).toEqual(['fixture+next']);
 });
 
+test('drops cached history and cancels pagination when the account changes', async ({ page }) => {
+  const requests: { auth: string | undefined; cursor: string | null }[] = [];
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === '/deployment/api/convos',
+    async (route) => {
+      const auth = route.request().headers().authorization;
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      requests.push({ auth, cursor });
+      if (cursor) await pending;
+      const first = auth === 'Bearer fixture-first';
+      await route
+        .fulfill({
+          json: {
+            conversations: [
+              {
+                conversationId: first ? 'first' : 'second',
+                title: first ? 'First account' : 'Second account',
+              },
+            ],
+            nextCursor: first && !cursor ? 'first-cursor' : null,
+          },
+        })
+        .catch((error) => {
+          if (!cursor) throw error;
+        });
+    },
+  );
+  await page.goto('/?theme=session');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const first = page.getByRole('button', { name: 'First account' });
+  await expect(first).toBeVisible();
+  const next = page.waitForRequest(
+    (request) => new URL(request.url()).searchParams.get('cursor') === 'first-cursor',
+  );
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  const request = await next;
+  const cancelled = page.waitForEvent('requestfailed', (failed) => failed === request);
+  try {
+    await page.getByRole('button', { name: 'Switch account' }).click();
+    await expect(first).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Second account' })).toBeVisible();
+    await cancelled;
+  } finally {
+    release();
+  }
+  await page.getByRole('button', { name: 'Switch account' }).click();
+  await expect(first).toBeVisible();
+  expect(requests).toEqual([
+    { auth: 'Bearer fixture-first', cursor: null },
+    { auth: 'Bearer fixture-first', cursor: 'first-cursor' },
+    { auth: 'Bearer fixture-second', cursor: null },
+    { auth: 'Bearer fixture-first', cursor: null },
+  ]);
+});
+
 test('sends from the packed composer and reloads tool and MCP cards from history', async ({
   page,
 }) => {

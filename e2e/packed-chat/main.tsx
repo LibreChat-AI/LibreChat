@@ -8,7 +8,14 @@ import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
 import languages from '@librechat/chat/locales/index.json';
-import { DropdownPopup, MenuButton, ChatRoot, useLocalize, useTheme } from '@librechat/chat/host';
+import {
+  DropdownPopup,
+  MenuButton,
+  ChatHistory,
+  ChatRoot,
+  useLocalize,
+  useTheme,
+} from '@librechat/chat/host';
 
 import type { ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
@@ -112,6 +119,31 @@ const override: ThemeDefinition | undefined =
       }
     : undefined;
 
+function SessionHistory() {
+  const [session, setSession] = useState('first');
+  const [account] = useState(() => ({ session }));
+  const [backend] = useState(() =>
+    createChatBackend({
+      baseUrl: `${location.origin}/deployment`,
+      headers: () => ({ Authorization: `Bearer fixture-${account.session}` }),
+    }),
+  );
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          account.session = account.session === 'first' ? 'second' : 'first';
+          setSession(account.session);
+        }}
+      >
+        Switch account
+      </button>
+      <ChatHistory backend={backend} sessionKey={session} onSelect={() => undefined} />
+    </>
+  );
+}
+
 function App() {
   const [mounted, setMounted] = useState(false);
   const flag = useAtomValue(hostAtom);
@@ -131,7 +163,13 @@ function App() {
       {mounted && (
         <ChatRoot backend={backend} theme={override}>
           <LazyImportProvider value={lazy}>
-            {scenario === 'parity' && backend ? <Parity backend={backend} /> : <Controls />}
+            {scenario === 'session' ? (
+              <SessionHistory />
+            ) : scenario === 'parity' && backend ? (
+              <Parity backend={backend} />
+            ) : (
+              <Controls />
+            )}
           </LazyImportProvider>
         </ChatRoot>
       )}

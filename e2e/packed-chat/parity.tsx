@@ -150,6 +150,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
       </label>
       <ChatHistory
         backend={backend}
+        sessionKey="fixture-session"
         conversationId={id}
         disabled={sending}
         onSelect={(id) => void open(id)}
