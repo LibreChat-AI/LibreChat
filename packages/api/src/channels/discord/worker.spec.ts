@@ -291,6 +291,18 @@ describe.each(['standalone', 'replica set'])(
       defer.mockRestore();
     });
 
+    it('reports no discard when another worker took the row first', async () => {
+      info.mockClear();
+      execute.mockResolvedValueOnce({} as never);
+      const discard = jest.spyOn(effects, 'discard').mockResolvedValueOnce(false);
+      await submit('8', 'status');
+      await scoped(() => mark(applicationId, '8'));
+      await work();
+      expect(discard).toHaveBeenCalled();
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      discard.mockRestore();
+    });
+
     it('lets a later status observe a confirmed effect while its private delivery backs off', async () => {
       info.mockClear();
       leases.mockClear();

@@ -123,6 +123,8 @@ export function createDiscordCommandWorker(deps: {
       deps.telemetry?.lease(1);
       const discard = async () => {
         if (await deps.effects.discard(job)) deps.dropped();
+        // Another worker took the lease, so this one removed nothing and decides nothing.
+        else decision = undefined;
       };
       let event: AdmittedInteraction;
       let revokePublic = false;
