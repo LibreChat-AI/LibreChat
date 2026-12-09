@@ -125,6 +125,18 @@ describe('staticCache', () => {
       expect(response.headers['cache-control']).toBe('public, max-age=0');
     });
 
+    it('should not set cache headers for Windows backslash dist\\images paths', () => {
+      const expressStaticSpy = jest.spyOn(express, 'static');
+      staticCache(testDir, { skipGzipScan: true });
+      const { setHeaders } = expressStaticSpy.mock.calls[0][1];
+      expressStaticSpy.mockRestore();
+
+      const res = { locals: {}, setHeader: jest.fn() };
+      setHeaders(res, 'C:\\project\\client\\dist\\images\\logo.png');
+
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
     it('should set no-cache headers when noCache option is true', async () => {
       app.use(staticCache(testDir, { noCache: true }));
 

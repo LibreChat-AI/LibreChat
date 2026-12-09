@@ -90,7 +90,7 @@ function collectReads() {
         .split('\n')
         .filter((line) => CAPABILITY_PATTERN.test(line));
       if (matches.length > 0) {
-        found[path.relative(REPO_ROOT, file)] = matches.length;
+        found[path.relative(REPO_ROOT, file).split(path.sep).join('/')] = matches.length;
       }
     }
   }
