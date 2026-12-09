@@ -10,7 +10,6 @@ import {
   authTypeSchema,
   localizedStringSchema,
 } from './schemas';
-import { ArtifactModes, normalizeArtifactMode } from './artifacts';
 import { getMaxSubagents } from './limits';
 
 type ModelSpecSubagentsConfig = Omit<AgentSubagentsConfig, 'graphs'>;
@@ -394,10 +393,14 @@ export function resolveSpecUserToggles(
 export function resolveSpecArtifacts(
   userValue: string | undefined,
   specValue: TModelSpec['artifacts'],
-): ArtifactModes | undefined {
-  if (userValue !== undefined) return normalizeArtifactMode(userValue);
-  if (specValue === true) return ArtifactModes.DEFAULT;
-  return typeof specValue === 'string' ? normalizeArtifactMode(specValue) : undefined;
+): string | undefined {
+  if (typeof userValue === 'string') {
+    return userValue || undefined;
+  }
+  if (specValue === true) {
+    return 'default';
+  }
+  return typeof specValue === 'string' && specValue !== '' ? specValue : undefined;
 }
 
 /**

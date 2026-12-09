@@ -186,8 +186,7 @@ describe('model spec defaults vs. explicit user toggles', () => {
   describe('resolveSpecArtifacts', () => {
     it.each([
       ['spec true means the default renderer', undefined, true, 'default'],
-      ['a known spec mode passes through', undefined, 'shadcnui', 'shadcnui'],
-      ['a legacy spec string selects the default renderer', undefined, 'shadcn', 'default'],
+      ['a spec string passes through', undefined, 'shadcn', 'shadcn'],
       ['a request value decides', 'custom', true, 'custom'],
       ['an empty request value is the badge turned off', '', 'shadcn', undefined],
       ['neither side asks', undefined, undefined, undefined],
