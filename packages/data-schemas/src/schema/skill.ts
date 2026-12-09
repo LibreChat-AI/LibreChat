@@ -249,6 +249,11 @@ skillSchema.index(
   { sparse: true },
 );
 skillSchema.index({ name: 1, author: 1, tenantId: 1 }, { unique: true });
+/** Takedown finds a listing's copies by id order. */
+skillSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 skillSchema.index({ source: 1, 'sourceMetadata.upstreamId': 1, tenantId: 1 });
 skillSchema.index({ source: 1, 'sourceMetadata.sourceId': 1, tenantId: 1 });
 

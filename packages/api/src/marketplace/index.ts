@@ -5,5 +5,6 @@ export * from './kinds';
 export * from './publish';
 export * from './moderation';
 export * from './install';
+export * from './jobs';
 export { scanListingContent, canonicalJson, payloadHash, SCANNER_VERSION } from './scan';
 export type { ScanFile, ScanResult } from './scan';

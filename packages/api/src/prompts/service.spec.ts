@@ -984,13 +984,16 @@ describe('createPromptService', () => {
       await expect(
         readOnly.deletePrompt({ groupId: group._id, promptId: production._id }),
       ).resolves.toEqual({ ok: false, error: { type: 'unsupported', operation: 'deletePrompt' } });
-      await expect(readOnly.getPrompts({ groupId: group._id })).resolves.toHaveLength(1);
 
       expect(readPrompt).not.toHaveBeenCalled();
       expect(readGroup).not.toHaveBeenCalled();
       expect(savePrompt).not.toHaveBeenCalled();
       expect(makePromptProduction).not.toHaveBeenCalled();
       expect(deletePrompt).not.toHaveBeenCalled();
+
+      /** Reading revisions checks the group once, so a taken-down marketplace copy stays hidden. */
+      await expect(readOnly.getPrompts({ groupId: group._id })).resolves.toHaveLength(1);
+      expect(readGroup).toHaveBeenCalledTimes(1);
     });
   });
 

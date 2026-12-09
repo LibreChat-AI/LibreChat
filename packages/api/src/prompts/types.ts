@@ -74,6 +74,8 @@ export interface NativeResolvedPrompt {
   readonly promptId: string;
   readonly prompt: string;
   readonly type: PromptKind;
+  /** Set for a Marketplace copy, whose `marketplace.disabled` can change after the content is cached. */
+  readonly marketplace?: true;
 }
 
 /** A Langfuse prompt is always text: a chat prompt is rejected before it reaches here. */

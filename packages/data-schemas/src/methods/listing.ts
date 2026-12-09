@@ -154,6 +154,8 @@ export interface ListingMethods {
     blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
   ) => Promise<void>;
   getListingBlob: (sha256: string) => Promise<string | null>;
+  /** Several blobs in one query; a hash with no blob is absent from the map. */
+  getListingBlobs: (sha256s: string[]) => Promise<Map<string, string>>;
 }
 
 export function createListingMethods(mongoose: typeof import('mongoose')): ListingMethods {
@@ -680,6 +682,17 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     return blob?.content ?? null;
   }
 
+  async function getListingBlobs(sha256s: string[]): Promise<Map<string, string>> {
+    if (sha256s.length === 0) {
+      return new Map();
+    }
+    const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
+    const blobs = await ListingBlob.find({ sha256: { $in: sha256s } }).lean<
+      Array<Pick<IListingBlob, 'sha256' | 'content'>>
+    >();
+    return new Map(blobs.map((blob) => [blob.sha256, blob.content]));
+  }
+
   return {
     getListingById,
     syncListingVisibility,
@@ -699,5 +712,6 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     unlistOwnerListings,
     saveListingBlobs,
     getListingBlob,
+    getListingBlobs,
   };
 }
