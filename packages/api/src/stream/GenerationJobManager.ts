@@ -3567,6 +3567,8 @@ class GenerationJobManagerClass {
         contextMeta: jobData.contextMeta,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
+        assistantProtected: jobData.assistantProtected,
+        assistantBatch: jobData.assistantBatch,
         preemptCapable: jobData.preemptCapable,
         // Same owner-recorded pattern for quote handling, execution-bound so a
         // legacy resume's execution rewrite invalidates a stale assertion.

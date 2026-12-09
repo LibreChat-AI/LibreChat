@@ -1,7 +1,9 @@
+import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { AbortResult, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
 import { canStopGeneration, stopGeneration, toStopResponse } from './stop';
+import { getPiiRegexProgramSize } from '~/protection/programSize';
 
 describe('toStopResponse', () => {
   const at = (protocol: number, legacy: boolean) => ({ streamId: 's1', protocol, legacy });
@@ -238,7 +240,24 @@ describe('stopGeneration', () => {
 
   it('keeps a batched prefix out of model history when Stop owns persistence', async () => {
     const { deps, calls } = makeDeps({ jobData: makeJobData({ assistantBatch: true }) });
-    await stopGeneration(input(), deps);
+    setPiiRegexProgramSizer(getPiiRegexProgramSize);
+    await stopGeneration(
+      input({
+        appConfig: {
+          config: {
+            outputProtection: {
+              version: 1,
+              assistantText: {
+                timeoutMs: 5000,
+                starterPatterns: [],
+                customPatterns: [{ id: 'private', label: 'Private', regex: 'private phrase' }],
+              },
+            },
+          },
+        },
+      }),
+      deps,
+    );
     expect(calls.saved).toContainEqual(
       expect.objectContaining({
         messageId: 'response-msg',
@@ -246,6 +265,13 @@ describe('stopGeneration', () => {
         finish_reason: 'assistant_output_failed',
       }),
     );
+  });
+
+  it('does not save a protected reply if its policy is no longer available', async () => {
+    const { deps, calls } = makeDeps({ jobData: makeJobData({ assistantProtected: true }) });
+    const result = await stopGeneration(input(), deps);
+    expect(result).toEqual({ ok: true, value: { streamId: 'convo-1', persistenceFailed: true } });
+    expect(calls.saved).not.toContainEqual(expect.objectContaining({ messageId: 'response-msg' }));
   });
 
   it('reports a persistence failure without claiming a clean stop', async () => {

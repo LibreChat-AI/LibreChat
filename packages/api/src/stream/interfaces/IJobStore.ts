@@ -251,6 +251,8 @@ export interface SerializableJobData {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** This generation requires an assistant output policy even after reattachment. */
+  assistantProtected?: true;
   /** Partial output from this generation is display-only. */
   assistantBatch?: true;
   /**
@@ -611,6 +613,7 @@ export type JobMetadataPatch = Partial<
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
+    | 'assistantProtected'
     | 'assistantBatch'
     | 'preemptCapable'
     | 'steerQuotesCapable'

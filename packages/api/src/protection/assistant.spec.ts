@@ -32,6 +32,8 @@ import {
   processAssistantStream,
   authorizeAssistantPersistence,
   protectAssistantDeltas,
+  createAssistantReplayGuard,
+  authorizeAssistantResume,
 } from './assistant';
 import {
   createTerminalRunErrorObserver,
@@ -215,6 +217,32 @@ function jobManager() {
   return manager;
 }
 
+it('withholds replay when policy or scope is missing and admits a fresh authorized attachment', () => {
+  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+    streamId: 'conversation',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true as const },
+  });
+  const user = { id: 'owner', tenantId: 'tenant-a' };
+  const req = { config: appConfig, user };
+  const delta = (text: string) => ({
+    event: 'on_message_delta',
+    data: { delta: { content: [{ type: 'text', text }] } },
+  });
+  const state = { runSteps: [], aggregatedContent: [{ type: 'text' as const, text: allowed }] };
+  expect(authorizeAssistantResume({ user }, job, state)).toBeNull();
+  expect(
+    authorizeAssistantResume({ ...req, user: { ...user, tenantId: 'tenant-b' } }, job, state),
+  ).toBeNull();
+  const blocked = createAssistantReplayGuard(req, job);
+  expect(blocked(delta('private '))).toBe(true);
+  expect(blocked(delta('phrase example'))).toBe(false);
+  expect(blocked(delta(allowed))).toBe(false);
+  const fresh = createAssistantReplayGuard(req, job);
+  expect(fresh({ sync: true, resumeState: state, pendingEvents: [] })).toBe(true);
+  expect(fresh({ final: true, responseMessage: { text: allowed } })).toBe(true);
+});
+
 it('does not append a clean-looking delta without SDK release evidence', () => {
   const append = jest.fn();
   const protection = createAssistantProtection(config.outputProtection.assistantText);
@@ -245,9 +273,40 @@ it('rejects unsafe or cross-tenant assistant writes and allows a fresh clean pro
   expect(() => write({ ...row, content: [{ type: 'think', think: marker }] })).toThrow(
     ProviderTextProtectionError,
   );
+  expect(() => authorizeAssistantPersistence(undefined, owner, owner.id, row, true)).toThrow(
+    expect.objectContaining({ code: 'unavailable' }),
+  );
   expect(save).not.toHaveBeenCalled();
   write(row);
   expect(save).toHaveBeenCalledWith(row);
+});
+
+it('persists and replays fixed failure notices without approving adjacent unchecked prose', () => {
+  const user = { id: 'owner', tenantId: 'tenant-a' };
+  const notice = { type: 'error', error: JSON.stringify({ type: 'assistant_output_withheld' }) };
+  const reply = {
+    messageId: 'reply',
+    conversationId: 'chat',
+    content: [{ type: 'text', text: allowed }, notice],
+  };
+  for (const destination of ['persisted_message', 'interactive_output'] as const) {
+    const check = (content: object[]) =>
+      authorizeAssistantPersistence(
+        appConfig,
+        user,
+        user.id,
+        { ...reply, content },
+        true,
+        destination,
+      );
+    expect(() => check(reply.content)).not.toThrow();
+    expect(() => check([notice])).not.toThrow();
+    expect(() => check([{ ...notice, private: marker }])).toThrow(ProviderTextProtectionError);
+    expect(() => check([{ ...notice, error: marker }])).toThrow(ProviderTextProtectionError);
+    expect(() => check([{ type: 'text', text: marker }, notice])).toThrow(
+      ProviderTextProtectionError,
+    );
+  }
 });
 
 it('validates only the implemented output scope', () => {

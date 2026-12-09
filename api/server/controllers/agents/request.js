@@ -92,6 +92,7 @@ const {
   resolvePersistableCodeEnvironmentDecision,
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
+  authorizeAssistantFailureContent,
   savePrivateTextMessage,
   saveTerminalUserMessage,
   getTurnSaveMetadata,
@@ -628,7 +629,17 @@ async function saveErrorTurn(
         error: true,
         unfinished: false,
         isCreatedByUser: false,
-        ...resolveFailedTurnContent(req.body, errorText, receivedContent),
+        ...resolveFailedTurnContent(
+          req.body,
+          errorText,
+          authorizeAssistantFailureContent(
+            req,
+            userId,
+            errorMessageId,
+            conversationId,
+            receivedContent,
+          ),
+        ),
       },
       { context },
     );

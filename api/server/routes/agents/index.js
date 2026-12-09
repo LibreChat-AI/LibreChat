@@ -32,6 +32,9 @@ const {
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
   rejectBatchedAssistantSteer,
+  loadAssistantReplayPolicy,
+  authorizeAssistantResume,
+  createAssistantReplayGuard,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -66,6 +69,7 @@ const {
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
 const { getFiles } = require('~/models');
+const { getAppConfig } = require('~/server/services/Config');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const {
@@ -292,6 +296,7 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     logger.warn(`[AgentStream] Refusing stream with invalid generation identity: ${streamId}`);
     return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
   }
+  await loadAssistantReplayPolicy(req, job, getAppConfig);
   const streamTelemetry = createSseStreamTelemetry({
     req,
     res,
@@ -313,7 +318,12 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
 
   logger.debug(`[AgentStream] Client subscribed to ${streamId}, resume: ${isResume}`);
 
+  const authorizeReplay = createAssistantReplayGuard(req, job);
   const writeEvent = (event, options = {}) => {
+    if (!authorizeReplay(event)) {
+      res.end();
+      return false;
+    }
     if (generationProtocolVersion < GENERATION_PROTOCOL_V2 && event?.event === 'on_steer_updated') {
       return true;
     }
@@ -382,14 +392,20 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
 
     if (subscription && !attachmentAbortController.signal.aborted && !res.writableEnded) {
       if (resumeState) {
-        writeEvent({ sync: true, resumeState, pendingEvents });
+        if (!writeEvent({ sync: true, resumeState, pendingEvents })) {
+          subscription.unsubscribe();
+          return;
+        }
         GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt);
         logger.debug(
           `[AgentStream] Sent sync event for ${streamId} with ${resumeState.runSteps.length} run steps, ${pendingEvents.length} pending events`,
         );
       } else if (pendingEvents.length > 0) {
         for (const event of pendingEvents) {
-          writeEvent(event);
+          if (!writeEvent(event)) {
+            subscription.unsubscribe();
+            return;
+          }
         }
         logger.warn(
           `[AgentStream] Resume state null for ${streamId}, replayed ${pendingEvents.length} gap events directly`,
@@ -590,6 +606,7 @@ const chatStatus = async (req, res) => {
     }
   }
 
+  resumeState = authorizeAssistantResume(req, job, resumeState);
   res.json({
     active: isActive,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),

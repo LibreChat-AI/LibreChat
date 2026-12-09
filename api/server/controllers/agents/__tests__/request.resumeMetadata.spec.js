@@ -292,6 +292,8 @@ jest.mock('@librechat/api', () => ({
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  authorizeAssistantFailureContent: (...args) =>
+    jest.requireActual('@librechat/api').authorizeAssistantFailureContent(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>

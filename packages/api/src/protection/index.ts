@@ -24,5 +24,10 @@ export {
   isInteractiveAssistantRequest,
   excludeAssistantPrefix,
   settleAssistantPrefix,
+  assistantFailureNotice,
   processAssistantStream,
+  loadAssistantReplayPolicy,
+  authorizeAssistantResume,
+  authorizeAssistantFailureContent,
+  createAssistantReplayGuard,
 } from './assistant';

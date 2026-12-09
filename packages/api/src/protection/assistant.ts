@@ -32,7 +32,9 @@ import type {
 import type { AIMessage, BaseMessage } from '@librechat/agents/langchain/messages';
 import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { GenerationJob, ResumeState } from '~/types/stream';
 import { createPatternContentInspector } from './detectors/pattern';
+import { loadStrictAppConfig } from '~/app/strict';
 
 export type AssistantConfig = {
   readonly config?: Pick<TCustomConfig, 'outputProtection'>;
@@ -255,11 +257,15 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   next();
 };
 
-export function assistantBatchJob(config?: AssistantConfig | null): { assistantBatch?: true } {
+export function assistantBatchJob(config?: AssistantConfig | null): {
+  assistantProtected?: true;
+  assistantBatch?: true;
+} {
   const policy = config?.config?.outputProtection?.assistantText;
-  return policy?.batching != null && createAssistantProtection(policy).batching != null
-    ? { assistantBatch: true }
-    : {};
+  if (policy == null) return {};
+  return policy.batching != null && createAssistantProtection(policy).batching != null
+    ? { assistantProtected: true, assistantBatch: true }
+    : { assistantProtected: true };
 }
 
 export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
@@ -478,31 +484,34 @@ type Projection = {
   readonly tenantId?: string;
 };
 
-/** Reinspect the exact text projection. A stream decision does not authorize a message write. */
-export function authorizeAssistantPersistence(
-  config: AssistantConfig | undefined,
-  owner: Owner | undefined,
-  userId: string,
-  message: Projection,
-): void {
-  const policy = config?.config?.outputProtection?.assistantText;
-  if (policy == null) return;
-  if (
-    owner == null ||
-    !userId ||
-    owner.id !== userId ||
-    owner.tenantId === SYSTEM_TENANT_ID ||
-    isReservedTenantId(owner.tenantId) ||
-    (message.tenantId != null && message.tenantId !== owner.tenantId) ||
-    !message.messageId ||
-    !message.conversationId
-  ) {
-    throw new ProviderTextProtectionError('blocked');
-  }
-  const protection = createAssistantProtection(policy);
+const withheldNotice = JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_WITHHELD });
+const blockedNotice = JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_BLOCKED });
+
+/** Protected producers emit only fixed, localizable status codes. */
+export function assistantFailureNotice(config: AssistantConfig | undefined): string | undefined {
+  return config?.config?.outputProtection?.assistantText == null ? undefined : withheldNotice;
+}
+
+function assistantParts(
+  content: readonly unknown[] | undefined,
+  remaining: number,
+  authorizeNotice?: () => void,
+): string {
   const parts: string[] = [];
-  let remaining = protection.maxCharacters;
-  for (const part of message.content ?? []) {
+  for (const part of content ?? []) {
+    if (
+      authorizeNotice != null &&
+      part != null &&
+      typeof part === 'object' &&
+      'type' in part &&
+      part.type === 'error' &&
+      'error' in part &&
+      (part.error === withheldNotice || part.error === blockedNotice) &&
+      Object.keys(part).length === 2
+    ) {
+      authorizeNotice();
+      continue;
+    }
     if (
       part == null ||
       typeof part !== 'object' ||
@@ -517,7 +526,58 @@ export function authorizeAssistantPersistence(
     if (remaining < 0) throw new ProviderTextProtectionError('overflow');
     parts.push(part.text);
   }
-  const text = parts.join('');
+  return parts.join('');
+}
+
+/** Reinspect the exact text projection. A stream decision does not authorize a message write. */
+export function authorizeAssistantPersistence(
+  config: AssistantConfig | undefined,
+  owner: Owner | undefined,
+  userId: string,
+  message: Projection,
+  required = false,
+  destination: 'interactive_output' | 'persisted_message' = 'persisted_message',
+): void {
+  const policy = config?.config?.outputProtection?.assistantText;
+  if (policy == null) {
+    if (required) throw new ProviderTextProtectionError('unavailable');
+    return;
+  }
+  if (
+    owner == null ||
+    !userId ||
+    owner.id !== userId ||
+    owner.tenantId === SYSTEM_TENANT_ID ||
+    isReservedTenantId(owner.tenantId) ||
+    (message.tenantId != null && message.tenantId !== owner.tenantId) ||
+    !message.messageId ||
+    !message.conversationId
+  ) {
+    throw new ProviderTextProtectionError('blocked');
+  }
+  const protection = createAssistantProtection(policy);
+  const binding = {
+    tenantId: owner.tenantId || '_',
+    scopeId: userId,
+    writeId: JSON.stringify([message.conversationId, message.messageId, randomUUID()]),
+  };
+  const text = assistantParts(message.content, protection.maxCharacters, () => {
+    const write: DestinationWrite = {
+      destination,
+      scope: 'owner',
+      source: 'system_metadata',
+      payload: 'safe_metadata',
+      binding,
+    };
+    if (
+      !decideDestinationWrite(write, {
+        ...write,
+        version: destinationPolicyVersion,
+        proof: 'allowlisted',
+      }).ok
+    )
+      throw new ProviderTextProtectionError('blocked');
+  });
   if (message.text && text && message.text !== text) {
     throw new ProviderTextProtectionError('unsupported');
   }
@@ -539,15 +599,11 @@ export function authorizeAssistantPersistence(
   }
   const prefix = excludeAssistantPrefix(message) || message.unfinished === true;
   const write: DestinationWrite = {
-    destination: 'persisted_message',
+    destination,
     scope: 'owner',
     source: 'assistant_reply',
     payload: prefix ? 'approved_prefix' : 'canonical_text',
-    binding: {
-      tenantId: owner.tenantId || '_',
-      scopeId: userId,
-      writeId: JSON.stringify([message.conversationId, message.messageId, randomUUID()]),
-    },
+    binding,
   };
   if (
     !decideDestinationWrite(write, {
@@ -557,6 +613,150 @@ export function authorizeAssistantPersistence(
     }).ok
   )
     throw new ProviderTextProtectionError('blocked');
+}
+
+/** Failure status text is host-owned; only the interrupted assistant content needs this gate. */
+export function authorizeAssistantFailureContent<T extends readonly unknown[] | undefined>(
+  req: { config?: AssistantConfig; user?: Owner },
+  userId: string,
+  messageId: string,
+  conversationId: string,
+  content: T,
+): T | undefined {
+  try {
+    authorizeAssistantPersistence(req.config, req.user, userId, {
+      messageId,
+      conversationId,
+      content,
+      unfinished: true,
+    });
+    return content;
+  } catch (error) {
+    if (!isAssistantProtectionError(error)) throw error;
+    return undefined;
+  }
+}
+
+function requiresReplay(job: GenerationJob): boolean {
+  return job.metadata.assistantProtected === true || job.metadata.assistantBatch === true;
+}
+
+export async function loadAssistantReplayPolicy(
+  req: Parameters<typeof loadStrictAppConfig>[0],
+  job: GenerationJob,
+  read: Parameters<typeof loadStrictAppConfig>[1],
+): Promise<void> {
+  if (!requiresReplay(job)) return;
+  req.config = await loadStrictAppConfig(req, read);
+}
+
+/** A stored snapshot is not fresh release evidence. Reinspect under the authorized current policy. */
+export function authorizeAssistantResume(
+  req: { config?: AssistantConfig; user?: Owner },
+  job: GenerationJob,
+  state: ResumeState | null,
+): ResumeState | null {
+  const required = requiresReplay(job);
+  if (!required && req.config?.config?.outputProtection?.assistantText == null) return state;
+  if (state == null) return null;
+  try {
+    if (req.user == null || req.user.tenantId !== job.metadata.tenantId) return null;
+    authorizeAssistantPersistence(
+      req.config,
+      req.user,
+      job.metadata.userId,
+      {
+        messageId: state.responseMessageId ?? job.metadata.responseMessageId ?? `${job.createdAt}`,
+        conversationId: state.conversationId ?? job.metadata.conversationId ?? job.streamId,
+        content: state.aggregatedContent,
+        unfinished: true,
+      },
+      required,
+      'interactive_output',
+    );
+    return state;
+  } catch (error) {
+    if (!isAssistantProtectionError(error)) throw error;
+    return null;
+  }
+}
+
+/** Each attachment checks its own replay sequence; a later attempt starts without prior evidence. */
+export function createAssistantReplayGuard(
+  req: { config?: AssistantConfig; user?: Owner },
+  job: GenerationJob,
+): (event: object) => boolean {
+  if (!requiresReplay(job) && req.config?.config?.outputProtection?.assistantText == null) {
+    return () => true;
+  }
+  const config = req.config?.config?.outputProtection?.assistantText;
+  const policy = config == null ? undefined : createAssistantProtection(config);
+  const limit = policy?.maxCharacters ?? 0;
+  const overlap = policy?.batching == null ? undefined : policy.batching.maxMatchChars - 1;
+  let text = '';
+  let length = 0;
+  let denied = false;
+  const retain = () => {
+    if (overlap != null) text = text.slice(-overlap);
+  };
+  const check = (candidate: Projection) => {
+    if (req.user == null || req.user.tenantId !== job.metadata.tenantId) return false;
+    authorizeAssistantPersistence(
+      req.config,
+      req.user,
+      job.metadata.userId,
+      {
+        ...candidate,
+        messageId: job.metadata.responseMessageId ?? `${job.createdAt}`,
+        conversationId: job.metadata.conversationId ?? job.streamId,
+      },
+      true,
+      'interactive_output',
+    );
+    return true;
+  };
+  const verify = (event: object): boolean => {
+    if ('sync' in event && event.sync === true) {
+      if ('resumeState' in event && event.resumeState != null) {
+        const state = event.resumeState as ResumeState;
+        if (!authorizeAssistantResume(req, job, state)) return false;
+        text = assistantParts(state.aggregatedContent, limit, () => undefined);
+        length = text.length;
+        retain();
+      }
+      return (
+        !('pendingEvents' in event) ||
+        (Array.isArray(event.pendingEvents) && event.pendingEvents.every(verify))
+      );
+    }
+    if ('final' in event && 'responseMessage' in event && event.responseMessage != null) {
+      return check(event.responseMessage as Projection);
+    }
+    if ('event' in event && event.event === 'on_message_delta') {
+      const data =
+        'data' in event
+          ? (event.data as { delta?: { content?: unknown[] } } | undefined)
+          : undefined;
+      if (!Array.isArray(data?.delta?.content)) return false;
+      const delta = assistantParts(data.delta.content, limit - length);
+      length += delta.length;
+      text += delta;
+      const allowed = check({ text, unfinished: true });
+      retain();
+      return allowed;
+    }
+    return !('event' in event) || event.event !== 'on_reasoning_delta';
+  };
+  return (event) => {
+    if (denied) return false;
+    try {
+      denied = !verify(event);
+    } catch (error) {
+      if (!isAssistantProtectionError(error)) throw error;
+      denied = true;
+    }
+    return !denied;
+  };
 }
 
 /** Old assistant text is not trusted merely because the host loaded it. */

@@ -666,7 +666,13 @@ async function persistStoppedTurn(
 
     try {
       const response = responseMessage as Parameters<MessageMethods['saveMessage']>[1];
-      authorizeAssistantPersistence(input.appConfig, user, messageContext.userId, response);
+      authorizeAssistantPersistence(
+        input.appConfig,
+        user,
+        messageContext.userId,
+        response,
+        jobData.assistantProtected === true || jobData.assistantBatch === true,
+      );
       const persistedResponse = await deps.messages.saveMessage(messageContext, response, {
         context: `${CONTEXT} - abort endpoint`,
         requireParent: plan.requireParent,
