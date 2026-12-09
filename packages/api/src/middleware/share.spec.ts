@@ -472,6 +472,14 @@ describe('listing share policy', () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(next).not.toHaveBeenCalled();
 
+    const stringPublic = createResponse();
+    await checkShareAccess(
+      listingRequest({ public: 'true' as unknown as boolean, updated: [] }),
+      stringPublic,
+      next,
+    );
+    expect(stringPublic.status).toHaveBeenCalledWith(409);
+
     await checkShareAccess(
       listingRequest({ updated: [], removed: [{ type: PrincipalType.GROUP }] }),
       createResponse(),
