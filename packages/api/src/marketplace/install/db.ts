@@ -73,6 +73,8 @@ export interface InstallDb {
     versionId?: string;
     targetId?: string;
     fromTargetId?: string;
+    /** Restarts the repair budget, for a rebuild onto a fresh copy. */
+    attempts?: number;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
   deleteInstall: (id: string) => Promise<boolean>;

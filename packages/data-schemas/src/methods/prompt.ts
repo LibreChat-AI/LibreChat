@@ -416,6 +416,7 @@ export function createPromptMethods(
 
     const baseQuery: Record<string, unknown> = {
       _id: { $in: accessibleIds },
+      'marketplace.disabled': { $ne: true },
     };
     if (name) {
       baseQuery.name = new RegExp(escapeRegExp(name), 'i');
