@@ -19,6 +19,12 @@ describe('Discord deployment policy', () => {
   ] as const)('parses the independent opt-ins %j', (discord, enabled, gateway, nativeReviews) => {
     expect(channelConfigSchema.parse({ discord }).discord).toEqual({
       enabled,
+      inbox: {
+        maxPendingPerApplication: 1000,
+        maxPendingPerActor: 20,
+        maxPendingPerChannel: 100,
+        retentionMs: 86400000,
+      },
       requestTimeoutMs: 10_000,
       maxResponseBytes: 4_194_304,
       managementPageSize: 50,

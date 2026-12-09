@@ -1439,6 +1439,15 @@ export const sharedSlackGatewayWirePolicySchema = sharedSlackGatewayPolicySchema
 /** Operator opt-ins for signed interactions, native event ingestion and private approval buttons. */
 export const discordChannelConfigSchema = z
   .object({
+    inbox: z
+      .object({
+        maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
+        maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
+        maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
+        retentionMs: z.number().int().min(900_000).max(604_800_000).default(86_400_000),
+      })
+      .strict()
+      .prefault({}),
     enabled: z.boolean().default(false),
     requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
     maxResponseBytes: z.number().int().min(1024).max(16_777_216).default(4_194_304),
