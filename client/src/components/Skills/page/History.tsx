@@ -8,10 +8,10 @@ import {
   useDeleteSkillRevisionMutation,
   useRestoreSkillRevisionMutation,
 } from '~/data-provider';
-import { useLocalize } from '~/hooks';
 import { Disclosure } from '~/components/Workspace/Page/Section';
 import { ErrorCard } from '~/components/ui';
 import { restoreError } from './errors';
+import { useLocalize } from '~/hooks';
 import Revision from './Revision';
 
 /** The edits an agent made to this skill and the restores since, newest first, each of which can
