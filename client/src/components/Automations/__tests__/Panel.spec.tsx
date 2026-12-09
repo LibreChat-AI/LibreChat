@@ -136,7 +136,6 @@ jest.mock('~/hooks', () => ({
   useHasAccess: () => true,
   useClockFormat: () => true,
   useWeekStart: () => 0,
-  useScrollFade: () => ({ attach: () => undefined, hasMore: false }),
 }));
 
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({

@@ -29,7 +29,6 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
-  useScrollFade: () => ({ attach: () => undefined, hasMore: false }),
   useLocalize:
     () =>
     (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {

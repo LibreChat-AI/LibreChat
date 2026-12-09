@@ -46,7 +46,9 @@ export default function WorkspaceShell({
               {/* One bar per page, like a native app: search on the left, what you can do
                 here on the right, and the content scrolling beneath it. */}
               {showBar && (
-                <header className="border-border-light shrink-0 border-b">
+                /* No rule under the bar: the content's top fade marks where it scrolls
+                  beneath, so at rest the bar and the page read as one surface. */
+                <header className="shrink-0">
                   {/* Shares the content column so the search and actions line up with the
                     page beneath them at every width. */}
                   <div
