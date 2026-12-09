@@ -49,6 +49,8 @@ interface ListingGates {
   resourceId: string;
   share: ShareGate;
   public: ShareGate;
+  /** The listed kind's role permission, whose sharing scopes also bound who a grant may reach. */
+  scopes: PermissionTypes;
 }
 
 interface ShareContext {
@@ -58,6 +60,8 @@ interface ShareContext {
   share: ShareGate;
   /** Sharing with everyone in the tenant. */
   public: ShareGate;
+  /** Listings only: the permission type whose sharing scopes the granted principals must pass. */
+  scopes?: PermissionTypes;
 }
 
 /** The listing fields the LISTING share policy reads. */
@@ -200,6 +204,7 @@ export function createSharePolicyMiddleware({
         permissionType: LISTING_KIND_PERMISSION[listing.kind],
         permission: Permissions.SHARE_PUBLIC,
       },
+      scopes: LISTING_KIND_PERMISSION[listing.kind],
     };
     req.shareListingGates = gates;
     return gates;
@@ -227,7 +232,13 @@ export function createSharePolicyMiddleware({
       if (!gates) {
         return null;
       }
-      return { user: capabilityUser, resourceType, share: gates.share, public: gates.public };
+      return {
+        user: capabilityUser,
+        resourceType,
+        share: gates.share,
+        public: gates.public,
+        scopes: gates.scopes,
+      };
     }
 
     const permissionType = resourceType ? resourceToPermissionType[resourceType] : undefined;
@@ -339,7 +350,20 @@ export function createSharePolicyMiddleware({
         ? canShareScopes(resourcePerms, req.body?.updated)
         : resourcePerms[context.share.permission] === true;
 
-      if (!canShare) {
+      /** A listing grant must also respect the sharing scopes of the kind it lists. */
+      const grantsScoped =
+        Array.isArray(req.body?.updated) &&
+        req.body.updated.some((principal) => principalShareScope[principal?.type as PrincipalType]);
+      let canShareKind = true;
+      if (canShare && context.scopes && grantsScoped) {
+        const kind = await getResourcePerms(req, res, context, context.scopes);
+        if (!kind) {
+          return;
+        }
+        canShareKind = canShareScopes(kind.resourcePerms, req.body.updated);
+      }
+
+      if (!canShare || !canShareKind) {
         logger.warn(`[checkShareAccess][${user.id}] User denied SHARE for ${resourceType}`);
         return res.status(403).json({
           error: 'Forbidden',
