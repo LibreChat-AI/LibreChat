@@ -34,6 +34,7 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  resolveSkillLearningConfig,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
@@ -726,6 +727,45 @@ describe('ask user retained answers', () => {
           .success,
       ).toBe(false);
     }
+  });
+});
+
+describe('skill learning configuration', () => {
+  it('is off, with the planned limits, until an operator sets it', () => {
+    expect(agentsEndpointSchema.parse({}).skills).toBeUndefined();
+    expect(resolveSkillLearningConfig(undefined)).toEqual({
+      enabled: false,
+      maxMode: 'automatic',
+      requireReviewForModelEdits: false,
+      maxAutomaticEditsPerTurn: 2,
+      maxAutomaticEditsPerSkillPerDay: 5,
+      maxGrowthChars: 2000,
+      trustedTools: [],
+      revisions: { retentionDays: 90, maxPerSkill: 20 },
+    });
+  });
+
+  it('keeps what the operator sets, defaults the rest, and takes no ceiling of off', () => {
+    const { skills } = agentsEndpointSchema.parse({
+      skills: {
+        learning: {
+          enabled: true,
+          maxMode: 'review',
+          trustedTools: ['internal_search'],
+          revisions: { maxPerSkill: 5 },
+        },
+      },
+    });
+    expect(resolveSkillLearningConfig(skills?.learning)).toMatchObject({
+      enabled: true,
+      maxMode: 'review',
+      maxAutomaticEditsPerTurn: 2,
+      trustedTools: ['internal_search'],
+      revisions: { retentionDays: 90, maxPerSkill: 5 },
+    });
+    expect(
+      agentsEndpointSchema.safeParse({ skills: { learning: { maxMode: 'off' } } }).success,
+    ).toBe(false);
   });
 });
 
