@@ -1,6 +1,7 @@
 import type {
   ListingKind,
   TListingCard,
+  TListingJob,
   ListingCapability,
   ListingVisibility,
 } from 'librechat-data-provider';
@@ -93,6 +94,17 @@ export interface ReviewItem {
   createdAt?: Date;
 }
 
+/** A takedown job as the jobs route reads it. */
+export interface JobItem extends Omit<TListingJob, 'updatedAt'> {
+  updatedAt?: Date;
+}
+
+/** An unfinished takedown job with its listing, as the jobs list reads it. */
+export interface IncompleteJobItem extends JobItem {
+  id: string;
+  listing: { id: string; kind: ListingKind; slug: string; card: TListingCard } | null;
+}
+
 /** The database methods the moderation routes call, in plain values. */
 export interface ModerationDb {
   getListing: (id: string) => Promise<ModerationListing | null>;
@@ -127,6 +139,17 @@ export interface ModerationDb {
     reason: string;
     note?: string;
   }) => Promise<ModerationResult<{ created: boolean }>>;
+  takedownListing: (params: {
+    listingId: string;
+    reason: string;
+    disableCopies: boolean;
+  }) => Promise<ModerationResult<{ jobId: string }>>;
+  getListingJobs: (id: string) => Promise<JobItem[]>;
+  listIncompleteJobs: (params: {
+    limit: number;
+    after?: string | null;
+  }) => Promise<{ items: IncompleteJobItem[]; next: string | null }>;
+  retryListingJob: (id: string) => Promise<ModerationResult>;
   getListingAuthors: (ownerIds: string[]) => Promise<Map<string, { name?: string }>>;
   getVersionForReview: (versionId: string) => Promise<ReviewedVersion | null>;
   getListingBlob: (sha256: string) => Promise<string | null>;

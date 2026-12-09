@@ -182,6 +182,22 @@ export const marketplaceConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /** The takedown job runner. */
+    takedown: z
+      .object({
+        /** How long a worker holds a job between renewals. */
+        leaseMs: z.number().int().min(10_000).max(3_600_000).default(120_000),
+        /** How often each process looks for due jobs. */
+        intervalMs: z.number().int().min(1_000).max(3_600_000).default(30_000),
+        /** Delay before each retry of a failed job; their count is the number of attempts. */
+        retryDelaysMs: z
+          .array(z.number().int().min(0).max(86_400_000))
+          .min(1)
+          .max(20)
+          .default([30_000, 120_000, 600_000, 1_800_000, 3_600_000]),
+      })
+      .strict()
+      .prefault({}),
     skills: z
       .object({
         /** Largest text file a skill version may snapshot; one blob document must stay under MongoDB's 16 MiB limit. */

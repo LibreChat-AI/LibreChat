@@ -1,5 +1,6 @@
 import {
   createListingModel,
+  createListingJobModel,
   createListingBlobModel,
   createListingReportModel,
   createListingVersionModel,
@@ -124,6 +125,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ListingVersion: ReturnType<typeof createListingVersionModel>;
   ListingBlob: ReturnType<typeof createListingBlobModel>;
   ListingReport: ReturnType<typeof createListingReportModel>;
+  ListingJob: ReturnType<typeof createListingJobModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
   ToolCall: ReturnType<typeof createToolCallModel>;
@@ -198,6 +200,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ListingVersion: createListingVersionModel(mongoose),
     ListingBlob: createListingBlobModel(mongoose),
     ListingReport: createListingReportModel(mongoose),
+    ListingJob: createListingJobModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),
     ToolCall: createToolCallModel(mongoose),

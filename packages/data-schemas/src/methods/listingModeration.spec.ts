@@ -1,7 +1,7 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createListingModerationMethods } from './listingModeration';
-import { tenantStorage } from '~/config/tenantContext';
+import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createListingMethods } from './listing';
 import { createModels } from '~/models';
 
@@ -59,7 +59,7 @@ describe('listing reports', () => {
     });
   });
 
-  it('cannot report a listing of another tenant', async () => {
+  it('cannot report or take down a listing of another tenant', async () => {
     const listing = await inTenant('t1', createPublished);
     await inTenant('t2', async () => {
       expect(
@@ -67,6 +67,13 @@ describe('listing reports', () => {
           listingId: listing._id,
           reporterId: new Types.ObjectId(),
           reason: 'broken',
+        }),
+      ).toEqual({ ok: false, code: 'not_found' });
+      expect(
+        await moderation.takedownListing({
+          listingId: listing._id,
+          reason: 'x',
+          disableCopies: false,
         }),
       ).toEqual({ ok: false, code: 'not_found' });
     });
@@ -267,6 +274,111 @@ describe('review decisions', () => {
       await createListingMethods(mongoose).markListingPending(listing._id);
       const row = await mongoose.models.Listing.findById(listing._id).lean<{ state: string }>();
       expect(row?.state).toBe('rejected');
+    });
+  });
+});
+
+describe('unfinished takedowns', () => {
+  it('lists queued, running and failed jobs of the tenant, most recent first, not finished or other ones', async () => {
+    await inTenant('t-jobs', async () => {
+      const make = async (state: string) => {
+        const listing = await createPublished();
+        const job = await mongoose.models.ListingJob.create({
+          listingId: listing._id,
+          type: 'takedown',
+          state,
+          nextAttemptAt: new Date(0),
+        });
+        return job._id.toString();
+      };
+      const failed = await make('failed');
+      await make('done');
+      const pending = await make('pending');
+      const running = await make('running');
+      await inTenant('t-jobs-other', () => make('failed'));
+
+      const first = await moderation.listIncompleteJobs({ limit: 2 });
+      expect(first.items.map((item) => item.id)).toEqual([running, pending]);
+      expect(first.items[0].listing?.slug).toMatch(/^skill-/);
+      const second = await moderation.listIncompleteJobs({ limit: 2, after: first.next });
+      expect(second.items.map((item) => item.id)).toEqual([failed]);
+      expect(second.next).toBeNull();
+      await mongoose.models.ListingJob.deleteMany({ tenantId: 't-jobs' });
+    });
+  });
+});
+
+describe('takedown', () => {
+  it('starts a fresh run for a takedown that landed during a failed attempt', async () => {
+    await inTenant('t-rerun-fail', async () => {
+      const listing = await createPublished();
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'spam',
+        disableCopies: false,
+      });
+      const claimed = await runAsSystem(() => moderation.claimListingJob('worker-1', 60_000));
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'malware',
+        disableCopies: true,
+      });
+      await moderation.finishListingJob({
+        jobId: claimed!.id,
+        owner: 'worker-1',
+        error: 'boom',
+        retryDelaysMs: [0],
+      });
+      expect((await moderation.getListingJobs(listing._id))[0]).toMatchObject({
+        state: 'pending',
+        disableCopies: true,
+        steps: [],
+      });
+      /** Claims are not tenant-scoped: a pending job left here would be claimed by the next test. */
+      await mongoose.models.ListingJob.deleteMany({ listingId: listing._id });
+    });
+  });
+
+  it('keeps one job per listing, re-queued by a second takedown', async () => {
+    await inTenant('t1', async () => {
+      const listing = await createPublished();
+      const first = await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'malware',
+        disableCopies: false,
+      });
+      const second = await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'malware',
+        disableCopies: true,
+      });
+      expect(first.ok && second.ok && first.value.jobId === second.value.jobId).toBe(true);
+      const [job] = await moderation.getListingJobs(listing._id);
+      expect(job).toMatchObject({ state: 'pending', disableCopies: true });
+
+      /** A later takedown without "disable copies" does not downgrade the pending one. */
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'duplicate report',
+        disableCopies: false,
+      });
+      const [again] = await moderation.getListingJobs(listing._id);
+      expect(again).toMatchObject({ disableCopies: true });
+
+      /** A takedown while a worker runs the job keeps its claim and reruns afterwards. */
+      const claimed = await runAsSystem(() => moderation.claimListingJob('worker-1', 60_000));
+      expect(claimed).not.toBeNull();
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'again',
+        disableCopies: false,
+      });
+      expect((await moderation.getListingJobs(listing._id))[0]).toMatchObject({ state: 'running' });
+      await moderation.finishListingJob({ jobId: claimed!.id, owner: 'worker-1' });
+      expect((await moderation.getListingJobs(listing._id))[0]).toMatchObject({
+        state: 'pending',
+        steps: [],
+      });
     });
   });
 });
