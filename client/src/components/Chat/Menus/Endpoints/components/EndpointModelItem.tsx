@@ -134,7 +134,7 @@ function EndpointModelItemComponent({
             {renderAvatar()}
             <span
               data-overflow-target=""
-              dir={isAgentOrAssistant ? 'auto' : 'ltr'}
+              dir={isAgent ? 'auto' : 'ltr'}
               className="min-w-0 truncate"
             >
               {modelName}

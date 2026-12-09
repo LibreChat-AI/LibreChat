@@ -200,10 +200,10 @@ describe('label-aware search', () => {
 
   it('filters models by label and by id, since a label is additive', () => {
     const models = ['claude-opus-4-8', 'claude-sonnet-4-6'];
-    expect(filterModels(claudeEndpoint, models, 'Opus 4.8', undefined, undefined)).toEqual([
+    expect(filterModels(claudeEndpoint, models, 'Opus 4.8', undefined)).toEqual([
       'claude-opus-4-8',
     ]);
-    expect(filterModels(claudeEndpoint, models, 'opus-4-8', undefined, undefined)).toEqual([
+    expect(filterModels(claudeEndpoint, models, 'opus-4-8', undefined)).toEqual([
       'claude-opus-4-8',
     ]);
   });
@@ -217,9 +217,7 @@ describe('label-aware search', () => {
     };
     expect(modelSearchNames(agentsWithLabels, 'agent-1')).toEqual(['Support Agent']);
     expect(filterItems([agentsWithLabels], 'secret label', undefined, undefined)).toEqual([]);
-    expect(
-      filterModels(agentsWithLabels, ['agent-1'], 'secret label', undefined, undefined),
-    ).toEqual([]);
+    expect(filterModels(agentsWithLabels, ['agent-1'], 'secret label', undefined)).toEqual([]);
   });
 });
 
