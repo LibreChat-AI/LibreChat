@@ -7,7 +7,7 @@ import type {
   SkillsScope,
   AgentProvider,
   TMessageTrigger,
-} from 'src/schemas';
+} from '../schemas';
 import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
@@ -15,7 +15,7 @@ import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
-import { ArtifactModes } from 'src/artifacts';
+import { ArtifactModes } from '../artifacts';
 import { EToolResources } from './tools';
 export {
   STATEFUL_CODE_ENVIRONMENTS,

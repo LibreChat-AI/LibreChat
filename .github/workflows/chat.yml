@@ -40,7 +40,7 @@ jobs:
             [[ "$version" != "$previous" ]] || exit 0
           fi
           metadata="$RUNNER_TEMP/chat-versions.json"
-          if ! npm view @librechat/chat versions --json > "$metadata"; then
+          if ! npm view @librechat/chat@next versions --json > "$metadata"; then
             if jq -e '.error.code == "E404"' "$metadata" >/dev/null; then
               echo 'The first publish must be done by a maintainer.'
               exit 0
@@ -59,6 +59,10 @@ jobs:
       - if: steps.version.outputs.ready == 'true'
         working-directory: packages/chat
         run: npm pack --pack-destination "$RUNNER_TEMP"
+      - if: steps.version.outputs.ready == 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.version.outputs.ready == 'true'
+        run: node e2e/packed-chat/run.mjs "$RUNNER_TEMP"
       - if: steps.version.outputs.ready == 'true'
         uses: actions/upload-artifact@v6
         with:

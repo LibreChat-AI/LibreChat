@@ -1,0 +1,50 @@
+import { createChatBackend } from '@librechat/chat';
+import { EModelEndpoint } from '@librechat/chat/host';
+
+const chatId = 'fixture-chat';
+const endpoint = EModelEndpoint.agents;
+
+export async function cycle(): Promise<string> {
+  const transport = createChatBackend({
+    baseUrl: `${window.location.origin}/deployment/`,
+    headers: () => ({ Authorization: 'Bearer fixture-token' }),
+  });
+  const result = await transport.sendMessages({
+    trigger: 'submit-message',
+    chatId,
+    payload: {
+      endpoint,
+      conversationId: chatId,
+      text: 'Hello',
+      isContinued: false,
+      isTemporary: false,
+    },
+  });
+  if (result.status !== 'stream') throw new Error('Start did not open a stream');
+  const { stream } = result;
+  const first = await stream[Symbol.asyncIterator]().next();
+  if (first.value?.type !== 'text' || first.value.data.text !== 'Hello')
+    throw new Error('Live payload missing');
+  stream.close();
+  const resumed = await transport.reconnectToStream({
+    chatId,
+    generationCreatedAt: stream.generationCreatedAt,
+  });
+  if (!resumed?.resumed) throw new Error('Resume did not reattach');
+  const events = resumed[Symbol.asyncIterator]();
+  const replay = await events.next();
+  if (replay.value?.type !== 'sync' || replay.value.data.conversationId !== chatId)
+    throw new Error('Replay missing');
+  const aborted = await transport.abort({
+    chatId,
+    endpoint,
+    streamId: resumed.streamId,
+    generationCreatedAt: resumed.generationCreatedAt,
+  });
+  if (!aborted.success) throw new Error('Abort rejected');
+  const final = await events.next();
+  resumed.close();
+  if (final.value?.type !== 'final' || final.value.data.terminalStatus !== 'aborted')
+    throw new Error('Abort frame missing');
+  return 'started, streamed, resumed, aborted';
+}

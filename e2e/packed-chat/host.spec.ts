@@ -1,0 +1,83 @@
+import { expect, test } from '@playwright/test';
+
+test('packed renderer leaves the surrounding page unchanged', async ({ page }) => {
+  const errors: string[] = [];
+  const fonts: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+    console.error(error);
+  });
+  page.on('response', (response) => {
+    if (response.request().resourceType() === 'font' && response.ok()) fonts.push(response.url());
+  });
+  await page.goto('/');
+  const outside = page.getByTestId('outside-utility');
+  const scope = page.getByTestId('scope');
+  const hostState = () =>
+    outside.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const html = document.documentElement;
+      return {
+        html: html.outerHTML.split('>')[0],
+        body: document.body.getAttribute('style'),
+        counter: getComputedStyle(document.body).counterReset,
+        storage: localStorage.getItem('color-theme'),
+        display: style.display,
+        color: style.color,
+        font: style.fontFamily,
+        token: style.getPropertyValue('--surface-primary'),
+      };
+    });
+  await expect(outside).toBeVisible({ timeout: 5000 });
+  expect(errors).toEqual([]);
+  const before = await hostState();
+  expect(before).toMatchObject({
+    color: 'rgb(123, 45, 67)',
+    storage: 'host',
+    token: '',
+    font: 'Georgia, serif',
+  });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(scope.locator('strong')).toHaveText('Plain assistant reply');
+  await expect(page.getByTestId('locale')).toHaveText('Copier le code');
+  await expect(page.getByTestId('inside-utility')).toBeHidden();
+  await expect(scope).toHaveClass(/\blight\b/);
+  await expect(scope).toHaveCSS('font-family', /Inter/);
+  await expect.poll(() => fonts.some((url) => url.includes('Inter-'))).toBe(true);
+  await expect(page.locator('#lazy')).toHaveText('0');
+  expect(await hostState()).toEqual(before);
+  const light = await scope.evaluate((node) => getComputedStyle(node).backgroundColor);
+  await page.getByRole('button', { name: 'Toggle theme' }).click();
+  await expect(scope).toHaveClass(/\bdark\b/);
+  await expect(scope).not.toHaveCSS('background-color', light);
+  expect(await hostState()).toEqual(before);
+
+  await page.getByRole('button', { name: 'Portal menu' }).click();
+  await expect(
+    scope.locator('#portal').getByRole('menuitem', { name: 'Portal item' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Add code' }).click();
+  await expect(scope.locator('.hljs-keyword')).toHaveText('const');
+  await expect(page.locator('#lazy')).toHaveText('1');
+  await page.getByRole('button', { name: 'Add math' }).click();
+  await expect(scope.locator('.katex-html')).toBeVisible();
+  await expect(page.locator('#lazy')).toHaveText('2');
+  await expect.poll(() => fonts.some((url) => url.includes('KaTeX_'))).toBe(true);
+  expect(await hostState()).toEqual(before);
+  await page.getByRole('button', { name: 'Unmount chat' }).click();
+  await expect(scope).not.toHaveClass(/\b(dark|light)\b/);
+  await expect(scope).toHaveAttribute('data-theme', 'original');
+  await expect(scope.locator('#portal')).toBeEmpty();
+  expect(await hostState()).toEqual(before);
+  expect(errors).toEqual([]);
+});
+
+test('packed transport starts, streams, replays, and aborts with authentication', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Run protocol' }).click();
+  await expect(page.locator('#protocol')).toHaveText('started, streamed, resumed, aborted');
+});

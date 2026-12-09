@@ -86,13 +86,15 @@ describe('the stylesheet for an app without Tailwind', () => {
     expect(others).toEqual([]);
   });
 
-  it('leaves the theme’s custom properties where the theme writes them', () => {
+  it('scopes the theme’s custom properties alongside the painting rules', () => {
     const defaults: string[] = [];
     root.walkDecls('--text-primary', (decl) => {
       defaults.push((decl.parent as Rule).selector);
     });
-    expect(defaults).toEqual(expect.arrayContaining(['html', '.dark']));
-    expect(defaults.join(' ')).not.toContain('librechat');
+    expect(defaults).toEqual(expect.arrayContaining([ITSELF, `.dark${INSIDE}`]));
+    expect(
+      defaults.every((selector) => selector.includes(ITSELF) || selector.includes(INSIDE)),
+    ).toBe(true);
   });
 
   it.each([

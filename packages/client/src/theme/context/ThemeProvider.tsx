@@ -23,6 +23,7 @@ import applyTheme, {
   applyResolvedTheme,
   clearAppliedTheme,
   themeOwnedProperties,
+  THEME_SCOPE_ATTRIBUTE,
   THEME_BOOT_ATTRIBUTE,
   THEME_DISABLED_ATTRIBUTE,
   THEME_FIELD_FOCUS_ATTRIBUTE,
@@ -58,6 +59,7 @@ type ThemeDOMSnapshot = {
   properties: Map<string, { value: string; priority: string }>;
   colorScheme: { value: string; priority: string };
   dataTheme: string | null;
+  scope: string | null;
   disabledStyle: string | null;
   fieldFocusStyle: string | null;
 };
@@ -134,6 +136,8 @@ export interface ThemeProviderProps {
   persistThemeDefinition?: boolean;
   themeName?: string;
   initialTheme?: string;
+  /** Theme only this element, without reading or writing the app’s theme storage. Null waits for a target. */
+  target?: HTMLElement | null;
 }
 
 /**
@@ -428,6 +432,7 @@ const captureThemeDOM = (root: HTMLElement): ThemeDOMSnapshot => ({
     priority: root.style.getPropertyPriority('color-scheme'),
   },
   dataTheme: root.getAttribute('data-theme'),
+  scope: root.getAttribute(THEME_SCOPE_ATTRIBUTE),
   disabledStyle: root.getAttribute(THEME_DISABLED_ATTRIBUTE),
   fieldFocusStyle: root.getAttribute(THEME_FIELD_FOCUS_ATTRIBUTE),
 });
@@ -456,6 +461,11 @@ const restoreThemeDOM = (snapshot: ThemeDOMSnapshot, root: HTMLElement): void =>
   } else {
     root.setAttribute('data-theme', snapshot.dataTheme);
   }
+  if (snapshot.scope === null) {
+    root.removeAttribute(THEME_SCOPE_ATTRIBUTE);
+  } else {
+    root.setAttribute(THEME_SCOPE_ATTRIBUTE, snapshot.scope);
+  }
   if (snapshot.disabledStyle === null) {
     root.removeAttribute(THEME_DISABLED_ATTRIBUTE);
   } else {
@@ -475,7 +485,10 @@ export function ThemeProvider({
   persistThemeDefinition = true,
   themeName: propThemeName,
   initialTheme,
+  target,
 }: ThemeProviderProps): JSX.Element {
+  const scoped = target !== undefined;
+  const root = scoped ? target : typeof document === 'undefined' ? null : document.documentElement;
   const initialThemeState = useRef<InitialThemeState | undefined>(undefined);
   if (!initialThemeState.current) {
     if (propThemeDefinition && isValidThemeDefinition(propThemeDefinition)) {
@@ -487,7 +500,7 @@ export function ThemeProvider({
         legacyColors: definition.modes.light?.colors,
       };
     } else {
-      const storedThemeState = getStoredThemeState();
+      const storedThemeState = scoped ? {} : getStoredThemeState();
       initialThemeState.current =
         propThemeName !== undefined && storedThemeState.definition
           ? {
@@ -502,7 +515,11 @@ export function ThemeProvider({
   }
 
   const initialAppearance =
-    initialTheme && isAppearanceMode(initialTheme) ? initialTheme : getInitialTheme();
+    initialTheme && isAppearanceMode(initialTheme)
+      ? initialTheme
+      : scoped
+        ? 'system'
+        : getInitialTheme();
   const [theme, setThemeState] = useState<AppearanceMode>(initialAppearance);
   /**
    * Seeded from the mode string alone, never from a media query, so a server
@@ -525,7 +542,7 @@ export function ThemeProvider({
   const themeDefinitionRef = useRef(themeDefinition);
   themeDefinitionRef.current = themeDefinition;
   const [themeName, setThemeNameState] = useState<string | undefined>(
-    themeDefinition?.name ?? propThemeName ?? getInitialThemeName,
+    themeDefinition?.name ?? propThemeName ?? (scoped ? undefined : getInitialThemeName),
   );
   const themeNameRef = useRef(themeName);
   themeNameRef.current = themeName;
@@ -577,15 +594,15 @@ export function ThemeProvider({
 
   const writeThemeStorage = useCallback(
     (key: string, value?: string) => {
-      if (!persistThemeDefinition) {
+      if (scoped || !persistThemeDefinition) {
         return;
       }
       writeStorage(key, value);
     },
-    [persistThemeDefinition],
+    [persistThemeDefinition, scoped],
   );
 
-  const restoreAppliedTheme = useCallback((root = window.document.documentElement) => {
+  const restoreAppliedTheme = useCallback((root: HTMLElement) => {
     if (!themeDOMSnapshot.current) {
       return;
     }
@@ -607,7 +624,7 @@ export function ThemeProvider({
     }
     persistedInitialProps.current = true;
 
-    if (initialTheme && isAppearanceMode(initialTheme)) {
+    if (!scoped && initialTheme && isAppearanceMode(initialTheme)) {
       writeStorage(THEME_KEY, initialTheme);
     }
 
@@ -650,17 +667,19 @@ export function ThemeProvider({
     propThemeDefinition,
     propThemeName,
     propThemeRGB,
+    scoped,
     themeDefinition,
     writeThemeStorage,
   ]);
 
-  const setTheme = useCallback((newTheme: string) => {
-    if (!isAppearanceMode(newTheme)) {
-      return;
-    }
-    setThemeState(newTheme);
-    writeStorage(THEME_KEY, newTheme);
-  }, []);
+  const setTheme = useCallback(
+    (newTheme: string) => {
+      if (!isAppearanceMode(newTheme)) return;
+      setThemeState(newTheme);
+      if (!scoped) writeStorage(THEME_KEY, newTheme);
+    },
+    [scoped],
+  );
 
   const commitThemeTransition = useCallback(
     ({ state, writes }: ThemeTransition) => {
@@ -713,10 +732,10 @@ export function ThemeProvider({
     }
     persistedControlledSync.current = controlledSync;
     controlledSync.writes.forEach(([key, value]) => writeThemeStorage(key, value));
-    if (controlledSync.appearance) {
+    if (!scoped && controlledSync.appearance) {
       writeStorage(THEME_KEY, controlledSync.appearance);
     }
-  }, [controlledSync, writeThemeStorage]);
+  }, [controlledSync, scoped, writeThemeStorage]);
 
   /** Stored, controlled and deployment definitions all arrive here, so each is reported once. */
   useEffect(() => {
@@ -728,17 +747,17 @@ export function ThemeProvider({
 
   const applyThemeMode = useCallback(
     (currentTheme: AppearanceMode) => {
-      const root = window.document.documentElement;
       const mode: ThemeMode = isDark(currentTheme) ? 'dark' : 'light';
       const highContrast = resolvesToHighContrast(currentTheme);
       /** Publish both so consumers rerender when an OS preference flips under
        *  `system`, where `theme` itself never changes. */
       setResolvedMode(mode);
       setHighContrast(highContrast);
+      if (!root) return;
 
       /** The boot script's pre-paint copy is not the host's own state: drop it before the
        *  snapshot below, in the same pre-paint pass that applies the provider's theme. */
-      if (root.hasAttribute(THEME_BOOT_ATTRIBUTE)) {
+      if (!scoped && root.hasAttribute(THEME_BOOT_ATTRIBUTE)) {
         clearAppliedTheme(root);
       }
 
@@ -781,7 +800,21 @@ export function ThemeProvider({
         console.error('Unable to apply theme definition', error);
       }
     },
-    [legacyThemeRGB, prepareThemeDOM, restoreAppliedTheme, themeDefinition],
+    [root, scoped, legacyThemeRGB, prepareThemeDOM, restoreAppliedTheme, themeDefinition],
+  );
+
+  useBeforePaintEffect(
+    () => () => {
+      if (!root) return;
+      restoreAppliedTheme(root);
+      if (themeClassSnapshot.current) {
+        root.classList.toggle('dark', themeClassSnapshot.current.dark);
+        root.classList.toggle('light', themeClassSnapshot.current.light);
+        root.classList.toggle(HIGH_CONTRAST_CLASS, themeClassSnapshot.current.highContrast);
+        themeClassSnapshot.current = undefined;
+      }
+    },
+    [root, restoreAppliedTheme],
   );
 
   useBeforePaintEffect(() => {
@@ -807,26 +840,12 @@ export function ThemeProvider({
     return () => queries.forEach((query) => query.removeEventListener('change', handleChange));
   }, [applyThemeMode, theme]);
 
-  useEffect(
-    () => () => {
-      const root = window.document.documentElement;
-      restoreAppliedTheme(root);
-      if (themeClassSnapshot.current) {
-        root.classList.toggle('dark', themeClassSnapshot.current.dark);
-        root.classList.toggle('light', themeClassSnapshot.current.light);
-        root.classList.toggle(HIGH_CONTRAST_CLASS, themeClassSnapshot.current.highContrast);
-        themeClassSnapshot.current = undefined;
-      }
-    },
-    [restoreAppliedTheme],
-  );
-
   const resetTheme = useCallback(() => {
     setTheme('system');
     setThemeDefinition(undefined);
     writeThemeStorage(THEME_COLORS_KEY);
-    restoreAppliedTheme();
-  }, [restoreAppliedTheme, setTheme, setThemeDefinition, writeThemeStorage]);
+    if (root) restoreAppliedTheme(root);
+  }, [root, restoreAppliedTheme, setTheme, setThemeDefinition, writeThemeStorage]);
 
   const themeRGB = legacyThemeRGB ?? themeDefinition?.modes.light?.colors;
   const value = useMemo(

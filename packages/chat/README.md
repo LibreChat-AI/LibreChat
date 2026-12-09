@@ -13,13 +13,14 @@ The package is prepared for the `next` prerelease channel. What it leaves to the
 | -------------------------------- | -------------------------------------------------------------------- |
 | `@librechat/chat`                | The core: chat state and the generation transport. No React.         |
 | `@librechat/chat/react`          | Hooks, contexts and the host providers an app fills in.              |
+| `@librechat/chat/host`           | Scoped theme and portal primitives for an external React host.       |
 | `@librechat/chat/components`     | The message, part, composer and side-chat components.                |
 | `@librechat/chat/locales/*`      | The strings the components show, one JSON file per language.         |
 | `@librechat/chat/style.css`      | The package's own hand-written rules, for an app that runs Tailwind. |
 | `@librechat/chat/standalone.css` | Everything, compiled, for an app that does not.                      |
 
 The strings and the compiled stylesheet are written by their own steps, `npm run build:locales` and
-`npm run build:css`, which `prepack` runs after `npm run build`.
+`npm run build:css`, which `prepack` runs after building the bundled distribution.
 
 ## Styles
 
@@ -53,8 +54,8 @@ packages' stylesheets. Two things keep it out of the rest of the page:
   @layer reset, librechat;
   ```
 
-The theme's custom properties (`--text-primary` and the rest) are still set on the document, since
-that is where `ThemeProvider` writes them.
+Theme defaults are scoped to `.librechat`. Pass that element as the `target` of
+`ThemeProvider` from `@librechat/chat/host` to keep theme updates off the document root.
 
 ### An app with Tailwind 4
 
@@ -487,3 +488,33 @@ npm publish ./librechat-chat-0.1.0-next.0.tgz --access public --tag next
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
 repository `LibreChat-AI/LibreChat`, workflow `chat.yml`, environment `publish`. Subsequent
 prereleases publish through OIDC from `main`. Use `next`, not `latest`, until the stable release.
+
+## External React host
+
+The standalone tarball includes the LibreChat UI primitives and protocol code used by chat. It
+requires neither companion package nor Tailwind. Import `@librechat/chat/standalone.css` once.
+A `.librechat` element is the style boundary. The package's `ThemeProvider` accepts that element
+as `target`; set the `PortalProvider` container to an element inside the same boundary.
+
+The low-level `createChatBackend({ baseUrl, headers })` transport uses a LibreChat server's
+`/api/agents/chat` start, stream, status and abort routes, using generation protocol v2. `baseUrl`
+includes any deployment path but not `/api`. `headers` returns current request headers and runs
+again on reattachment. The caller's server must allow those requests (including SSE and their
+headers) from the host origin. Other server versions and the full embed surface are not yet
+claimed compatible.
+
+### Full chat migration
+
+- **Session and requests:** move the app's `ChatHostContext` and `StreamHostContext` adapters for
+  selection, history cache, files, attachments, approvals and follow-up actions behind the package's
+  authenticated backend and per-instance state.
+- **Composer:** compose the package's field, frame and actions with the app's `ChatForm` turn and
+  draft handling. Move the required providers, target readiness and keyboard behavior with it.
+- **History and agent picker:** extract the chat-owned parts of `ConversationsSection` and
+  `ModelSelectorContext`. Keep app navigation and account chrome outside the package.
+- **Tool and result display:** make the built-in message and content renderers own the app-backed
+  file previews, tool-result hydration, approvals and supported result cards. Use the same event
+  applier in both surfaces. The host does not register or run tools.
+
+The full embed will take only a backend URL, a request header hook, and theme mapping. The
+low-level components above are not a substitute for that surface.
