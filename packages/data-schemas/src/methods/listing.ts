@@ -32,6 +32,9 @@ export function deriveListingVisibility(
   return shared ? 'shared' : 'private';
 }
 
+/** Recomputes racing the same listing this many times before the update gives up. */
+const VISIBILITY_SYNC_ATTEMPTS = 5;
+
 export function createListingMethods(mongoose: typeof import('mongoose')): {
   getListingById: (id: string | Types.ObjectId) => Promise<ListingShareView | null>;
   syncListingVisibility: (id: string | Types.ObjectId) => Promise<ListingVisibility | null>;
@@ -49,6 +52,11 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
    * Recomputes `visibility` from the listing's ACL rows and stores it. The permission routes call
    * this after every listing grant change; rows changed elsewhere (a TTL expiry) are caught by
    * the reconcile pass. Returns `null` when the listing does not exist.
+   *
+   * Optimistic: the revision is read before the ACL rows and the write lands only on that same
+   * revision. A recompute that read rows from before a concurrent grant change therefore loses
+   * to the recompute that change runs, and retries on fresh rows, whatever ordering the caller's
+   * lease or transaction gives.
    */
   async function syncListingVisibility(
     id: string | Types.ObjectId,
@@ -59,17 +67,33 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     const listingId = new Types.ObjectId(id.toString());
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const Listing = mongoose.models.Listing as Model<IListing>;
-    const rows = await AclEntry.find(
-      {
-        resourceType: ResourceType.LISTING,
-        resourceId: listingId,
-        $nor: [{ expiredAt: { $lte: new Date() } }],
-      },
-      { principalType: 1, expiredAt: 1 },
-    ).lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
-    const visibility = deriveListingVisibility(rows);
-    const result = await Listing.updateOne({ _id: listingId }, { $set: { visibility } });
-    return result.matchedCount > 0 ? visibility : null;
+    for (let attempt = 0; attempt < VISIBILITY_SYNC_ATTEMPTS; attempt++) {
+      const current = await Listing.findById(listingId, { visibilityRev: 1 }).lean<{
+        visibilityRev?: number;
+      }>();
+      if (!current) {
+        return null;
+      }
+      const rev = current.visibilityRev ?? 0;
+      const rows = await AclEntry.find(
+        {
+          resourceType: ResourceType.LISTING,
+          resourceId: listingId,
+          $nor: [{ expiredAt: { $lte: new Date() } }],
+        },
+        { principalType: 1, expiredAt: 1 },
+      ).lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
+      const visibility = deriveListingVisibility(rows);
+      const revFilter = rev === 0 ? { $in: [0, null] } : rev;
+      const result = await Listing.updateOne(
+        { _id: listingId, visibilityRev: revFilter },
+        { $set: { visibility, visibilityRev: rev + 1 } },
+      );
+      if (result.matchedCount > 0) {
+        return visibility;
+      }
+    }
+    throw new Error('Listing visibility kept changing while it was recomputed');
   }
 
   return { getListingById, syncListingVisibility };

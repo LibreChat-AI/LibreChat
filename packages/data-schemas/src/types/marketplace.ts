@@ -30,6 +30,7 @@ export interface IListing {
   state: ListingState;
   /** Derived from the listing's ACL rows by `syncListingVisibility`; never written directly. */
   visibility: ListingVisibility;
+  visibilityRev?: number;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
   card: TListingCard;

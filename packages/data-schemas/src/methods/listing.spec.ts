@@ -96,6 +96,33 @@ describe('syncListingVisibility', () => {
     });
   });
 
+  it('a recompute that read rows from before a concurrent revoke never overwrites it', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('race');
+      await grant(id, PrincipalType.PUBLIC);
+      const AclEntry = mongoose.models.AclEntry;
+      const find = AclEntry.find.bind(AclEntry);
+      const spy = jest.spyOn(AclEntry, 'find').mockImplementationOnce(((...args: unknown[]) => ({
+        lean: async () => {
+          const stale = await (find as (...a: unknown[]) => { lean: () => Promise<unknown> })(
+            ...args,
+          ).lean();
+          spy.mockRestore();
+          await acl.deleteAclEntries({
+            resourceType: ResourceType.LISTING,
+            resourceId: id,
+            principalType: PrincipalType.PUBLIC,
+          });
+          await listings.syncListingVisibility(id);
+          return stale;
+        },
+      })) as unknown as typeof AclEntry.find);
+
+      expect(await listings.syncListingVisibility(id)).toBe('private');
+      expect((await Listing.findById(id).lean())?.visibility).toBe('private');
+    });
+  });
+
   it('never counts an expiring PUBLIC row as visible to the whole tenant', async () => {
     await inTenant('t1', async () => {
       const id = await createListing('expiring');

@@ -60,8 +60,9 @@ export interface PermissionUpdateStep {
   wrap: (afterWrite?: () => Promise<void>) => (() => Promise<void>) | undefined;
   /**
    * Call after the update returns. `afterWrite` failures are only logged by the update, so a
-   * recompute that failed under the lease is retried here, and a second failure throws: the
-   * request then fails instead of answering 200 over a stale visibility.
+   * recompute that failed there is retried here, and a second failure throws: the request then
+   * fails instead of answering 200 over a stale visibility. The retry needs no lease because the
+   * recompute itself only lands on the revision it read (`syncListingVisibility`).
    */
   settle: () => Promise<void>;
 }
