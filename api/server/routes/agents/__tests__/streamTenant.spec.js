@@ -21,6 +21,11 @@ const mockDeleteAgentCheckpoint = jest.fn();
 const mockSaveMessage = jest.fn();
 const mockLoadPlainAppConfig = jest.fn().mockResolvedValue({});
 
+jest.mock('~/server/services/Config', () => ({
+  ...jest.requireActual('~/server/services/Config'),
+  getAppConfig: (...args) => mockLoadPlainAppConfig(...args),
+}));
+
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: {
@@ -510,47 +515,45 @@ describe('SSE stream tenant isolation', () => {
       );
     });
 
-    it('keeps the default keepalive when the config read fails', async () => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      mockLoadPlainAppConfig.mockRejectedValueOnce(new Error('config store unavailable'));
-      try {
-        mockGenerationJobManager.getJob.mockResolvedValue({
-          metadata: { userId: 'user-123' },
-          status: 'running',
-          createdAt: 1000,
-        });
-        const { pending, attached } = openSilentStream();
-        const finish = await attached;
-        await jest.advanceTimersByTimeAsync(60_000);
-        finish({ final: true });
-        const res = await pending;
-
-        expect(res.text.startsWith(':\n\n')).toBe(true);
-      } finally {
-        jest.useRealTimers();
-      }
+    it('fails closed before attaching when replay policy cannot be resolved', async () => {
+      mockLoadPlainAppConfig.mockResolvedValueOnce(undefined);
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+      expect(res.status).toBe(500);
+      expect(mockGenerationJobManager.subscribe).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.subscribeWithResume).not.toHaveBeenCalled();
     });
 
-    it('subscribes and keeps the stream alive while the app config never loads', async () => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      mockLoadPlainAppConfig.mockReturnValueOnce(new Promise(() => undefined));
-      try {
-        mockGenerationJobManager.getJob.mockResolvedValue({
-          metadata: { userId: 'user-123' },
-          status: 'running',
-          createdAt: 1000,
-        });
-        const { pending, attached } = openSilentStream();
-        const finish = await attached;
-        await jest.advanceTimersByTimeAsync(60_000);
-
-        expect(mockGenerationJobManager.subscribe).toHaveBeenCalled();
-        finish({ final: true });
-        const res = await pending;
-        expect(res.text.startsWith(':\n\n')).toBe(true);
-      } finally {
-        jest.useRealTimers();
-      }
+    it('applies current assistant policy to unmarked replay frames', async () => {
+      mockLoadPlainAppConfig.mockResolvedValueOnce({
+        config: {
+          outputProtection: {
+            version: 1,
+            assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+          },
+        },
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        streamId: 'stream-123',
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      mockGenerationJobManager.subscribe.mockImplementation((_id, write) => {
+        write({ event: 'on_reasoning_delta', data: { secret: 'synthetic legacy payload' } });
+        return { unsubscribe: jest.fn() };
+      });
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+      expect(res.status).toBe(200);
+      expect(mockGenerationJobManager.subscribe).toHaveBeenCalledTimes(1);
+      expect(res.text).not.toContain('synthetic legacy payload');
+      expect(mockLoadPlainAppConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ failClosed: true }),
+      );
     });
 
     it('detaches a paused resume subscription when the response ends before activation', async () => {

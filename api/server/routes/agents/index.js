@@ -296,7 +296,9 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     logger.warn(`[AgentStream] Refusing stream with invalid generation identity: ${streamId}`);
     return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
   }
-  await loadAssistantReplayPolicy(req, job, getAppConfig);
+  await loadAssistantReplayPolicy(req, getAppConfig);
+  if (attachmentAbortController.signal.aborted) return;
+  const authorizeReplay = createAssistantReplayGuard(req, job);
   const streamTelemetry = createSseStreamTelemetry({
     req,
     res,
@@ -312,13 +314,11 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   res.setHeader(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
   res.flushHeaders();
   streamTelemetry.recordHeadersFlushed();
-  /** Started only for an authorized attachment, and never awaited: the keepalive runs at
-   * the default interval until the narrow config read resolves. */
+  /** Reuse the replay policy read for the keepalive interval. */
   startSseKeepalive(res, loadStreamKeepaliveMs(req));
 
   logger.debug(`[AgentStream] Client subscribed to ${streamId}, resume: ${isResume}`);
 
-  const authorizeReplay = createAssistantReplayGuard(req, job);
   const writeEvent = (event, options = {}) => {
     if (!authorizeReplay(event)) {
       res.end();

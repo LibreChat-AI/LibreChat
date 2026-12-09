@@ -33,8 +33,9 @@ import type { AIMessage, BaseMessage } from '@librechat/agents/langchain/message
 import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { GenerationJob, ResumeState } from '~/types/stream';
+import type { loadStrictAppConfig } from '~/app/strict';
 import { createPatternContentInspector } from './detectors/pattern';
-import { loadStrictAppConfig } from '~/app/strict';
+import { resolveStrictAppConfig } from '~/app/service';
 
 export type AssistantConfig = {
   readonly config?: Pick<TCustomConfig, 'outputProtection'>;
@@ -640,11 +641,14 @@ function requiresReplay(job: GenerationJob): boolean {
 
 export async function loadAssistantReplayPolicy(
   req: Parameters<typeof loadStrictAppConfig>[0],
-  job: GenerationJob,
   read: Parameters<typeof loadStrictAppConfig>[1],
 ): Promise<void> {
-  if (!requiresReplay(job)) return;
-  req.config = await loadStrictAppConfig(req, read);
+  const config = await resolveStrictAppConfig(
+    (options) => read({ ...options, skipRuntimeAugmentation: true }),
+    req.user,
+  );
+  if (!config) throw new ProviderTextProtectionError('unavailable');
+  req.config = config;
 }
 
 /** A stored snapshot is not fresh release evidence. Reinspect under the authorized current policy. */
