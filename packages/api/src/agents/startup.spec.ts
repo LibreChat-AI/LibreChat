@@ -1,5 +1,4 @@
 import express from 'express';
-import { EventEmitter } from 'node:events';
 import { FileSources } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -25,11 +24,6 @@ jest.mock('~/app/metrics', () => ({
   recordAgentStartupMilestone: jest.fn(),
   recordAgentStartupResult: jest.fn(),
 }));
-
-interface MockResponse extends EventEmitter {
-  statusCode: number;
-  locals: Record<PropertyKey, unknown>;
-}
 
 function createSpan(): jest.Mocked<Span> {
   const span = {} as jest.Mocked<Span>;
@@ -71,11 +65,8 @@ function createRequest(path = '/'): Request & { config?: AppConfig } {
   });
 }
 
-function createResponse(statusCode = 200): MockResponse {
-  const res = new EventEmitter() as MockResponse;
-  res.statusCode = statusCode;
-  res.locals = {};
-  return res;
+function createResponse(statusCode = 200): Response {
+  return Object.assign(express().response, { statusCode });
 }
 
 afterEach(() => {
@@ -250,8 +241,8 @@ describe('agentStartupTelemetryMiddleware', () => {
     const next = jest.fn();
     jest.spyOn(Date, 'now').mockReturnValue(1_750_000_000_000);
 
-    agentStartupIngressMiddleware(req, res as Response, next);
-    agentStartupTelemetryMiddleware(req, res as Response, next);
+    agentStartupIngressMiddleware(req, res, next);
+    agentStartupTelemetryMiddleware(req, res, next);
 
     expect(next).toHaveBeenCalledTimes(2);
     expect(getAgentStartupTelemetry(req)).toBeDefined();
@@ -278,12 +269,12 @@ describe('agentStartupTelemetryMiddleware', () => {
     };
     for (const req of [missing, protectedRequest]) {
       const res = createResponse(403);
-      agentStartupTelemetryMiddleware(req, res as Response, jest.fn());
+      agentStartupTelemetryMiddleware(req, res, jest.fn());
       res.emit('finish');
     }
     expect(start).not.toHaveBeenCalled();
     expect(recordAgentStartupResult).toHaveBeenCalledTimes(2);
-    agentStartupTelemetryMiddleware(createRequest(), createResponse() as Response, jest.fn());
+    agentStartupTelemetryMiddleware(createRequest(), createResponse(), jest.fn());
     expect(start).toHaveBeenCalledTimes(1);
   });
 
@@ -294,10 +285,10 @@ describe('agentStartupTelemetryMiddleware', () => {
     const start = mockTracer(createSpan());
     const req = createRequest();
     const res = createResponse(status);
-    agentStartupIngressMiddleware(req, res as Response, jest.fn());
+    agentStartupIngressMiddleware(req, res, jest.fn());
     res.emit('finish');
     res.emit('close');
-    agentStartupTelemetryMiddleware(req, res as Response, jest.fn());
+    agentStartupTelemetryMiddleware(req, res, jest.fn());
     expect(recordAgentStartupResult).toHaveBeenCalledTimes(1);
     expect(recordAgentStartupResult).toHaveBeenCalledWith(result);
     expect(start).not.toHaveBeenCalled();
@@ -312,8 +303,8 @@ describe('agentStartupTelemetryMiddleware', () => {
     const load = protectChatTelemetry((_req, _res, done) => {
       done(mode === 'error' ? new Error('Config unavailable') : undefined);
     }, agentStartupTelemetryMiddleware);
-    agentStartupIngressMiddleware(req, res as Response, jest.fn());
-    void load(req, res as Response, next);
+    agentStartupIngressMiddleware(req, res, jest.fn());
+    void load(req, res, next);
     res.emit('finish');
     res.emit('close');
     expect(next).toHaveBeenCalledWith(expect.any(Error));
@@ -329,7 +320,7 @@ describe('agentStartupTelemetryMiddleware', () => {
     const res = createResponse();
     const next = jest.fn();
 
-    agentStartupTelemetryMiddleware(req, res as Response, next);
+    agentStartupTelemetryMiddleware(req, res, next);
     const telemetry = getAgentStartupTelemetry(req);
     acceptAgentStartupTelemetry(req, 'stream-123');
     res.emit('finish');
@@ -350,7 +341,7 @@ describe('agentStartupTelemetryMiddleware', () => {
     const res = createResponse(403);
     const next = jest.fn();
 
-    agentStartupTelemetryMiddleware(req, res as Response, next);
+    agentStartupTelemetryMiddleware(req, res, next);
     res.emit('finish');
     res.emit('close');
 
@@ -366,7 +357,7 @@ describe('agentStartupTelemetryMiddleware', () => {
     const res = createResponse();
     const next = jest.fn();
 
-    agentStartupTelemetryMiddleware(req, res as Response, next);
+    agentStartupTelemetryMiddleware(req, res, next);
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(getAgentStartupTelemetry(req)).toBeUndefined();
@@ -382,7 +373,7 @@ describe('agentStartupTelemetryMiddleware', () => {
     const res = createResponse();
     const next = jest.fn();
 
-    agentStartupTelemetryMiddleware(req, res as Response, next);
+    agentStartupTelemetryMiddleware(req, res, next);
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(getAgentStartupTelemetry(req)).toBeUndefined();
