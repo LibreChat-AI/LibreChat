@@ -174,12 +174,13 @@ export function effectiveLearningMode(
   if (!config.enabled) {
     return 'off';
   }
-  let mode: SkillLearningMode = stored ?? 'off';
-  if (mode === 'off' && config.requireReviewForModelEdits) {
-    mode = 'review';
+  const mode: SkillLearningMode = stored ?? 'off';
+  /** The admin's review requirement reviews every model edit, whatever the author chose. */
+  if (config.requireReviewForModelEdits) {
+    return 'review';
   }
   if (mode === 'automatic' && config.maxMode === 'review') {
-    mode = 'review';
+    return 'review';
   }
   return mode;
 }
@@ -628,9 +629,6 @@ async function holdReason({
   if (userId == null || row.author?.toString() !== userId) {
     return 'collaborator';
   }
-  if (!usedByRequest.get(req)?.has(skillId)) {
-    return 'unused';
-  }
   if (row.alwaysApply === true) {
     return 'always_apply';
   }
@@ -646,6 +644,10 @@ async function holdReason({
   }
   if (taint != null || state.taint != null) {
     return 'tainted';
+  }
+  /** The branch check above also records the skills earlier turns loaded. */
+  if (!usedByRequest.get(req)?.has(skillId)) {
+    return 'unused';
   }
   if (await isShared(state, deps, skillId, userId)) {
     return 'shared';

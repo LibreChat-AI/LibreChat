@@ -135,6 +135,30 @@ describe('automatic skill learning', () => {
     expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'ask', reason });
   });
 
+  it('applies an edit to a skill an earlier turn loaded', async () => {
+    const { hook, run, signal } = setup({
+      used: false,
+      branch: {
+        messages: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_call', tool_call: { name: 'skill', args: '{}', skillId: 'skill_1' } },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await hook(edit(), signal)).toEqual({});
+    expect(run.state.ledger.get('call_1')?.verdict).toBe('automatic');
+  });
+
+  it('reviews every edit when the admin requires review', async () => {
+    const { hook, run, signal } = setup({ learning: { requireReviewForModelEdits: true } });
+    expect((await hook(edit(), signal)).decision).toBe('ask');
+    expect(run.state.ledger.get('call_1')?.verdict).toBe('ask');
+  });
+
   it('asks for bundled files and whole-file rewrites', async () => {
     const { hook, run, signal } = setup();
     await hook(edit('call_1', 'skills/style/scripts/run.sh'), signal);
