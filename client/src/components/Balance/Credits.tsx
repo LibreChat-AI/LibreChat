@@ -139,8 +139,8 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const figure = state.status === 'success' ? usageFigure(state.summary, currency) : null;
   const value = figure?.value ?? null;
   const unit = figure ? localize(figure.unit) : '';
-  /** The card is a glance, so an amount too long for its row reads short; the labels and the
-   *  details keep the exact one. */
+  /** The card and the details are a glance, so an amount too long to read at once reads short
+   *  (98.1B); the labels keep the exact one, and Settings shows it in full. */
   const glance = state.status === 'success' ? usageFigure(state.summary, currency, true) : null;
   const rail = !mobile;
   const used = state.status === 'success' ? state.summary.usedPercent : null;
@@ -156,9 +156,9 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     });
   };
 
-  /** The card already shows what the details would, bar the cents of an amount from a billion
-   *  credits (its name keeps them), so it goes straight to the usage settings: no preview to
-   *  open, and no hover fill that would suggest one. */
+  /** The card already shows what the details would (an amount from a billion credits reads short
+   *  on both, and its name keeps the exact one), so it goes straight to the usage settings: no
+   *  preview to open, and no hover fill that would suggest one. */
   const card = (
     <Button
       ref={cardRef}
@@ -185,7 +185,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     <>
       <div className="p-4">
         <p className="text-text-primary text-sm font-medium">{label}</p>
-        <Meter state={state} currency={currency} className="pt-2" />
+        <Meter state={state} currency={currency} compact className="pt-2" />
       </div>
       <div className="border-border-light border-t p-1.5">
         <Button variant="ghost" size="sm" className="w-full justify-between" onClick={manage}>
