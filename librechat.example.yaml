@@ -785,6 +785,7 @@ registration:
 # SECURITY: Private destinations are blocked even when a domain rule matches.
 # To permit an internal target, add its exact host:port to allowedAddresses.
 # If allowedDomains is set, the target must also match a domain rule.
+# An action's OAuth authorization and token URLs are checked the same way.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
   # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
