@@ -89,6 +89,33 @@ it('uses the original Files connection rather than image storage for a provider 
   expect(deps.getUserKeyValues).not.toHaveBeenCalled();
 });
 
+it.each(['file-archive', 'owner/file-archive', 'owner/file-archive/result.txt'])(
+  'reads and deletes a historical slash-terminated Files path: %s',
+  async (suffix) => {
+    const { getOpenAIFileStream, deleteOpenAIFile, files, stream } = setup();
+    const file = { ...primary, filepath: `https://api.openai.com/v1//files/${suffix}` };
+    await expect(getOpenAIFileStream(req, file)).resolves.toBe(stream);
+    await expect(deleteOpenAIFile(req, file)).resolves.toBeUndefined();
+    expect(files.content).toHaveBeenCalledWith(primary.file_id);
+    expect(files.delete).toHaveBeenCalledWith(primary.file_id);
+  },
+);
+
+it('does not accept a different owner or file at a historical Files path', async () => {
+  const { getOpenAIFileStream, deleteOpenAIFile, deps } = setup();
+  const file = { ...primary, filepath: 'https://api.openai.com/v1//files/other/file-archive' };
+  await expect(getOpenAIFileStream(req, file)).rejects.toThrow(
+    'Archived file storage is unavailable',
+  );
+  await expect(
+    deleteOpenAIFile(req, {
+      ...file,
+      filepath: file.filepath.replace('other/file-archive', 'owner/file-other'),
+    }),
+  ).rejects.toThrow('Archived file storage is unavailable');
+  expect(deps.createClient).not.toHaveBeenCalled();
+});
+
 it('reads only the owner’s active archive credentials', async () => {
   const { getOpenAIFileStream, deps } = setup({ ASSISTANTS_API_KEY: 'user_provided' });
   deps.getUserKeyValues.mockResolvedValue({ apiKey: 'user-key' });

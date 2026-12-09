@@ -290,13 +290,17 @@ function matchesStoredFile(
     if (file.storageKey != null || file.storageRegion != null) return false;
     const stored = httpURL(file.filepath ?? '');
     if (base.origin !== stored?.origin) return false;
-    const filesPath = `${base.pathname.replace(/\/+$/, '')}/files/`;
-    const outputPath = `${filesPath}${userId}/${file.file_id}`;
-    return (
-      stored.pathname === `${filesPath}${file.file_id}` ||
-      stored.pathname === outputPath ||
-      stored.pathname.startsWith(`${outputPath}/`)
-    );
+    const prefix = base.pathname.replace(/\/+$/, '');
+    const matches = (filesPath: string): boolean => {
+      const outputPath = `${filesPath}${userId}/${file.file_id}`;
+      return (
+        stored.pathname === `${filesPath}${file.file_id}` ||
+        stored.pathname === outputPath ||
+        stored.pathname.startsWith(`${outputPath}/`)
+      );
+    };
+    // Older writers appended `/files/` even when the provider base ended in `/`.
+    return matches(`${prefix}/files/`) || matches(`${prefix}//files/`);
   } catch {
     return false;
   }
