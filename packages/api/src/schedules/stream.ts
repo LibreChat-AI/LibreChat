@@ -7,6 +7,7 @@ import type { FixedPauseTarget } from './reference';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
 import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
+import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { createSseStreamTelemetry } from '~/telemetry/stream';
 import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
@@ -116,10 +117,13 @@ export function createFixedStreamHandler(deps: {
     const abort = new AbortController();
     let subscription: ResumeSubscription | null = null;
     let active = false;
-    res.once('close', () => {
-      abort.abort();
-      subscription?.unsubscribe();
-    });
+    res.once(
+      'close',
+      bindProtectedTelemetry(() => {
+        abort.abort();
+        subscription?.unsubscribe();
+      }),
+    );
     try {
       const scope = { userId: user.id, tenantId: user.tenantId, conversationId };
       const store = deps.jobs.getJobStore();

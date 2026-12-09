@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { trace } from '@opentelemetry/api';
 import { FileSources } from 'librechat-data-provider';
 import { Server, ServerCredentials } from '@grpc/grpc-js';
-import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import { fixedOccurrenceToken, logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { sendUnaryData, ServerUnaryCall, ServiceDefinition } from '@grpc/grpc-js';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
@@ -12,7 +12,10 @@ import {
   protectChatTelemetry,
 } from '../protection/telemetry';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
+import { createFixedStreamHandler, FIXED_STREAM_HEADER } from '../schedules/stream';
+import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
+import { createFixedPauseReferences } from '../schedules/reference';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -86,6 +89,109 @@ function replay(tenantId: string, emit: () => Promise<void>): Promise<void> {
         });
       }),
   );
+}
+
+async function fixedReplay(): Promise<void> {
+  const ref = {
+    userId: 'owner',
+    tenantId: 'tenant-a',
+    conversationId: 'conversation',
+    scheduleId: 'schedule',
+    scheduledFor: new Date(),
+    deliveryKey: 'delivery',
+    anchorMessageId: 'anchor',
+  };
+  const fixedScheduleToken = fixedOccurrenceToken(ref);
+  const streamId = `fixed-schedule:${fixedScheduleToken}`;
+  const store = new InMemoryJobStore();
+  const { createdAt } = await store.createJob(
+    streamId,
+    ref.userId,
+    ref.conversationId,
+    ref.tenantId,
+  );
+  const actionId = 'action';
+  const provider = 'provider';
+  const checkpointNamespace = 'checkpoint';
+  await store.updateJob(streamId, {
+    fixedScheduleToken,
+    scheduleId: ref.scheduleId,
+    scheduledFor: ref.scheduledFor.toISOString(),
+    endpoint: 'agents',
+    agent_id: 'agent',
+    status: 'requires_action',
+    terminalPersistencePending: false,
+    providerDrained: true,
+    providerExecutionId: provider,
+    providerExecutionStartedId: provider,
+    checkpointNamespace,
+    pendingActionId: actionId,
+    pendingAction: {
+      actionId,
+      streamId,
+      conversationId: ref.conversationId,
+      threadId: ref.conversationId,
+      createdAt,
+      expiresAt: Date.now() + 60_000,
+      payload: { type: 'ask_user_question', question: { question: 'Synthetic question?' } },
+    },
+  });
+  const registry = {
+    getFixedScheduleJob: async () => ({
+      streamId,
+      createdAt,
+      checkpointNamespace,
+      anchorMessageId: ref.anchorMessageId,
+      pausedActionId: actionId,
+      pausedProviderExecutionId: provider,
+    }),
+  };
+  const key = 'ab'.repeat(32);
+  const subscription = {
+    activate: jest.fn(),
+    unsubscribe: jest.fn(() => emitCanary('protected-fixed-close')),
+  };
+  const handler = createFixedStreamHandler({
+    getKey: () => key,
+    canAccess: async () => true,
+    registry,
+    jobs: {
+      getJobStore: () => store,
+      subscribeWithResume: async () => ({ subscription, resumeState: null, pendingEvents: [] }),
+      markSyncSent: jest.fn(),
+    },
+    loadKeepalive: () => 0,
+    getProtocol: () => 2,
+  });
+  const res = Object.assign(new EventEmitter(), {
+    set: jest.fn(),
+    write: jest.fn(() => true),
+    flushHeaders: jest.fn(),
+  });
+  await tenantStorage.run({ userId: ref.userId, tenantId: ref.tenantId }, async () => {
+    const refs = createFixedPauseReferences({ key, registry, store });
+    const token = await refs.issue('stream', ref, { ...ref, actionId, createdAt });
+    if (!token) throw new Error('Missing fixed stream reference');
+    const req = {
+      method: 'GET',
+      originalUrl: `/api/agents/chat/fixed/stream/${ref.conversationId}`,
+      headers: { [FIXED_STREAM_HEADER]: token },
+      params: { conversationId: ref.conversationId },
+      user: { id: ref.userId, tenantId: ref.tenantId },
+    } as Request;
+    await new Promise<void>((resolve, reject) => {
+      void protectChatReplayTelemetry(req, res as unknown as Response, () => {
+        void Promise.resolve(handler(req, res as unknown as Response, reject)).then(
+          () => resolve(),
+          reject,
+        );
+      });
+    });
+  });
+  expect(subscription.activate).toHaveBeenCalledTimes(1);
+  expect(subscription.unsubscribe).not.toHaveBeenCalled();
+  res.emit('close');
+  expect(subscription.unsubscribe).toHaveBeenCalledTimes(1);
 }
 
 function emitCanary(value: string): void {
@@ -231,6 +337,7 @@ describe('OTLP/gRPC export', () => {
         );
       });
       socket.emit('close');
+      await fixedReplay();
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -306,6 +413,7 @@ describe('OTLP/gRPC export', () => {
       'protected-error-handler',
       'protected-reattach',
       'protected-replay-close',
+      'protected-fixed-close',
       'protected-prompts',
       'protected-agentInstructions',
       'protected-conversationStarters',
