@@ -24,6 +24,7 @@ import useSkillForm from './form';
 import Settings from './Settings';
 import Details from './Details';
 import Loading from './Loading';
+import History from './History';
 import Fields from './Fields';
 import Files from './Files';
 import Menu from './Menu';
@@ -241,6 +242,8 @@ function SkillForm({
                 />
               )}
               {skill != null && <Details skill={skill} />}
+              {/* Revisions keep earlier copies of the skill, which only its author may read. */}
+              {skill != null && permissions.isOwner && !readOnly && <History skill={skill} />}
             </div>
           </div>
         </form>

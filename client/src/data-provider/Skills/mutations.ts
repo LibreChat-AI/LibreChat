@@ -69,7 +69,7 @@ function addSkillToCachedLists(
 }
 
 /** Replace a skill by id in every cached page that contains it. */
-function replaceSkillInCachedLists(
+export function replaceSkillInCachedLists(
   queryClient: ReturnType<typeof useQueryClient>,
   skill: TSkill,
 ): void {

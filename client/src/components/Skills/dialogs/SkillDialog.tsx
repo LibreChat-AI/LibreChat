@@ -11,6 +11,7 @@ import { NEW_SKILL } from '~/components/Skills/utils/links';
 import { useLocalize, useSkillPermissions } from '~/hooks';
 import Settings from '~/components/Skills/page/Settings';
 import Details from '~/components/Skills/page/Details';
+import History from '~/components/Skills/page/History';
 import Fields from '~/components/Skills/page/Fields';
 import { useGetSkillQuery } from '~/data-provider';
 import Body from '~/components/Skills/page/Body';
@@ -174,6 +175,7 @@ function SkillDialogForm({
             </div>
             <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
+            {skill != null && permissions.isOwner && !readOnly && <History skill={skill} />}
           </form>
         </FormProvider>
       }
