@@ -7,6 +7,7 @@ import type { Agents } from 'librechat-data-provider';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
 import { buildApprovalPreview, buildApprovalPreviews } from '../../core/parts/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
+import DiffView, { parseUnifiedDiff } from '../parts/DiffView';
 import { useComposerOverlay } from '../../react/overlay';
 import { isCancelKey } from '../../core/shortcuts';
 
@@ -44,6 +45,7 @@ function previewTitle(
   localize: ApprovalReviewCopy,
 ): string {
   if (preview.kind === 'command') return localize('com_ui_review_run_command');
+  if (preview.skill != null) return localize('com_ui_review_improve_skill', { 0: preview.skill });
   if (preview.kind === 'create') {
     return preview.target
       ? localize('com_ui_review_create_file', { 0: preview.target })
@@ -97,11 +99,16 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
       pendingAction.payload.review_configs.map((config) => [config.tool_call_id, config]),
     );
     const previews = buildApprovalPreviews(pendingAction.payload.action_requests);
-    return pendingAction.payload.action_requests.map((request, index) => ({
-      request,
-      config: configById.get(request.tool_call_id),
-      preview: previews[index],
-    }));
+    return pendingAction.payload.action_requests.map((request, index) => {
+      const preview = previews[index];
+      return {
+        request,
+        config: configById.get(request.tool_call_id),
+        preview,
+        /** A batch that spent its preview budget leaves an empty body, which reads as no arguments. */
+        diff: preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined,
+      };
+    });
   }, [pendingAction]);
 
   const regionRef = useRef<HTMLDivElement>(null);
@@ -184,7 +191,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
           />
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          {reviews.map(({ request, config, preview }, index) => (
+          {reviews.map(({ request, config, preview, diff }, index) => (
             <section
               key={request.tool_call_id}
               aria-labelledby={`approval-${request.tool_call_id}`}
@@ -204,10 +211,21 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                     {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
                   </p>
                 )}
+                {diff != null && preview.target && (
+                  <p className="text-text-secondary text-xs [overflow-wrap:anywhere]">
+                    <bdi>{preview.target}</bdi>
+                  </p>
+                )}
               </div>
-              <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
-                {preview.body || localize('com_ui_no_arguments')}
-              </pre>
+              {diff != null ? (
+                <div className="border-border-light overflow-hidden rounded-lg border">
+                  <DiffView parsed={diff} />
+                </div>
+              ) : (
+                <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
+                  {preview.body || localize('com_ui_no_arguments')}
+                </pre>
+              )}
               {preview.truncated && (
                 <p className="text-text-secondary mt-1 text-xs">
                   {localize('com_ui_preview_truncated')}

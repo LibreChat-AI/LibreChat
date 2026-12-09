@@ -160,4 +160,72 @@ describe('buildApprovalPreview', () => {
     expect(preview.description?.length).toBeLessThanOrEqual(1024);
     expect(preview.truncated).toBe(true);
   });
+
+  describe('writes to a skill', () => {
+    const edit = (args: Record<string, unknown>) =>
+      buildApprovalPreview({
+        name: 'edit_file',
+        source: 'librechat_code',
+        tool_call_id: 'call-1',
+        arguments: { path: 'skills/notes/SKILL.md', ...args },
+      });
+
+    test('names the skill and shows each replacement as removed and added rows', () => {
+      const preview = edit({
+        edits: [
+          { old_text: 'Use bullets.\nKeep it short.', new_text: 'Use numbered steps.\n' },
+          { old_text: '-- note', new_text: '++ note' },
+        ],
+      });
+
+      expect(preview).toMatchObject({
+        kind: 'edit',
+        skill: 'notes',
+        target: 'skills/notes/SKILL.md',
+      });
+      expect(preview.body).toBe(
+        [
+          '@@',
+          '-Use bullets.',
+          '-Keep it short.',
+          '+Use numbered steps.',
+          '@@',
+          '--- note',
+          '+++ note',
+        ].join('\n'),
+      );
+    });
+
+    test('reads one old_text and new_text pair, and edits sent as JSON text', () => {
+      const pair = edit({ old_text: 'one', new_text: 'two' });
+      const text = edit({
+        edits: JSON.stringify([JSON.stringify({ old_text: 'one', new_text: 'two' })]),
+      });
+      expect(pair.body).toBe('@@\n-one\n+two');
+      expect(text.body).toBe(pair.body);
+    });
+
+    test('shows the content of a created skill file as added rows', () => {
+      const preview = buildApprovalPreview({
+        name: 'create_file',
+        source: 'librechat_code',
+        tool_call_id: 'call-1',
+        arguments: { path: 'skills/notes/references/guide.md', content: '# Guide\nBe brief.' },
+      });
+
+      expect(preview).toMatchObject({ kind: 'create', skill: 'notes' });
+      expect(preview.body).toBe('@@\n+# Guide\n+Be brief.');
+    });
+
+    test('reveals hidden controls in the diff, as it does in any other preview', () => {
+      expect(edit({ old_text: 'a', new_text: 'b\u202ec' }).body).toContain('+b\\u202ec');
+    });
+
+    test('keeps the generic preview when no replacement can be read', () => {
+      const preview = edit({});
+
+      expect(preview.skill).toBeUndefined();
+      expect(preview.body).toContain('"path": "skills/notes/SKILL.md"');
+    });
+  });
 });

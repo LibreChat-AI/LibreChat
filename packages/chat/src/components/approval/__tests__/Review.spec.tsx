@@ -3,7 +3,7 @@
  */
 import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalRequestRenderProps, ApprovalReviewCopy } from '../Review';
 import type { ApprovalResumeHost } from '../../../react/approval';
@@ -21,6 +21,7 @@ const localize: ApprovalReviewCopy = (key, values) => {
     com_ui_review_create_file_generic: 'Create file',
     com_ui_review_edit_file: `Edit ${values?.[0]}`,
     com_ui_review_edit_file_generic: 'Edit file',
+    com_ui_review_improve_skill: `Improve skill ${values?.[0]}`,
     com_ui_proposed_command: 'Proposed command',
     com_ui_proposed_contents: 'Proposed contents',
     com_ui_proposed_replacements: 'Proposed replacements',
@@ -77,6 +78,7 @@ jest.mock('@librechat/client', () => ({
     <textarea {...props} />
   ),
   TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  cn: (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' '),
 }));
 
 const pendingAction: Agents.PendingAction = {
@@ -306,6 +308,73 @@ describe('PendingToolApproval', () => {
       await screen.findByRole('region', { name: 'Review 2 actions' });
       fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
       expect(screen.getByTestId('pending-tool-approval-button')).toHaveFocus();
+    });
+  });
+
+  describe('reviewing a skill edit', () => {
+    const request = (id: string, args: Record<string, unknown>): Agents.ToolApprovalRequest => ({
+      name: 'edit_file',
+      source: 'librechat_code',
+      tool_call_id: id,
+      arguments: args,
+    });
+    const skillEditAction: Agents.PendingAction = {
+      ...pendingAction,
+      actionId: 'action-2',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          request('call-1', {
+            path: 'skills/notes/SKILL.md',
+            edits: [
+              { old_text: 'Use bullets.', new_text: 'Use numbered steps.' },
+              { old_text: '-- note', new_text: '' },
+            ],
+          }),
+          request('call-2', { path: 'src/index.ts', old_text: 'one', new_text: 'two' }),
+        ],
+        review_configs: ['call-1', 'call-2'].map((id) => ({
+          action_name: 'edit_file',
+          tool_call_id: id,
+          allowed_decisions: ['approve', 'reject'],
+        })),
+      },
+    };
+
+    test('shows the skill and its change as a diff, and any other edit as arguments', async () => {
+      const jotaiStore = createStore();
+      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), skillEditAction);
+      render(
+        <JotaiProvider store={jotaiStore}>
+          <ApprovalProvider pendingAction={skillEditAction}>
+            <PendingToolApprovalPanel
+              conversationId="conversation-1"
+              localize={localize}
+              renderRequest={renderRequest}
+            />
+          </ApprovalProvider>
+        </JotaiProvider>,
+      );
+
+      const skill = within(
+        (await screen.findByRole('heading', { name: '1. Improve skill notes' })).closest(
+          'section',
+        ) as HTMLElement,
+      );
+      expect(skill.getByText('skills/notes/SKILL.md')).toBeInTheDocument();
+      expect(skill.getByText('Use bullets.')).toBeInTheDocument();
+      expect(skill.getByText('Use numbered steps.')).toBeInTheDocument();
+      /* A removed line that begins like a file header is still a removed line. */
+      expect(skill.getByText('-- note')).toBeInTheDocument();
+      expect(skill.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+
+      const other = within(
+        screen
+          .getByRole('heading', { name: '2. Edit src/index.ts' })
+          .closest('section') as HTMLElement,
+      );
+      expect(other.getByText(/"old_text": "one"/)).toBeInTheDocument();
+      expect(other.queryByTestId('diff-view')).not.toBeInTheDocument();
     });
   });
 });

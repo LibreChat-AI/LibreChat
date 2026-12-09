@@ -6,6 +6,8 @@ const MAX_BATCH_PREVIEW_CHARS = 64 * 1024;
 const MAX_TARGET_CHARS = 1024;
 const MAX_DESCRIPTION_CHARS = 1024;
 const MAX_TOOL_NAME_CHARS = 256;
+/** Mirrors `SKILL_FILE_PREFIX` in `@librechat/api`. */
+const SKILL_FILE_PREFIX = 'skills/';
 
 export interface ApprovalPreview {
   kind: 'command' | 'create' | 'edit' | 'generic';
@@ -13,6 +15,8 @@ export interface ApprovalPreview {
   description?: string;
   target?: string;
   workspace?: string;
+  /** Set when a create or edit writes a file of this skill; `body` is then a diff of the change. */
+  skill?: string;
   body: string;
   truncated: boolean;
 }
@@ -107,6 +111,68 @@ function stringifyArguments(args: unknown): string {
   }
 }
 
+/** The skill a `skills/{name}/...` path belongs to. */
+function skillOf(path: string | undefined): string | undefined {
+  if (path == null || !path.startsWith(SKILL_FILE_PREFIX)) {
+    return undefined;
+  }
+  return path.slice(SKILL_FILE_PREFIX.length).split('/')[0] || undefined;
+}
+
+function jsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/** One side of a change as diff rows: an empty side has none, and a trailing newline ends a row. */
+const rows = (text: string, marker: '+' | '-'): string[] =>
+  text
+    ? text
+        .replace(/\n$/, '')
+        .split('\n')
+        .map((line) => `${marker}${line}`)
+    : [];
+
+/** A bare `@@` opens each change and every row keeps its marker, so no line of the file can be
+ *  read as a header, whatever it says. */
+const hunk = (removed: string, added: string): string =>
+  ['@@', ...rows(removed, '-'), ...rows(added, '+')].join('\n');
+
+/** The change a create or an edit proposes, as diff text, or `undefined` when its arguments name
+ *  none. An edit reads the way the tool reads it: `edits` (which models may send as JSON text) or
+ *  a single `old_text` and `new_text`. */
+function changeDiff(
+  kind: ApprovalPreview['kind'],
+  args: Record<string, unknown>,
+): string | undefined {
+  if (kind === 'create') {
+    const content = stringField(args, 'content');
+    return content ? hunk('', content) : undefined;
+  }
+  const list = 'edits' in args ? jsonValue(args.edits) : [args];
+  if (!Array.isArray(list)) {
+    return undefined;
+  }
+  const hunks: string[] = [];
+  for (const item of list) {
+    const edit = jsonValue(item);
+    if (typeof edit !== 'object' || edit === null) {
+      continue;
+    }
+    const { old_text: removed, new_text: added } = edit as Record<string, unknown>;
+    if (typeof removed === 'string' && typeof added === 'string' && (removed || added)) {
+      hunks.push(hunk(removed, added));
+    }
+  }
+  return hunks.length > 0 ? hunks.join('\n') : undefined;
+}
+
 /** Build a bounded, inert preview from the exact effective arguments in the interrupt. */
 export function buildApprovalPreview(
   request: Agents.ToolApprovalRequest,
@@ -135,6 +201,12 @@ export function buildApprovalPreview(
     rawBody = stringifyArguments(parsed.edits ?? parsed);
   }
 
+  /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
+  const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
+  if (diff != null) {
+    rawBody = diff;
+  }
+
   const totalBudget = Math.max(0, maxChars);
   const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
@@ -157,12 +229,15 @@ export function buildApprovalPreview(
       : boundApprovalLabel(target, Math.min(MAX_TARGET_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedTarget?.label.length ?? 0));
   const boundedBody = boundPreview(rawBody, remainingBudget);
+  /** From the bounded label, so the name is shown with its controls revealed like the path. */
+  const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {
     kind,
     toolName: boundedToolName.label,
     description: boundedDescription?.label,
     target: boundedTarget?.label,
     ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
+    ...(skill != null && { skill }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||

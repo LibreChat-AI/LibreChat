@@ -165,6 +165,7 @@ import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './sk
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
+import { authorizeSkillWrite, shouldGuideSkill } from '~/skills/learning';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -178,7 +179,6 @@ import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
-import { authorizeSkillWrite } from '~/skills/learning';
 import { withSkillRevision } from '~/skills/revisions';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
@@ -5425,8 +5425,14 @@ async function handleSkillToolCall(
   const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
   const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  const guidance = shouldGuideSkill({
+    req,
+    skill,
+    authoring: isSkillAuthoringAvailable(mergedConfigurable),
+    subagent: mergedConfigurable.executionContext != null,
+  });
   const injectedMessages: InjectedMessage[] = [
-    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation, { guidance }),
   ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
