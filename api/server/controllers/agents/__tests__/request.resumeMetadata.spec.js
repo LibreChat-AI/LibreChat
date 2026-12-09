@@ -6631,7 +6631,7 @@ describe('ResumableAgentController resume metadata', () => {
       conversationId: 'conversation-123',
       user: 'user-123',
       createdAt: '2026-06-07T00:00:00.000Z',
-      contextAnchor: { createdAt: '2026-06-07T00:00:00.000Z' },
+      contextAnchor: [{ key: 'project', value: 'P' }],
     };
     mockGetConvo.mockResolvedValue(storedConversation);
     const req = {

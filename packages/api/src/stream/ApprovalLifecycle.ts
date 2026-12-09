@@ -11,8 +11,8 @@ import type {
   SteerQueueItem,
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
-import type { TurnContextPin } from '~/agents/turnContext';
 import {
   JobStatusTransitionDeadlineError,
   isPendingActionExpired,

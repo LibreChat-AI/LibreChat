@@ -48,6 +48,7 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  isStableContextEnabled,
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
@@ -1273,6 +1274,7 @@ class BaseClient {
       parentMessageId,
       request: this.options?.req,
       reusedUserMessage,
+      turnContext: isStableContextEnabled(this.options?.req?.config),
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */

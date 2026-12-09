@@ -1,13 +1,15 @@
 import type { ContextEntry, TurnContextAgent } from './registry';
+import type { PromptCacheConfig } from '../promptCache';
 import type { ContextAgent } from '../systemParts';
 import type { ToolPlan } from './tools';
-import { ContextPartKeys, contributeContext, setConversationContext } from '../systemParts';
 import {
   LEDGER_PART_KEYS,
   renderAnchorText,
   findContextSource,
   compareContextKeys,
 } from './registry';
+import { ContextPartKeys, contributeContext, setConversationContext } from '../systemParts';
+import { isStableContextEnabled } from '../promptCache';
 import { applyToolPlan } from './tools';
 
 /** The fields of a history row the turn context reads. */
@@ -19,6 +21,51 @@ export interface TurnContextMessage {
   contextUpdates?: readonly ContextEntry[] | null;
   /** Anchor of the segment that starts after this message's summary. */
   contextAnchor?: readonly ContextEntry[] | null;
+}
+
+/** Reads the anchor stored on a conversation. */
+export type GetConvoContextAnchor = (
+  user: string,
+  conversationId: string,
+) => Promise<readonly ContextEntry[] | null | undefined>;
+
+/** The request fields `readConversationAnchor` reads. */
+export interface AnchorReadRequest {
+  user?: { id?: string } | null;
+  config?: PromptCacheConfig | null;
+  resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
+}
+
+/**
+ * The anchor of the conversation's first context segment; null when none is stored or
+ * `promptCache.stableContext` is off. Uses the conversation the ingress already read.
+ */
+export async function readConversationAnchor({
+  req,
+  conversationId,
+  db,
+}: {
+  req: AnchorReadRequest;
+  conversationId?: string;
+  db: { getConvoContextAnchor?: GetConvoContextAnchor };
+}): Promise<readonly ContextEntry[] | null> {
+  if (!isStableContextEnabled(req.config)) {
+    return null;
+  }
+  const resolved = req.resolvedConversation;
+  if (resolved === null) {
+    return null;
+  }
+  /** Other ingress steps (the subagent thread guard, project context) may have read the
+   *  conversation without the private anchor field; an absent key means "not loaded". */
+  if (resolved !== undefined && 'contextAnchor' in resolved) {
+    return resolved.contextAnchor ?? null;
+  }
+  const userId = req.user?.id;
+  if (!userId || !conversationId || typeof db.getConvoContextAnchor !== 'function') {
+    return null;
+  }
+  return (await db.getConvoContextAnchor(userId, conversationId)) ?? null;
 }
 
 const isStateKey = (key: string) => findContextSource(key)?.kind === 'state';

@@ -1,6 +1,4 @@
 import { logger } from '@librechat/data-schemas';
-import type { LocatorTraversalReporter } from '../../protection/diagnostics';
-import type { ContextEntry, TurnContextAgent } from './registry';
 import type {
   ResolveMCPConfig,
   ToolGroupReaders,
@@ -8,16 +6,19 @@ import type {
   TurnContextDb,
   TurnContextRequest,
 } from './prepare';
+import type { LocatorTraversalReporter } from '../../protection/diagnostics';
+import type { ContextEntry, TurnContextAgent } from './registry';
 import type { TurnContextMessage } from './anchor';
+import type { TurnContextPin } from './pin';
 import type { ToolPlan } from './tools';
+import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
-import { applyTurnContext, readEntries, renderAnchor } from './anchor';
-import { readConversationAnchor, sampleToolGroups } from './prepare';
 import { isStableContextEnabled } from '../promptCache';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { sampleToolGroups } from './prepare';
 import { planTools } from './tools';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
-type RunAgent = TurnContextAgent;
 
 /** The request fields a resume reads, with the filters of the content inspection. */
 export interface ResumeRequest extends TurnContextRequest {
@@ -35,20 +36,9 @@ export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor'> {
   ) => Promise<Pick<TurnContextMessage, 'contextAnchor'>[] | null | undefined>;
 }
 
-/** What a HITL pause keeps of the turn context, so the resumed run renders the same system prompt. */
-export interface TurnContextPin {
-  /** The message whose summary the segment starts after; null for the conversation. */
-  messageId: string | null;
-  /** The anchor itself while this turn's segment may not be stored yet. */
-  anchor?: ContextEntry[];
-  withheld: string[];
-  /** The branch reaches deferred tools through the dispatcher. */
-  dispatch?: boolean;
-}
-
 /** The pinned context of a paused turn, read back for its resumed run. */
 export interface ResumedTurnContext {
-  primary: RunAgent;
+  primary: TurnContextAgent;
   block: string;
   memoryTexts: string[];
   pending?: PendingContextAnchor;
@@ -71,7 +61,7 @@ export async function prepareResumedTurnContext({
   readers = {},
 }: {
   req: ResumeRequest;
-  agent: RunAgent | null | undefined;
+  agent: TurnContextAgent | null | undefined;
   conversationId?: string;
   pin?: TurnContextPin | null;
   db: ResumeDb;
@@ -119,7 +109,7 @@ export async function prepareResumedTurnContext({
   } catch (error) {
     logger.warn(
       '[turnContext] Failed to read the paused turn context; the prompt stays live',
-      error,
+      getSafeErrorMetadata(error),
     );
     return undefined;
   }

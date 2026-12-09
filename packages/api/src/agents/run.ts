@@ -168,8 +168,8 @@ import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hi
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
-import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
+import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';

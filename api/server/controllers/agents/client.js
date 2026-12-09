@@ -25,6 +25,7 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  normalizeAdditionalInstructions,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -2404,7 +2405,7 @@ class AgentClient extends BaseClient {
     /** Normalize instruction fields before applying per-run context. */
     const normalizeInstructions = (agent) => {
       agent.instructions = agent.instructions?.trim() || undefined;
-      agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+      normalizeAdditionalInstructions(agent);
       return agent;
     };
 
@@ -5634,7 +5635,7 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map(async (agent) => {
             agent.instructions = agent.instructions?.trim() || undefined;
-            agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+            normalizeAdditionalInstructions(agent);
             const scopedContext = resumeScopedContext.get(agent.id);
             await applyContextToAgent({
               agent,
@@ -5743,7 +5744,7 @@ class AgentClient extends BaseClient {
               );
               for (const agent of unvalidatedAgents) {
                 agent.instructions = agent.instructions?.trim() || undefined;
-                agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+                normalizeAdditionalInstructions(agent);
                 const scopedContext = lateScopedContext.get(agent.id);
                 await applyContextToAgent({
                   agent,

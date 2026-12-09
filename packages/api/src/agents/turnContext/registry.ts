@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
-import { canonicalJson } from './canonical';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
-import type { ContextAgent } from '../systemParts';
-import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
-import { agentHasInlineMemoryTools, formatMemoryContext } from '../memory';
-import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
-import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
-import { ContextPartKeys } from '../systemParts';
 import type { AgentContentInput } from '~/protection/adapters/submissions';
 import type { LiveToolGroups, ToolPlanAgent } from './tools';
+import type { ContextAgent } from '../systemParts';
+import { agentHasInlineMemoryTools, formatMemoryContext } from '../memory';
+import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
+import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { generateArtifactsPrompt } from '~/prompts';
+import { ContextPartKeys } from '../systemParts';
+import { canonicalJson } from './canonical';
 import { toolGroupSource } from './tools';
 
 /** One source state; `value` null means the source is switched off. */

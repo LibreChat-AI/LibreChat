@@ -5,6 +5,7 @@ import {
   contributeContext,
   assembleSystemPrompt,
   sdkCachesConversationBlock,
+  normalizeAdditionalInstructions,
 } from './systemParts';
 
 describe('contributeContext', () => {
@@ -15,6 +16,22 @@ describe('contributeContext', () => {
     contributeContext(agent, ContextPartKeys.project, 'Project');
     contributeContext(agent, ContextPartKeys.artifacts, 'Artifacts');
     expect(agent.additional_instructions).toBe('Project\n\nGuard\n\nArtifacts\n\nSkills');
+  });
+});
+
+describe('normalizeAdditionalInstructions', () => {
+  it('trims the init block before the request parts only where upstream trimmed the tail', () => {
+    /** Responses and OpenAI-compatible runs joined the untrimmed tail with the run context. */
+    const responses: ContextAgent = {};
+    contributeContext(responses, ContextPartKeys.temporal, 'Today\n');
+    contributeContext(responses, ContextPartKeys.memory, 'Memory');
+    expect(responses.additional_instructions).toBe('Today\n\n\nMemory');
+
+    const chat: ContextAgent = {};
+    contributeContext(chat, ContextPartKeys.temporal, 'Today\n');
+    normalizeAdditionalInstructions(chat);
+    contributeContext(chat, ContextPartKeys.memory, 'Memory');
+    expect(chat.additional_instructions).toBe('Today\n\nMemory');
   });
 });
 
