@@ -1942,6 +1942,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           authoredSkills: job.metadata?.authoredSkills,
           // The branch's earlier skills (captured at pause), re-primed with the paused turn's.
           invokedSkills: job.metadata?.invokedSkills,
+          turnContextPin: job.metadata?.turnContextPin,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
           // An owner's resume keeps following the mode they choose; an unattended run's does not.

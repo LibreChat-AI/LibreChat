@@ -228,9 +228,7 @@ export function prepareOpenAIRunPrompt(
           mcpManager: contextParams.mcpManager,
           configServers: contextParams.configServers,
           user: contextParams.user,
-          sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
-            .filter(Boolean)
-            .join('\n\n'),
+          runContext: { memory: memoryContext, agentFiles: agentScopedContext.get(runAgent.id) },
         });
       }),
     );

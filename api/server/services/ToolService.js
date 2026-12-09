@@ -947,6 +947,7 @@ async function loadToolDefinitionsWrapper({
       rawServerNames: mcpRawServerNames,
       accessibleServerNames: defsAccessibleServerNames,
       mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+      config: appConfig,
     },
     {
       isBuiltInTool,
@@ -1057,6 +1058,7 @@ async function loadToolDefinitionsWrapper({
           rawServerNames: mcpRawServerNames,
           accessibleServerNames: defsAccessibleServerNames,
           mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+          config: appConfig,
         },
         {
           isBuiltInTool,
@@ -1723,6 +1725,7 @@ async function loadAgentTools({
  * @param {string} [params.conversationId] - Resolved conversation identity for this request
  * @param {boolean} [params.actionsEnabled] - Whether the actions capability is enabled
  * @param {readonly string[]} [params.accessibleMcpServerNames] - COMPLETE accessible-server audit resolved at initialization
+ * @param {import('@librechat/agents').ToolDispatchOptions} [params.toolDispatch] - The agent's dispatcher policy when it reaches deferred tools through the SDK's dispatcher
  * @returns {Promise<{ loadedTools: Array, configurable: Object }>}
  */
 async function loadToolsForExecution({
@@ -1750,6 +1753,7 @@ async function loadToolsForExecution({
   actionsEnabled,
   accessibleMcpServerNames,
   runFileCodeExecutionContext,
+  toolDispatch,
 }) {
   const appConfig = req.config;
   const allLoadedTools = [];
@@ -1875,9 +1879,11 @@ async function loadToolsForExecution({
   );
 
   if (isToolSearch && toolRegistry) {
+    /** With the dispatcher, found tools stay deferred: results carry their schemas. */
     const toolSearchTool = createToolSearch({
       mode: 'local',
       toolRegistry,
+      toolDispatch,
     });
     allLoadedTools.push(toolSearchTool);
     configurable.toolRegistry = toolRegistry;

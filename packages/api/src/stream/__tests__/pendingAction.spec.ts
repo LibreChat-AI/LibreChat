@@ -253,6 +253,7 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
             { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
           ],
           invokedSkills: ['earlier-skill'],
+          turnContextPin: { messageId: 'summary-1', withheld: [] },
         }),
       ).toBe(true);
 
@@ -260,6 +261,7 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       expect(paused?.status).toBe('requires_action');
       expect(paused?.metadata.discoveredTools).toEqual(['save_issue_mcp_linear']);
       expect(paused?.metadata.invokedSkills).toEqual(['earlier-skill']);
+      expect(paused?.metadata.turnContextPin).toEqual({ messageId: 'summary-1', withheld: [] });
       expect(paused?.metadata.authoredSkills).toEqual([
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ]);

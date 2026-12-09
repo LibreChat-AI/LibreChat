@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
 import { agentFadingContextDefinition } from './fading';
+import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
@@ -63,6 +64,10 @@ const messageSchema: Schema<IMessage> = new Schema(
     privateText: { type: String, select: false },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
+    /** Server-written only (`saveMessage` metadata, `setMessageContextAnchor`); may hold memory
+     *  text, so both stay out of ordinary reads, shares and forks. */
+    contextUpdates: { type: [contextEntrySchema], select: false, default: undefined },
+    contextAnchor: { type: [contextEntrySchema], select: false, default: undefined },
     isCreatedByUser: {
       type: Boolean,
       required: true,
