@@ -141,3 +141,5 @@ export * from './compactionHistory';
 export * from './playground';
 export * from './memory';
 export * from './types/discord';
+
+export * from './protectionPolicy';
