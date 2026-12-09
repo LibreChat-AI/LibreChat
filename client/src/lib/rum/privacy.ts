@@ -34,6 +34,9 @@ const CREDENTIAL_ROUTES = [
   /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
+  // The current user's profile: email, name, username and provider ids.
+  // Express also serves it with a doubled trailing slash, as /api/user//.
+  /\/api\/user\/{0,2}$/i,
   /\/api\/user\/(?:verify|email)(?:\/|$)/i,
   /\/api\/user\/(?:plugins|delete)\/?$/i,
   /\/api\/admin\/(?:login|oauth|config)(?:\/|$)/i,
