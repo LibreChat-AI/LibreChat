@@ -45,7 +45,7 @@ const SHARE_SETTLE_ATTEMPTS = 5;
 
 /** Reloads a share until its version holds across the read of its messages. A writer can fence
  *  a share that was unfenced when loaded, so every share is rechecked. */
-async function loadSettledShare<T extends { _id?: unknown; __v?: number }>(
+async function loadSettledShare<T extends { _id?: Types.ObjectId; __v?: number }>(
   SharedLink: Model<t.ISharedLink>,
   load: () => Promise<T | null>,
 ): Promise<T | null> {
@@ -54,9 +54,7 @@ async function loadSettledShare<T extends { _id?: unknown; __v?: number }>(
     if (!share) {
       return null;
     }
-    const current = await SharedLink.findOne({ _id: share._id as Types.ObjectId })
-      .select('__v')
-      .lean();
+    const current = await SharedLink.findOne({ _id: share._id }).select('__v').lean();
     if (!current) {
       return null;
     }
@@ -460,24 +458,21 @@ function buildSharedLinksCursorClauses(
     /* Descending puts the titleless rows last, so only their own tail remains;
        ascending puts them first, so every titled row still follows. */
     return descending
-      ? [{ [sortBy]: null, _id: boundaryId } as QueryFilter<t.ISharedLink>]
-      : [
-          { [sortBy]: null, _id: boundaryId } as QueryFilter<t.ISharedLink>,
-          { [sortBy]: { $ne: null } } as QueryFilter<t.ISharedLink>,
-        ];
+      ? [{ [sortBy]: null, _id: boundaryId }]
+      : [{ [sortBy]: null, _id: boundaryId }, { [sortBy]: { $ne: null } }];
   }
 
   const primaryValue = sortBy === 'createdAt' ? new Date(cursor.primary) : cursor.primary;
   const clauses: QueryFilter<t.ISharedLink>[] = [
-    { [sortBy]: { [op]: primaryValue } } as QueryFilter<t.ISharedLink>,
-    { [sortBy]: primaryValue, _id: boundaryId } as QueryFilter<t.ISharedLink>,
+    { [sortBy]: { [op]: primaryValue } },
+    { [sortBy]: primaryValue, _id: boundaryId },
   ];
 
   /* `$lt`/`$gt` are type-bracketed: compared against a string they never match a
      missing field. Descending sorts those rows after every title, so they need a
      clause of their own or the page after the last title comes back empty. */
   if (descending && typeof primaryValue === 'string') {
-    clauses.push({ [sortBy]: null } as QueryFilter<t.ISharedLink>);
+    clauses.push({ [sortBy]: null });
   }
 
   return clauses;
@@ -574,7 +569,7 @@ function snapshotMatchesCurrentVersion(
  */
 async function enrichSnapshotDeliveryPaths(
   mongoose: typeof import('mongoose'),
-  share: t.ISharedLink & { messages: t.IMessage[] },
+  share: Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] },
 ): Promise<{ snapshots: t.SharedFileSnapshot[]; changed: boolean }> {
   const existing = share.fileSnapshots ?? [];
   const missingIds = new Set(
@@ -1316,17 +1311,15 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ? SharedLink.findOne({ _id: shareObjectId, ...activeExpirationFilter<t.ISharedLink>() })
         : SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() });
 
-      const share = await loadSettledShare(
-        SharedLink,
-        () =>
-          query
-            .clone()
-            .populate({
-              path: 'messages',
-              select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
-            })
-            .select(includeSpec ? '+spec' : '')
-            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      const share = await loadSettledShare(SharedLink, () =>
+        query
+          .clone()
+          .populate({
+            path: 'messages',
+            select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
+          })
+          .select(includeSpec ? '+spec' : '')
+          .lean<Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] }>(),
       );
 
       if (!share?.conversationId) {
@@ -1489,7 +1482,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           query.$and = [
             {
               $or: buildSharedLinksCursorClauses(cursor, sortBy, sortDirection === 'desc'),
-            } as QueryFilter<t.ISharedLink>,
+            },
           ];
         } else {
           query[sortBy] = { [op]: pageParam };
@@ -1512,7 +1505,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             };
           }
 
-          const conversationIds = searchResults.hits.map((hit) => hit.conversationId as string);
+          const conversationIds = searchResults.hits.flatMap(({ conversationId }) =>
+            typeof conversationId === 'string' ? [conversationId] : [],
+          );
           query['conversationId'] = { $in: conversationIds };
         } catch (searchError) {
           logger.error('[getSharedLinks] Meilisearch error', {
@@ -2094,15 +2089,13 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   ): Promise<t.SharedFileSnapshot | t.SharedFileSnapshot[] | null> {
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
-      const share = await loadSettledShare(
-        SharedLink,
-        () =>
-          SharedLink.findOne({
-            shareId,
-            ...activeExpirationFilter<t.ISharedLink>(),
-          })
-            .populate({ path: 'messages', select: '-_id -__v -user' })
-            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      const share = await loadSettledShare(SharedLink, () =>
+        SharedLink.findOne({
+          shareId,
+          ...activeExpirationFilter<t.ISharedLink>(),
+        })
+          .populate({ path: 'messages', select: '-_id -__v -user' })
+          .lean<Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] }>(),
       );
 
       if (!share) {

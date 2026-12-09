@@ -116,7 +116,7 @@ const assignCapPattern = /^assign:configs:(?:user|group|role)$/;
  * Runtime validator for the full `SystemCapability` union:
  * base capabilities, section-level config capabilities, and config assignment capabilities.
  */
-export function isValidCapability(value: string): boolean {
+export function isValidCapability(value: string): value is SystemCapability {
   return (
     baseCapabilitySet.has(value) || sectionCapPattern.test(value) || assignCapPattern.test(value)
   );

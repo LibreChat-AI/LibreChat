@@ -79,15 +79,18 @@ describe('Role-based Permissions Integration', () => {
     });
 
     test('should not include role principal for user without role', async () => {
-      const regularUser = await User.create({
+      const userId = new mongoose.Types.ObjectId();
+      await User.create({
+        _id: userId,
         name: 'Regular User',
         email: 'user@test.com',
         provider: 'local',
-        role: null as unknown as string, // Explicitly set to null to override default
+        // @ts-expect-error Deliberately bypass the default with a legacy null role.
+        role: null, // Explicitly set to null to override default
       });
 
       const principals = await methods.getUserPrincipals({
-        userId: regularUser._id as mongoose.Types.ObjectId,
+        userId,
       });
 
       // Should only have user and public principals

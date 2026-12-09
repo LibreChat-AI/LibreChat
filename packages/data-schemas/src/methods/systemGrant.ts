@@ -2,7 +2,11 @@ import { PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { Types, Model, ClientSession, QueryFilter } from 'mongoose';
 import type { ISystemGrant, SystemGrantMove } from '~/types';
 import type { SystemCapability } from '~/types/admin';
-import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities';
+import {
+  SystemCapabilities,
+  CapabilityImplications,
+  isValidCapability,
+} from '~/admin/capabilities';
 import { normalizePrincipalId, principalClauses } from '~/utils/principal';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { getSafeErrorFields } from '~/utils/errors';
@@ -21,7 +25,9 @@ for (const [broad, implied] of Object.entries(CapabilityImplications)) {
   }
 }
 
-const baseCapabilityValues = new Set<string>(Object.values(SystemCapabilities));
+const baseCapabilityValues = new Map<string, BaseSystemCapability>(
+  Object.values(SystemCapabilities).map((capability) => [capability, capability]),
+);
 
 /**
  * For a section/assignment capability like `manage:configs:endpoints` or
@@ -40,15 +46,17 @@ function getParentCapabilities(capability: string): SystemCapability[] {
   }
   const parent = capability.slice(0, lastColon);
   const parents: SystemCapability[] = [];
-  if (baseCapabilityValues.has(parent)) {
-    parents.push(parent as BaseSystemCapability);
-    const implied = reverseImplications[parent as keyof typeof reverseImplications];
+  const base = baseCapabilityValues.get(parent);
+  if (base != null) {
+    parents.push(base);
+    const implied = reverseImplications[base];
     if (implied) {
       parents.push(...implied);
     }
   }
   if (parent === SystemCapabilities.READ_CONFIGS) {
-    parents.push(`manage:configs:${capability.slice(lastColon + 1)}` as SystemCapability);
+    const manage = `manage:configs:${capability.slice(lastColon + 1)}`;
+    if (isValidCapability(manage)) parents.push(manage);
   }
   return parents;
 }
@@ -287,8 +295,8 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
           p.principalType !== PrincipalType.PUBLIC && p.principalId != null,
       )
       .map((p) => ({
-        principalType: p.principalType as PrincipalType,
-        principalId: normalizePrincipalId(p.principalId, p.principalType as PrincipalType),
+        principalType: p.principalType,
+        principalId: normalizePrincipalId(p.principalId, p.principalType),
       }));
 
     if (!principalsQuery.length || !capabilities.length) {
@@ -296,7 +304,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     }
 
     const allCaps = new Set<SystemCapability>([
-      ...(capabilities as SystemCapability[]),
+      ...capabilities,
       ...capabilities.flatMap(
         (cap) => reverseImplications[cap as keyof typeof reverseImplications] ?? [],
       ),

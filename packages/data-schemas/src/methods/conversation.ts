@@ -945,7 +945,7 @@ export function createConversationMethods(
 
   /** Child threads are durable execution records, not user-navigable conversations. */
   function getHumanConversationFilter(): QueryFilter<IConversation> {
-    return { subagentThread: { $exists: false } } as QueryFilter<IConversation>;
+    return { subagentThread: { $exists: false } };
   }
 
   /**
@@ -4149,9 +4149,9 @@ export function createConversationMethods(
     const pageSize = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), MAX_CONVO_PAGE_SIZE)
       : DEFAULT_CONVO_PAGE_SIZE;
-    const filters: QueryFilter<IConversation>[] = [{ user } as QueryFilter<IConversation>];
+    const filters: QueryFilter<IConversation>[] = [{ user }];
     if (isArchived) {
-      filters.push({ isArchived: true } as QueryFilter<IConversation>);
+      filters.push({ isArchived: true });
     } else {
       /* `false` or missing, as two index points: a sorted list then merges two index-only
          scans. An `$exists: false` branch had to fetch its rows, and the merge ordered a
@@ -4160,11 +4160,11 @@ export function createConversationMethods(
          out, as before, and is checked after the merge. */
       filters.push({
         isArchived: { $in: [false, null], $not: { $type: 'null' } },
-      } as QueryFilter<IConversation>);
+      });
     }
 
     if (pinned) {
-      filters.push({ pinned: true } as QueryFilter<IConversation>);
+      filters.push({ pinned: true });
     }
 
     if (Array.isArray(tags) && tags.length > 0) {
@@ -4172,28 +4172,28 @@ export function createConversationMethods(
       filters.push({
         tags: { $in: tags },
         'tags.0': { $exists: true },
-      } as QueryFilter<IConversation>);
+      });
     }
 
     if (projectId === 'unassigned') {
       /* `null` already matches a missing field; the `$exists` branch only made the planner
          fetch every row twice. */
-      filters.push({ chatProjectId: null } as QueryFilter<IConversation>);
+      filters.push({ chatProjectId: null });
     } else if (projectId) {
-      filters.push({ chatProjectId: projectId } as QueryFilter<IConversation>);
+      filters.push({ chatProjectId: projectId });
     }
 
     /* Ranges are half-open on purpose: the caller sends the start of the window it
        means, and "since midnight" must not depend on how the clock rounds. */
     if (updatedAfter instanceof Date && !Number.isNaN(updatedAfter.getTime())) {
-      filters.push({ updatedAt: { $gte: updatedAfter } } as QueryFilter<IConversation>);
+      filters.push({ updatedAt: { $gte: updatedAfter } });
     }
     if (createdAfter instanceof Date && !Number.isNaN(createdAfter.getTime())) {
-      filters.push({ createdAt: { $gte: createdAfter } } as QueryFilter<IConversation>);
+      filters.push({ createdAt: { $gte: createdAfter } });
     }
 
     if (Array.isArray(endpoints) && endpoints.length > 0) {
-      filters.push({ endpoint: { $in: endpoints } } as QueryFilter<IConversation>);
+      filters.push({ endpoint: { $in: endpoints } });
     }
 
     const SharedLink = mongoose.models.SharedLink;
@@ -4242,7 +4242,7 @@ export function createConversationMethods(
         }
         filters.push({
           conversationId: { $in: [...matchingIds] },
-        } as QueryFilter<IConversation>);
+        });
       } catch (error) {
         logger.error('[getConvosByCursor] Error during meiliSearch', error);
         throw new Error('Error during meiliSearch');
@@ -4339,7 +4339,7 @@ export function createConversationMethods(
           }
         }
 
-        cursorFilter = { $or: clauses } as QueryFilter<IConversation>;
+        cursorFilter = { $or: clauses };
         /* A disjunction yields no index bounds, so without this every later page rescanned
            the list from its top and discarded the rows already shown. Each clause above lies
            on one side of the boundary's sort value; stating that side as a plain range lets
@@ -4356,7 +4356,7 @@ export function createConversationMethods(
           range = { [finalSortBy]: null, [secondaryField]: { [inclusive]: secondaryValue } };
         }
         if (range) {
-          cursorFilter = { $and: [cursorFilter, range] } as QueryFilter<IConversation>;
+          cursorFilter = { $and: [cursorFilter, range] };
         }
       } catch {
         logger.warn('[getConvosByCursor] Invalid cursor format, starting from beginning');
@@ -4366,8 +4366,7 @@ export function createConversationMethods(
       }
     }
 
-    const query: QueryFilter<IConversation> =
-      filters.length === 1 ? filters[0] : ({ $and: filters } as QueryFilter<IConversation>);
+    const query: QueryFilter<IConversation> = filters.length === 1 ? filters[0] : { $and: filters };
 
     try {
       const sortOrder: 1 | -1 = finalSortDirection === 'asc' ? 1 : -1;
@@ -4542,7 +4541,7 @@ export function createConversationMethods(
           getVisibleConversationRetentionFilter(),
           getHumanConversationFilter(),
         ],
-      } as QueryFilter<IConversation>)
+      })
         /* Search only needs conversation metadata; the embedded `messages` id array can hold
            thousands of entries per conversation and is never read from these rows. */
         .select('-messages')
@@ -4993,7 +4992,7 @@ export function createConversationMethods(
           getVisibleConversationRetentionFilter(),
           getHumanConversationFilter(),
         ],
-      } as QueryFilter<IConversation>;
+      };
 
       const snapshotBoundary = await Conversation.findOne(filter)
         .select('_id')

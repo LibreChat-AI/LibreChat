@@ -189,7 +189,7 @@ function validateProjectInstructions(
 function sanitizeProjectInput(
   input: CreateChatProjectInput,
   limits?: Partial<ChatProjectLimits>,
-): CreateChatProjectInput {
+): { name: string; description: string; instructions: string } {
   const { maxDescriptionLength } = resolveChatProjectLimits(limits);
   return {
     name: input.name.trim().slice(0, MAX_CHAT_PROJECT_NAME_LENGTH),
@@ -276,10 +276,10 @@ function createCursorFilter(
    * include the null bucket explicitly, otherwise empty projects never paginate.
    */
   if (sortBy === 'lastConversationAt' && sortDirection === 'desc' && primary instanceof Date) {
-    branches.push({ lastConversationAt: null } as QueryFilter<IChatProjectDocument>);
+    branches.push({ lastConversationAt: null });
   }
 
-  return { $or: branches } as QueryFilter<IChatProjectDocument>;
+  return { $or: branches };
 }
 
 function visibleProjectConversationFilter(
@@ -292,7 +292,7 @@ function visibleProjectConversationFilter(
       { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
       buildRetentionVisibilityFilter<IConversation>(),
     ],
-  } as QueryFilter<IConversation>;
+  };
 }
 
 function projectStatsSnapshotFilter(
@@ -459,8 +459,8 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     };
     const cap = limits?.maxProjectsPerUser;
     if (cap == null) {
-      const project = await ChatProject.create(fields as Partial<IChatProjectDocument>);
-      return project.toObject() as IChatProject;
+      const project = await ChatProject.create(fields);
+      return project.toObject<IChatProject>();
     }
     await ensureSlotIndex();
     /* Every project counts against the cap, including ones created before it was set (which
@@ -488,8 +488,8 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         const project = await ChatProject.create({
           ...fields,
           slot,
-        } as Partial<IChatProjectDocument>);
-        return project.toObject() as IChatProject;
+        });
+        return project.toObject<IChatProject>();
       } catch (error) {
         if (!isSlotConflict(error)) {
           throw error;
@@ -537,8 +537,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       filters.push(cursorFilter);
     }
 
-    const query =
-      filters.length === 1 ? filters[0] : ({ $and: filters } as QueryFilter<IChatProjectDocument>);
+    const query = filters.length === 1 ? filters[0] : { $and: filters };
     const projects = await ChatProject.aggregate<ProjectLean>([
       { $match: query },
       { $sort: { [sortBy]: sortOrder, _id: sortOrder } },

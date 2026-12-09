@@ -974,7 +974,7 @@ describe('Message Operations', () => {
         const query = original(...args);
         const execute = query.exec.bind(query);
         query.exec = async () => {
-          if (inject && (args[0] as unknown as Record<string, unknown>)?.__v != null) {
+          if (inject && query.getFilter().__v != null) {
             inject = false;
             await updateToolCallResult({
               userId: 'user123',
@@ -1700,7 +1700,8 @@ describe('Message Operations', () => {
     });
 
     it('should throw an error for unauthenticated user', async () => {
-      mockCtx.userId = null as unknown as string;
+      // @ts-expect-error Exercise an unauthenticated request.
+      mockCtx.userId = null;
       await expect(saveMessage(mockCtx, mockMessageData)).rejects.toThrow('User not authenticated');
     });
 
@@ -5684,38 +5685,38 @@ describe('Message Operations', () => {
       conversationId,
       user,
       pageSize = 25,
-      cursor = null as string | null,
+      cursor = null,
       sortBy = 'createdAt',
       sortDirection = 'desc',
     }: {
       conversationId: string;
       user: string;
       pageSize?: number;
-      cursor?: string | null;
+      cursor?: string | Date | null;
       sortBy?: string;
       sortDirection?: string;
     }) => {
       const sortOrder = sortDirection === 'asc' ? 1 : -1;
-      const sortField = ['createdAt', 'updatedAt'].includes(sortBy) ? sortBy : 'createdAt';
+      const sortField = sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt';
       const cursorOperator = sortDirection === 'asc' ? '$gt' : '$lt';
 
       const filter: Record<string, unknown> = { conversationId, user };
       if (cursor) {
-        filter[sortField] = { [cursorOperator]: new Date(cursor) };
+        filter[sortField] = {
+          [cursorOperator]: cursor instanceof Date ? cursor : new Date(cursor),
+        };
       }
 
       const messages = await Message.find(filter)
         .sort({ [sortField]: sortOrder })
         .limit(pageSize + 1)
-        .lean();
+        .lean<Array<IMessage & { createdAt: Date; updatedAt: Date }>>();
 
-      let nextCursor: string | null = null;
+      let nextCursor: Date | null = null;
       if (messages.length > pageSize) {
         messages.pop(); // Remove extra item used to detect next page
         // Create cursor from the last RETURNED item (not the popped one)
-        nextCursor = (messages[messages.length - 1] as unknown as Record<string, unknown>)[
-          sortField
-        ] as string;
+        nextCursor = messages[messages.length - 1][sortField];
       }
 
       return { messages, nextCursor };
@@ -5941,7 +5942,7 @@ describe('Message Operations', () => {
       }
 
       // Fetch with pageSize 1
-      let cursor: string | null = null;
+      let cursor: Date | null = null;
       const allMessages: unknown[] = [];
 
       for (let page = 0; page < 5; page++) {

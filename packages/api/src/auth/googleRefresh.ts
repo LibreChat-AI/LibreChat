@@ -210,9 +210,9 @@ async function resolveAdminUser(
     }
   }
 
-  const filter = (
-    options.tenantId ? { googleId, tenantId: options.tenantId } : { googleId }
-  ) as QueryFilter<IUser>;
+  const filter: QueryFilter<IUser> = options.tenantId
+    ? { googleId, tenantId: options.tenantId }
+    : { googleId };
   const matches = await deps.findUsers(filter, SAFE_USER_PROJECTION, {
     sort: { updatedAt: -1 },
     limit: 2,

@@ -144,7 +144,7 @@ function applyTenantFilter(
   filter: QueryFilter<IUser>,
   tenantId: string | undefined,
 ): QueryFilter<IUser> {
-  return tenantId ? ({ ...filter, tenantId } as QueryFilter<IUser>) : filter;
+  return tenantId ? { ...filter, tenantId } : filter;
 }
 
 async function findLatestAdminUser(
@@ -212,8 +212,7 @@ async function resolveAdminUser(
   }
 
   const issuerBound = getIssuerBoundConditions('openidId', openidId, normalizedIssuer);
-  const filters =
-    issuerBound.length > 0 ? issuerBound : ([{ openidId }] as Array<QueryFilter<IUser>>);
+  const filters = issuerBound.length > 0 ? issuerBound : [{ openidId }];
 
   return findLatestAdminUser(deps, filters, expectedTenantId);
 }

@@ -217,7 +217,8 @@ describe('User personalization', () => {
       User.create({
         email: 'invalid-stateful-default@example.com',
         provider: 'local',
-        personalization: { statefulCodeEnvironment: 'agent' as unknown as 'agent-user' },
+        // @ts-expect-error Exercise the historical value that the migration normalizes.
+        personalization: { statefulCodeEnvironment: 'agent' },
       }),
     ).rejects.toThrow();
   });
@@ -477,7 +478,7 @@ describe('User Methods - Database Tests', () => {
         },
       );
 
-      const balance = await Balance.findOne({ user: userId as unknown as mongoose.Types.ObjectId });
+      const balance = await Balance.findOne({ user: userId.toString() });
       expect(balance).toBeDefined();
       expect(balance?.tokenCredits).toBe(1000);
       expect(balance?._id.toString()).toBe(userId.toString());
@@ -507,7 +508,7 @@ describe('User Methods - Database Tests', () => {
       const created = result.ok ? result.value : null;
       expect(created).toEqual(expect.objectContaining({ email: 'first@example.com' }));
       const balance = await Balance.findOne({
-        user: created?._id as mongoose.Types.ObjectId | undefined,
+        user: created?._id?.toString(),
       });
       expect(balance?.tokenCredits).toBe(500);
     });
@@ -2718,15 +2719,19 @@ describe('private response cleanup before account deletion', () => {
     const original = (await model.findOne({ userId, responseId: 'response-0' }).lean())!;
     const { _id: _originalId, ...fields } = original;
     await runAsSystem(async () => {
-      await model.create([
-        { ...fields, tenantId: '', responseId: 'empty-tenant', requestKey: 'empty-tenant' },
-        {
-          ...fields,
-          tenantId: null as unknown as string,
-          responseId: 'null-tenant',
-          requestKey: 'null-tenant',
-        },
-      ]);
+      await model.create({
+        ...fields,
+        tenantId: '',
+        responseId: 'empty-tenant',
+        requestKey: 'empty-tenant',
+      });
+      await model.create({
+        ...fields,
+        // @ts-expect-error Exercise a legacy tenantless row with an explicit null.
+        tenantId: null,
+        responseId: 'null-tenant',
+        requestKey: 'null-tenant',
+      });
       await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
       expect(await model.countDocuments({ userId, tenantId: { $in: [null, ''] } })).toBe(0);
       expect(await model.countDocuments({ userId, tenantId: 'another-tenant' })).toBe(1);

@@ -713,7 +713,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const Message = mongoose.models.Message as Model<IMessage>;
     const anchor = await Message.findOne({
       ...fixedAnchor(scope),
-      messageId: { $type: 'string', $nin: ['', Constants.NO_PARENT as Constants.NO_PARENT] },
+      messageId: { $type: 'string', $nin: ['', String(Constants.NO_PARENT)] },
     })
       .sort({ createdAt: -1, _id: -1 })
       .select('messageId -_id')

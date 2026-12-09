@@ -313,11 +313,9 @@ describe('author sort over a cached order', () => {
       limit: 3,
     });
     const boundary = first.data[first.data.length - 1];
+    if (typeof boundary.id !== 'string') throw new Error('Expected a boundary agent ID');
     // Renamed so that a rebuilt order would place it near the end and resume past everyone else.
-    await Agent.updateOne(
-      { id: boundary.id as string },
-      { $set: { support_contact: { name: 'zzz last' } } },
-    );
+    await Agent.updateOne({ id: boundary.id }, { $set: { support_contact: { name: 'zzz last' } } });
     store.entries.clear();
 
     const second = await methods.getListAgentsByAccess({
@@ -621,7 +619,8 @@ describe('author sort over a cached order', () => {
       limit: 3,
     });
     const boundary = first.data[first.data.length - 1].id;
-    await Agent.deleteOne({ id: boundary as string });
+    if (typeof boundary !== 'string') throw new Error('Expected a boundary agent ID');
+    await Agent.deleteOne({ id: boundary });
     store.entries.clear();
 
     const second = await methods.getListAgentsByAccess({

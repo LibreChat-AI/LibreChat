@@ -458,10 +458,10 @@ describe('One-hour cache write parity', () => {
       expect(tx.tokenValue as number).toBeCloseTo(-expectedPrompt);
       expect(tx.writeTokens).toBe(-3000);
     }
-    const [bulkBalance, legacyBalance] = (await Promise.all([
-      Balance.findOne({ user: bulkUser }).lean(),
-      Balance.findOne({ user: legacyUser }).lean(),
-    ])) as unknown as Record<string, number>[];
+    const [bulkBalance, legacyBalance] = await Promise.all([
+      Balance.findOne({ user: bulkUser }).lean<{ tokenCredits: number }>().orFail(),
+      Balance.findOne({ user: legacyUser }).lean<{ tokenCredits: number }>().orFail(),
+    ]);
     expect(bulkBalance.tokenCredits).toBeCloseTo(legacyBalance.tokenCredits);
   });
 });

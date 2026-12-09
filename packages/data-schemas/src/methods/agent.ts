@@ -817,18 +817,18 @@ export interface AgentDeps {
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
   /** Resolves ACL principals. Kept inside data-schemas so callers pass plain identity. */
   getUserPrincipals: (params: {
     userId: string | Types.ObjectId;
     role?: string | null;
     idOnTheSource?: string | null;
-  }) => Promise<Array<{ principalType: string; principalId?: string | Types.ObjectId }>>;
+  }) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
   /** Resolves ACL-visible resources. Kept inside data-schemas so callers use logical IDs. */
   findAccessibleResources: (
-    principals: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principals: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
   ) => Promise<Types.ObjectId[]>;
@@ -871,9 +871,11 @@ export interface AgentGraphAccess {
   idOnTheSource?: string | null;
 }
 
-declare const agentGraphAccessContext: unique symbol;
+const agentGraphAccessContext: unique symbol = Symbol('agentGraphAccessContext');
 /** Opaque resolved ACL context. Only data-schemas creates or consumes its contents. */
-export type AgentGraphAccessContext = { readonly [agentGraphAccessContext]: true };
+export type AgentGraphAccessContext = {
+  readonly [agentGraphAccessContext]: Awaited<ReturnType<AgentDeps['getUserPrincipals']>>;
+};
 
 /**
  * Extracts unique MCP server names from tools array.
@@ -1600,7 +1602,7 @@ export function createAgentMethods(
   async function resolveAgentGraphAccess(
     access: AgentGraphAccess,
   ): Promise<AgentGraphAccessContext> {
-    return (await deps.getUserPrincipals(access)) as unknown as AgentGraphAccessContext;
+    return { [agentGraphAccessContext]: await deps.getUserPrincipals(access) };
   }
 
   async function getAgentGraphNodes(
@@ -1648,10 +1650,7 @@ export function createAgentMethods(
     >();
     let visible = agents;
     if (access != null) {
-      const principals = access as unknown as Array<{
-        principalType: string;
-        principalId?: string | Types.ObjectId;
-      }>;
+      const principals = access[agentGraphAccessContext];
       const resourceIds = await deps.findAccessibleResources(
         principals,
         ResourceType.AGENT,

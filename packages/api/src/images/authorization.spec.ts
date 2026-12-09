@@ -704,16 +704,16 @@ describe('createImageAuthorizationMiddleware', () => {
           role: 'USER',
           tenantId: id === VICTIM_ID ? 'tenant-b' : 'tenant-a',
         }));
-        jest
-          .mocked(deps.getAgent)
-          .mockImplementation(async (query) =>
-            query.id === 'agent_abc123' &&
-            (query['avatar.filepath'] as { $in?: string[] } | undefined)?.$in?.includes(
-              `${AGENT_PATH}?manual=true`,
-            )
-              ? { _id: new Types.ObjectId(AGENT_DB_ID) }
-              : null,
-          );
+        jest.mocked(deps.getAgent).mockImplementation(async (query) => {
+          const path = query['avatar.filepath'];
+          return query.id === 'agent_abc123' &&
+            path != null &&
+            typeof path === 'object' &&
+            '$in' in path &&
+            path.$in?.includes(`${AGENT_PATH}?manual=true`)
+            ? { _id: new Types.ObjectId(AGENT_DB_ID) }
+            : null;
+        });
         jest
           .mocked(deps.hasPermission)
           .mockImplementation(

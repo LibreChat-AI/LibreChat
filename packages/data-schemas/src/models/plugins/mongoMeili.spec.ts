@@ -212,7 +212,8 @@ describe('Meilisearch Mongoose plugin', () => {
       user: new mongoose.Types.ObjectId().toString(),
       title: 'Test Conversation',
       endpoint: EModelEndpoint.openAI,
-      expiredAt: null as unknown as Date,
+      // @ts-expect-error Exercise explicit null on the stored expiration field.
+      expiredAt: null,
     });
     await waitForMock(mockAddDocuments);
     expect(mockAddDocuments).toHaveBeenCalled();
@@ -347,7 +348,7 @@ describe('Meilisearch Mongoose plugin', () => {
     );
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
-    expect(savedMessage).not.toHaveProperty('subagentTask');
+    expect(savedMessage?.subagentTask).toBeUndefined();
   });
 
   test('findOneAndUpdate hides its injected private marker from lean results', async () => {
@@ -451,7 +452,7 @@ describe('Meilisearch Mongoose plugin', () => {
       conversationId: new mongoose.Types.ObjectId().toString(),
       user: new mongoose.Types.ObjectId().toString(),
       isCreatedByUser: true,
-      expiredAt: null as unknown as Date,
+      expiredAt: null,
     });
     await waitForMock(mockAddDocuments);
     expect(mockAddDocuments).toHaveBeenCalled();
@@ -1088,7 +1089,7 @@ describe('Meilisearch Mongoose plugin', () => {
         user: 'user-123',
         title: 'Legacy Null Temporary',
         isTemporary: null as unknown as boolean,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: false,
       });
 
@@ -1188,7 +1189,8 @@ describe('Meilisearch Mongoose plugin', () => {
         conversationId: new mongoose.Types.ObjectId().toString(),
         user: new mongoose.Types.ObjectId().toString(),
         isCreatedByUser: true,
-        expiredAt: null as unknown as Date,
+        // @ts-expect-error Exercise explicit null on the stored expiration field.
+        expiredAt: null,
       });
 
       await messageModel.create({
@@ -1196,7 +1198,8 @@ describe('Meilisearch Mongoose plugin', () => {
         conversationId: new mongoose.Types.ObjectId().toString(),
         user: new mongoose.Types.ObjectId().toString(),
         isCreatedByUser: false,
-        expiredAt: null as unknown as Date,
+        // @ts-expect-error Exercise explicit null on the stored expiration field.
+        expiredAt: null,
       });
 
       // Create TTL documents (expiredAt set to a date)
@@ -1254,7 +1257,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Test Conversation',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Run sync which should call processSyncBatch internally
@@ -1425,7 +1428,7 @@ describe('Meilisearch Mongoose plugin', () => {
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       await conversationModel.collection.insertOne({
@@ -1434,7 +1437,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Not Indexed',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       const progress = await conversationModel.getSyncProgress();
@@ -1455,7 +1458,7 @@ describe('Meilisearch Mongoose plugin', () => {
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION - 1,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       const progress = await conversationModel.getSyncProgress();
@@ -1488,7 +1491,7 @@ describe('Meilisearch Mongoose plugin', () => {
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       await conversationModel.collection.insertOne({
@@ -1497,7 +1500,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Syncable Not Indexed',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Insert TTL documents (expiredAt set) - these should NOT be counted
@@ -1539,7 +1542,7 @@ describe('Meilisearch Mongoose plugin', () => {
         isCreatedByUser: true,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       await messageModel.collection.insertOne({
@@ -1549,7 +1552,7 @@ describe('Meilisearch Mongoose plugin', () => {
         isCreatedByUser: false,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Add TTL document - should not affect completion status
@@ -1585,7 +1588,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Test Conversation',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Mock addDocumentsInBatches to fail
@@ -1619,7 +1622,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Test Conversation',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Mock addDocumentsInBatches to succeed but simulate updateMany failure
@@ -1658,7 +1661,7 @@ describe('Meilisearch Mongoose plugin', () => {
         user: new mongoose.Types.ObjectId().toString(),
         isCreatedByUser: true,
         _meiliIndex: false,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       const indexMock = mockIndex();
@@ -1702,7 +1705,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: `Test Conversation ${i}`,
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: false,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         });
       }
 
@@ -1757,7 +1760,7 @@ describe('Meilisearch Mongoose plugin', () => {
         title: 'Existing Conversation',
         endpoint: EModelEndpoint.openAI,
         _meiliIndex: true,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       // Mock MeiliSearch to return 3 documents (1 exists in MongoDB, 2 are orphaned)
@@ -1799,7 +1802,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         });
       }
 
@@ -1849,7 +1852,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 1',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
         {
           conversationId: existingId2,
@@ -1857,7 +1860,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 2',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
       ]);
 
@@ -1905,7 +1908,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 1',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
         {
           conversationId: id2,
@@ -1913,7 +1916,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 2',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
       ]);
 
@@ -1945,7 +1948,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         });
       }
 
@@ -2002,7 +2005,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 1',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
         {
           conversationId: id2,
@@ -2010,7 +2013,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Conversation 2',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
         },
       ]);
 
@@ -2088,7 +2091,7 @@ describe('Meilisearch Mongoose plugin', () => {
         user: new mongoose.Types.ObjectId().toString(),
         isCreatedByUser: true,
         _meiliIndex: true,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       });
 
       mockGetDocuments
@@ -2139,7 +2142,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Old Conversation 1',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: false,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           createdAt: pastDate,
           updatedAt: pastDate,
         },
@@ -2149,7 +2152,7 @@ describe('Meilisearch Mongoose plugin', () => {
           title: 'Old Conversation 2',
           endpoint: EModelEndpoint.openAI,
           _meiliIndex: false,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           createdAt: pastDate,
           updatedAt: pastDate,
         },
@@ -2189,7 +2192,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
           _meiliIndex: false,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           createdAt: pastDate,
           updatedAt: pastDate,
         },
@@ -2199,7 +2202,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: false,
           _meiliIndex: false,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           createdAt: pastDate,
           updatedAt: pastDate,
         },
@@ -2237,7 +2240,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'Missing _meiliIndex',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex is not set (missing/undefined)
         },
         {
@@ -2245,7 +2248,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'Explicit false',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: false,
         },
         {
@@ -2253,7 +2256,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'Already indexed',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: true,
           _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
         },
@@ -2267,14 +2270,14 @@ describe('Meilisearch Mongoose plugin', () => {
 
       // Check that both documents without _meiliIndex=true are now indexed
       const indexedCount = await conversationModel.countDocuments({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: true,
       });
       expect(indexedCount).toBe(3); // All 3 should now be indexed
 
       // Verify documents with missing _meiliIndex were updated
       const docsWithMissingIndex = await conversationModel.countDocuments({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         title: 'Missing _meiliIndex',
         _meiliIndex: true,
       });
@@ -2292,7 +2295,7 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: true,
           _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
         },
@@ -2301,7 +2304,7 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: false,
         },
         {
@@ -2309,7 +2312,7 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex is missing
         },
       ]);
@@ -2337,7 +2340,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'Missing',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex is missing
         },
         {
@@ -2345,7 +2348,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'False',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: false,
         },
         {
@@ -2353,14 +2356,14 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'True',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: true,
         },
       ]);
 
       // Query for documents where _meiliIndex is not true (used in syncWithMeili)
       const unindexedDocs = await conversationModel.find({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: { $ne: true },
       });
 
@@ -2382,7 +2385,7 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex missing
         },
         {
@@ -2390,7 +2393,7 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: false,
         },
         {
@@ -2398,14 +2401,14 @@ describe('Meilisearch Mongoose plugin', () => {
           conversationId: new mongoose.Types.ObjectId().toString(),
           user: new mongoose.Types.ObjectId().toString(),
           isCreatedByUser: true,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex missing
         },
       ]);
 
       // Count documents that should be synced (where _meiliIndex: { $ne: true })
       const toSyncCount = await messageModel.countDocuments({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: { $ne: true },
       });
       expect(toSyncCount).toBe(3); // All 3 should be synced
@@ -2414,7 +2417,7 @@ describe('Meilisearch Mongoose plugin', () => {
 
       // All should now be indexed
       const indexedCount = await messageModel.countDocuments({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: true,
       });
       expect(indexedCount).toBe(3);
@@ -2434,7 +2437,7 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'Missing',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           // _meiliIndex is missing
         },
         {
@@ -2442,14 +2445,14 @@ describe('Meilisearch Mongoose plugin', () => {
           user: new mongoose.Types.ObjectId().toString(),
           title: 'False',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           _meiliIndex: false,
         },
       ]);
 
       // Both should be picked up by the sync query
       const toSync = await conversationModel.find({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: { $ne: true },
       });
       expect(toSync.length).toBe(2);
@@ -2458,7 +2461,7 @@ describe('Meilisearch Mongoose plugin', () => {
 
       // Both should be indexed after sync
       const afterSync = await conversationModel.find({
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         _meiliIndex: true,
       });
       expect(afterSync.length).toBe(2);
@@ -2631,7 +2634,7 @@ describe('Meilisearch Mongoose plugin', () => {
         isCreatedByUser: true,
         _meiliIndex: true,
         _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
       };
       await messageModel.collection.insertMany([
         { ...base, messageId: owned, user: new mongoose.Types.ObjectId().toString() },
@@ -2782,7 +2785,7 @@ describe('Meilisearch Mongoose plugin', () => {
           {
             $set: {
               isTemporary: false,
-              expiredAt: null as unknown as Date,
+              expiredAt: null,
               _meiliIndex: true,
               _meiliIndexVersion: 'v1',
             },

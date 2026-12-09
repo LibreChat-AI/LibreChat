@@ -111,7 +111,7 @@ beforeAll(async () => {
     getActions,
     getSoleOwnedResourceIds,
     getUserPrincipals: async ({ userId }) => [
-      { principalType: 'user', principalId: new mongoose.Types.ObjectId(userId) },
+      { principalType: PrincipalType.USER, principalId: new mongoose.Types.ObjectId(userId) },
     ],
     findAccessibleResources,
     isExternalSkillId: (id) => externalSkillIds.has(id),
@@ -136,7 +136,7 @@ beforeAll(async () => {
   await mongoose.connect(mongoUri);
 
   await AccessRole.create({
-    accessRoleId: AccessRoleIds.AGENT_OWNER as AccessRoleIds.AGENT_OWNER,
+    accessRoleId: String(AccessRoleIds.AGENT_OWNER),
     name: 'Owner',
     description: 'Full control over agents',
     resourceType: ResourceType.AGENT,
@@ -8370,7 +8370,8 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
           resourceId: agentImported._id,
           permBits: OWNER_ACL_BITS,
           grantedBy: nullGranted._id,
-          grantedAt: null as unknown as Date,
+          // @ts-expect-error Mongoose create rejects null; this fixture covers legacy ACL data.
+          grantedAt: null,
         });
         const imported = await AclEntry.create({
           principalType: PrincipalType.USER,

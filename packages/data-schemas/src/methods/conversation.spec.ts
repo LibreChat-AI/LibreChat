@@ -876,7 +876,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Date And Time Test',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: anchor,
           updatedAt: anchor,
@@ -916,7 +916,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Already filed away',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -947,7 +947,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Plain operators only',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: original,
           updatedAt: original,
@@ -1003,7 +1003,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Split archive',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1061,7 +1061,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Perpetually split',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1113,7 +1113,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Archive race',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1200,7 +1200,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'To restore',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1238,7 +1238,7 @@ describe('Conversation Operations', () => {
             user: 'user123',
             title: id,
             endpoint: EModelEndpoint.openAI,
-            expiredAt: null as unknown as Date,
+            expiredAt: null,
             isArchived: false,
             chatProjectId: String(project._id),
             createdAt: when,
@@ -1279,7 +1279,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'legacy chat with no isTemporary',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: anchor,
           updatedAt: anchor,
@@ -1328,7 +1328,7 @@ describe('Conversation Operations', () => {
           user,
           title: 'Living Room Light And Temperature',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           messages: [],
           createdAt: anchor,
@@ -2931,7 +2931,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'chat saved before the retention mode',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived,
           createdAt: anchor,
           updatedAt: anchor,
@@ -3051,13 +3051,15 @@ describe('Conversation Operations', () => {
         updatedAt: new Date(),
       });
 
-      const oldNonTemporaryConvo = await Conversation.create({
-        conversationId: uuidv4(),
+      const oldNonTemporaryConvoId = uuidv4();
+      await Conversation.create({
+        conversationId: oldNonTemporaryConvoId,
         user: 'user123',
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
-        expiredAt: null as unknown as Date,
+        // @ts-expect-error Mongoose create types omit null on the legacy expiration field.
+        expiredAt: null,
         updatedAt: new Date(),
       });
 
@@ -3068,7 +3070,7 @@ describe('Conversation Operations', () => {
         title: 'Legacy Null Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: null,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         updatedAt: new Date(),
         createdAt: new Date(),
       });
@@ -3113,7 +3115,7 @@ describe('Conversation Operations', () => {
       expect(result?.conversations).toHaveLength(3);
       const convoIds = result?.conversations.map((c) => c.conversationId);
       expect(convoIds).toContain(newNonTemporaryConvo.conversationId);
-      expect(convoIds).toContain(oldNonTemporaryConvo.conversationId);
+      expect(convoIds).toContain(oldNonTemporaryConvoId);
       expect(convoIds).toContain(legacyNullNonTemporaryConvoId);
       expect(convoIds).not.toContain(legacyTemporaryConvoId);
       expect(convoIds).not.toContain(expiredRetainedConvo.conversationId);
@@ -3130,13 +3132,15 @@ describe('Conversation Operations', () => {
         updatedAt: new Date(),
       });
 
-      const oldNonTemporaryConvo = await Conversation.create({
-        conversationId: uuidv4(),
+      const oldNonTemporaryConvoId = uuidv4();
+      await Conversation.create({
+        conversationId: oldNonTemporaryConvoId,
         user: 'user123',
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
-        expiredAt: null as unknown as Date,
+        // @ts-expect-error Mongoose create types omit null on the legacy expiration field.
+        expiredAt: null,
         updatedAt: new Date(),
       });
 
@@ -3147,7 +3151,7 @@ describe('Conversation Operations', () => {
         title: 'Legacy Null Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: null,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         updatedAt: new Date(),
         createdAt: new Date(),
       });
@@ -3185,7 +3189,7 @@ describe('Conversation Operations', () => {
 
       const convoIds = [
         { conversationId: newNonTemporaryConvo.conversationId },
-        { conversationId: oldNonTemporaryConvo.conversationId },
+        { conversationId: oldNonTemporaryConvoId },
         { conversationId: legacyNullNonTemporaryConvoId },
         { conversationId: legacyTemporaryConvoId },
         { conversationId: expiredRetainedConvo.conversationId },
@@ -3199,10 +3203,10 @@ describe('Conversation Operations', () => {
 
       const resultIds = result?.conversations.map((c) => c.conversationId);
       expect(resultIds).toContain(newNonTemporaryConvo.conversationId);
-      expect(resultIds).toContain(oldNonTemporaryConvo.conversationId);
+      expect(resultIds).toContain(oldNonTemporaryConvoId);
       expect(resultIds).toContain(legacyNullNonTemporaryConvoId);
       expect(result?.convoMap[newNonTemporaryConvo.conversationId]).toBeDefined();
-      expect(result?.convoMap[oldNonTemporaryConvo.conversationId]).toBeDefined();
+      expect(result?.convoMap[oldNonTemporaryConvoId]).toBeDefined();
       expect(result?.convoMap[legacyNullNonTemporaryConvoId]).toBeDefined();
       expect(result?.convoMap[legacyTemporaryConvoId]).toBeUndefined();
       expect(result?.convoMap[expiredRetainedConvo.conversationId]).toBeUndefined();
@@ -3476,7 +3480,8 @@ describe('Conversation Operations', () => {
       await Conversation.create({
         conversationId: mockConversationData.conversationId,
         user: 'user123',
-        title: null as unknown as string,
+        // @ts-expect-error Exercise a legacy null title that the model accepts at runtime.
+        title: null,
         endpoint: EModelEndpoint.openAI,
       });
 
@@ -4656,7 +4661,7 @@ describe('Conversation Operations', () => {
             select: () => ({ lean: () => Promise.reject(new Error('stepdown')) }),
           };
         }
-        return realFind(filter as QueryFilter<IConversation>);
+        return realFind(filter);
       }) as typeof Conversation.find);
 
       await expect(deleteConvos('user123', { conversationId: parentId })).rejects.toThrow(
@@ -5045,13 +5050,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5282,13 +5282,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5342,13 +5337,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5409,13 +5399,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5479,13 +5464,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5537,13 +5517,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest
         .spyOn(Conversation, 'updateMany')
         .mockImplementationOnce(((
@@ -5592,13 +5567,8 @@ describe('Conversation Operations', () => {
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
-      ) =>
-        originalUpdateMany(
-          filter,
-          update,
-          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
-        );
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
@@ -5644,7 +5614,7 @@ describe('Conversation Operations', () => {
         title: 'legacy chat with no isTemporary',
         endpoint: EModelEndpoint.openAI,
         chatProjectId: projectId,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: false,
         createdAt: anchor,
         updatedAt: anchor,
@@ -5701,7 +5671,7 @@ describe('Conversation Operations', () => {
         title: 'chat being saved',
         endpoint: EModelEndpoint.openAI,
         chatProjectId: projectId,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: false,
         createdAt: anchor,
         updatedAt: anchor,
@@ -5717,16 +5687,12 @@ describe('Conversation Operations', () => {
        * that write cannot cover. */
       const updateOne = ChatProject.updateOne.bind(ChatProject);
       const updateOneSpy = jest.spyOn(ChatProject, 'updateOne').mockImplementationOnce((async (
-        filter: QueryFilter<IConversation>,
-        update: UpdateQuery<IConversation>,
-        options?: QueryOptions<IConversation>,
+        filter: QueryFilter<IChatProject>,
+        update: UpdateQuery<IChatProject>,
+        options?: mongoose.MongooseUpdateQueryOptions<IChatProject>,
       ) => {
         await archiveAllConvos('user123');
-        return await updateOne(
-          filter as QueryFilter<IChatProject>,
-          update as UpdateQuery<IChatProject>,
-          options as mongoose.MongooseUpdateQueryOptions<IChatProject>,
-        );
+        return await updateOne(filter, update, options);
       }) as typeof ChatProject.updateOne);
 
       try {
@@ -6099,7 +6065,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: `Conversation ${index}`,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: false,
         createdAt,
         updatedAt,
@@ -6180,7 +6146,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Imported chat',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6215,7 +6181,7 @@ describe('Conversation Operations', () => {
           conversationId: uuidv4(),
           user: 'user123',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6225,7 +6191,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Named ${index}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6511,7 +6477,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Conversation ${String(i).padStart(3, '0')}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: i % 2 === 0,
           ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
           createdAt: new Date(base + i * 1000),
@@ -6558,7 +6524,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Conversation ${i}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           tags: i % 50 === 0 ? ['rare'] : [],
           createdAt: new Date(base + i * 1000),
@@ -6591,7 +6557,7 @@ describe('Conversation Operations', () => {
           conversationId: uuidv4(),
           user: 'user123',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           ...(i % 2 === 0 ? {} : { isArchived: false }),
           createdAt: new Date(base + i * 1000),
           updatedAt: new Date(base + i * 1000),
@@ -6603,7 +6569,7 @@ describe('Conversation Operations', () => {
         conversationId: nullArchived,
         user: 'user123',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: null,
         createdAt: new Date(base + 500),
         updatedAt: new Date(base + 500),
@@ -6638,7 +6604,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: true,
         createdAt: updatedAt,
         updatedAt,
@@ -6763,7 +6729,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: 'created first, touched last',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: true,
         createdAt: new Date(base.getTime() - 60000),
         updatedAt: new Date(base.getTime() + 60000),
@@ -6773,7 +6739,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: 'created last, touched first',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived: true,
         createdAt: new Date(base.getTime() + 60000),
         updatedAt: new Date(base.getTime() - 60000),
@@ -6818,7 +6784,7 @@ describe('Conversation Operations', () => {
         user,
         title,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null as unknown as Date,
+        expiredAt: null,
         isArchived,
         createdAt: updatedAt,
         updatedAt,
@@ -6913,7 +6879,7 @@ describe('Conversation Operations', () => {
           user,
           title: `Conversation ${index}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null as unknown as Date,
+          expiredAt: null,
           isArchived: false,
           createdAt: new Date(baseTime + index * 1000),
           updatedAt: new Date(baseTime + index * 1000),
@@ -11232,7 +11198,7 @@ describe('saveConvo turning a bookmarked chat temporary', () => {
       title: 'Bookmarked before the mode',
       endpoint: EModelEndpoint.openAI,
       isArchived: false,
-      expiredAt: null as unknown as Date,
+      expiredAt: null,
       tags: ['probe-tag'],
       createdAt: new Date(),
       updatedAt: new Date(),

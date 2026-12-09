@@ -624,7 +624,8 @@ describe('opt-in managed restore binding', () => {
         endpoint: 'agents',
         codeEnvironmentMode: 'attached',
         codeWorkspaces: [selection],
-        codeEnvironmentRevision: execution.expected.revision as number,
+        // @ts-expect-error The null revision is part of the legacy evidence being rejected.
+        codeEnvironmentRevision: execution.expected.revision,
       });
       await expect(peer.claimRun(execution)).resolves.toBeNull();
       await expect(peer.reserve(request)).resolves.toBeNull();

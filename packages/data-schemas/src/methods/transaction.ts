@@ -304,7 +304,9 @@ export function createTransactionMethods(
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       let currentBalanceDoc: IBalance | null;
       try {
-        currentBalanceDoc = await Balance.findOne({ user }).sort(oldestFirst).lean<IBalance>();
+        currentBalanceDoc = await Balance.findOne({ user })
+          .sort(oldestFirst)
+          .lean<IBalance & { _id: Types.ObjectId }>();
         const currentCredits = currentBalanceDoc ? currentBalanceDoc.tokenCredits : 0;
         const potentialNewCredits = currentCredits + incrementValue;
         const newCredits = Math.max(0, potentialNewCredits);
@@ -322,7 +324,7 @@ export function createTransactionMethods(
             { _id: currentBalanceDoc._id, tokenCredits: currentCredits },
             updatePayload,
             { new: true },
-          ).lean<IBalance>();
+          ).lean<IBalance & { _id: Types.ObjectId }>();
 
           if (updatedBalance) {
             return updatedBalance;
@@ -369,7 +371,7 @@ export function createTransactionMethods(
    * interrupted attempt records the transaction at most once.
    */
   async function settleAutoRefill(
-    balanceId: unknown,
+    balanceId: Types.ObjectId,
     user: Types.ObjectId,
     { transactionId, rawAmount, context }: IBalancePendingRefill,
   ): Promise<boolean> {
@@ -394,7 +396,7 @@ export function createTransactionMethods(
     try {
       const Balance = mongoose.models.Balance as Model<IBalance>;
       await Balance.updateOne(
-        { _id: balanceId as Types.ObjectId, 'pendingRefill.transactionId': transactionId },
+        { _id: balanceId, 'pendingRefill.transactionId': transactionId },
         { $unset: { pendingRefill: 1 } },
       );
       return true;
@@ -408,7 +410,10 @@ export function createTransactionMethods(
    * Applies a due auto-refill with a write fenced on every value the refill decision read, and
    * leaves a ledger marker in that same write. Returns false when the fence missed.
    */
-  async function applyAutoRefill(record: IBalance, now: Date): Promise<boolean> {
+  async function applyAutoRefill(
+    record: IBalance & { _id: Types.ObjectId },
+    now: Date,
+  ): Promise<boolean> {
     const Balance = mongoose.models.Balance as Model<IBalance>;
     const reset = record.refillMode === 'reset';
     const credits = reset
@@ -500,7 +505,9 @@ export function createTransactionMethods(
           { $set: set },
           { new: true, sort: oldestFirst },
         ).lean<IBalance>()
-      : await Balance.findOne({ user }).sort(oldestFirst).lean<IBalance>();
+      : await Balance.findOne({ user })
+          .sort(oldestFirst)
+          .lean<IBalance & { _id: Types.ObjectId }>();
     if (existing) {
       return existing;
     }
@@ -510,7 +517,7 @@ export function createTransactionMethods(
         { _id: user },
         { ...(updatesExisting ? { $set: set } : {}), $setOnInsert: { ...setOnInsert, user } },
         { upsert: true, new: true },
-      ).lean<IBalance>();
+      ).lean<IBalance & { _id: Types.ObjectId }>();
     try {
       return await create();
     } catch (error) {
@@ -550,7 +557,7 @@ export function createTransactionMethods(
       const record = await Balance.findOne({ user })
         .sort(oldestFirst)
         .select('+reservations +reservedCredits +pendingRefill')
-        .lean<IBalance>();
+        .lean<IBalance & { _id: Types.ObjectId }>();
       if (!record) {
         if (!initialBalance) {
           return null;
@@ -781,7 +788,7 @@ export function createTransactionMethods(
       Balance.findOne({ user })
         .sort(oldestFirst)
         .select(options?.includeReservedCredits ? '+reservations +pendingRefill' : '+pendingRefill')
-        .lean<IBalance>();
+        .lean<IBalance & { _id: Types.ObjectId }>();
     let record = await read();
     if (!record) {
       return null;
@@ -866,7 +873,7 @@ export function createTransactionMethods(
       { user, tokenCredits: null },
       { $set: { tokenCredits, ...(sync && Object.keys(sync).length > 0 ? sync : {}) } },
       { new: true, sort: oldestFirst },
-    ).lean<IBalance>();
+    ).lean<IBalance & { _id: Types.ObjectId }>();
   }
 
   return {

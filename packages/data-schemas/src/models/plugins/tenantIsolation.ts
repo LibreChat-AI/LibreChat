@@ -230,11 +230,11 @@ export function applyTenantIsolation(schema: Schema): void {
     throw error;
   });
 
-  schema.pre('insertMany', function (docs) {
+  schema.pre('insertMany', function (docs: TenantDocument[]) {
     const scope = resolveTenantScope('insertMany');
     if (Array.isArray(docs)) {
       for (const doc of docs) {
-        stampTenantOnDocument(scope, doc as TenantDocument);
+        stampTenantOnDocument(scope, doc);
       }
     }
   });
