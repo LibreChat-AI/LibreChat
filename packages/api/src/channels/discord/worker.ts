@@ -121,10 +121,23 @@ export function createDiscordCommandWorker(deps: {
       };
       seen = view;
       deps.telemetry?.lease(1);
+      // Every write is fenced on this lease. One that matched nothing means another worker owns
+      // the row now, so this worker changed nothing and reports no decision.
+      const fenced = async (write: Promise<boolean>) => {
+        const landed = await write;
+        if (!landed) decision = undefined;
+        return landed;
+      };
+      const effects = {
+        prepare: (...args: Parameters<typeof deps.effects.prepare>) =>
+          fenced(deps.effects.prepare(...args)),
+        defer: (...args: Parameters<typeof deps.effects.defer>) =>
+          fenced(deps.effects.defer(...args)),
+        finish: (...args: Parameters<typeof deps.effects.finish>) =>
+          fenced(deps.effects.finish(...args)),
+      };
       const discard = async () => {
-        if (await deps.effects.discard(job)) deps.dropped();
-        // Another worker took the lease, so this one removed nothing and decides nothing.
-        else decision = undefined;
+        if (await fenced(deps.effects.discard(job))) deps.dropped();
       };
       let event: AdmittedInteraction;
       let revokePublic = false;
@@ -186,7 +199,7 @@ export function createDiscordCommandWorker(deps: {
           }
           if (outcome.state === 'retry') {
             decide('deferred', 'delivery_retry');
-            await deps.effects.defer(job, outcome.at, outcome.consumedAckRetry);
+            await effects.defer(job, outcome.at, outcome.consumedAckRetry);
             return false;
           }
           return true;
@@ -208,7 +221,7 @@ export function createDiscordCommandWorker(deps: {
             prepared = { content: owner ? copy.accessChanged : unlinked };
             if (job.stage === 'processing') {
               decide('prepared', 'access_changed');
-              await deps.effects.prepare(
+              await effects.prepare(
                 job,
                 await deps.encrypt(JSON.stringify({ ...prepared, revokePublic })),
               );
@@ -218,7 +231,7 @@ export function createDiscordCommandWorker(deps: {
             prepared = { content: copy.askUnconfigured };
             if (job.stage === 'processing') {
               decide('prepared', 'unconfigured');
-              await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
+              await effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
               return true;
             }
           } else if (!receipt && !prepared) {
@@ -243,7 +256,7 @@ export function createDiscordCommandWorker(deps: {
             }
             if ('generation' in result) decide('handoff', 'generation_started');
             else decide('prepared', 'generation_rejected');
-            await deps.effects.prepare(
+            await effects.prepare(
               job,
               await deps.encrypt(JSON.stringify({ ...result, askOwner: owner })),
             );
@@ -261,7 +274,7 @@ export function createDiscordCommandWorker(deps: {
             );
             if (!answer) {
               decide('deferred', 'generation_pending');
-              await deps.effects.defer(
+              await effects.defer(
                 job,
                 new Date(Math.min(at + timing.workerPollMs, cutoffAt)),
                 false,
@@ -276,7 +289,7 @@ export function createDiscordCommandWorker(deps: {
           if (!(await confirmOrDeliver(prepared))) return true;
           if (prepared) {
             decide('delivered', 'finished');
-            await deps.effects.finish(job);
+            await effects.finish(job);
             return true;
           }
         }
@@ -288,7 +301,7 @@ export function createDiscordCommandWorker(deps: {
           return true;
         }
         decide('prepared', 'executed');
-        await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
+        await effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
       } catch {
         const at = now() + Math.min(30000, 1000 * 2 ** Math.min(job.attempts, 5));
         if (at >= job.expiresAt.getTime() - 1000) {
@@ -296,7 +309,7 @@ export function createDiscordCommandWorker(deps: {
           await discard();
         } else {
           decide('deferred', 'error');
-          await deps.effects.defer(job, new Date(at));
+          await effects.defer(job, new Date(at));
         }
       }
       return true;

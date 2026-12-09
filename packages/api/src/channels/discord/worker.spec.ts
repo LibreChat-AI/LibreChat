@@ -291,6 +291,17 @@ describe.each(['standalone', 'replica set'])(
       defer.mockRestore();
     });
 
+    it('reports no prepared reply when another worker took the row first', async () => {
+      info.mockClear();
+      const prepare = jest.spyOn(effects, 'prepare').mockResolvedValueOnce(false);
+      await submit('9', 'status');
+      await scoped(() => mark(applicationId, '9'));
+      await work();
+      expect(prepare).toHaveBeenCalled();
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      prepare.mockRestore();
+    });
+
     it('reports no discard when another worker took the row first', async () => {
       info.mockClear();
       execute.mockResolvedValueOnce({} as never);
