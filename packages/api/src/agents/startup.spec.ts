@@ -1,9 +1,11 @@
+import express from 'express';
 import { EventEmitter } from 'node:events';
 import { FileSources } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Span, Tracer } from '@opentelemetry/api';
 import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
+import type { Request } from 'express';
 import {
   acceptAgentStartupTelemetry,
   agentStartupIngressMiddleware,
@@ -57,12 +59,16 @@ function mockTracer(span: jest.Mocked<Span>): jest.Mock {
   return startSpan;
 }
 
-function createRequest(path = '/'): ServerRequest {
-  return {
+function createRequest(path = '/'): Request & { config?: AppConfig } {
+  return Object.assign(express().request, {
     method: 'POST',
-    path,
-    config: { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png' },
-  } as ServerRequest;
+    url: path,
+    config: {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+    } satisfies AppConfig,
+  });
 }
 
 function createResponse(statusCode = 200): MockResponse {

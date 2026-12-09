@@ -1,9 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { ApprovalEvents, StepEvents } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { AgentStartupMilestone, AgentStartupResult } from './phases';
-import type { ServerRequest, ServerSentEvent } from '~/types';
+import type { ServerSentEvent } from '~/types';
 import {
   isMetricsConfigured,
   recordAgentStartupMilestone,
@@ -55,7 +56,9 @@ interface AgentStartupState {
   telemetry: AgentStartupTelemetry;
 }
 
-const requestTelemetry = new WeakMap<ServerRequest, AgentStartupState>();
+type StartupRequest = { method: string; path: string; config?: AppConfig };
+
+const requestTelemetry = new WeakMap<object, AgentStartupState>();
 const AGENT_STARTUP_STARTED_AT = Symbol('agentStartupStartedAt');
 const EXCLUDED_AGENT_CHAT_PATHS = new Set(['/abort', '/resume', '/steer', '/steer/cancel']);
 
@@ -64,7 +67,7 @@ interface AgentStartupIngressTime {
   epoch: number;
 }
 
-function isInitialAgentChatRequest(req: ServerRequest): boolean {
+function isInitialAgentChatRequest(req: StartupRequest): boolean {
   return req.method === 'POST' && !EXCLUDED_AGENT_CHAT_PATHS.has(req.path);
 }
 
@@ -208,11 +211,11 @@ export function createAgentStartupTelemetry(
   return { mark, setStreamId, recordGenerationEvent, end };
 }
 
-export function getAgentStartupTelemetry(req: ServerRequest): AgentStartupTelemetry | undefined {
+export function getAgentStartupTelemetry(req: object): AgentStartupTelemetry | undefined {
   return requestTelemetry.get(req)?.telemetry;
 }
 
-export function acceptAgentStartupTelemetry(req: ServerRequest, streamId: string): void {
+export function acceptAgentStartupTelemetry(req: object, streamId: string): void {
   const state = requestTelemetry.get(req);
   if (state) {
     state.accepted = true;
@@ -225,7 +228,7 @@ export function acceptAgentStartupTelemetry(req: ServerRequest, streamId: string
  * created later, after the strict tenant policy resolves.
  */
 export function agentStartupIngressMiddleware(
-  req: ServerRequest,
+  req: StartupRequest,
   res: Response,
   next: NextFunction,
 ): void {
@@ -240,7 +243,7 @@ export function agentStartupIngressMiddleware(
 }
 
 export function agentStartupTelemetryMiddleware(
-  req: ServerRequest,
+  req: StartupRequest,
   res: Response,
   next: NextFunction,
 ): void {
