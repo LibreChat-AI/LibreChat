@@ -609,7 +609,15 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       // eslint-disable-next-line no-restricted-syntax -- Index DDL; tenant isolation scopes reads and writes, not index drops.
       await Run().collection.dropIndex(name);
     } catch (error) {
-      if ((error as { code?: number })?.code !== INDEX_NOT_FOUND) throw error;
+      // Newer servers may already acknowledge a missing index; older ones return IndexNotFound.
+      if (
+        typeof error !== 'object' ||
+        error == null ||
+        (!('code' in error && error.code === INDEX_NOT_FOUND) &&
+          !('codeName' in error && error.codeName === 'IndexNotFound'))
+      ) {
+        throw error;
+      }
     }
   }
 
