@@ -249,7 +249,12 @@ export function createDiscordPersonalLinks(deps: {
   const links: ChannelLinkAdapter = {
     provider: 'discord',
     async summary(principal, limit, cap) {
-      return summarize('discord', await deps.consent.tally(principal.userId, limit, cap));
+      return summarize(
+        'discord',
+        await deps.consent.tally(principal.userId, limit, cap, (agentId) =>
+          deps.canUse(principal.userId, agentId),
+        ),
+      );
     },
     async page(principal, cursor, limit) {
       if (cursor !== undefined && !linkCursor.test(cursor))

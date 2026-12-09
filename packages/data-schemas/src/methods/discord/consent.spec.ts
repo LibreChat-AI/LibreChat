@@ -624,6 +624,15 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         // Batches of one still check every live row against its slot and guild.
         expect(await storage.tally(userId, 1)).toEqual({ total: 7, active: 4, attention: 4 });
         expect(await storage.tally(operator(), 200)).toEqual({ total: 0, active: 0, attention: 0 });
+        // Agent sharing revoked: the otherwise healthy link needs attention; one check per agent.
+        const usable = jest.fn(async () => false);
+        expect(await storage.tally(userId, 200, 10_000, usable)).toEqual({
+          total: 7,
+          active: 4,
+          attention: 5,
+        });
+        expect(usable).toHaveBeenCalledTimes(1);
+        expect(usable).toHaveBeenCalledWith('agent');
       }));
 
     it('revokes exactly the snapshot set and returns the modified count', () =>

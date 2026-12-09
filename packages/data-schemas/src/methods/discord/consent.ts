@@ -59,7 +59,7 @@ function parseWorker(fence: Worker): { eventId: string; leaseUntil: Date } {
   };
 }
 const majority = { w: 'majority', j: true } as const;
-const listed = { $in: ['accepted', 'active', 'revoked'] };
+const listed = { $in: ['accepted', 'active', 'revoked'] as Array<ConsentRecord['state']> };
 const fields =
   'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
 const objectId = z.string().regex(/^[a-f0-9]{24}$/);
@@ -432,19 +432,21 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       };
     },
     /**
-     * Database-only counts over every row. `attention` checks every unexpired active row against
-     * its binding slot and guild in keyset batches of `limit`, up to `cap` rows;
-     * rows beyond that are unchecked and counted as needing attention.
+     * Counts over every row. `attention` checks every unexpired active row against its binding
+     * slot, its guild and, when `usable` is given, the bound agent's access (asked once per agent),
+     * in keyset batches of `limit` up to `cap` rows; rows beyond that are unchecked and counted as
+     * needing attention.
      */
     async tally(
       userId: string,
       limit: number,
       cap: number = linkSnapshotCap,
+      usable?: (agentId: string) => Promise<boolean>,
     ): Promise<{ total: number; active: number; attention: number }> {
       const size = bound.parse(limit);
       const now = await readServerTime(db);
       const owner = { ...scope(), userId };
-      const live = { ...owner, state: 'active', expiresAt: { $gt: now } };
+      const live = { ...owner, state: 'active' as const, expiresAt: { $gt: now } };
       const [total, count, waiting] = await Promise.all([
         model.countDocuments({ ...owner, state: listed }).read('primary'),
         model.countDocuments(live).read('primary'),
@@ -453,6 +455,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           .read('primary'),
       ]);
       const partition = tenant() ?? null;
+      const access = new Map<string, Promise<boolean>>();
+      const allowed = (agentId: string) => {
+        let pending = access.get(agentId);
+        if (!pending)
+          access.set(agentId, (pending = usable ? usable(agentId) : Promise.resolve(true)));
+        return pending;
+      };
       let moved = 0;
       let seen = 0;
       let after: Types.ObjectId | undefined;
@@ -475,7 +484,9 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               installationId: { $in: installations },
               externalChannelId: { $in: [...new Set(rows.map((row) => row.channelId))] },
             })
-            .select('installationId externalChannelId current.token current.installationRevision')
+            .select(
+              'installationId externalChannelId current.token current.installationRevision current.agentId',
+            )
             .read('primary')
             .lean(),
           createGuildModel(db)
@@ -489,15 +500,21 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         );
         // A reconnected guild gets a new revision; a binding granted under the old one no longer reads.
         const revisions = new Map(guilds.map((guild) => [String(guild._id), guild.revision]));
-        moved += rows.filter((row) => {
-          const slot = current.get(row.installationId + ':' + row.channelId);
-          const revision = revisions.get(row.installationId);
-          return (
-            revision === undefined ||
-            slot?.token !== row.bindingRevision ||
-            slot?.installationRevision !== revision
-          );
-        }).length;
+        const checks = await Promise.all(
+          rows.map(async (row) => {
+            const slot = current.get(row.installationId + ':' + row.channelId);
+            const revision = revisions.get(row.installationId);
+            if (
+              revision === undefined ||
+              slot?.token !== row.bindingRevision ||
+              slot?.installationRevision !== revision
+            )
+              return true;
+            // The page shows a link whose agent is no longer shared with the user as unavailable.
+            return !slot.agentId || !(await allowed(slot.agentId));
+          }),
+        );
+        moved += checks.filter(Boolean).length;
         if (rows.length < size) break;
       }
       // Rows past the scan cap are unchecked, so they count as needing attention rather than
