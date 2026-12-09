@@ -4,6 +4,10 @@ function isSpend(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+function isBound(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Owner-local, single execution. Reservations are worst-case spend, never refunded. */
 export function createSteerSpendLedger({ initialMicrousd, runMicrousd }: Limits): {
   reserveInitial: (bound: number) => boolean;
@@ -18,13 +22,13 @@ export function createSteerSpendLedger({ initialMicrousd, runMicrousd }: Limits)
   let reserved = 0;
   const canReserveContinuation = (bound: number, approved: number): boolean =>
     state === 'confirmed' &&
-    isSpend(bound) &&
+    isBound(bound) &&
     isSpend(approved) &&
     bound <= approved &&
     approved <= runMicrousd - reserved;
   return {
     reserveInitial(bound) {
-      if (state !== 'fresh' || !isSpend(bound) || bound > initialMicrousd) return false;
+      if (state !== 'fresh' || !isBound(bound) || bound > initialMicrousd) return false;
       reserved = bound;
       state = 'reserved';
       return true;

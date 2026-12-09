@@ -39,7 +39,7 @@ const host: BoundedSteerHost = {
     getFiles: async () => [],
     getMessages: async () => [],
   },
-  publicGlobalPricing: () => false,
+  pricing: createMethods(mongoose),
   transport: { noReplay: true, noRedirects: true, send: jest.fn(), startInitial: jest.fn() },
   limits: { initialMicrousd: 1, runMicrousd: 2 },
   decide: async () => undefined,

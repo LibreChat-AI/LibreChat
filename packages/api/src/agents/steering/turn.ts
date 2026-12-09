@@ -18,7 +18,7 @@ type Completion = {
 };
 
 /** Server-only dependency, never populated from the request or YAML. */
-export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'publicGlobalPricing'> & {
+export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'pricing'> & {
   transport: NonNullable<Delivery[3]['transport']>;
   limits: NonNullable<Delivery[2]['limits']>;
   decisionMs?: Delivery[2]['decisionMs'];
@@ -109,7 +109,7 @@ export function prepareBoundedSteerTurn(
     unsupported();
   }
   const { id: userId, tenantId } = user;
-  const { limits, decisionMs, decide, db, publicGlobalPricing, transport } = host;
+  const { limits, decisionMs, decide, db, pricing, transport } = host;
   return (proof, jobs) => {
     const { executionId, executionOwnerId } = proof;
     if (!executionId || !executionOwnerId) unsupported();
@@ -129,7 +129,7 @@ export function prepareBoundedSteerTurn(
           req,
           execution,
           { text, limits, decisionMs },
-          { jobs, db, publicGlobalPricing, transport },
+          { jobs, db, pricing, transport },
           async ({ initial, approve, deliver }): Promise<Completion> => {
             const answer = await initial();
             const completion: TMessageContentParts[] = [{ type: ContentTypes.TEXT, text: answer }];

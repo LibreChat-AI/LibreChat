@@ -3,7 +3,12 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Agent as Dispatcher, buildConnector } from 'undici';
-import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
+import {
+  createMethods,
+  createModels,
+  createTxMethods,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   FileSources,
@@ -22,6 +27,7 @@ import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/
 import { beginPrimaryAgentAccess, createPrimaryAgentAccess } from '../../authorized';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
+import { matchModelName, findMatchingPattern } from '~/utils/tokens';
 import { createChatFinalization } from '~/stream/chatFinalization';
 import { createBoundedSteerTransport } from '../transport';
 import { createOwnedLiveSteerApproval } from '../owner';
@@ -29,6 +35,10 @@ import { withLiveSteerDelivery } from '../delivery';
 import { withBoundedSteer } from '../bounded';
 import * as spend from '../spend';
 
+const pricing = createTxMethods(mongoose, {
+  matchModelName: (model, endpoint) => matchModelName(model, endpoint as EModelEndpoint),
+  findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+});
 const models = createModels(mongoose);
 const tenantId = 'tenant';
 const user = models.User.hydrate({ _id: new mongoose.Types.ObjectId(), tenantId, role: 'USER' });
@@ -59,7 +69,7 @@ const agent = {
 } satisfies Agent & { tenantId: string; version: number };
 const text = 'Original turn.';
 const steer = 'Approved follow-up.';
-const initialMicrousd = 408_900;
+const initialMicrousd = 204_450;
 const maxSpendMicrousd = 410_000;
 const limits = { initialMicrousd, runMicrousd: initialMicrousd + maxSpendMicrousd };
 const originalEnv = process.env;
@@ -335,7 +345,7 @@ async function setup(
           },
           jobs,
           transport,
-          publicGlobalPricing: (key) => key === 'loopback-placeholder',
+          pricing,
         },
         invoke,
       );
@@ -388,7 +398,7 @@ async function setup(
           jobs,
           transport:
             options?.transport === undefined ? transport : (options.transport ?? undefined),
-          publicGlobalPricing: (key) => key === 'loopback-placeholder',
+          pricing,
         },
         invoke,
       );
