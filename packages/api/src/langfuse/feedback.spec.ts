@@ -1530,7 +1530,7 @@ describe('Langfuse feedback scores', () => {
     expect(init.redirect).toBe('error');
   });
 
-  it('keeps default redirect handling when no custom headers are configured', async () => {
+  it('refuses redirects even without custom headers', async () => {
     const { sendFeedbackScore } = await loadFeedback();
 
     await sendFeedbackScore({
@@ -1540,7 +1540,7 @@ describe('Langfuse feedback scores', () => {
     });
 
     const [, init] = getFetchMock().mock.calls[0] as [string, RequestInit];
-    expect(init.redirect).toBeUndefined();
+    expect(init.redirect).toBe('error');
   });
 
   it('withholds configured headers from an unconfigured origin', async () => {

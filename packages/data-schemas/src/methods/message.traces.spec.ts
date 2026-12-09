@@ -372,17 +372,23 @@ describe('feedback update routing', () => {
       langfuseDestinationIds: ['original-project'],
       langfuseRunId: 'original-run',
     };
-    await seed([{ messageId: 'response', conversationId: 'convo', user: 'owner', expiredAt, ...route }]);
-    const update = { messageId: 'response', feedback: { rating: 'thumbsUp' } };
+    await seed([
+      { messageId: 'response', conversationId: 'convo', user: 'owner', expiredAt, ...route },
+    ]);
+    const feedback: NonNullable<IMessage['feedback']> = { rating: 'thumbsUp', tag: undefined };
+    const update = { messageId: 'response', feedback };
 
     await expect(
       methods.updateMessage('owner', update, { context: 'updateFeedback' }),
     ).resolves.toMatchObject({
-      feedback: update.feedback,
+      feedback: { rating: feedback.rating },
       expiredAt,
       ...route,
     });
-    const ordinary = await methods.updateMessage('owner', { messageId: 'response', text: 'edited' });
+    const ordinary = await methods.updateMessage('owner', {
+      messageId: 'response',
+      text: 'edited',
+    });
     expect(ordinary).not.toHaveProperty('langfuseCentralTraceExportEnabled');
     expect(ordinary).not.toHaveProperty('expiredAt');
   });

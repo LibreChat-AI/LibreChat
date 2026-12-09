@@ -9,7 +9,6 @@ import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
-import { redirectPolicyFor } from './utils';
 import { traceIdForMessage } from './trace';
 
 export type LangfuseFeedback = {
@@ -85,7 +84,6 @@ async function dispatchScore(
   method: 'POST' | 'DELETE',
   body: string | undefined,
   signal: AbortSignal | undefined,
-  rejectRedirects: boolean,
 ): Promise<number | undefined> {
   const url = `${destination.baseUrl}/api/public/scores`;
   const response = await fetch(method === 'POST' ? url : `${url}/${encodeURIComponent(scoreId)}`, {
@@ -96,7 +94,7 @@ async function dispatchScore(
       ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
     }),
     body,
-    ...(rejectRedirects ? { redirect: 'error' } : redirectPolicyFor(destination.headers)),
+    redirect: 'error',
   });
   // The body is not part of the score contract. Release it without reading or logging it.
   void response.body?.cancel().catch(() => {});
@@ -167,31 +165,28 @@ function allowsFeedbackScore(
   );
 }
 
-export function sendFeedbackScore(params: SendFeedbackScoreParams): Promise<void> {
-  return sendScore(params);
-}
-
-async function sendScore(
-  {
-    traceId,
-    scoreId: requestedScoreId,
-    scoreTimestamp,
-    signal,
-    assertActive,
-    sampled,
-    destinationIds,
-    feedback,
-    metadata = {},
-    observationId,
-    appConfig,
-    centralTraceExportEnabled,
-    isTemporary,
-  }: SendFeedbackScoreParams,
-  rejectRedirects = false,
-): Promise<void> {
+export async function sendFeedbackScore({
+  traceId,
+  scoreId: requestedScoreId,
+  scoreTimestamp,
+  signal,
+  assertActive,
+  sampled,
+  destinationIds,
+  feedback,
+  metadata = {},
+  observationId,
+  appConfig,
+  centralTraceExportEnabled,
+  isTemporary,
+}: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (!traceId || !allowsFeedbackScore(appConfig, isTemporary, traceId)) {
+  if (
+    !traceId ||
+    destinationIds?.length === 0 ||
+    !allowsFeedbackScore(appConfig, isTemporary, traceId)
+  ) {
     return;
   }
 
@@ -222,9 +217,7 @@ async function sendScore(
   const method = payload ? 'POST' : 'DELETE';
   const body = payload ? JSON.stringify(payload) : undefined;
   const results = await Promise.allSettled(
-    destinations.map((destination) =>
-      dispatchScore(destination, scoreId, method, body, signal, rejectRedirects),
-    ),
+    destinations.map((destination) => dispatchScore(destination, scoreId, method, body, signal)),
   );
   const failures: string[] = [];
 
@@ -326,33 +319,30 @@ export async function exportBrowserFeedback(
     if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
       return;
     }
-    await sendScore(
-      {
-        traceId,
-        sampled,
-        destinationIds,
-        centralTraceExportEnabled,
-        isTemporary: temporary,
-        appConfig,
-        assertActive: () => {
-          if (expired()) throw new Error('Feedback source expired');
-        },
-        feedback: feedback?.data,
-        metadata: {
-          messageId: message.messageId,
-          parentMessageId: message.parentMessageId,
-          conversationId: message.conversationId,
-          sessionId: message.conversationId,
-          userId: user.id,
-          tenantId,
-          endpoint: message.endpoint,
-          sender: message.sender,
-          isCreatedByUser: message.isCreatedByUser,
-          tokenCount: message.tokenCount,
-        },
+    await sendFeedbackScore({
+      traceId,
+      sampled,
+      destinationIds,
+      centralTraceExportEnabled,
+      isTemporary: temporary,
+      appConfig,
+      assertActive: () => {
+        if (expired()) throw new Error('Feedback source expired');
       },
-      true,
-    );
+      feedback: feedback?.data,
+      metadata: {
+        messageId: message.messageId,
+        parentMessageId: message.parentMessageId,
+        conversationId: message.conversationId,
+        sessionId: message.conversationId,
+        userId: user.id,
+        tenantId,
+        endpoint: message.endpoint,
+        sender: message.sender,
+        isCreatedByUser: message.isCreatedByUser,
+        tokenCount: message.tokenCount,
+      },
+    });
   } catch (error) {
     logger.warn('[langfuse] Browser feedback export failed', getSafeErrorMetadata(error));
   }
