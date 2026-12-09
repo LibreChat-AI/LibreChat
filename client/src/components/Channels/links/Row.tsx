@@ -36,9 +36,14 @@ export default function Row({
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const askRef = useRef<HTMLButtonElement | null>(null);
   const asked = useRef(false);
+  const rowRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
+    // Focus returns to Disconnect only when the confirmation closed with focus still in this row
+    // (or dropped to the page), not when another row's confirmation took it.
+    const active = document.activeElement;
+    const here = !active || active === document.body || rowRef.current?.contains(active);
     if (confirming) confirmRef.current?.focus();
-    else if (asked.current) askRef.current?.focus();
+    else if (asked.current && here) askRef.current?.focus();
     asked.current = confirming;
   }, [confirming]);
   let when: string | undefined;
@@ -47,7 +52,10 @@ export default function Row({
   else if (link.state !== 'revoked')
     when = localize('com_ui_channel_links_expires', { 0: date(link.expiresAtMs) });
   return (
-    <li className="border-border-light flex flex-col gap-2 border-b py-3 last:border-b-0 sm:flex-row sm:items-center">
+    <li
+      ref={rowRef}
+      className="border-border-light flex flex-col gap-2 border-b py-3 last:border-b-0 sm:flex-row sm:items-center"
+    >
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-text-primary truncate text-sm font-medium">{label}</span>
