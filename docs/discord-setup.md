@@ -84,12 +84,15 @@ Suggested alert:
 Discord bot tokens, client secrets and queued interactions are sealed with keys derived from
 `CREDS_KEY`. To rotate it:
 
-1. Set `CREDS_KEY_PREVIOUS` to the current `CREDS_KEY` and set `CREDS_KEY` to the new 64-character
-   hex key, then restart LibreChat.
-2. In Settings, open each Discord application, choose **Update credentials** and save with the
+1. Stop the gateway and wait until queued interactions have drained (they expire after at most
+   15 minutes). Per-member and per-channel queue limits and ordering are keyed with `CREDS_KEY`,
+   so work queued under the old key must not overlap work queued under the new one.
+2. Set `CREDS_KEY_PREVIOUS` to the current `CREDS_KEY` and set `CREDS_KEY` to the new 64-character
+   hex key, then restart LibreChat and start the gateway.
+3. In Settings, open each Discord application, choose **Update credentials** and save with the
    credential fields blank. The stored credentials are sealed with the new key; the application
    keeps its revision, so registered commands and linked accounts keep working.
-3. After every application was saved and `inbox.retentionMs` (24 hours by default) has passed,
+4. After every application was saved and `inbox.retentionMs` (24 hours by default) has passed,
    remove `CREDS_KEY_PREVIOUS` and restart.
 
 `CREDS_KEY_PREVIOUS` must be a 64-character hex key when set; any other value stops Discord from
@@ -98,6 +101,6 @@ integrity tag: they are tried with both keys, and only a result that has the sha
 an interaction is accepted. A retried `/ask` keeps its conversation across the restart, and a
 redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREVIOUS` is set.
 
-Upgrading to this release changes the stored format of queued interactions. Stop the gateway (or
-let the queue drain) before replacing the API pods, so no older pod claims an interaction it
+Upgrading to this release changes the stored format of queued interactions. Stop the gateway and
+let the queue drain before replacing the API pods, so no older pod claims an interaction it
 cannot read, and do not rotate `CREDS_KEY` in the same restart.
