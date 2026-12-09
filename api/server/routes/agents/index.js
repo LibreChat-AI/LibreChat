@@ -34,6 +34,7 @@ const {
   rejectBatchedAssistantSteer,
 } = require('@librechat/api');
 const {
+  bindProtectedTelemetry,
   createSseStreamTelemetry,
   protectChatReplayTelemetry,
   protectChatTelemetry,
@@ -227,11 +228,14 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   }
   let result;
   const attachmentAbortController = new AbortController();
-  req.on('close', () => {
-    logger.debug(`[AgentStream] Client disconnected from ${streamId}`);
-    attachmentAbortController.abort();
-    result?.unsubscribe();
-  });
+  req.on(
+    'close',
+    bindProtectedTelemetry(() => {
+      logger.debug(`[AgentStream] Client disconnected from ${streamId}`);
+      attachmentAbortController.abort();
+      result?.unsubscribe();
+    }),
+  );
 
   const job = await GenerationJobManager.getJob(streamId);
   if (attachmentAbortController.signal.aborted) {

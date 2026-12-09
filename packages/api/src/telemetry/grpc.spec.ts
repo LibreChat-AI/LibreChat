@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { trace } from '@opentelemetry/api';
 import { FileSources } from 'librechat-data-provider';
 import { Server, ServerCredentials } from '@grpc/grpc-js';
@@ -5,7 +6,11 @@ import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { sendUnaryData, ServerUnaryCall, ServiceDefinition } from '@grpc/grpc-js';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import { protectChatReplayTelemetry, protectChatTelemetry } from '../protection/telemetry';
+import {
+  bindProtectedTelemetry,
+  protectChatReplayTelemetry,
+  protectChatTelemetry,
+} from '../protection/telemetry';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { observeToolExecution } from './tools';
@@ -218,6 +223,14 @@ describe('OTLP/gRPC export', () => {
       await chat('tenant-a', new Error('protected-config-failure'), async () =>
         emitCanary('protected-error-handler'),
       );
+      const socket = new EventEmitter();
+      await replay('tenant-a', async () => {
+        socket.once(
+          'close',
+          bindProtectedTelemetry(() => emitCanary('protected-replay-close')),
+        );
+      });
+      socket.emit('close');
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -292,6 +305,7 @@ describe('OTLP/gRPC export', () => {
       'protected-config-failure',
       'protected-error-handler',
       'protected-reattach',
+      'protected-replay-close',
       'protected-prompts',
       'protected-agentInstructions',
       'protected-conversationStarters',

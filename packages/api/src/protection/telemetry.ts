@@ -67,6 +67,17 @@ export const protectChatReplayTelemetry: RequestHandler = (req, _res, next) => {
   return withProtectedTelemetryScope({}, () => context.with(scoped, next));
 };
 
+/** Socket and transport callbacks can be invoked outside the registering request. */
+export function bindProtectedTelemetry<Args extends unknown[], Result>(
+  callback: (...args: Args) => Result,
+): (...args: Args) => Result {
+  const scope = getProtectedTelemetryScope();
+  if (scope == null) return callback;
+  const active = context.active();
+  return (...args) =>
+    withProtectedTelemetryScope(scope, () => context.with(active, callback, undefined, ...args));
+}
+
 /** Use the existing strict config read; do not enter a content consumer while it is pending. */
 export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler {
   return (
