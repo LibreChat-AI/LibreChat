@@ -166,6 +166,17 @@ function OwnedLink({
       await preview.refetch();
     },
   });
+  const { refetch } = preview;
+  /** Back from Discord's screen restores this page from the cache with the redirect still set. */
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setRedirecting(false);
+      void refetch();
+    };
+    window.addEventListener('pageshow', restore);
+    return () => window.removeEventListener('pageshow', restore);
+  }, [refetch]);
   const result = preview.data;
   useEffect(() => {
     if (result) onTicketResult?.(result);

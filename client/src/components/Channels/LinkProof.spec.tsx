@@ -137,6 +137,20 @@ describe('Discord identity proof', () => {
     expect(api.accept).toHaveBeenCalledWith({ ticket, expectedRevision: 'accepted-revision' });
   });
 
+  test('can start the proof again after Back from Discord restores the page', async () => {
+    const user = userEvent.setup();
+    api.preview.mockResolvedValue({ ok: true, value });
+    answer(authorize);
+    show();
+    await user.click(await screen.findByRole('button', { name: 'com_ui_discord_link_verify' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(authorize));
+    expect(screen.getByRole('button', { name: 'com_ui_discord_link_verify' })).toBeDisabled();
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_discord_link_continue' }),
+    ).toBeEnabled();
+  });
+
   test('asks the user to sign in again when the browser has no bindable session', async () => {
     const user = userEvent.setup();
     const onReauthenticate = jest.fn();
