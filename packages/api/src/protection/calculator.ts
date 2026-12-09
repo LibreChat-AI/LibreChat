@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
+import { isReservedTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import {
   Calculator,
   CalculatorToolName,
@@ -37,7 +37,11 @@ type Compiled = {
 };
 const compiled = new WeakMap<Policy, Compiled>();
 
-type Authority = { runId: string; tenantId?: string };
+type Authority = {
+  runId: string;
+  tenantId?: string;
+  resolveActiveTenant: () => string | undefined;
+};
 
 function compile(config: Policy): Compiled {
   const previous = compiled.get(config);
@@ -60,7 +64,7 @@ function compile(config: Policy): Compiled {
 
 export function createCalculatorProtection(
   config: Policy,
-  { runId, tenantId }: Authority,
+  { runId, tenantId, resolveActiveTenant }: Authority,
 ): ToolResultProtection {
   if (TOOL_RESULT_PROTECTION_VERSION !== 1) throw new ToolResultProtectionError('incompatible');
   if (tenantId === SYSTEM_TENANT_ID || isReservedTenantId(tenantId)) {
@@ -100,7 +104,7 @@ export function createCalculatorProtection(
       });
       if (finding != null) return { version: 1, ok: false, error: { code: 'blocked' } };
       if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
-      const current = tenantStorage.getStore()?.tenantId;
+      const current = resolveActiveTenant();
       if (current === SYSTEM_TENANT_ID || isReservedTenantId(current)) {
         return { version: 1, ok: false, error: { code: 'blocked' } };
       }
