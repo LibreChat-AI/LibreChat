@@ -86,6 +86,8 @@ export type OAIClientOptions = Omit<OpenAIClientOptions, 'verbosity'> & {
    * resolved with the policy above and never read back off the request.
    */
   promptCacheScopeId?: string;
+  /** Tenant of the run, hashed into the key so a shared scope never spans tenants. Never sent. */
+  promptCacheTenantId?: string;
   /**
    * Stable instruction sources the host folds into the dynamic system tail, an isolated
    * child's always-apply skill bodies.

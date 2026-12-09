@@ -1812,10 +1812,10 @@ function shapeSummarizationConfig(
   }
 
   /**
-   * A summarization request that reuses the agent's client options inherits the
-   * `prompt_cache_key` `createRun` synthesizes for the agent's stable instruction prefix, a
-   * prefix this request does not send, so leaving the key on would file unrelated prompts
-   * under one cache identity.
+   * A summarization request on a different model inherits the agent's `prompt_cache_key`,
+   * which names a prefix that model never sees. The agent's own model keeps it: the SDK's
+   * cache-hit compaction resends the agent's system prompt and tools, so the key still routes
+   * to the machine holding that prefix.
    */
   const agentParameters = agent?.model_parameters as
     | {
@@ -1834,7 +1834,11 @@ function shapeSummarizationConfig(
     targetKwargs != null || isPlainObject(userParameters?.modelKwargs)
       ? { ...targetKwargs, ...(userParameters?.modelKwargs as Record<string, unknown> | undefined) }
       : undefined;
-  if (provider === fallbackProvider && parameters?.promptCacheKey == null) {
+  if (
+    provider === fallbackProvider &&
+    model !== fallbackModel &&
+    parameters?.promptCacheKey == null
+  ) {
     /**
      * Whether `createRun` is going to synthesize one or an administrator
      * already pinned it: either way the value names the agent's stable prefix,
@@ -3202,6 +3206,10 @@ export async function createRun({
       typeof user?.id === 'string' && user.id.length > 0
         ? user.id
         : ((user as { _id?: unknown } | undefined)?._id?.toString() ?? undefined);
+    const scopeTenantId = tenantId ?? (user as { tenantId?: string } | undefined)?.tenantId;
+    if (cacheOptions.promptCacheKeyEnabled === true && isNonEmptyString(scopeTenantId)) {
+      cacheOptions.promptCacheTenantId = scopeTenantId;
+    }
     if (cacheOptions.promptCacheKeyEnabled === true) {
       if (isNonEmptyString(scopeUserId)) {
         cacheOptions.promptCacheScopeId = scopeUserId;

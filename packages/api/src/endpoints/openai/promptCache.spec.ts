@@ -75,6 +75,12 @@ describe('buildPromptCacheKey', () => {
     expect(user('user-a', 'shared')).toBe(user('user-b', 'shared'));
   });
 
+  it('never shares a key across tenants, even in the shared scope', () => {
+    const tenant = (promptCacheTenantId: string) =>
+      key({ clientOptions: { promptCacheScope: 'shared', promptCacheTenantId } });
+    expect(tenant('acme')).not.toBe(tenant('globex'));
+  });
+
   it('keeps the user id out of the key', () => {
     expect(key({ clientOptions: { promptCacheScopeId: 'user-a' } })).not.toContain('user-a');
   });

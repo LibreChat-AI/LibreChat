@@ -31,6 +31,7 @@ export const PROMPT_CACHE_MARKER_FIELDS = [
   'promptCacheKeyEnabled',
   'promptCacheScope',
   'promptCacheScopeId',
+  'promptCacheTenantId',
   'promptCacheStableInstructions',
   'promptCacheConfiguredToolState',
 ] as const;
@@ -654,6 +655,8 @@ export function buildPromptCacheKey(
    */
   payload.scopeId =
     options?.promptCacheScope === 'shared' ? null : (options?.promptCacheScopeId ?? null);
+  /** A shared key still never crosses tenants. */
+  payload.tenantId = options?.promptCacheTenantId ?? null;
   /**
    * Stable instruction sources the host appends to the volatile tail, an isolated child's
    * always-apply skill bodies, captured where they are known to be stable, because by
