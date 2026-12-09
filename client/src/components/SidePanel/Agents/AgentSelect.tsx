@@ -104,7 +104,6 @@ function AgentSelect({
       const isGlobal = fullAgent.isPublic ?? false;
       const update = {
         ...fullAgent,
-        provider: createProviderOption(fullAgent.provider),
         label: fullAgent.name ?? '',
         value: fullAgent.id || '',
         icon: isGlobal ? <EarthIcon className="icon-lg text-status-success" /> : null,
@@ -136,6 +135,7 @@ function AgentSelect({
         ...capabilities,
         agent: update,
         model: update.model,
+        provider: createProviderOption(fullAgent.provider),
         model_parameters: fullAgent.model_parameters,
         agent_ids: fullAgent.agent_ids,
         edges: fullAgent.edges,
@@ -171,7 +171,7 @@ function AgentSelect({
           return;
         }
 
-        if (!keys.has(name)) {
+        if (name === 'provider' || !keys.has(name)) {
           return;
         }
 
