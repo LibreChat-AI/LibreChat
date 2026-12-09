@@ -1,7 +1,7 @@
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { CanAccessResource } from './resources';
-import { createResourcePermissionAccess } from './resources';
+import { createPermissionUpdateHook, createResourcePermissionAccess } from './resources';
 
 const response = () => {
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
@@ -65,5 +65,19 @@ describe('createResourcePermissionAccess', () => {
     });
     expect(canAccessResource).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
+  });
+});
+
+describe('createPermissionUpdateHook', () => {
+  it('recomputes listing visibility inside the write step, even when the audit step fails', async () => {
+    const syncListingVisibility = jest.fn().mockResolvedValue('tenant');
+    const hook = createPermissionUpdateHook({ syncListingVisibility });
+    const audit = jest.fn().mockRejectedValue(new Error('audit down'));
+
+    const afterWrite = hook(ResourceType.LISTING, 'listing-1', audit);
+    await expect(afterWrite?.()).rejects.toThrow('audit down');
+    expect(syncListingVisibility).toHaveBeenCalledWith('listing-1');
+
+    expect(hook(ResourceType.SKILL, 'skill-1', audit)).toBe(audit);
   });
 });

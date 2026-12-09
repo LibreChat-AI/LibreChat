@@ -162,11 +162,9 @@ const updateResourcePermissions = async (req, res) => {
           revokedPrincipals,
           grantedBy: userId,
           beforeWrite,
-          afterWrite,
+          afterWrite: afterPermissionUpdate(resourceType, resourceId, afterWrite),
         }),
     });
-
-    await afterPermissionUpdate(resourceType, resourceId);
 
     if (resourceType === ResourceType.CODE_ENVIRONMENT) {
       await invalidateCodeEnvironmentConfigCache(req.user.tenantId).catch((error) => {
