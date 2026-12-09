@@ -33,6 +33,7 @@
   "com_ui_share_admin_skills": "Skills Admin",
   "com_ui_share_everyone_org": "Share with everyone in org",
   "com_ui_share_everyone_org_off": "Off, shared with the people above only",
+  "com_ui_share_everyone_org_off_private": "Off, not shared with your organization",
   "com_ui_share_everyone_org_on": "Anyone in your organization can use it",
   "com_ui_share_groups_off_role": "Sharing with groups and roles isn't enabled for your role.",
   "com_ui_share_people_disabled": "Sharing with specific people isn't enabled",

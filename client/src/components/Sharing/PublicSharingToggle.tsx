@@ -3,6 +3,7 @@ import { Globe, Shield } from 'lucide-react';
 import { ResourceType } from 'librechat-data-provider';
 import { Switch, InfoHoverCard, ESide, Label } from '@librechat/client';
 import type { AccessRoleIds } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import AccessRolesPicker from './AccessRolesPicker';
 import { Collapse } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -60,6 +61,13 @@ export default function PublicSharingToggle({
     [onPublicToggle],
   );
 
+  let orgStateKey: TranslationKeys = 'com_ui_share_everyone_org_on';
+  if (!isPublic) {
+    orgStateKey = withPeople
+      ? 'com_ui_share_everyone_org_off'
+      : 'com_ui_share_everyone_org_off_private';
+  }
+
   return (
     <div className={className}>
       {/* Main toggle section */}
@@ -92,13 +100,7 @@ export default function PublicSharingToggle({
                 />
               </div>
               {orgScope && (
-                <span className="text-text-secondary text-xs">
-                  {localize(
-                    isPublic || !withPeople
-                      ? 'com_ui_share_everyone_org_on'
-                      : 'com_ui_share_everyone_org_off',
-                  )}
-                </span>
+                <span className="text-text-secondary text-xs">{localize(orgStateKey)}</span>
               )}
             </div>
           </div>
