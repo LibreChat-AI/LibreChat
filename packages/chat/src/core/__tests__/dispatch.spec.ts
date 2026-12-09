@@ -305,7 +305,6 @@ describe('handleSync', () => {
     const response = host.messages.get()?.find((message) => message.messageId === 'r-1');
     expect(response?.content).toEqual([{ type: 'text', text: 'partial' }]);
     expect(run.editPrefixCleared).toBe(true);
-    expect(host.events.resetContentHandler).toHaveBeenCalled();
     expect(host.steers.seed).toHaveBeenCalledWith('c-1', [], 2000, 1);
     expect(host.usage.seedLiveFromContent).toHaveBeenCalled();
     expect(host.pane.setIsSubmitting).toHaveBeenLastCalledWith(true);

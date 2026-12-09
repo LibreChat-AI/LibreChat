@@ -40,6 +40,13 @@ export function isReadonlyReplicaError(error: unknown): boolean {
   return errorMessage(error).includes(READONLY_ERROR_PREFIX);
 }
 
+/** Resend only Redis's pre-execution write rejection, not arbitrary script errors. */
+export function reconnectOnReadonly(error: Error): 2 | false {
+  if (error.message !== "READONLY You can't write against a read only replica.") return false;
+  logger.warn('ioredis reconnecting due to READONLY error');
+  return 2;
+}
+
 /**
  * Creates the READONLY recovery hook for a standalone node-redis client.
  *

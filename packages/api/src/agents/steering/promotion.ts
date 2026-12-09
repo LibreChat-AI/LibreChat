@@ -5,7 +5,7 @@ import {
   ContentTypes,
   isAgentsEndpoint,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   getPromotedSteerRequestId,
 } from 'librechat-data-provider';
 import type {
@@ -31,6 +31,7 @@ import { toSteerFileRef } from './refs';
 interface PromotionConversation {
   agent_id?: string;
   endpoint?: string;
+  endpointType?: string;
   tenantId?: string;
 }
 
@@ -192,11 +193,14 @@ function runOf(
   conversation: PromotionConversation,
   ephemeralRun: AgentQueuedTurnEphemeralRun | undefined,
 ): Pick<PromotionTarget, 'agentId' | 'ephemeralRun'> | null {
-  const { endpoint, agent_id: agentId } = conversation;
+  const { endpoint, endpointType, agent_id: agentId } = conversation;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return null;
+  }
   if (isAgentsEndpoint(endpoint)) {
     return typeof agentId === 'string' && !isEphemeralAgentId(agentId) ? { agentId } : null;
   }
-  if (endpoint == null || isAssistantsEndpoint(endpoint) || ephemeralRun == null) {
+  if (endpoint == null || ephemeralRun == null) {
     return null;
   }
   return { agentId: Constants.EPHEMERAL_AGENT_ID as string, ephemeralRun };

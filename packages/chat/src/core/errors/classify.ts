@@ -127,5 +127,10 @@ export function classifyErrorText(text: string): ErrorTextClass {
       ? (readString(envelope, 'code') ?? readString(envelope, 'type'))
       : undefined;
   const payload = nestedKey != null && envelope != null ? envelope : json;
-  return { kind: 'payload', json, payload, code: topLevelKey ?? nestedKey };
+  /** A content-filter block names itself under `error`, where a provider body keeps its prose. */
+  const blocked =
+    readString(json, 'error') === ErrorTypes.CONTENT_FILTER_BLOCK
+      ? ErrorTypes.CONTENT_FILTER_BLOCK
+      : undefined;
+  return { kind: 'payload', json, payload, code: topLevelKey ?? nestedKey ?? blocked };
 }

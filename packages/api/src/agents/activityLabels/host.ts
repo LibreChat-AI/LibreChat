@@ -49,7 +49,7 @@ export interface CollectedMetadataEntry {
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
     /** OpenAI raw usage. */
-    prompt_tokens_details?: { cached_tokens?: number };
+    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   };
   tokenUsage?: { promptTokens?: number; completionTokens?: number };
   usage_metadata?: {
@@ -89,7 +89,9 @@ export function mapCollectedMetadataToUsage(
         item.usage.completion_tokens ?? item.usage.output_tokens ?? item.usage.outputTokens;
       cache_read =
         item.usage.cache_read_input_tokens ?? item.usage.prompt_tokens_details?.cached_tokens;
-      cache_creation = item.usage.cache_creation_input_tokens;
+      cache_creation =
+        item.usage.cache_creation_input_tokens ??
+        item.usage.prompt_tokens_details?.cache_write_tokens;
     } else if (item.tokenUsage) {
       input_tokens = item.tokenUsage.promptTokens;
       output_tokens = item.tokenUsage.completionTokens;

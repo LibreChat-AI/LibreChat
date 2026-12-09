@@ -1,6 +1,6 @@
 import {
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
@@ -17,8 +17,8 @@ function select(spec: Spec | undefined, allowed?: ReadonlySet<string>): Selectio
     return;
   }
   const endpoint = resolveModelSpecEndpoint(spec);
-  // A copied conversation has no provider thread to resume on an assistants endpoint.
-  if (!endpoint || isAssistantsEndpoint(endpoint)) {
+  // Older shared links can still name an endpoint that no longer runs.
+  if (!endpoint || isRetiredEndpoint(endpoint)) {
     return;
   }
   const isAgent = isAgentsEndpoint(endpoint);

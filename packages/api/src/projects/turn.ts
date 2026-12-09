@@ -10,11 +10,11 @@ import type { ContentPolicyError } from '../middleware/contentFilter';
 import {
   getChatProjectTenantId,
   resolveChatProjectContext,
-  formatChatProjectInstructions,
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from './context';
 import { getContentFilterError, isContentFilterError } from '../middleware/contentFilter';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
+import { getRetiredConversationRefusal } from '~/agents/conversation';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 export const PROJECT_RESOURCES_CHANGED = 'PROJECT_RESOURCES_CHANGED';
@@ -123,6 +123,10 @@ export async function resolveApiConversationProject(
     if (!conversation) {
       return { ok: false, status: 404, reason: 'not_found', message: 'Conversation not found' };
     }
+    const refusal = getRetiredConversationRefusal(conversation);
+    if (refusal) {
+      return { ok: false, status: 409, reason: 'read_only', message: refusal.error };
+    }
     if (rejectSubagentThread && conversation.subagentThread != null) {
       return { ok: false, status: 409, reason: 'read_only', message: 'Conversation is read-only' };
     }
@@ -158,75 +162,6 @@ export async function resolveApiConversationProject(
           message: CHAT_PROJECT_CONTEXT_UNAVAILABLE_RESPONSE,
         };
   }
-}
-
-export type AssistantProjectTurn =
-  | { rejection: { status: number; body: object } }
-  | {
-      rejection?: undefined;
-      conversation: ConversationSnapshot | null;
-      context: ResolvedChatProjectContext | null;
-      instructions: string;
-      /** Membership written with the final conversation: seeded only on a new conversation. */
-      membershipProjectId: string | null | undefined;
-    };
-
-/**
- * Resolves project guidance for a hosted Assistants turn and inspects it before any provider
- * side effect. Content-policy and unavailable-project outcomes return the response to send.
- */
-export async function resolveAssistantProjectTurn(
-  {
-    userId,
-    tenantId,
-    conversationId,
-    requestedProjectId,
-    resolvedConversation,
-    filters,
-  }: {
-    userId: string;
-    tenantId?: string | null;
-    conversationId?: string | null;
-    requestedProjectId?: string | null;
-    resolvedConversation?: ConversationSnapshot | null;
-    filters?: AppConfig['filters'];
-  },
-  deps: ResolveChatProjectContextDeps,
-): Promise<AssistantProjectTurn> {
-  let conversation = resolvedConversation;
-  if (conversation === undefined) {
-    conversation = conversationId ? await deps.getConvo(userId, conversationId) : null;
-  }
-  const existingConversation = conversation ?? null;
-  let context: ResolvedChatProjectContext | null;
-  try {
-    context = await resolveChatProjectContext(
-      {
-        userId,
-        tenantId,
-        conversationId,
-        requestedProjectId,
-        resolvedConversation: existingConversation,
-        includeResources: false,
-      },
-      deps,
-    );
-    assertChatProjectInstructions({ context, filters });
-  } catch (error) {
-    const failure = getChatProjectTurnFailure(error);
-    if (failure == null || failure.status === 409) {
-      throw error;
-    }
-    const { status, ...body } = failure;
-    return { rejection: { status, body } };
-  }
-  return {
-    conversation: existingConversation,
-    context,
-    instructions: formatChatProjectInstructions(context),
-    membershipProjectId:
-      existingConversation === null ? context?.projectId : existingConversation.chatProjectId,
-  };
 }
 
 /**

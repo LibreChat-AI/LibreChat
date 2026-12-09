@@ -9,10 +9,8 @@ export interface ConvoIconURLProps {
   iconURL?: string;
   modelLabel?: string | null;
   provider?: ProviderId | null;
-  assistantName?: string;
   agentName?: string;
   context?: 'landing' | 'menu-item' | 'nav' | 'message';
-  assistantAvatar?: string;
   agentAvatar?: string;
 }
 

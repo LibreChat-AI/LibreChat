@@ -284,7 +284,7 @@ function sanitizeSharedAttachments(attachments: unknown): t.SharedFile[] | undef
 /**
  * Sources backed by a durable stored object that the share-scoped routes can
  * stream with only `storageKey`/`filepath` + the request. Sources requiring
- * owner-specific credentials (openai/azure assistants, execute_code, vectordb,
+ * owner-specific credentials (legacy provider files, execute_code, vectordb,
  * OCR/parser pipelines) are skipped — those files degrade to a 404 in the share
  * view. Text-source files are eligible because the share route serves their
  * database-backed extracted text instead of the deleted Multer temp path.
@@ -741,7 +741,7 @@ export function anonymizeSharedContent(
 }
 
 /**
- * Only surface a model name when it is an (already-anonymized) assistant id;
+ * Anonymize historical provider assistant ids;
  * otherwise omit it so the underlying provider/model is not disclosed.
  */
 function anonymizeSharedModel(

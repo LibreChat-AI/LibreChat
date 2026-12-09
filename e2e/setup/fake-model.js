@@ -19,6 +19,7 @@ const { tryBindReplay } = require('./model-replay');
 const { runFileDeliveryResponses } = require('./run-files-model');
 const { createRunFileLifecycleResponses } = require('./run-files-lifecycle-model');
 const subagentHistory = require('../fixtures/subagent-history.cjs');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const runFileLifecycle = createRunFileLifecycleResponses({
   findLastToolMessage,
@@ -2455,7 +2456,7 @@ function subagentResultResponses(text) {
 
       const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
-        response: '',
+        response: marker.label === 'oauth-reconnect' ? 'Checking specialist access.' : '',
         toolCalls: [
           {
             id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
@@ -4103,13 +4104,17 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         ],
       };
     }
-    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    const parallel = text.includes(':parallel');
+    const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
-        args: { key: id },
+        /* A parallel batch streams the way a provider sends it: the arguments are long enough
+           to continue past each call's opening chunk, so every later call opens on its own. */
+        args: parallel ? { key: id, note: 'x'.repeat(100) } : { key: id },
+        streamArgs: parallel,
       })),
     };
   }
@@ -4481,7 +4486,7 @@ function resolveResponses({ graph, messages, text, toolNames }) {
 
 const calculatorAudits = new Map();
 
-function observeCalculator(prompt) {
+function observeCalculator(prompt, input) {
   if (calculatorAudits.size === 0) {
     const call = Calculator.prototype._call;
     Calculator.prototype._call = function (input) {
@@ -4490,7 +4495,6 @@ function observeCalculator(prompt) {
       return call.call(this, input);
     };
   }
-  const input = prompt.includes(':withhold:') ? '73000 + 31' : '62000 + 27';
   const filename = `${prompt.replaceAll(':', '-')}.calls`;
   calculatorAudits.set(input, path.resolve(__dirname, '../.generated', filename));
 }
@@ -4511,8 +4515,9 @@ module.exports = function fakeModelHook(run, context) {
   ) {
     return;
   }
-  if (/^E2E_CALCULATOR_RESULT:(allow|withhold):[a-f0-9-]+$/.test(text)) {
-    observeCalculator(text);
+  const input = calculatorInput(text);
+  if (input != null) {
+    observeCalculator(text, input);
     return;
   }
   /** Recorded-session replay outranks marker routing: a conversation whose

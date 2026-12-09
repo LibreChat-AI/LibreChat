@@ -34,6 +34,7 @@ export default function AgentConfig({
   channels,
   providers = NO_PROVIDERS,
   profileAction,
+  capabilitiesAction,
   events,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
@@ -45,6 +46,9 @@ export default function AgentConfig({
   /** Sits at the end of the Profile heading, the top right of the form beside the history
    *  pane, such as the control that puts that pane away. */
   profileAction?: ReactNode;
+  /** Sits at the end of the Capabilities heading, where the two-column form puts that
+   *  column beside the history pane. */
+  capabilitiesAction?: ReactNode;
   /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
   events?: ReactNode;
 }) {
@@ -407,7 +411,7 @@ export default function AgentConfig({
         </div>
 
         <div data-page-side="">
-          <Section title={localize('com_agents_section_capabilities')}>
+          <Section title={localize('com_agents_section_capabilities')} action={capabilitiesAction}>
             <Rows>{tools}</Rows>
           </Section>
 

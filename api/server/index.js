@@ -12,7 +12,12 @@ const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const mongoSanitize = require('express-mongo-sanitize');
-const { logger, runAsSystem, createRoleChangeSource } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  createRoleChangeSource,
+  createGenerationFenceStorage,
+} = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const {
@@ -32,6 +37,7 @@ const {
   handleJsonParseError,
   excludeRumBodyParser,
   GenerationJobManager,
+  createFixedDrainRecorder,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
   createCompactionRetirement,
@@ -50,6 +56,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -179,7 +186,12 @@ const configureGenerationStreams = () => {
   const streamServices = createStreamServices();
   GenerationJobManager.configure({
     ...streamServices,
+    generationFence: createGenerationFenceStorage(mongoose),
     retireCompaction: createCompactionRetirement(agentEventMethods),
+    recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
+      getJob: (streamId) => streamServices.jobStore.getJob(streamId),
+      recordPause: agentEventMethods.recordFixedSchedulePause,
+    }),
     cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
   });
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
@@ -400,6 +412,7 @@ const startServer = async () => {
   });
 
   indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+  indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
   const indexShell = createDeploymentThemeShell(
@@ -552,7 +565,6 @@ const startServer = async () => {
   app.use('/api/balance', routes.balance);
   app.use('/api/models', routes.models);
   app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
-  app.use('/api/assistants', routes.assistants);
   app.use('/api/files', await routes.files.initialize());
   app.use(
     '/images/',
@@ -566,6 +578,10 @@ const startServer = async () => {
   app.use('/api/agents/chat', rejectChatStartsUntilReady);
   /** Before `/api/agents`, whose `/:id` routes would otherwise read `events` as an agent id. */
   app.use('/api/agents/events', routes.events);
+  app.use(
+    '/api/agents/session-handoff',
+    require('./routes/agents/sessionHandoff')(rejectChatStartsUntilReady),
+  );
   app.use('/api/agents', routes.agents);
   app.use('/api/channels', routes.channels);
   app.use('/api/banner', routes.banner);

@@ -1,4 +1,4 @@
-import { Constants, EModelEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 
 export type TUseGenerations = {
   error?: boolean;
@@ -133,7 +133,7 @@ export default function useGenerationsByLatest({
     !branchingSupported ||
     (!isEditableEndpoint && !isCreatedByUser);
 
-  const forkingSupported = !isAssistantsEndpoint(endpoint) && !searchResult;
+  const forkingSupported = !isRetiredEndpoint(endpoint) && !searchResult;
 
   return {
     forkingSupported,

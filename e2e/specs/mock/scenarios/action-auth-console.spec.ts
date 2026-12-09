@@ -1,19 +1,16 @@
 import { expect, test } from '@playwright/test';
 import type { ConsoleMessage, Page } from '@playwright/test';
-import { getAccessToken, requestJson } from '../helpers';
-import { openSidebar } from './sidebar';
+import { createAgent, cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { getAccessToken, NEW_CHAT_PATH } from '../helpers';
 
 /**
- * Saving an assistant Action used to `console.log` the whole auth form, which
+ * Saving an Agent Action used to `console.log` the whole auth form, which
  * holds the plaintext API key, so the secret reached the browser console where
  * extensions, session-replay and error-monitoring SDKs can read it. This drives
  * the real Action builder with an API key and asserts the save request carries
  * the key while nothing written to the console does.
  */
 
-type CreatedAssistant = { id: string };
-
-const ASSISTANT_NAME = 'E2E action auth console assistant';
 const API_KEY = 'e2e-action-secret-7f3c91d2';
 
 const OPENAPI_SPEC = JSON.stringify({
@@ -27,41 +24,18 @@ const OPENAPI_SPEC = JSON.stringify({
   },
 });
 
-async function createAssistant(page: Page): Promise<CreatedAssistant> {
-  await page.goto('/c/new', { timeout: 10000 });
-  const token = await getAccessToken(page);
-  return requestJson<CreatedAssistant>(page, {
-    path: '/api/assistants/v2',
-    token,
-    method: 'POST',
-    body: { endpoint: 'assistants', model: 'gpt-4o-mini', name: ASSISTANT_NAME },
-  });
-}
-
-async function deleteAssistant(page: Page, assistantId: string) {
-  const token = await getAccessToken(page);
-  await requestJson(page, {
-    path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants&model=gpt-4o-mini`,
-    token,
-    method: 'DELETE',
-    body: { endpoint: 'assistants' },
-  });
-}
-
-async function openBuilder(page: Page) {
-  await page.goto('/c/new?endpoint=assistants&model=gpt-4o-mini', { timeout: 10000 });
-  await openSidebar(page);
-  /** The mobile drawer opens on chat history; its panels are items of the Control Panel menu. */
-  const controlPanel = page.getByRole('button', { name: 'Control Panel' });
-  if (await controlPanel.isVisible()) {
-    await controlPanel.click();
-    await page.getByRole('menuitemcheckbox', { name: 'Assistant Builder' }).click();
-  } else {
-    await page.getByRole('button', { name: 'Assistant Builder' }).first().click();
-  }
-  await expect(
-    page.getByTestId('select-dropdown-button').first().getByText(ASSISTANT_NAME, { exact: true }),
-  ).toBeVisible();
+async function openAction(page: Page, name: string) {
+  const form = await openAgentBuilder(page, { navigate: false });
+  await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
+  await page.getByRole('option', { name, exact: true }).click();
+  await expect(form.getByLabel('Agent name')).toHaveValue(name);
+  await form.getByRole('button', { name: 'Add tools' }).click();
+  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  await library.getByRole('button', { name: 'Create new…' }).click();
+  await page.getByRole('menuitem', { name: 'Actions' }).click();
+  const action = page.getByRole('dialog', { name: 'New action' });
+  await expect(action).toBeVisible();
+  return action;
 }
 
 /** Serializes every argument, so an object logged by reference is searched by its contents. */
@@ -80,36 +54,36 @@ test.describe('action auth console', () => {
       pending.push(consoleText(message));
     });
 
-    const assistant = await createAssistant(page);
+    const name = uniqueAgentName('E2E Action Auth');
+    await page.goto(NEW_CHAT_PATH);
+    const agent = await createAgent(page, await getAccessToken(page), name);
     try {
-      await openBuilder(page);
-      await page.getByRole('button', { name: 'Add Actions' }).click();
+      const action = await openAction(page, name);
+      await action.getByRole('textbox', { name: 'Schema' }).fill(OPENAPI_SPEC);
+      await expect(action.getByText('e2eConsoleListWidgets')).toBeVisible();
 
-      await page.locator('#schemaInput').fill(OPENAPI_SPEC);
-      await expect(page.getByText('e2eConsoleListWidgets')).toBeVisible();
-
-      await page.getByRole('button', { name: /^None/ }).click();
+      await action.getByRole('button', { name: /^None/ }).click();
       const dialog = page.getByRole('dialog', { name: 'Authentication' });
       await dialog.getByRole('radio', { name: 'API Key' }).click();
       await dialog.locator('#auth-api-key').fill(API_KEY);
       await dialog.getByRole('button', { name: 'Done' }).click();
       await expect(dialog).toBeHidden();
 
-      const saveRequest = page.waitForRequest(
-        (request) =>
-          request.method() === 'POST' &&
-          request.url().includes(`/api/assistants/v2/actions/${assistant.id}`),
+      const save = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          new URL(response.url()).pathname ===
+            `/api/agents/actions/${encodeURIComponent(agent.id)}`,
       );
-      await page.getByRole('button', { name: 'Create', exact: true }).click();
-      expect((await saveRequest).postData() ?? '').toContain(API_KEY);
-      await expect(
-        page.getByText('Successfully created or updated Action', { exact: true }).first(),
-      ).toBeVisible();
+      await action.getByRole('button', { name: 'Create', exact: true }).click();
+      const saved = await save;
+      expect(saved.ok()).toBe(true);
+      expect(saved.request().postData() ?? '').toContain(API_KEY);
 
       const logged = await Promise.all(pending);
       expect(logged.filter((line) => line.includes(API_KEY))).toEqual([]);
     } finally {
-      await deleteAssistant(page, assistant.id);
+      await cleanupAgent(page, agent.id);
     }
   });
 });

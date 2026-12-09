@@ -1,4 +1,12 @@
-import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
+import React, {
+  useMemo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useId,
+} from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
@@ -24,7 +32,6 @@ import {
   removeCodeExecutionCaller,
   resolveModelCatalogKey,
   resolveStatefulCodeEnvironment,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
@@ -119,7 +126,7 @@ function getUpdateToastMessage(
   if (noVersionChange) {
     return localize('com_ui_no_changes');
   }
-  return localize('com_assistants_update_success_name', { name: name ?? localize('com_ui_agent') });
+  return localize('com_agents_update_success_name', { name: name ?? localize('com_ui_agent') });
 }
 
 /**
@@ -573,7 +580,6 @@ export default function AgentPanel() {
     () =>
       Object.keys(endpointsConfig ?? {}).filter(
         (key) =>
-          !isAssistantsEndpoint(key) &&
           (allowedProviders.size === 0 || allowedProviders.has(key)) &&
           key !== EModelEndpoint.agents,
       ),
@@ -947,7 +953,7 @@ export default function AgentPanel() {
       syncSavedStarters(data);
       setCurrentAgentId(data.id);
       showToast({
-        message: `${localize('com_assistants_create_success')} ${
+        message: `${localize('com_agents_create_success')} ${
           data.name ?? localize('com_ui_agent')
         }`,
       });
@@ -1129,6 +1135,7 @@ export default function AgentPanel() {
   const channelsSection =
     showChannels && user?.id ? (
       <Channels
+        discord={agentsConfig?.channels?.discord?.enabled === true}
         agentId={isPersistedAgent ? current_agent_id! : undefined}
         userId={user.id}
         tenantId={user.tenantId}
@@ -1181,32 +1188,52 @@ export default function AgentPanel() {
   const historyLabel = localize(
     historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
   );
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. */
-  const historyToggle = hasHistory ? (
-    <span data-agent-preview-toggle="">
-      <TooltipAnchor
-        description={historyLabel}
-        side="bottom"
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={historyLabel}
-            aria-expanded={historyOpen}
-            aria-controls={historyId}
-            onClick={() => setHistoryOpen(!historyOpen)}
-          >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
-          </Button>
-        }
-      />
-    </span>
-  ) : undefined;
+  /* Putting the pane away can widen the form into two columns, which swaps the Profile copy
+     of the toggle for the Capabilities one. Focus follows it to the copy that is showing. */
+  const pressed = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const from = pressed.current;
+    pressed.current = null;
+    if (from == null || from.getClientRects().length > 0) {
+      return;
+    }
+    const next = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>('[data-agent-preview-toggle] button') ?? [],
+    ).find((button) => button.getClientRects().length > 0);
+    next?.focus();
+  }, [historyOpen]);
+  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
+     toggle sits on the heading of the column nearest the pane: Capabilities when the form
+     has two columns, Profile when it has one. The page's CSS shows one of the two. */
+  const historyToggle = (placement: 'single' | 'split') =>
+    hasHistory ? (
+      <span data-agent-preview-toggle="" data-page-split={placement}>
+        <TooltipAnchor
+          description={historyLabel}
+          side="bottom"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={historyLabel}
+              aria-expanded={historyOpen}
+              aria-controls={historyId}
+              onClick={(event) => {
+                pressed.current = event.currentTarget;
+                setHistoryOpen(!historyOpen);
+              }}
+            >
+              {historyOpen ? (
+                <PanelRightClose className="size-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="size-4" aria-hidden="true" />
+              )}
+            </Button>
+          }
+        />
+      </span>
+    ) : undefined;
 
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
@@ -1388,7 +1415,8 @@ export default function AgentPanel() {
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
-                  profileAction={historyToggle}
+                  profileAction={historyToggle('single')}
+                  capabilitiesAction={historyToggle('split')}
                 />
               )}
               {!canEditAgent && !loading && (

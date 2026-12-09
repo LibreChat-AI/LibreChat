@@ -6,7 +6,6 @@ import type { ExtendedFile } from '../core/files';
 /** The surface a row's files are removed from. */
 export type FileDeleteScope = {
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: EToolResources;
   index?: number;
 };

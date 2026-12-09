@@ -631,7 +631,7 @@ function requiresSkillsDisable(scope: unknown): boolean {
 /**
  * Mirrors `TOOL_RESOURCE_KEYS` in `@librechat/api` — the subset of
  * `EToolResources` that actually carries `file_ids` on an agent document.
- * `code_interpreter` is excluded (it belongs to the Assistants API, not
+ * `code_interpreter` is excluded (it is a legacy resource key, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
 export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
@@ -3401,7 +3401,7 @@ export function createAgentMethods(
 
   async function findAgentIdentity(agentId: string): Promise<{ _id: string } | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const agent = await Agent.findOne({ id: agentId }).select('_id').lean();
+    const agent = await Agent.findOne({ id: agentId }).select('_id').read('primary').lean();
     return agent ? { _id: agent._id.toString() } : null;
   }
 

@@ -1,0 +1,109 @@
+import { RetentionMode } from 'librechat-data-provider';
+import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
+import { fixedOccurrenceDrained, admitFixedOccurrence, persistFixedOccurrence } from './occurrence';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { sanitizeJobMetadata } from '~/stream/metadata';
+
+const ref = {
+  scheduleId: 'schedule',
+  scheduledFor: '2026-12-01T00:00:00.000Z',
+  userId: 'owner',
+  tenantId: 'tenant',
+  conversationId: 'conversation',
+};
+const input = { ...ref, isNewConversation: false, deliveryKey: 'delivery', agentId: 'agent' };
+const req = {
+  _isAgentTrigger: true,
+  body: {
+    agentTrigger: {
+      version: 1,
+      event: {
+        type: 'schedule.occurrence',
+        occurredAt: Date.parse(ref.scheduledFor),
+        source: { type: 'schedule', id: ref.scheduleId },
+      },
+    },
+  },
+};
+
+it('admits only an existing destination enrolled by the verified schedule delivery', async () => {
+  const target = jest.fn(async () => true);
+  const decline = jest.fn(async () => true);
+  await expect(
+    admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target, decline),
+  ).resolves.toBeUndefined();
+  await expect(
+    admitFixedOccurrence(req, { ...input, isNewConversation: true }, target, decline),
+  ).resolves.toBeUndefined();
+  expect(target).not.toHaveBeenCalled();
+  await tenantStorage.run(ref, async () => {
+    const occurrence = await admitFixedOccurrence(req, input, target, decline);
+    expect(occurrence?.token).toBe(fixedOccurrenceToken(ref));
+    await occurrence?.decline();
+    expect(decline).toHaveBeenCalledWith(
+      {
+        ...ref,
+        scheduledFor: new Date(ref.scheduledFor),
+        deliveryKey: 'delivery',
+        creator: expect.any(String),
+      },
+      fixedOccurrenceToken(ref),
+    );
+    expect(target).toHaveBeenCalledWith({
+      ...ref,
+      scheduledFor: new Date(ref.scheduledFor),
+      deliveryKey: 'delivery',
+      agentId: 'agent',
+      creator: expect.any(String),
+    });
+  });
+});
+
+it.each([
+  { isTemporary: true },
+  { retentionMode: RetentionMode.ALL },
+  { retentionMode: RetentionMode.EPHEMERAL },
+])('refuses effective expiring retention before acquiring the hold: %j', async (retention) => {
+  const admit = jest.fn(async () => true);
+  await expect(
+    admitFixedOccurrence(req, { ...input, ...retention }, admit, jest.fn()),
+  ).rejects.toThrow('Fixed schedule occurrence is unavailable');
+  expect(admit).not.toHaveBeenCalled();
+});
+
+it('restores writer scope from stored metadata and requires the exact terminal drain', async () => {
+  const store = new InMemoryJobStore();
+  const fixedScheduleToken = fixedOccurrenceToken(ref);
+  const patch = sanitizeJobMetadata({
+    scheduleId: ref.scheduleId,
+    scheduledFor: ref.scheduledFor,
+    fixedScheduleToken,
+  });
+  const job = await store.createJob(
+    ref.conversationId,
+    ref.userId,
+    ref.conversationId,
+    ref.tenantId,
+    patch,
+  );
+  const stored = await store.getJob(ref.conversationId);
+  expect(stored?.fixedScheduleToken).toBe(fixedScheduleToken);
+  const save = jest.fn(async () => 'saved');
+  await expect(
+    tenantStorage.run(ref, async () =>
+      persistFixedOccurrence(stored ?? undefined, ref.userId, ref.conversationId, save),
+    ),
+  ).resolves.toBe('saved');
+  expect(() =>
+    persistFixedOccurrence(stored ?? undefined, ref.userId, ref.conversationId, save),
+  ).toThrow();
+  expect(fixedOccurrenceDrained(stored, ref)).toBe(false);
+  const terminal = { ...job, status: 'complete' as const, providerDrained: true };
+  expect(fixedOccurrenceDrained(terminal, ref)).toBe(true);
+  expect(fixedOccurrenceDrained({ ...terminal, terminalPersistencePending: true }, ref)).toBe(
+    false,
+  );
+  expect(fixedOccurrenceDrained({ ...terminal, providerDrained: false }, ref)).toBe(false);
+  expect(fixedOccurrenceDrained({ ...terminal, tenantId: 'other' }, ref)).toBe(false);
+  expect(fixedOccurrenceDrained(null, ref)).toBe(false);
+});
