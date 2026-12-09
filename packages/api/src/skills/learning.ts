@@ -947,12 +947,15 @@ export async function checkAutomaticWrite({
 }
 
 /** Start of the daily cap's window. */
-export function automaticCapSince(now = Date.now()): Date {
+export function automaticCapSince(now: number = Date.now()): Date {
   return new Date(now - DAY_MS);
 }
 
 /** The structured audit line of an applied learning write. Carries no content. */
-export function logSkillLearningApplied(stamp: TSkillLearningStamp, origin: SkillWriteOrigin) {
+export function logSkillLearningApplied(
+  stamp: TSkillLearningStamp,
+  origin: SkillWriteOrigin,
+): void {
   logger.info('[skillLearning] skill_learning_applied', {
     skillId: stamp.skillId,
     fromVersion: stamp.fromVersion,
