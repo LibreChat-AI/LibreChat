@@ -110,6 +110,8 @@ const dayMs = 24 * hourMs;
 const creditsPerDollar = 1_000_000;
 /** Rows in each ranking when the deployment sets none, and the most it may ask for. */
 const defaultLimit = 8;
+/** How many conversations without message ids one message query checks at a time. */
+const recoveryBatch = 1000;
 const maxLimit = 50;
 
 function tenantMatch(tenantId?: string) {
@@ -483,10 +485,11 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
    * checked against the messages themselves, and only the real placeholders drop out.
    *
    * A conversation id is unique per owner, not per tenant, so conversations are read as pairs.
-   * Only the ones this request could count are read (its window, tenant and agents), through
-   * cursors rather than one `distinct` result, and the recovered ones are matched with a single
-   * `$in`; a placeholder sharing a recovered id under another owner, which is rare, is the only
-   * pair the match names.
+   * Only the ones this request could count are read (its window, tenant and agents), streamed in
+   * batches so no query or result grows with the number of imports, and each batch is checked
+   * with one message query that returns every owner of its ids. The match then names the
+   * recovered ids with a single `$in`, and only the rare placeholder that shares a recovered id
+   * under another owner as a pair.
    */
   async function written(
     match: Record<string, unknown>,
@@ -496,31 +499,50 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
   ) {
     const { Conversation, Message } = models();
     const byPair = { $group: { _id: { conversationId: '$conversationId', user: '$user' } } };
-    const bare: OwnedConversation[] = await Conversation.aggregate([
+    const key = ({ conversationId, user }: OwnedConversation['_id']) =>
+      `${conversationId}\n${user}`;
+    const recovered = new Set<string>();
+    const collisions: OwnedConversation['_id'][] = [];
+    const check = async (batch: OwnedConversation['_id'][]) => {
+      const pairs: OwnedConversation[] = await Message.aggregate([
+        {
+          $match: {
+            ...tenantMatch(tenantId),
+            conversationId: { $in: [...new Set(batch.map((pair) => pair.conversationId))] },
+          },
+        },
+        byPair,
+      ]);
+      const owners = new Set(pairs.map(({ _id }) => key(_id)));
+      const answered = new Set(pairs.map(({ _id }) => _id.conversationId));
+      for (const pair of batch) {
+        if (owners.has(key(pair))) {
+          recovered.add(pair.conversationId);
+        } else if (answered.has(pair.conversationId)) {
+          collisions.push(pair);
+        }
+      }
+    };
+    const bare = Conversation.aggregate<OwnedConversation>([
       ...scopedConversations({ ...match, 'messages.0': { $exists: false } }, scope, agentIds),
       byPair,
-    ]);
-    const bareIds = [...new Set(bare.map(({ _id }) => _id.conversationId))];
-    const recovered: OwnedConversation[] =
-      bareIds.length > 0
-        ? await Message.aggregate([
-            { $match: { ...tenantMatch(tenantId), conversationId: { $in: bareIds } } },
-            byPair,
-          ])
-        : [];
-    if (recovered.length === 0) {
+    ]).cursor({ batchSize: recoveryBatch });
+    let batch: OwnedConversation['_id'][] = [];
+    for await (const { _id } of bare) {
+      batch.push(_id);
+      if (batch.length === recoveryBatch) {
+        await check(batch);
+        batch = [];
+      }
+    }
+    if (batch.length > 0) {
+      await check(batch);
+    }
+    if (recovered.size === 0) {
       return { ...match, ...withMessages };
     }
-    const ids = new Set(recovered.map(({ _id }) => _id.conversationId));
-    const owners = new Set(recovered.map(({ _id }) => `${_id.conversationId}\n${_id.user}`));
-    const collisions = bare
-      .filter(
-        ({ _id }) =>
-          ids.has(_id.conversationId) && !owners.has(`${_id.conversationId}\n${_id.user}`),
-      )
-      .map(({ _id }) => _id);
     const recoveredMatch = {
-      conversationId: { $in: [...ids] },
+      conversationId: { $in: [...recovered] },
       ...(collisions.length > 0 ? { $nor: collisions } : {}),
     };
     /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
