@@ -264,14 +264,18 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       expect(
         await tenantStorage.run({ tenantId: 'different' }, () => storage.personal(userId)),
       ).toEqual([]);
-      const original = consents.collection.deleteOne.bind(consents.collection);
+      const original = consents.collection.deleteMany.bind(consents.collection);
       const interruption = jest
-        .spyOn(consents.collection, 'deleteOne')
+        .spyOn(consents.collection, 'deleteMany')
         .mockImplementationOnce(original)
         .mockRejectedValueOnce(new Error('interrupted'));
       try {
         await expect(
-          eraseChannelPersistenceForUser(db, { userId: operator, tenantId }),
+          eraseChannelPersistenceForUser(
+            db,
+            { userId: operator, tenantId },
+            { erasureBatchSize: 1 },
+          ),
         ).rejects.toThrow('interrupted');
       } finally {
         interruption.mockRestore();

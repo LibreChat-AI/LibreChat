@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordWebhookPause } from '@librechat/data-schemas';
+import type { DiscordDeliveryCall, DiscordDeliveryReason } from './telemetry';
 import copy from './locales/en.json';
 
 type Outcome = { state: 'ok' | 'discard' } | { state: 'retry'; at: Date; consumedAckRetry?: true };
@@ -82,29 +83,50 @@ export function createDiscordWebhookClient(deps: {
     reply?: DiscordPrivateReply;
     revokePublic?: boolean;
     ackDeadline?: Date;
+    /** Receives one bounded record per Discord call made, or per call skipped. */
+    report?: (call: DiscordDeliveryCall) => void;
   }): Promise<Outcome> => {
     const { expiresAt, token, applicationId, reply } = input;
     const start = now();
     const latest = expiresAt.getTime() - 1000;
+    let method: 'DELETE' | 'GET' | 'PATCH' = reply ? 'PATCH' : 'GET';
+    if (input.revokePublic) method = 'DELETE';
+    const route = `${method} @original` as const;
+    // Discord does not count a shared-scope 429 toward the invalid request limit.
+    const shared = (response?: Response) =>
+      response?.status === 429 && response.headers.get('x-ratelimit-scope') === 'shared';
+    const done = (
+      outcome: Outcome,
+      reason: DiscordDeliveryReason,
+      httpStatus = 0,
+      exempt = false,
+    ): Outcome => {
+      input.report?.({
+        route,
+        httpStatus,
+        outcome: outcome.state,
+        reason,
+        ...(exempt && { exempt }),
+      });
+      return outcome;
+    };
     const retry = (at: number): Outcome =>
       at >= latest ? { state: 'discard' } : { state: 'retry', at: new Date(at) };
+    if (start >= latest) return done({ state: 'discard' }, 'expired');
     if (
-      start >= latest ||
       !channelSnowflakeSchema.safeParse(applicationId).success ||
       !/^[!-~]{1,2048}$/.test(token) ||
       token === '.' ||
       token === '..'
     )
-      return { state: 'discard' };
+      return done({ state: 'discard' }, 'client_error');
     const pause = await deps.pause.read(new Date(start));
-    if (pause) return retry(pause.getTime());
+    if (pause) return done(retry(pause.getTime()), 'paused');
     const backoff = () => Math.min(30000, 1000 * 2 ** Math.min(input.attempts, 5));
     const deadline = Math.min(input.timeoutMs, latest - now());
-    if (deadline < 1) return { state: 'discard' };
+    if (deadline < 1) return done({ state: 'discard' }, 'expired');
     const endpoint =
       'https://discord.com/api/v10/webhooks/' + applicationId + '/' + encodeURIComponent(token);
-    let method: 'DELETE' | 'GET' | 'PATCH' = reply ? 'PATCH' : 'GET';
-    if (input.revokePublic) method = 'DELETE';
     let response: Response;
     try {
       response = await deps.fetch(endpoint + original, {
@@ -115,8 +137,9 @@ export function createDiscordWebhookClient(deps: {
         ...(method === 'PATCH' && reply ? responseBody(reply) : {}),
       });
     } catch {
-      return retry(now() + backoff());
+      return done(retry(now() + backoff()), 'network');
     }
+    const { status } = response;
     const limited = async (
       response: Response,
       route: Parameters<typeof deps.rate>[0],
@@ -141,25 +164,32 @@ export function createDiscordWebhookClient(deps: {
       if (scope === 'global') await deps.pause.extend(new Date(Math.min(at, now() + maxLifetime)));
       return at;
     };
-    if (response.status === 429) {
-      return retry(await limited(response, `${method} @original`));
+    if (status === 429) {
+      const exempt = shared(response);
+      return done(retry(await limited(response, route)), 'rate_limited', status, exempt);
     }
     void response.body?.cancel().catch(() => {});
     if (
-      response.status === 404 &&
+      status === 404 &&
       input.ackDeadline &&
       now() < input.ackDeadline.getTime() &&
       input.ackDeadline.getTime() < latest
     ) {
-      return { state: 'retry', at: input.ackDeadline, consumedAckRetry: true };
+      return done(
+        { state: 'retry', at: input.ackDeadline, consumedAckRetry: true },
+        'ack_missing',
+        status,
+      );
     }
-    if (input.revokePublic && response.status === 204) {
+    if (input.revokePublic && status === 204) {
+      done({ state: 'ok' }, 'revoked_public', status);
       // Only a confirmed delete permits a follow-up. Discord can otherwise treat
       // the first POST as a public edit even when it carries the ephemeral flag.
       const remaining = Math.min(input.timeoutMs, latest - now());
       if (remaining > 0) {
+        let notice: Response | undefined;
         try {
-          const notice = await deps.fetch(endpoint, {
+          notice = await deps.fetch(endpoint, {
             method: 'POST',
             redirect: 'error',
             cache: 'no-store',
@@ -171,15 +201,33 @@ export function createDiscordWebhookClient(deps: {
               allowed_mentions: { parse: [] },
             }),
           });
-          if (notice.status === 429) await limited(notice, 'POST followup');
-          else void notice.body?.cancel().catch(() => {});
         } catch {
           // A lost acknowledgement must not duplicate this best-effort notice.
+        }
+        const code = notice?.status ?? 0;
+        const sent = code >= 200 && code < 300;
+        let reason: DiscordDeliveryReason = code >= 500 ? 'server_error' : 'client_error';
+        if (code === 429) reason = 'rate_limited';
+        if (!notice) reason = 'network';
+        input.report?.({
+          route: 'POST followup',
+          httpStatus: code,
+          outcome: sent ? 'ok' : 'discard',
+          reason: sent ? 'delivered' : reason,
+          ...(shared(notice) && { exempt: true }),
+        });
+        try {
+          if (notice?.status === 429) await limited(notice, 'POST followup');
+          else void notice?.body?.cancel().catch(() => {});
+        } catch {
+          // The notice is best effort; its rate limit must not fail the revocation.
         }
       }
       return { state: 'ok' };
     }
-    if (response.status === 200) return { state: 'ok' };
-    return response.status >= 500 ? retry(now() + backoff()) : { state: 'discard' };
+    if (status === 200)
+      return done({ state: 'ok' }, method === 'GET' ? 'ack_verified' : 'delivered', status);
+    if (status >= 500) return done(retry(now() + backoff()), 'server_error', status);
+    return done({ state: 'discard' }, 'client_error', status);
   };
 }

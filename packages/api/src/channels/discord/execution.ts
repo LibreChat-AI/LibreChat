@@ -16,6 +16,7 @@ import type {
   createDiscordManagementRuntime,
   createDiscordManagementSettingsReader,
 } from './runtime';
+import type { DiscordMetricsSink } from './telemetry';
 import { createDiscordAskSender, createDiscordCommandAuthority } from './commandAuthority';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createDiscordCommandService, discordConsentKey } from './commands';
@@ -23,6 +24,7 @@ import { createDiscordAskGeneration } from './generation';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
+import { createDiscordTelemetry } from './telemetry';
 
 type Management = Parameters<typeof createDiscordManagementRuntime>[0];
 type ConfigReader = Parameters<typeof createDiscordManagementSettingsReader>[0];
@@ -67,16 +69,23 @@ export function createDiscordExecutionRuntime(
       credentialKey: () => string | undefined;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
-      logger: { warn: (message: string, metadata?: Record<string, string>) => void };
+      logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {
+        warn: (message: string, metadata?: Record<string, string>) => void;
+      };
+      metrics?: DiscordMetricsSink;
     },
 ): RequestHandler {
+  const telemetry = createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics });
   const settings = async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
     return channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
   };
   const webhook = createDiscordWebhookClient({
     ...deps,
-    rate: (route, scope) => deps.logger.warn('Discord interaction rate limited', { route, scope }),
+    rate: (route, scope) => {
+      deps.logger.warn('Discord interaction rate limited', { route, scope });
+      telemetry.rate(scope);
+    },
   });
   const current = createDiscordCommandAuthority(deps);
   const canUse = createDiscordAgentAccess(deps);
@@ -127,6 +136,7 @@ export function createDiscordExecutionRuntime(
       return policy.discord.requestTimeoutMs;
     },
     dropped: () => deps.logger.warn('Discord private interaction expired or unavailable'),
+    telemetry,
   });
   return async (req, res) => {
     res.set('Cache-Control', 'no-store');

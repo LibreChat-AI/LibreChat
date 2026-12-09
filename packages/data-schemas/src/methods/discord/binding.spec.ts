@@ -345,10 +345,10 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
         const original = await records.findOne({ _id: installationId });
         if (!original) throw Error('Expected the original installation');
         const revision = randomUUID();
-        const deleteOne = rows.collection.deleteOne.bind(rows.collection);
+        const deleteMany = rows.collection.deleteMany.bind(rows.collection);
         let staleCount: number | undefined;
         const delayed = jest
-          .spyOn(rows.collection, 'deleteOne')
+          .spyOn(rows.collection, 'deleteMany')
           .mockImplementationOnce(async (filter, options) => {
             await records.replaceOne(
               { _id: installationId, revision: installationRevision },
@@ -358,7 +358,7 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
                 createdBy: kind === 'same owner' ? installer : actorId,
               },
             );
-            const result = await deleteOne(filter, options);
+            const result = await deleteMany(filter, options);
             staleCount = result.deletedCount;
             return result;
           });
@@ -389,11 +389,13 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       if (!second.ok) throw Error(second.code);
       const rows = createGuildModel(db);
       const directory = createDiscordDirectoryStorage(db);
-      const users = createUserMethods(db);
-      const deleteOne = rows.collection.deleteOne.bind(rows.collection);
+      const users = createUserMethods(db, {
+        getChannelStorageConfig: async () => ({ erasureBatchSize: 1 }),
+      });
+      const deleteMany = rows.collection.deleteMany.bind(rows.collection);
       const interrupted = jest
-        .spyOn(rows.collection, 'deleteOne')
-        .mockImplementationOnce(deleteOne)
+        .spyOn(rows.collection, 'deleteMany')
+        .mockImplementationOnce(deleteMany)
         .mockRejectedValueOnce(new Error('interrupted sweep'));
       try {
         await expect(users.deleteUserById(installer)).rejects.toThrow('interrupted sweep');

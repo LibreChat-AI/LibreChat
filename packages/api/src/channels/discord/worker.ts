@@ -2,9 +2,11 @@ import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordEffectStorage, DiscordEffectClaim } from '@librechat/data-schemas';
 import type { DiscordPrivateReply, createDiscordWebhookClient } from './webhook';
+import type { DiscordWorkerDecision, DiscordTelemetry } from './telemetry';
 import type { createDiscordAskGeneration } from './generation';
 import type { AdmittedInteraction } from './commands';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { discordSnowflakeTime } from './telemetry';
 import { discordAskReceipt } from './generation';
 import { discordWebOrigin } from './commands';
 import copy from './locales/en.json';
@@ -83,6 +85,7 @@ export function createDiscordCommandWorker(deps: {
     webBase: string;
   };
   dropped: () => void;
+  telemetry?: DiscordTelemetry;
   now?: () => number;
 }) {
   let cursor: string | undefined;
@@ -95,13 +98,46 @@ export function createDiscordCommandWorker(deps: {
       return false;
     }
     cursor = next.applicationId;
-    return deps.scoped(next.tenantId, async () => {
+    let seen: Omit<DiscordWorkerDecision, 'outcome' | 'reason'> | undefined;
+    let decision: Pick<DiscordWorkerDecision, 'outcome' | 'reason'> | undefined;
+    const decide = (
+      outcome: DiscordWorkerDecision['outcome'],
+      reason: DiscordWorkerDecision['reason'],
+    ) => {
+      decision = { outcome, reason };
+    };
+    const step = deps.scoped(next.tenantId, async () => {
       const job = await deps.effects.claim(next.applicationId);
       // A due row may be behind a leased lane head. Continue to the next app
       // immediately, then idle after one sweep if every candidate was blocked.
       if (!job) return (await deps.effects.discover(next.applicationId)) !== null;
+      const view: NonNullable<typeof seen> = {
+        correlationId: job.eventId,
+        applicationId: job.applicationId,
+        command: 'unknown',
+        stage: job.stage,
+        attempts: job.attempts,
+        lagMs: now() - discordSnowflakeTime(job.eventId),
+      };
+      seen = view;
+      deps.telemetry?.lease(1);
+      // Every write is fenced on this lease. One that matched nothing means another worker owns
+      // the row now, so this worker changed nothing and reports no decision.
+      const fenced = async (write: Promise<boolean>) => {
+        const landed = await write;
+        if (!landed) decision = undefined;
+        return landed;
+      };
+      const effects = {
+        prepare: (...args: Parameters<typeof deps.effects.prepare>) =>
+          fenced(deps.effects.prepare(...args)),
+        defer: (...args: Parameters<typeof deps.effects.defer>) =>
+          fenced(deps.effects.defer(...args)),
+        finish: (...args: Parameters<typeof deps.effects.finish>) =>
+          fenced(deps.effects.finish(...args)),
+      };
       const discard = async () => {
-        if (await deps.effects.discard(job)) deps.dropped();
+        if (await fenced(deps.effects.discard(job))) deps.dropped();
       };
       let event: AdmittedInteraction;
       let revokePublic = false;
@@ -120,10 +156,13 @@ export function createDiscordCommandWorker(deps: {
           }
         }
       } catch {
+        decide('discarded', 'unreadable');
         await discard();
         return true;
       }
+      view.command = event.command;
       if (event.eventId !== job.eventId || event.applicationId !== job.applicationId) {
+        decide('discarded', 'mismatch');
         await discard();
         return true;
       }
@@ -131,7 +170,10 @@ export function createDiscordCommandWorker(deps: {
         const confirmOrDeliver = async (reply?: DiscordPrivateReply) => {
           const timeout = await deps.timeoutMs();
           const remaining = job.leaseUntil.getTime() - now();
-          if (remaining < 1) return false;
+          if (remaining < 1) {
+            decide('deferred', 'lease_lapsed');
+            return false;
+          }
           const outcome = await deps.webhook({
             applicationId: job.applicationId,
             token: event.token,
@@ -141,13 +183,23 @@ export function createDiscordCommandWorker(deps: {
             reply,
             ...(revokePublic && { revokePublic }),
             ackDeadline: job.ackDeadline,
+            report: (call) =>
+              deps.telemetry?.delivery({
+                ...call,
+                correlationId: job.eventId,
+                applicationId: job.applicationId,
+                command: view.command,
+                attempts: job.attempts,
+              }),
           });
           if (outcome.state === 'discard') {
+            decide('discarded', 'delivery_discard');
             await discard();
             return false;
           }
           if (outcome.state === 'retry') {
-            await deps.effects.defer(job, outcome.at, outcome.consumedAckRetry);
+            decide('deferred', 'delivery_retry');
+            await effects.defer(job, outcome.at, outcome.consumedAckRetry);
             return false;
           }
           return true;
@@ -168,7 +220,8 @@ export function createDiscordCommandWorker(deps: {
             const unlinked = event.bindingRevision ? copy.askLink : copy.unbound;
             prepared = { content: owner ? copy.accessChanged : unlinked };
             if (job.stage === 'processing') {
-              await deps.effects.prepare(
+              decide('prepared', 'access_changed');
+              await effects.prepare(
                 job,
                 await deps.encrypt(JSON.stringify({ ...prepared, revokePublic })),
               );
@@ -177,7 +230,8 @@ export function createDiscordCommandWorker(deps: {
           } else if (!discordWebOrigin(webBase)) {
             prepared = { content: copy.askUnconfigured };
             if (job.stage === 'processing') {
-              await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
+              decide('prepared', 'unconfigured');
+              await effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
               return true;
             }
           } else if (!receipt && !prepared) {
@@ -200,7 +254,9 @@ export function createDiscordCommandWorker(deps: {
                 throw error;
               result = { content: copy.rejectedAnswer };
             }
-            await deps.effects.prepare(
+            if ('generation' in result) decide('handoff', 'generation_started');
+            else decide('prepared', 'generation_rejected');
+            await effects.prepare(
               job,
               await deps.encrypt(JSON.stringify({ ...result, askOwner: owner })),
             );
@@ -217,7 +273,8 @@ export function createDiscordCommandWorker(deps: {
               event.attachmentLimit,
             );
             if (!answer) {
-              await deps.effects.defer(
+              decide('deferred', 'generation_pending');
+              await effects.defer(
                 job,
                 new Date(Math.min(at + timing.workerPollMs, cutoffAt)),
                 false,
@@ -231,23 +288,47 @@ export function createDiscordCommandWorker(deps: {
         if (prepared || event.command === 'confirm') {
           if (!(await confirmOrDeliver(prepared))) return true;
           if (prepared) {
-            await deps.effects.finish(job);
+            decide('delivered', 'finished');
+            await effects.finish(job);
             return true;
           }
         }
         const value = await deps.execute(event, job);
         const checked = reply.safeParse(value);
         if (!checked.success) {
+          decide('discarded', 'invalid_reply');
           await discard();
           return true;
         }
-        await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
+        decide('prepared', 'executed');
+        await effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
       } catch {
         const at = now() + Math.min(30000, 1000 * 2 ** Math.min(job.attempts, 5));
-        if (at >= job.expiresAt.getTime() - 1000) await discard();
-        else await deps.effects.defer(job, new Date(at));
+        if (at >= job.expiresAt.getTime() - 1000) {
+          decide('discarded', 'expired');
+          await discard();
+        } else {
+          decide('deferred', 'error');
+          await effects.defer(job, new Date(at));
+        }
       }
       return true;
     });
+    // A decision is reported only once its storage write landed; a failed write rejects instead.
+    const settle = (landed: boolean) => {
+      if (!seen) return;
+      deps.telemetry?.lease(-1);
+      if (decision && landed) deps.telemetry?.worker({ ...seen, ...decision });
+    };
+    return step.then(
+      (value) => {
+        settle(true);
+        return value;
+      },
+      (error: unknown) => {
+        settle(false);
+        throw error;
+      },
+    );
   };
 }

@@ -24,7 +24,12 @@ export interface DiscordCommand extends DiscordScope {
 
 export type DiscordNormalized =
   | { kind: 'command'; value: DiscordCommand }
-  | { kind: 'refused'; reason: 'unsupported_interaction' | 'invalid_options' };
+  | {
+      kind: 'refused';
+      reason: 'unsupported_interaction' | 'invalid_options';
+      eventId?: string;
+      command?: DiscordCommand['command'];
+    };
 
 /**
  * The Discord Channels capability the API registers. The normalizer sees only a verified payload
@@ -88,9 +93,10 @@ export function normalizeDiscordInteraction(
     /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
   )
     command = 'confirm';
-  if (!command) return { kind: 'refused', reason: 'unsupported_interaction' };
+  if (!command) return { kind: 'refused', reason: 'unsupported_interaction', eventId: value.id };
   const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
-  if (command === 'ask' && !ask) return { kind: 'refused', reason: 'invalid_options' };
+  if (command === 'ask' && !ask)
+    return { kind: 'refused', reason: 'invalid_options', eventId: value.id, command };
   return {
     kind: 'command',
     value: {
