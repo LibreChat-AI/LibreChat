@@ -136,6 +136,7 @@ describe.each([false, true])('SDK cache accounting (streaming=%s)', (streaming) 
       expect(insertMany).toHaveBeenCalledTimes(1);
       expect(insertMany).toHaveBeenCalledWith([
         expect.objectContaining({ rawAmount: -input, writeTokens: -write, tokenValue: -debit }),
+        expect.objectContaining({ tokenType: 'completion', rawAmount: 0 }),
       ]);
       expect(updateBalance).toHaveBeenCalledTimes(1);
       expect(updateBalance).toHaveBeenCalledWith(

@@ -13,6 +13,10 @@ export interface ITransaction extends Document {
   tokenValue?: number;
   inputTokens?: number;
   writeTokens?: number;
+  /** Subset of `writeTokens` written to the 1-hour cache */
+  write1hTokens?: number;
+  /** Subset of `writeTokens` written to the 12-hour cache */
+  write12hTokens?: number;
   readTokens?: number;
   messageId?: string;
   createdAt?: Date;
@@ -53,6 +57,8 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     tokenValue: Number,
     inputTokens: { type: Number },
     writeTokens: { type: Number },
+    write1hTokens: { type: Number },
+    write12hTokens: { type: Number },
     readTokens: { type: Number },
     messageId: { type: String },
     tenantId: {

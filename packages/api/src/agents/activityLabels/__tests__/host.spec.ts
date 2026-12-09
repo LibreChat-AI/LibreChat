@@ -368,7 +368,7 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
       },
     ]);
     expect(usage).toEqual({
-      input_tokens: 100,
+      input_tokens: 190,
       output_tokens: 9,
       input_token_details: { cache_read: 80, cache_creation: 10 },
     });

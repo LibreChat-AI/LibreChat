@@ -37,6 +37,7 @@ const {
   recordFallbackTokenUsage,
   getAgentPromptTokenEstimate,
   createDetachedSubagentUsageRecorder,
+  createUsageCollector,
   sendEvent,
   computeUsageCostUSD,
   aggregateEmittedUsage,
@@ -6083,7 +6084,6 @@ class AgentClient extends BaseClient {
         return;
       }
     }
-    const { handleLLMEnd, collected: collectedMetadata } = createMetadataAggregator();
     const { req, agent } = this.options;
 
     if (req?.body?.isTemporary) {
@@ -6195,6 +6195,8 @@ class AgentClient extends BaseClient {
       agent: createSafeAgent(this.options.agent),
     });
 
+    const { handleLLMEnd, collected: collectedUsage } = createUsageCollector(provider);
+
     try {
       await requirePrivateTextAdmission(req, abortController.signal);
       const titleResult = await this.run.generateTitle({
@@ -6218,28 +6220,6 @@ class AgentClient extends BaseClient {
             user_id: this.user ?? this.options.req.user?.id,
           },
         },
-      });
-
-      const collectedUsage = collectedMetadata.map((item) => {
-        let input_tokens, output_tokens;
-
-        if (item.usage) {
-          input_tokens =
-            item.usage.prompt_tokens || item.usage.input_tokens || item.usage.inputTokens;
-          output_tokens =
-            item.usage.completion_tokens || item.usage.output_tokens || item.usage.outputTokens;
-        } else if (item.tokenUsage) {
-          input_tokens = item.tokenUsage.promptTokens;
-          output_tokens = item.tokenUsage.completionTokens;
-        } else if (item.usage_metadata) {
-          input_tokens = item.usage_metadata.input_tokens;
-          output_tokens = item.usage_metadata.output_tokens;
-        }
-
-        return {
-          input_tokens: input_tokens,
-          output_tokens: output_tokens,
-        };
       });
 
       const balanceConfig = getBalanceConfig(appConfig);
