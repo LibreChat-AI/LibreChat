@@ -57,12 +57,13 @@ export default function useUnifiedSidebarLinks() {
   );
   const presentation = resolveSidebarPresentation(presentationPreference, configuredPresentation);
   const insightsFeatureEnabled = insightsAvailable(startupConfig, user?.role);
-  const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
-    user?.id,
-    {
-      enabled: !!user && insightsFeatureEnabled,
-    },
-  );
+  const {
+    data: insightsAccess,
+    isLoading: isInsightsAccessLoading,
+    isError: isInsightsAccessError,
+  } = useInsightsAccessQuery(user?.id, {
+    enabled: !!user && insightsFeatureEnabled,
+  });
 
   const endpointType = useMemo(
     () => getEndpointField(endpointsConfig, endpoint, 'type'),
@@ -113,7 +114,11 @@ export default function useUnifiedSidebarLinks() {
         ]
       : [conversationLink];
 
-    if (!insightsFeatureEnabled || (!isInsightsAccessLoading && insightsAccess?.access !== true)) {
+    /** Only an answer that grants nothing removes the section; a failed lookup keeps it, and
+     *  Insights itself offers the retry. */
+    const refused =
+      !isInsightsAccessLoading && !isInsightsAccessError && insightsAccess?.access !== true;
+    if (!insightsFeatureEnabled || refused) {
       return [...leading, ...sideNavLinks];
     }
 
@@ -135,6 +140,7 @@ export default function useUnifiedSidebarLinks() {
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,
+    isInsightsAccessError,
     sideNavLinks,
     presentation,
   ]);
