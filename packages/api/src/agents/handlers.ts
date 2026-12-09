@@ -32,6 +32,7 @@ import type {
   CodeEnvRef,
   PtcToolCallEvent,
   SkillLearningMode,
+  TSkillLearningStamp,
   CodeWorkspaceOperation,
 } from 'librechat-data-provider';
 import type {
@@ -72,6 +73,7 @@ import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
+import type { SkillCallRecord } from './aggregation';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -126,6 +128,14 @@ import {
   WORKSPACE_WRITE_MAX_BYTES,
 } from '~/code/workspace';
 import {
+  noteSkillUsed,
+  shouldGuideSkill,
+  automaticCapSince,
+  checkAutomaticWrite,
+  authorizeSkillWrite,
+  logSkillLearningApplied,
+} from '~/skills/learning';
+import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
   finishToolApprovalDispatch,
@@ -165,7 +175,6 @@ import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './sk
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
-import { authorizeSkillWrite, shouldGuideSkill } from '~/skills/learning';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -344,7 +353,7 @@ export interface ToolExecuteOptions {
   attachedCommandStepIds?: Set<string>;
   /** The skill each `skill` call of the run loaded, by tool call id with its run step; the
    *  step-completed handlers read them to stamp `skillId`, which names the skill that ran. */
-  skillCalls?: Map<string, { stepId?: string; skillId: string }>;
+  skillCalls?: Map<string, SkillCallRecord>;
   /** Durable internal-completion adapter, present only for an Event Actor invocation. */
   eventActorDetachedAction?: EventActorDetachedActionLifecycle;
   /** Called once per batch before tool execution to lazily provision files to tool
@@ -3772,6 +3781,30 @@ async function writeSkillMd({
   if (reviewed && (!revisions || !userId)) {
     return errorResult(tc, 'Skill history is not configured.');
   }
+  if (reviewed?.automatic && revisions) {
+    const split = (text: string) => {
+      const parts = splitSkillFrontmatter(text);
+      return parts == null || 'error' in parts
+        ? { block: null, body: text }
+        : { block: parts.block, body: parts.body };
+    };
+    const allowed = await checkAutomaticWrite({
+      req,
+      name: skillName,
+      check: {
+        before: split(skill.body),
+        after: split(content),
+        countToday: () =>
+          revisions.countAutomaticSkillRevisions({
+            skillId: skill._id.toString(),
+            since: automaticCapSince(),
+          }),
+      },
+    });
+    if (!allowed.ok) {
+      return errorResult(tc, allowed.error);
+    }
+  }
   let diff = createUnifiedDiff(`${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`, skill.body, content);
   if (
     diff &&
@@ -3817,7 +3850,13 @@ async function writeSkillMd({
               frontmatter: skill.frontmatter,
               alwaysApply: skill.alwaysApply,
             },
-            context: { actor: 'agent', userId, mode: reviewed.mode, ...reviewed.origin },
+            context: {
+              actor: 'agent',
+              userId,
+              mode: reviewed.mode,
+              ...(reviewed.held != null && { held: reviewed.held }),
+              ...reviewed.origin,
+            },
             revisions: reviewed.revisions,
           },
           write,
@@ -3833,6 +3872,18 @@ async function writeSkillMd({
     return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
   }
 
+  if (reviewed) {
+    const stamp: TSkillLearningStamp = {
+      skillId: skill._id.toString(),
+      fromVersion: skill.version,
+      toVersion: result.skill.version,
+      mode: reviewed.mode,
+      verdict: reviewed.automatic ? 'automatic' : 'review',
+      ...(reviewed.held != null && { held: reviewed.held }),
+    };
+    options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillLearning: stamp });
+    logSkillLearningApplied(stamp, reviewed.origin);
+  }
   const summary = `Updated ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD} (${content.length} chars).`;
   const surfacedWarnings = surfaceSkillAuthoringWarnings(result.warnings);
   const summaryWithWarnings = `${summary}${surfacedWarnings?.contentSuffix ?? ''}`;
@@ -5539,6 +5590,7 @@ async function handleSkillToolCall(
     { agentId },
   );
   options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillId });
+  noteSkillUsed(req, skill);
 
   return {
     toolCallId: tc.id,

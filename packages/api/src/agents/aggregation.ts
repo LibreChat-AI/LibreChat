@@ -2,6 +2,7 @@ import { GraphEvents } from '@librechat/agents';
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import type {
   Agents,
+  TSkillLearningStamp,
   SubagentIdentity,
   TSteerAppliedEvent,
   TMessageContentParts,
@@ -75,9 +76,17 @@ export function attachSubagentContent(
   buffers.clear();
 }
 
-/** The skill each `skill` call of a run loaded, by tool call id, as the execute handler recorded it. */
-type SkillCalls = ReadonlyMap<string, { stepId?: string; skillId: string }>;
-type SkillTarget = { id?: string; skillId?: string };
+/**
+ * What the execute handler recorded about a call, by tool call id: the skill a `skill` call
+ * loaded, or the learning stamp of a skill edit.
+ */
+export interface SkillCallRecord {
+  stepId?: string;
+  skillId?: string;
+  skillLearning?: TSkillLearningStamp;
+}
+type SkillCalls = ReadonlyMap<string, SkillCallRecord>;
+type SkillTarget = { id?: string; skillId?: string; skillLearning?: TSkillLearningStamp };
 
 /** The aggregated call `id`: its step's slot when that holds it, otherwise whichever slot it
  *  landed in, since a step carrying several calls keeps the rest after its first. */
@@ -100,11 +109,11 @@ function findCall(
 }
 
 /**
- * Stamps the skill a completed `skill` call loaded on the completion event's tool call (streamed)
- * and on its aggregated part (persisted): the SDK's aggregator rebuilds the part from the fields it
- * knows, so the part needs its own copy. Records stay for the run, since every completion of a
- * step rebuilds its part. A call the handler did not record, or a record from another step, is
- * left untouched.
+ * Stamps what the handler recorded (the skill a `skill` call loaded, or a skill edit's learning
+ * stamp) on the completion event's tool call (streamed) and on its aggregated part (persisted):
+ * the SDK's aggregator rebuilds the part from the fields it knows, so the part needs its own
+ * copy. Records stay for the run, since every completion of a step rebuilds its part. A call the
+ * handler did not record, or a record from another step, is left untouched.
  */
 export function stampSkillId(
   skillCalls: SkillCalls | null | undefined,
@@ -120,10 +129,14 @@ export function stampSkillId(
   if (record.stepId != null && record.stepId !== result?.id) {
     return;
   }
-  call.skillId = record.skillId;
   const part = findCall(parts, index, call.id);
-  if (part != null) {
-    part.skillId = record.skillId;
+  for (const target of part != null ? [call, part] : [call]) {
+    if (record.skillId != null) {
+      target.skillId = record.skillId;
+    }
+    if (record.skillLearning != null) {
+      target.skillLearning = record.skillLearning;
+    }
   }
 }
 

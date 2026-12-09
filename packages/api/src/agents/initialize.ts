@@ -934,6 +934,8 @@ export type InitializedAgent = Agent & {
   codeExecutionContext: CodeExecutionContext;
   /** Whether host-side skill file authoring is available for this agent/run. */
   skillAuthoringAvailable: boolean;
+  /** Whether the provider's own web search is on for this agent. */
+  providerWebSearch?: boolean;
   /** Host-side file authoring tool names registered for this run. */
   fileAuthoringToolNames?: Set<string>;
   /** Accessible skill IDs for ACL checking at execute time */
@@ -2804,6 +2806,8 @@ export async function initializeAgent(
     webSearchDenied,
   });
   const hasProviderTools = (providerTools?.length ?? 0) > 0;
+  /** The provider's own search returns web text no hook sees; skill learning treats it as such. */
+  const providerWebSearch = hasProviderWebSearch(providerTools, llmConfig);
 
   let tools: GenericTool[] = hasProviderTools
     ? (providerTools as GenericTool[])
@@ -3251,6 +3255,7 @@ export async function initializeAgent(
     includeReasoningHistory: customEndpointConfig?.customParams?.includeReasoningHistory,
     skillAuthoringAvailable,
     fileAuthoringToolNames: fileAuthoringToolNames.size > 0 ? fileAuthoringToolNames : undefined,
+    ...(providerWebSearch && { providerWebSearch }),
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,

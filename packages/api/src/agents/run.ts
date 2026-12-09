@@ -3772,6 +3772,11 @@ export async function createRun({
     nativeEditFileAgentIds,
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
+  if (skillLearning) {
+    /** Any untrusted result, success or failure, stops later edits from applying unreviewed. */
+    approvalWiring?.hooks.register('PostToolUse', { hooks: [skillLearning.track] });
+    approvalWiring?.hooks.register('PostToolUseFailure', { hooks: [skillLearning.track] });
+  }
   approvalWiring?.hooks.register('PostToolBatch', {
     hooks: [agentApprovalSession.settleBatchHook],
   });

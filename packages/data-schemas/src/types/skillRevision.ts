@@ -1,4 +1,8 @@
-import type { SkillLearningMode, SkillRevisionActor } from 'librechat-data-provider';
+import type {
+  SkillLearningMode,
+  SkillRevisionActor,
+  SkillLearningHoldReason,
+} from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 /** `pending` rows are an attempt in flight: listings ignore them and the TTL removes strays. */
@@ -37,6 +41,8 @@ export interface ISkillRevision {
   /** The skill's learning mode when the write happened. */
   mode: SkillLearningMode;
   reason?: string;
+  /** Why an edit in `automatic` mode was held for review; absent when it applied on its own. */
+  held?: SkillLearningHoldReason;
   /** The TTL index removes the row once this passes. */
   expiresAt: Date;
   createdAt?: Date;
@@ -58,6 +64,7 @@ export interface SkillRevisionSummary {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  held?: SkillLearningHoldReason;
   createdAt: Date;
 }
 

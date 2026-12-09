@@ -735,7 +735,7 @@ describe('skill learning configuration', () => {
     expect(agentsEndpointSchema.parse({}).skills).toBeUndefined();
     expect(resolveSkillLearningConfig(undefined)).toEqual({
       enabled: false,
-      maxMode: 'automatic',
+      maxMode: 'review',
       requireReviewForModelEdits: false,
       maxAutomaticEditsPerTurn: 2,
       maxAutomaticEditsPerSkillPerDay: 5,

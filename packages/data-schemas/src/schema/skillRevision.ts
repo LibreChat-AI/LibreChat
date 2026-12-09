@@ -1,5 +1,9 @@
 import { Schema } from 'mongoose';
-import { skillLearningModes, skillRevisionActors } from 'librechat-data-provider';
+import {
+  skillLearningModes,
+  skillRevisionActors,
+  skillLearningHoldReasons,
+} from 'librechat-data-provider';
 import type { ISkillRevisionDocument } from '~/types/skillRevision';
 
 /** The longest `reason` a row keeps. */
@@ -34,6 +38,7 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     agentId: { type: String },
     mode: { type: String, enum: skillLearningModes, required: true },
     reason: { type: String, maxlength: SKILL_REVISION_REASON_MAX_LENGTH },
+    held: { type: String, enum: skillLearningHoldReasons },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true, minimize: false },

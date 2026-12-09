@@ -1572,7 +1572,7 @@ describe('Share Methods', () => {
       expect(share?.fileSnapshots?.[0].llmDeliveryPath).toBe('text');
     });
 
-    test("drops the author's skill ids from the shared payload and the copy a fork reads", async () => {
+    test("drops the author's skill ids and learning stamps from the shared payload and the copy a fork reads", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -1587,6 +1587,13 @@ describe('Share Methods', () => {
           output: loaded,
           progress: 1,
           skillId,
+          skillLearning: {
+            skillId,
+            fromVersion: 1,
+            toVersion: 2,
+            mode: 'automatic',
+            verdict: 'automatic',
+          },
         },
       });
       const message = await Message.create({

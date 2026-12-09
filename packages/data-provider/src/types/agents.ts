@@ -13,6 +13,7 @@ import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from '.
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
+import type { TSkillLearningStamp } from './skills';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from 'src/artifacts';
@@ -165,6 +166,9 @@ export namespace Agents {
      * output. Public share links leave it out.
      */
     skillId?: string;
+    /** Server stamp on a skill edit made under learning; see `TSkillLearningStamp`. Public share
+     *  links leave it out. */
+    skillLearning?: TSkillLearningStamp;
     /** Auth URL */
     auth?: string;
     /** Expiration time */

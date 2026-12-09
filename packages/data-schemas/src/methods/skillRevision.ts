@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { SkillLearningMode, SkillRevisionActor } from 'librechat-data-provider';
+import type {
+  SkillLearningMode,
+  SkillRevisionActor,
+  SkillLearningHoldReason,
+} from 'librechat-data-provider';
 import type { Model, Types, QueryFilter } from 'mongoose';
 import type {
   ISkillRevision,
@@ -32,6 +36,8 @@ export type CreatePendingSkillRevisionInput = {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** Why an edit in `automatic` mode was held for review first. */
+  held?: SkillLearningHoldReason;
   /** When the TTL index may remove the row, whatever its status. */
   expiresAt: Date;
 };
@@ -66,6 +72,11 @@ export interface SkillRevisionMethods {
     revisionId: string;
   }) => Promise<SkillRevisionRecord | null>;
   deleteSkillRevision: (params: { skillId: string; revisionId: string }) => Promise<boolean>;
+  /**
+   * Committed agent edits a skill took without review since `since`, the automatic edits the
+   * daily cap counts.
+   */
+  countAutomaticSkillRevisions: (params: { skillId: string; since: Date }) => Promise<number>;
   /** Removes every row of a skill, whatever its status. Part of deleting the skill. */
   deleteSkillRevisionsBySkill: (skillId: string) => Promise<number>;
   /**
@@ -94,6 +105,7 @@ function toSummary(row: RevisionRow): SkillRevisionSummary {
   if (row.messageId) summary.messageId = row.messageId;
   if (row.agentId) summary.agentId = row.agentId;
   if (row.reason) summary.reason = row.reason;
+  if (row.held) summary.held = row.held;
   return summary;
 }
 
@@ -120,6 +132,7 @@ export function createSkillRevisionMethods(
       agentId: input.agentId,
       mode: input.mode,
       reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
+      held: input.held,
       expiresAt: input.expiresAt,
     });
     return { id: String(row._id), attemptId };
@@ -226,6 +239,23 @@ export function createSkillRevisionMethods(
     return result.deletedCount === 1;
   }
 
+  async function countAutomaticSkillRevisions(params: {
+    skillId: string;
+    since: Date;
+  }): Promise<number> {
+    if (!isValidObjectIdString(params.skillId)) {
+      return 0;
+    }
+    return model().countDocuments({
+      skillId: new ObjectId(params.skillId),
+      status: 'committed',
+      createdAt: { $gte: params.since },
+      actor: 'agent',
+      mode: 'automatic',
+      held: { $exists: false },
+    });
+  }
+
   async function deleteSkillRevisionsBySkill(skillId: string): Promise<number> {
     if (!isValidObjectIdString(skillId)) return 0;
     const result = await model().deleteMany({ skillId: new ObjectId(skillId) });
@@ -249,6 +279,7 @@ export function createSkillRevisionMethods(
     listSkillRevisions,
     getSkillRevision,
     deleteSkillRevision,
+    countAutomaticSkillRevisions,
     deleteSkillRevisionsBySkill,
     scrubSkillRevisionUser,
   };

@@ -4484,6 +4484,7 @@ class AgentClient extends BaseClient {
         deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
         conversationId: this.conversationId,
         messageId: this.responseMessageId,
+        branch: { messages: payload, files: this.message_file_map },
       });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,

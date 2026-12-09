@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import type { SkillLearningMode, SkillRevisionActor } from 'librechat-data-provider';
+import type {
+  SkillLearningMode,
+  SkillRevisionActor,
+  SkillLearningHoldReason,
+} from 'librechat-data-provider';
 import type { SkillRevisionMethods } from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -12,6 +16,7 @@ export type SkillRevisionDeps = Pick<
   | 'commitSkillRevision'
   | 'discardSkillRevision'
   | 'trimSkillRevisions'
+  | 'countAutomaticSkillRevisions'
 >;
 
 /** Who is writing, and from where: stored on the revision so the owner can trace an edit. */
@@ -25,6 +30,8 @@ export interface SkillRevisionContext {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** Why an edit in `automatic` mode was held for review first. */
+  held?: SkillLearningHoldReason;
 }
 
 /** The outcome of a compare-and-swap write, as `updateSkill` reports it. */
@@ -92,6 +99,7 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     messageId: context.messageId,
     agentId: context.agentId,
     reason: context.reason,
+    held: context.held,
     expiresAt: new Date(Date.now() + revisions.retentionDays * DAY_MS),
   });
 
