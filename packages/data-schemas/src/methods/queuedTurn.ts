@@ -1243,11 +1243,11 @@ export function createAgentQueuedTurnMethods(
     if (input.steerSource != null && input.deliveryReservation == null) {
       throw new TypeError('Promoted steers require a versioned delivery reservation');
     }
-    if (
-      (input.ephemeralRun != null || input.sessionTarget != null) &&
-      input.deliveryReservation == null
-    ) {
-      throw new TypeError('Ephemeral and session turns require a versioned delivery reservation');
+    if (input.ephemeralRun != null && input.deliveryReservation == null) {
+      throw new TypeError('Ephemeral runs require a versioned delivery reservation');
+    }
+    if (input.sessionTarget != null && input.deliveryReservation == null) {
+      throw new TypeError('Session turns require a versioned delivery reservation');
     }
     const requestFingerprint = fingerprint(normalized);
     const existing = await Turn()

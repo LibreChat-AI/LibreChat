@@ -3630,6 +3630,17 @@ describe('turns of a model-only chat', () => {
   });
 });
 
+it('refuses a session turn without a versioned delivery reservation', async () => {
+  await expect(
+    methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        sessionTarget: { document: new mongoose.Types.ObjectId().toString(), revision: null },
+      }),
+    ),
+  ).rejects.toThrow('Session turns require a versioned delivery reservation');
+  await expect(Turn.countDocuments({})).resolves.toBe(0);
+});
+
 describe('turns promoted from an unapplied steer', () => {
   const scope = () => ({ user, tenantId: 'tenant-1', conversationId: 'conversation-1' });
   const steerSource = { steerId: 'steer-1', clientSteerId: 'local-1', generationCreatedAt: 7_000 };
