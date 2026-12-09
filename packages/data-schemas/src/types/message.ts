@@ -6,12 +6,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 import type { IAgentEventActorContextMeta } from './convo';
-
-/** A context source state on a prompt; `value` null means the source is switched off. */
-export interface IContextEntry {
-  key: string;
-  value: string | null;
-}
+import type { IContextEntry } from './context';
 
 export type SubagentTaskControlAction =
   | 'steer'

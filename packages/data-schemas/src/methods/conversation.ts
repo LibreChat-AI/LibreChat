@@ -3773,6 +3773,7 @@ export function createConversationMethods(
     anchor: IContextEntry[];
   }): Promise<boolean> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
     const result = await withoutMeiliIndexing(
       Conversation.updateOne(
         { user, conversationId, contextAnchor: { $exists: false } },
