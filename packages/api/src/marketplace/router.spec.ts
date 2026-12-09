@@ -142,7 +142,7 @@ describe('marketplace read router', () => {
   it('serves a visible slug within three queries and hides the rest as not found', async () => {
     const open = await seed('open-one', { source: { type: ResourceType.PROMPTGROUP, id: AUTHOR } });
     await seed('draft-one', { state: 'draft', visibility: 'private' });
-    await mongoose.models.ListingVersion.create({
+    const version = await mongoose.models.ListingVersion.create({
       listingId: open._id,
       version: 1,
       kind: 'prompt',
@@ -152,7 +152,10 @@ describe('marketplace read router', () => {
       scan: { blocked: false, warnings: [], scannerVersion: 1 },
       tenantId: TENANT,
     });
-    await mongoose.models.Listing.updateOne({ _id: open._id }, { latestVersion: 1 });
+    await mongoose.models.Listing.updateOne(
+      { _id: open._id },
+      { latestVersion: 1, latestVersionId: version._id },
+    );
     operations = [];
 
     const found = await request(app()).get('/api/marketplace/listings/open-one');

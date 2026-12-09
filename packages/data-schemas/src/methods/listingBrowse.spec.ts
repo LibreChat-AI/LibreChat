@@ -218,7 +218,7 @@ describe('getListingDetail', () => {
         [2, 'approved'],
         [3, 'pending'],
       ] as const) {
-        await Version.create({
+        const created = await Version.create({
           listingId: listing,
           version,
           kind: 'prompt',
@@ -230,8 +230,13 @@ describe('getListingDetail', () => {
           review: { state, selfApproved: false },
           scan: { blocked: false, warnings: [], scannerVersion: 1 },
         });
+        if (version === 2) {
+          await Listing.updateOne(
+            { _id: listing },
+            { latestVersion: 2, latestVersionId: created._id },
+          );
+        }
       }
-      await Listing.updateOne({ _id: listing }, { latestVersion: 2 });
       return listing;
     });
 
