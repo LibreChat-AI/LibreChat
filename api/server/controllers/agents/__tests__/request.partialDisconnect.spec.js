@@ -151,7 +151,6 @@ jest.mock('@librechat/api', () => ({
   })),
   checkHandoffRequest: jest.requireActual('@librechat/api').checkHandoffRequest,
   beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
-  prepareBoundedSteerTurn: jest.requireActual('@librechat/api').prepareBoundedSteerTurn,
   sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
   createHandoffTurn: jest.requireActual('@librechat/api').createHandoffTurn,
   handoffFailureWriter: (...args) =>

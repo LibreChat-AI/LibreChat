@@ -35,7 +35,6 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
-  prepareBoundedSteerTurn,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -825,10 +824,7 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Resumable Agent Controller - Generation runs independently of HTTP connection.
  * Returns streamId immediately, client subscribes separately via SSE.
  */
-/**
- * @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only.
- * @param {import('@librechat/api').BoundedSteerHost} [boundedHost] Private host only.
- */
+/** @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only. */
 const ResumableAgentController = async (
   req,
   res,
@@ -836,7 +832,6 @@ const ResumableAgentController = async (
   initializeClient,
   generateTitle,
   handoff,
-  boundedHost,
 ) => {
   applyForcedTemporaryRequest(req);
   const startupTelemetry = getAgentStartupTelemetry(req);
@@ -1021,7 +1016,6 @@ const ResumableAgentController = async (
       initializeClient,
       generateTitle,
       handoff,
-      boundedHost,
       dispatch,
       isScheduledFire,
       isNewConvo,
@@ -1059,7 +1053,6 @@ async function continueRequest({
   initializeClient,
   generateTitle,
   handoff,
-  boundedHost,
   dispatch,
   isScheduledFire,
   isNewConvo,
@@ -2012,25 +2005,6 @@ async function continueRequest({
     }
     const legacySchedule = dispatch.checkLegacy(scheduleId, scheduleConfigRevision, scheduledFor);
     if (legacySchedule) await legacySchedule;
-    const bounded = prepareBoundedSteerTurn(boundedHost, req, {
-      endpointOption,
-      protocol: generationProtocolVersion,
-      text,
-      handoff,
-      generateTitle,
-      isNewConvo,
-      isScheduledFire,
-      isCompaction,
-      isContinued,
-      isRegenerate,
-      editedContent,
-      editedResponseMessageId,
-      overrideParentMessageId,
-      rawOverrideUserMessageId,
-      rawOverrideConversationId,
-      isRecoveredSteerRequest,
-      hasQueuedTurnAdmissionSource,
-    });
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
@@ -2038,7 +2012,6 @@ async function continueRequest({
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
-      claimProviderOwner: bounded != null,
       signal: job.abortController.signal,
       failure: {
         req,
@@ -2063,17 +2036,7 @@ async function continueRequest({
         settle: () => disconnectSnapshots.settle(),
       },
     });
-    const executionOwnerId = await beginOrdinaryTurn(handoff, finalization.begin);
-    const boundedCompletion = bounded?.(
-      {
-        conversationId: streamId,
-        createdAt: jobCreatedAt,
-        executionId: providerExecutionId,
-        executionOwnerId,
-        signal: job.abortController.signal,
-      },
-      GenerationJobManager,
-    );
+    await beginOrdinaryTurn(handoff, finalization.begin);
     const recheckDispatch = dispatch.checkLive();
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
@@ -2693,7 +2656,6 @@ async function continueRequest({
           overrideParentMessageId,
           isEdited: !!editedContent,
           beforeResponsePersistence: claimBeforeResponsePersistence,
-          boundedCompletion,
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
           preallocatedUserMessageId,
