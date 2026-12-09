@@ -9,6 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type { SettingsContextValue } from './types';
 import { useGetStartupConfig, usePullRequestConnectionStatus } from '~/data-provider';
+import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import useProviderKeys from '../SettingsTabs/ProviderKeys/useProviderKeys';
 import { useHasAccess, useAuthContext, useGetAgentsConfig } from '~/hooks';
 import usePersonalizationAccess from '~/hooks/usePersonalizationAccess';
@@ -22,6 +23,12 @@ export function useSettingsContext(): SettingsContextValue {
   const { user } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
   const { agentsConfig } = useGetAgentsConfig();
+  const discordEnabled =
+    agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
+  /** Keep management visible while stored applications outlive a disabled integration for cleanup. */
+  const { available: discordAvailable, hasApplications: hasDiscordApplications } =
+    useDiscordApplications();
+  const discordManagement = discordAvailable && (discordEnabled || hasDiscordApplications);
   const pullRequestConnection = usePullRequestConnectionStatus();
   const { hasAnyPersonalizationFeature, hasMemoryOptOut } = usePersonalizationAccess();
   const eventsOn =
@@ -114,6 +121,7 @@ export function useSettingsContext(): SettingsContextValue {
 
   return useMemo(
     () => ({
+      discordManagement,
       balanceEnabled,
       hasAnyPersonalizationFeature,
       hasMemoryOptOut,
@@ -147,6 +155,7 @@ export function useSettingsContext(): SettingsContextValue {
       analyticsConfigured,
     }),
     [
+      discordManagement,
       balanceEnabled,
       hasAnyPersonalizationFeature,
       hasMemoryOptOut,

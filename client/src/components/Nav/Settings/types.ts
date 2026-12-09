@@ -42,6 +42,7 @@ export type SectionId =
   | 'about';
 
 export interface SettingsContextValue {
+  discordManagement?: boolean;
   balanceEnabled: boolean;
   hasAnyPersonalizationFeature: boolean;
   hasMemoryOptOut: boolean;
