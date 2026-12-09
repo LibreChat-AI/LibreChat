@@ -64,7 +64,7 @@ const fields =
   'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
 const objectId = z.string().regex(/^[a-f0-9]{24}$/);
 const bound = z.number().int().min(1).max(1000);
-/** Most rows one bulk link check scans; `tally` reports attention above it as a lower bound. */
+/** Most rows one bulk link check scans; `tally` counts unchecked rows above it as attention. */
 export const linkSnapshotCap = 10_000;
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
@@ -434,7 +434,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     /**
      * Database-only counts over every row. `attention` checks every unexpired active row against
      * its binding slot and guild in keyset batches of `limit`, up to `linkSnapshotCap` rows;
-     * beyond that, `attention` is a lower bound.
+     * rows beyond that are unchecked and counted as needing attention.
      */
     async tally(
       userId: string,
@@ -497,7 +497,9 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         ).length;
         if (rows.length < size) break;
       }
-      return { total, active: count, attention: moved + waiting };
+      // Rows past the scan cap are unchecked, so they count as needing attention rather than
+      // letting the summary call them healthy.
+      return { total, active: count, attention: moved + waiting + Math.max(0, count - seen) };
     },
     /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
     async revocable(
