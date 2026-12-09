@@ -18,9 +18,9 @@ import type { AddressInfo, Socket } from 'node:net';
 import type { Response } from 'express';
 import type { InitializeAgentDbMethods } from '../../initialize';
 import type { BoundedSteerTransport } from '../transport';
+import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
 import { beginPrimaryAgentAccess, createPrimaryAgentAccess } from '../../authorized';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import { createRedisTestClient } from '~/stream/__tests__/helpers/redis';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createChatFinalization } from '~/stream/chatFinalization';
 import { createBoundedSteerTransport } from '../transport';
@@ -630,10 +630,12 @@ it('does no feature work by default', async () => {
   expect(touch).not.toHaveBeenCalled();
 });
 
-const integration = process.env.TEST_BOUNDED_STEER_REDIS === 'true' ? describe : describe.skip;
+/** The agents integration lane sets REDIS_URI; `afterEach` deletes this suite's prefixed keys. */
+const integration = process.env.REDIS_URI ? describe : describe.skip;
 integration('owner delivery with Mongo ACL and Redis job ownership', () => {
   let mongo: MongoMemoryServer;
   const methods = createMethods(mongoose);
+  const keyPrefix = `bounded-${new mongoose.Types.ObjectId()}:`;
   let redis: ReturnType<typeof createRedisTestClient>;
   let store: RedisJobStore;
   let grant: mongoose.Types.ObjectId;
@@ -641,7 +643,7 @@ integration('owner delivery with Mongo ACL and Redis job ownership', () => {
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
     await mongoose.connect(mongo.getUri());
-    redis = createRedisTestClient(`bounded-${new mongoose.Types.ObjectId()}:`);
+    redis = createRedisTestClient(keyPrefix);
     await redis.connect();
     await tenantStorage.run({ tenantId }, async () => {
       await models.User.create({ _id: user._id, role: user.role, email: 'owner@example.test' });
@@ -671,6 +673,10 @@ integration('owner delivery with Mongo ACL and Redis job ownership', () => {
         },
       ),
     );
+  });
+
+  afterEach(async () => {
+    if (redis) await clearRedisTestPrefix(redis, keyPrefix);
   });
 
   afterAll(async () => {
