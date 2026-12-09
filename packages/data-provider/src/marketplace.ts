@@ -128,6 +128,16 @@ export const marketplaceConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /** How much a browse page reads; raise them for tenants with very many shared listings. */
+    browse: z
+      .object({
+        /** Listings shared with the caller (groups, roles, people) read per walk; newest first. */
+        maxSharedIds: z.number().int().min(1).max(20_000).default(1000),
+        /** Listings a `q` search scores in memory. */
+        maxSearchCandidates: z.number().int().min(1).max(5_000).default(500),
+      })
+      .strict()
+      .prefault({}),
     skills: z
       .object({
         /** Largest text file a skill version may snapshot. */

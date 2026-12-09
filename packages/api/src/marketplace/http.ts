@@ -3,6 +3,7 @@ import {
   ListingErrorCodes,
   ListingCursorErrorCodes,
 } from 'librechat-data-provider';
+import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 
 /** The caller as the marketplace routes read it from `req.user`. */
@@ -16,7 +17,7 @@ export interface MarketplaceUser {
 /** A request after authentication and the app config middleware. */
 export type MarketplaceRequest = Request & {
   user?: MarketplaceUser;
-  config?: { config?: { marketplace?: { enabled?: boolean } } };
+  config?: { config?: { marketplace?: TMarketplaceConfigInput } };
 };
 
 /** The status each stable marketplace code answers with. Unlisted codes answer 400. */
