@@ -84,7 +84,17 @@ describe('resolvePayloadPromptPrefix', () => {
       expect(
         resolvePayloadPromptPrefix({
           promptPrefix: 'Hello {{current_user}}',
-          user: { name: 'Ada' },
+          user: {
+            id: 'ada',
+            username: 'ada',
+            email: 'ada@example.test',
+            name: 'Ada',
+            avatar: '',
+            role: 'USER',
+            provider: 'local',
+            createdAt: '',
+            updatedAt: '',
+          },
           stableContext,
         }),
       ).toBe(expected);
