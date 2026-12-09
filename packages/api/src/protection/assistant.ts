@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
@@ -258,14 +258,29 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   next();
 };
 
+const policyDigests = new WeakMap<Policy, string>();
+
+function policyDigest(policy: Policy): string {
+  const previous = policyDigests.get(policy);
+  if (previous != null) return previous;
+  const digest = createHash('sha256').update(JSON.stringify(policy)).digest('hex');
+  policyDigests.set(policy, digest);
+  return digest;
+}
+
 export function assistantBatchJob(config?: AssistantConfig | null): {
   assistantProtected?: true;
   assistantBatch?: true;
+  assistantPolicyDigest?: string;
 } {
   const policy = config?.config?.outputProtection?.assistantText;
   if (policy == null) return {};
   return policy.batching != null && createAssistantProtection(policy).batching != null
-    ? { assistantProtected: true, assistantBatch: true }
+    ? {
+        assistantProtected: true,
+        assistantBatch: true,
+        assistantPolicyDigest: policyDigest(policy),
+      }
     : { assistantProtected: true };
 }
 
@@ -651,6 +666,19 @@ export async function loadAssistantReplayPolicy(
   req.config = config;
 }
 
+function permitsIncrementalReplay(
+  config: AssistantConfig | undefined,
+  job: GenerationJob,
+): boolean {
+  const policy = config?.config?.outputProtection?.assistantText;
+  return (
+    policy != null &&
+    job.metadata.assistantBatch === true &&
+    job.metadata.assistantPolicyDigest === policyDigest(policy) &&
+    createAssistantProtection(policy).batching != null
+  );
+}
+
 /** A stored snapshot is not fresh release evidence. Reinspect under the authorized current policy. */
 export function authorizeAssistantResume(
   req: { config?: AssistantConfig; user?: Owner },
@@ -661,7 +689,16 @@ export function authorizeAssistantResume(
   if (!required && req.config?.config?.outputProtection?.assistantText == null) return state;
   if (state == null) return null;
   try {
-    if (req.user == null || req.user.tenantId !== job.metadata.tenantId) return null;
+    if (
+      req.user == null ||
+      req.user.tenantId !== job.metadata.tenantId ||
+      req.user.id !== job.metadata.userId
+    )
+      return null;
+    if (!permitsIncrementalReplay(req.config, job)) {
+      if (req.config?.config?.outputProtection?.assistantText == null) return null;
+      return { ...state, aggregatedContent: [], replayEvents: undefined };
+    }
     authorizeAssistantPersistence(
       req.config,
       req.user,
@@ -680,6 +717,23 @@ export function authorizeAssistantResume(
     if (!isAssistantProtectionError(error)) throw error;
     return null;
   }
+}
+
+/** Do not release partial text under whole-reply policy. Keep the attachment open for FINAL. */
+export function projectAssistantReplayEvent(
+  req: { config?: AssistantConfig; user?: Owner },
+  job: GenerationJob,
+  event: object,
+): object | null {
+  if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
+    return event;
+  if (permitsIncrementalReplay(req.config, job)) return event;
+  if ('event' in event && event.event === 'on_message_delta') return null;
+  if ('sync' in event && event.sync === true) {
+    const state = 'resumeState' in event ? (event.resumeState as ResumeState | null) : null;
+    return { ...event, resumeState: authorizeAssistantResume(req, job, state), pendingEvents: [] };
+  }
+  return event;
 }
 
 /** Each attachment checks its own replay sequence; a later attempt starts without prior evidence. */
@@ -731,9 +785,17 @@ export function createAssistantReplayGuard(
       );
     }
     if ('final' in event && 'responseMessage' in event && event.responseMessage != null) {
-      return check(event.responseMessage as Projection);
+      const reply = event.responseMessage as Projection;
+      if (
+        (reply.unfinished || excludeAssistantPrefix(reply)) &&
+        !permitsIncrementalReplay(req.config, job)
+      ) {
+        return false;
+      }
+      return check(reply);
     }
     if ('event' in event && event.event === 'on_message_delta') {
+      if (!permitsIncrementalReplay(req.config, job)) return false;
       const data =
         'data' in event
           ? (event.data as { delta?: { content?: unknown[] } } | undefined)

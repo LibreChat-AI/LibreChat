@@ -3569,6 +3569,7 @@ class GenerationJobManagerClass {
         // honour it instead of probing its own (possibly older) SDK.
         assistantProtected: jobData.assistantProtected,
         assistantBatch: jobData.assistantBatch,
+        assistantPolicyDigest: jobData.assistantPolicyDigest,
         preemptCapable: jobData.preemptCapable,
         // Same owner-recorded pattern for quote handling, execution-bound so a
         // legacy resume's execution rewrite invalidates a stale assertion.

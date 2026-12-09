@@ -34,7 +34,8 @@ const {
   rejectProtectedAssistantSteer,
   loadAssistantReplayPolicy,
   authorizeAssistantResume,
-  createAssistantReplayGuard,
+  createReplayWriter,
+  activateReplay,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -298,7 +299,6 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   }
   await loadAssistantReplayPolicy(req, getAppConfig);
   if (attachmentAbortController.signal.aborted) return;
-  const authorizeReplay = createAssistantReplayGuard(req, job);
   const streamTelemetry = createSseStreamTelemetry({
     req,
     res,
@@ -319,27 +319,7 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
 
   logger.debug(`[AgentStream] Client subscribed to ${streamId}, resume: ${isResume}`);
 
-  const writeEvent = (event, options = {}) => {
-    if (!authorizeReplay(event)) {
-      res.end();
-      return false;
-    }
-    if (generationProtocolVersion < GENERATION_PROTOCOL_V2 && event?.event === 'on_steer_updated') {
-      return true;
-    }
-    if (!res.writableEnded) {
-      const eventName = options.eventName ?? 'message';
-      const payload = `event: ${eventName}\ndata: ${JSON.stringify(event)}\n\n`;
-      res.write(payload);
-      streamTelemetry.recordWrite(payload, { final: options.final });
-      if (typeof res.flush === 'function') {
-        res.flush();
-      }
-      return true;
-    }
-
-    return false;
-  };
+  const writeEvent = createReplayWriter(req, res, job, streamTelemetry, generationProtocolVersion);
 
   const onDone = (event) => {
     streamTelemetry.recordFinalEventEmitted();
@@ -384,39 +364,24 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   };
 
   if (isResume) {
-    const { subscription, resumeState, pendingEvents } =
-      await GenerationJobManager.subscribeWithResume(streamId, writeEvent, onDone, onError, {
+    const replay = await GenerationJobManager.subscribeWithResume(
+      streamId,
+      writeEvent,
+      onDone,
+      onError,
+      {
         signal: attachmentAbortController.signal,
         expectedCreatedAt: authorizedGenerationCreatedAt,
-      });
-
-    if (subscription && !attachmentAbortController.signal.aborted && !res.writableEnded) {
-      if (resumeState) {
-        if (!writeEvent({ sync: true, resumeState, pendingEvents })) {
-          subscription.unsubscribe();
-          return;
-        }
-        GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt);
-        logger.debug(
-          `[AgentStream] Sent sync event for ${streamId} with ${resumeState.runSteps.length} run steps, ${pendingEvents.length} pending events`,
-        );
-      } else if (pendingEvents.length > 0) {
-        for (const event of pendingEvents) {
-          if (!writeEvent(event)) {
-            subscription.unsubscribe();
-            return;
-          }
-        }
-        logger.warn(
-          `[AgentStream] Resume state null for ${streamId}, replayed ${pendingEvents.length} gap events directly`,
-        );
-      }
-      subscription.activate();
-    } else {
-      subscription?.unsubscribe();
-    }
-
-    result = subscription;
+      },
+    );
+    result = activateReplay(
+      replay,
+      res,
+      attachmentAbortController.signal,
+      writeEvent,
+      () => GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt),
+      streamId,
+    );
   } else {
     result = await GenerationJobManager.subscribe(streamId, writeEvent, onDone, onError, {
       signal: attachmentAbortController.signal,

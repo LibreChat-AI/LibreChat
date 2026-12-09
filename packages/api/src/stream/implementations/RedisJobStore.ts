@@ -6304,6 +6304,7 @@ export class RedisJobStore implements IJobStoreV2 {
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
       ...(data.assistantProtected === '1' && { assistantProtected: true }),
       ...(data.assistantBatch === '1' && { assistantBatch: true }),
+      assistantPolicyDigest: data.assistantPolicyDigest,
       /** The owning replica's seal capability. `serializeJob` writes every
        *  boolean generically, but this mapper is explicit — omitting it here
        *  drops the flag on every read, so the steer route would compute

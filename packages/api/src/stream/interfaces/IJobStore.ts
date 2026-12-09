@@ -255,6 +255,8 @@ export interface SerializableJobData {
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */
   assistantBatch?: true;
+  /** Digest of the policy that approved this generation’s streamed prefixes. */
+  assistantPolicyDigest?: string;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -615,6 +617,7 @@ export type JobMetadataPatch = Partial<
     | 'contextMeta'
     | 'assistantProtected'
     | 'assistantBatch'
+    | 'assistantPolicyDigest'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'

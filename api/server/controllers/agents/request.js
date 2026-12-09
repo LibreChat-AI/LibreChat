@@ -95,6 +95,7 @@ const {
   authorizeAssistantFailureContent,
   savePrivateTextMessage,
   saveTerminalUserMessage,
+  verifyEditedPrivateParent,
   getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
@@ -3041,7 +3042,19 @@ async function continueRequest({
                 if (!userMessage) {
                   throw new Error('User message was unavailable before HITL pause');
                 }
-                if (
+                const existingParent = await verifyEditedPrivateParent(
+                  getPersistedPrivateTextId,
+                  req,
+                  !!editedContent,
+                  userId,
+                  userMessage,
+                );
+                if (existingParent) {
+                  await recoverMessageReference(
+                    existingParent,
+                    'api/server/controllers/agents/request.js - verified paused user reference',
+                  );
+                } else if (
                   typeof client.saveMessageToDatabase === 'function' &&
                   typeof client.getSaveOptions === 'function'
                 ) {

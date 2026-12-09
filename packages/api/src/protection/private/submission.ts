@@ -468,20 +468,18 @@ export async function savePrivateTextMessage(
 }
 
 /** An edited reply may reuse an existing protected parent, but cannot rewrite it. */
-export async function saveTerminalUserMessage(
-  store: Pick<MessageMethods, 'saveMessage' | 'getPersistedPrivateTextId'>,
+export async function verifyEditedPrivateParent(
+  get: MessageMethods['getPersistedPrivateTextId'],
   req: ServerRequest,
   edited: boolean,
-  ...args: Parameters<MessageMethods['saveMessage']>
-): Promise<{ _id?: unknown } | null | undefined> {
-  const [ctx, message] = args;
-  if (!edited || message.privacyRevision == null || captures.has(req)) {
-    return savePrivateTextMessage(store.saveMessage, req, ...args);
-  }
+  userId: string,
+  message: Parameters<MessageMethods['saveMessage']>[1],
+): Promise<{ _id: string } | undefined> {
+  if (!edited || message.privacyRevision == null || captures.has(req)) return;
   const tenantId = req.user?.tenantId;
   if (
-    !ctx.userId ||
-    req.user?.id !== ctx.userId ||
+    !userId ||
+    req.user?.id !== userId ||
     message.isCreatedByUser !== true ||
     (message.tenantId != null && message.tenantId !== tenantId) ||
     !message.privacyRevision ||
@@ -492,8 +490,8 @@ export async function saveTerminalUserMessage(
   ) {
     throw unavailable();
   }
-  const id = await store.getPersistedPrivateTextId({
-    userId: ctx.userId,
+  const id = await get({
+    userId,
     tenantId,
     messageId: message.messageId,
     conversationId: message.conversationId,
@@ -502,6 +500,23 @@ export async function saveTerminalUserMessage(
   });
   if (!id) throw unavailable();
   return { _id: id };
+}
+
+export async function saveTerminalUserMessage(
+  store: Pick<MessageMethods, 'saveMessage' | 'getPersistedPrivateTextId'>,
+  req: ServerRequest,
+  edited: boolean,
+  ...args: Parameters<MessageMethods['saveMessage']>
+): Promise<{ _id?: unknown } | null | undefined> {
+  return (
+    (await verifyEditedPrivateParent(
+      store.getPersistedPrivateTextId,
+      req,
+      edited,
+      args[0].userId,
+      args[1],
+    )) ?? savePrivateTextMessage(store.saveMessage, req, ...args)
+  );
 }
 
 /** Must complete before sendCompletion. Existing cancellation/deletion still owns the run. */

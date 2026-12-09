@@ -150,6 +150,8 @@ export interface GenerationJobMetadata {
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */
   assistantBatch?: true;
+  /** Digest of the policy that approved this generation’s streamed prefixes. */
+  assistantPolicyDigest?: string;
   /** See `SerializableJobData.preemptCapable`. */
   preemptCapable?: boolean;
   /** See `SerializableJobData.steerQuotesCapable`. */

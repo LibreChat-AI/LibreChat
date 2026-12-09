@@ -33,6 +33,8 @@ import {
   authorizeAssistantPersistence,
   protectAssistantDeltas,
   createAssistantReplayGuard,
+  projectAssistantReplayEvent,
+  assistantBatchJob,
   authorizeAssistantResume,
 } from './assistant';
 import {
@@ -235,12 +237,56 @@ it('withholds replay when policy or scope is missing and admits a fresh authoriz
     authorizeAssistantResume({ ...req, user: { ...user, tenantId: 'tenant-b' } }, job, state),
   ).toBeNull();
   const blocked = createAssistantReplayGuard(req, job);
-  expect(blocked(delta('private '))).toBe(true);
+  expect(blocked(delta('private '))).toBe(false);
   expect(blocked(delta('phrase example'))).toBe(false);
   expect(blocked(delta(allowed))).toBe(false);
+  const legacy = { ...job, metadata: { userId: user.id, tenantId: user.tenantId } };
+  expect(projectAssistantReplayEvent(req, legacy, delta('private '))).toBeNull();
+  expect(projectAssistantReplayEvent(req, legacy, delta('phrase example'))).toBeNull();
+  expect(
+    projectAssistantReplayEvent(req, legacy, {
+      sync: true,
+      resumeState: state,
+      pendingEvents: [delta('private ')],
+    }),
+  ).toMatchObject({ resumeState: { aggregatedContent: [] }, pendingEvents: [] });
+  expect(
+    createAssistantReplayGuard(req, legacy)({ final: true, responseMessage: { text: marker } }),
+  ).toBe(false);
   const fresh = createAssistantReplayGuard(req, job);
   expect(fresh({ sync: true, resumeState: state, pendingEvents: [] })).toBe(true);
   expect(fresh({ final: true, responseMessage: { text: allowed } })).toBe(true);
+  const batched = {
+    config: {
+      outputProtection: {
+        version: 1 as const,
+        assistantText: {
+          ...config.outputProtection.assistantText,
+          batching: { batchBytes: 128, flushMs: 25 },
+        },
+      },
+    },
+  };
+  const certified = { ...job, metadata: { ...job.metadata, ...assistantBatchJob(batched) } };
+  expect(projectAssistantReplayEvent({ config: batched, user }, certified, delta(allowed))).toEqual(
+    delta(allowed),
+  );
+  expect(
+    projectAssistantReplayEvent(
+      { config: batched, user },
+      {
+        ...certified,
+        metadata: { ...certified.metadata, assistantPolicyDigest: 'old' },
+      },
+      delta(allowed),
+    ),
+  ).toBeNull();
+  expect(
+    createAssistantReplayGuard(
+      req,
+      legacy,
+    )({ final: true, responseMessage: { text: allowed, unfinished: true } }),
+  ).toBe(false);
 });
 
 it('does not append a clean-looking delta without SDK release evidence', () => {
