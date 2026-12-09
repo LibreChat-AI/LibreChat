@@ -1,12 +1,42 @@
 import type {
   CodeWorkspaceSelection,
   ScheduleRunStatus,
+  ScheduleTarget,
   ScheduleDisabledReason,
   TScheduleCadence,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
+
+export interface ScheduleHoldRef {
+  scheduleId: string;
+  scheduledFor: Date;
+  userId: string;
+  tenantId?: string;
+  conversationId: string;
+}
+
+export interface FixedScheduleJob {
+  streamId: string;
+  anchorMessageId: string;
+  createdAt: number;
+  checkpointNamespace: string;
+  pausedActionId?: string;
+  initialProviderExecutionId?: string;
+}
+
+export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
+export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
+export type FixedSchedulePrivateDrain = FixedScheduleDrain & {
+  streamId: string;
+  checkpointNamespace: string;
+};
+export type FixedScheduleStopTarget = FixedSchedulePrivateDrain & { actionId?: string };
+export type FixedSchedulePause = FixedSchedulePrivateDrain & { actionId: string };
+/** The claim uses a fresh attempt ID as the next provider execution ID. */
+export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
+export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
 export interface ISchedule {
   _id?: Types.ObjectId;
@@ -18,7 +48,8 @@ export interface ISchedule {
   agent_id: string;
   cadence: TScheduleCadence;
   timezone: string;
-  target: 'new';
+  target: ScheduleTarget;
+  targetConversationId?: string;
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;
@@ -101,6 +132,18 @@ export interface IScheduleRun {
   scheduledFor: Date;
   firedAt?: Date;
   conversationId?: string;
+  /** Fixed destination, retained independently of public outcome projection until released. */
+  fixedScheduleTarget?: string;
+  /** Private registry for an occurrence, distinct from its destination conversation. */
+  fixedJob?: Partial<FixedScheduleJob>;
+  fixedScheduleAdmission?: 'pending' | 'acquiring' | 'admitted' | 'never_started';
+  /** Opaque capability for the admitted creator's pre-create refusal. */
+  fixedScheduleCreator?: string;
+  /** Exact destination for cancellation replay, even after hold cleanup. */
+  fixedScheduleCancelledTarget?: string;
+  /** Owner drain observed during a pause; not a terminal certificate. */
+  fixedPausedDrainExecution?: string;
+  fixedDrainExecution?: string;
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;
@@ -140,6 +183,10 @@ export interface IScheduleRun {
    *  terminal settlement until this appears so the run can never leave the active
    *  set while the route is still persisting. */
   abortPersistedAt?: Date;
+  fixedStopAttempt?: string;
+  /** Provider segment selected by the winning abort transition. */
+  fixedStopExecution?: string;
+  fixedStopAcknowledged?: string;
   /** The schedule's configRevision at claim time. */
   configRevision?: number;
   /** When reconciliation last examined this row; rotates each bounded non-terminal
@@ -159,6 +206,7 @@ export interface IScheduleRun {
   stopRequested?: boolean;
   stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
+  fixedResumeAttempt?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

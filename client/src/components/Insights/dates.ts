@@ -3,6 +3,8 @@ const HOUR_MINUTES = 60;
 const DAY_MINUTES = 24 * HOUR_MINUTES;
 const WEEK_MINUTES = 7 * DAY_MINUTES;
 const CALENDAR_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** An hourly timeline bucket, `2026-12-08T14`, read as that wall-clock hour in UTC. */
+const HOUR_BUCKET_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/;
 
 export const DATE_FALLBACK = '—';
 
@@ -16,6 +18,12 @@ export function parseValidDate(value: unknown): Date | null {
   const trimmed = value.trim();
   if (trimmed === '') {
     return null;
+  }
+  const hourly = HOUR_BUCKET_PATTERN.exec(trimmed);
+  if (hourly) {
+    const [year, month, day, hour] = hourly.slice(1).map(Number);
+    const utc = new Date(Date.UTC(year, month - 1, day, hour));
+    return utc.getUTCDate() === day && hour < 24 ? utc : null;
   }
   const dateOnly = CALENDAR_DATE_PATTERN.exec(trimmed);
   if (dateOnly) {

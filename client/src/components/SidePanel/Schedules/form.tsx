@@ -96,6 +96,7 @@ export default function useScheduleForm({
   const timezone = watch('timezone');
   const selectedAgentId = watch('agent_id');
   const selectedProjectId = watch('chatProjectId');
+  const targetConversationId = watch('targetConversationId');
   const selectedWorkspaces = watch('codeWorkspaces');
   /** Not named `hour12`: that is already the form's own 12-hour clock VALUE (1-12).
    *  This is the preference deciding whether a time is written with a meridiem. */
@@ -125,6 +126,9 @@ export default function useScheduleForm({
   const pinnedProjectId = schedulesData?.limits.projectId;
   const minIntervalMinutes = schedulesData?.limits.minIntervalMinutes;
   const requireProject = schedulesData?.limits.requireProject === true;
+  const fixed = schedule?.target === 'fixed';
+  const canChooseTarget = schedule == null && schedulesData?.limits.fixed === true;
+  const changeTargetScope = () => form.setValue('targetConversationId', '', { shouldDirty: true });
   const { canUse: canUseProjects } = useProjectsAccess();
   /** A role without Chat Projects gets no project choice; a pinned or required project is the
    *  operator's, so it still shows and the server still enforces it. */
@@ -382,7 +386,9 @@ export default function useScheduleForm({
       ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
       cadence: buildCadence(values),
       timezone: values.timezone,
-      target: 'new' as const,
+      ...(values.targetConversationId !== ''
+        ? { target: 'fixed' as const, targetConversationId: values.targetConversationId }
+        : { target: 'new' as const }),
       enabled: true,
       ...(values.mcpStrict && { mcpStrict: true }),
       ...(authorizes && choice && { authorization: choice }),
@@ -469,6 +475,7 @@ export default function useScheduleForm({
     daysAreValid &&
     !belowFloor &&
     !isLoading &&
+    (schedule != null || targetConversationId === '' || canChooseTarget) &&
     // Something to allow, and nothing allowed yet: the schedule would only be refused its tools.
     !(
       authorizes &&
@@ -533,6 +540,13 @@ export default function useScheduleForm({
     prefersMeridiem,
     weekIndexes: weekdayIndexes,
     agents: { items: agentItems, names: agentNames },
+    target: {
+      fixed,
+      selectable:
+        canChooseTarget && selectedAgentId !== '' && (!requireProject || !!displayedProjectId),
+      projectId: displayedProjectId,
+      reset: changeTargetScope,
+    },
     fillsFields,
     /** Whether it runs, as last stored, switch included. */
     enabled,

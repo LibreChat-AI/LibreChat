@@ -106,7 +106,6 @@ describe('stream title reconciliation', () => {
             {
               sync: true,
               conversationId: 'saved-chat',
-              thread_id: 'thread',
               requestMessage: rootSubmission.userMessage,
               responseMessage: rootSubmission.initialResponse,
             },

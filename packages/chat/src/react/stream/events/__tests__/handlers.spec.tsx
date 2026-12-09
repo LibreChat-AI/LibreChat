@@ -34,7 +34,6 @@ const unused = (): never => {
 };
 const host: StreamHost = {
   useResumableServices: unused,
-  useLegacyServices: unused,
   useTransport: () => null,
   useQueuedTurnReceipts: unused,
   useActiveJobs: unused,

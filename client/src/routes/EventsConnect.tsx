@@ -8,6 +8,7 @@ import { isProvider, providerLabels, returnPath, take } from '~/components/Event
 import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
 import { useEventSetupAccess } from '~/data-provider/Events';
 import { setupErrorCode } from '~/components/Events/errors';
+import { activityHref } from '~/components/Workspace/paths';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import Connections from '~/components/Events/Connections';
 import Callback from '~/components/Events/Callback';
@@ -75,7 +76,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
         status: active ? 'success' : 'warning',
         duration: 8000,
       });
-      navigate('/automations?tab=connections', { replace: true });
+      navigate(activityHref('tab=connections'), { replace: true });
     }
     return (
       <>

@@ -7,7 +7,7 @@ const FLOW_ID = 'e2e-user:e2e-memory';
 
 /** The MCP Builder panel card for the mock server, which owns Connect/Cancel. */
 async function openMcpPanel(page: Page) {
-  const nav = page.getByRole('button', { name: 'MCP Settings' });
+  const nav = page.getByRole('button', { name: 'MCP Servers', exact: true });
   if ((await nav.getAttribute('aria-pressed')) !== 'true') {
     await nav.click();
   }

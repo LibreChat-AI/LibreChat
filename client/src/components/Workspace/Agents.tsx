@@ -11,15 +11,17 @@ import {
   SystemRoles,
 } from 'librechat-data-provider';
 import type { ApiError } from '~/components/Agents/ErrorDisplay';
-import { useDebounce, useLocalize, useHasAccess, useAuthContext, useOnline } from '~/hooks';
+import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import { NoMatches } from '~/components/ui';
 import { TileGrid, Tile } from './Tile';
+import { cn } from '~/utils';
 
 /** The editor lays out the whole page itself: its form, its preview and its own bar. */
 function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) => void }) {
@@ -147,62 +149,65 @@ export default function Agents() {
         </AgentPanelProvider>
       ) : (
         <>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {agents.isLoading && !offline && (
-              <div className="flex justify-center py-10">
-                <Spinner aria-label={localize('com_ui_loading')} />
-              </div>
-            )}
-            {/* Offline, React Query pauses the request instead of failing it, which would
-              otherwise leave a spinner up for as long as the connection is gone. */}
-            {offline && errorCard}
-            {/* With nothing loaded the card stands in for the list; after a failed page it
-              sits below the rows already shown, and retries that page rather than the list. */}
-            {!agents.isLoading && agents.isError && rows.length === 0 && errorCard}
-            {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
-              <NoMatches
-                icon={Bot}
-                message={localize('com_agents_search_no_results', { query })}
-                onClear={() => setSearch('')}
-              />
-            )}
-            {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
-              <EmptyState
-                icon={Bot}
-                title={localize('com_agents_empty_state_heading')}
-                action={
-                  canCreate ? (
-                    <Button size="sm" onClick={() => setParams({ agent: 'new' })}>
-                      <Plus className="size-4" aria-hidden="true" />
-                      {localize('com_ui_create_new_agent')}
-                    </Button>
-                  ) : undefined
-                }
-              />
-            )}
-            {rows.length > 0 && (
-              <TileGrid
-                label={localize('com_ui_agents')}
-                hasMore={agents.hasNextPage === true}
-                loading={agents.isFetchingNextPage}
-                disabled={agents.isError}
-                onLoadMore={() => {
-                  void agents.fetchNextPage({ cancelRefetch: false });
-                }}
-              >
-                {rows.map((agent) => (
-                  <Tile
-                    key={agent.id}
-                    icon={Bot}
-                    image={agent.avatar?.filepath}
-                    title={agent.name ?? ''}
-                    description={agent.description ?? undefined}
-                    onClick={() => setParams({ agent: agent.id })}
-                  />
-                ))}
-              </TileGrid>
-            )}
-            {rows.length > 0 && agents.isError && errorCard}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}>
+              {agents.isLoading && !offline && (
+                <div className="flex justify-center py-10">
+                  <Spinner aria-label={localize('com_ui_loading')} />
+                </div>
+              )}
+              {/* Offline, React Query pauses the request instead of failing it, which would
+                otherwise leave a spinner up for as long as the connection is gone. */}
+              {offline && errorCard}
+              {/* With nothing loaded the card stands in for the list; after a failed page it
+                sits below the rows already shown, and retries that page rather than the list. */}
+              {!agents.isLoading && agents.isError && rows.length === 0 && errorCard}
+              {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
+                <NoMatches
+                  icon={Bot}
+                  message={localize('com_agents_search_no_results', { query })}
+                  onClear={() => setSearch('')}
+                />
+              )}
+              {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
+                <EmptyState
+                  icon={Bot}
+                  title={localize('com_agents_empty_state_heading')}
+                  action={
+                    canCreate ? (
+                      <Button size="sm" onClick={() => setParams({ agent: 'new' })}>
+                        <Plus className="size-4" aria-hidden="true" />
+                        {localize('com_ui_create_new_agent')}
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )}
+              {rows.length > 0 && (
+                <TileGrid
+                  label={localize('com_ui_agents')}
+                  hasMore={agents.hasNextPage === true}
+                  loading={agents.isFetchingNextPage}
+                  disabled={agents.isError}
+                  onLoadMore={() => {
+                    void agents.fetchNextPage({ cancelRefetch: false });
+                  }}
+                >
+                  {rows.map((agent) => (
+                    <Tile
+                      key={agent.id}
+                      icon={Bot}
+                      image={agent.avatar?.filepath}
+                      title={agent.name ?? ''}
+                      description={agent.description ?? undefined}
+                      onClick={() => setParams({ agent: agent.id })}
+                    />
+                  ))}
+                </TileGrid>
+              )}
+              {rows.length > 0 && agents.isError && errorCard}
+            </div>
+            <EdgeFades surface="page" />
           </div>
         </>
       )}

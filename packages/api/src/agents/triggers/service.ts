@@ -13,6 +13,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -37,11 +38,11 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
-import { generateAgentTriggerToken } from '../../crypto/jwt';
 import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
@@ -350,6 +351,7 @@ function createDeliveryStore(
         ...input,
         workerCapabilities: [
           ...sourceCapabilities,
+          AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -459,7 +461,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     },
     mintToken:
       deps.mintToken ??
-      ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+      ((principal, _envelope, digest) =>
+        digest == null
+          ? generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)
+          : generateFixedScheduleToken(principal, digest, AGENT_TRIGGER_TOKEN_TTL)),
     skipForBalance: deps.skipForBalance,
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),

@@ -57,13 +57,13 @@ export default function ToolsSection({ agentId }: Props) {
   const deleteAgentAction = useDeleteAgentAction({
     onSuccess: () => {
       showToast({
-        message: localize('com_assistants_delete_actions_success'),
+        message: localize('com_ui_delete_action_success'),
         status: 'success',
       });
     },
     onError: (error) => {
       showToast({
-        message: (error as Error).message || localize('com_assistants_delete_actions_error'),
+        message: (error as Error).message || localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },

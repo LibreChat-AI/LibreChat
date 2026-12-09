@@ -315,6 +315,7 @@ jest.mock('@librechat/api', () => ({
     toolDefinitions: agentDefinitions,
     appliedTools: [],
     wrapRunStep: (delegate) => delegate,
+    wrapRunStepDelta: (delegate) => delegate,
     wrapToolExecute: (delegate) => delegate,
   })),
   AgentRunEnvelopeError: MockAgentRunEnvelopeError,
@@ -1220,6 +1221,7 @@ describe('createResponse controller', () => {
         appliedTools: [],
         clientToolNames,
         wrapRunStep: (delegate) => delegate,
+        wrapRunStepDelta: (delegate) => delegate,
         wrapToolExecute: (delegate) => delegate,
       }));
 

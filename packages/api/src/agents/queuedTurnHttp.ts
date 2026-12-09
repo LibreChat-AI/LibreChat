@@ -9,7 +9,7 @@ import {
   Constants,
   enqueueAgentQueuedTurnSchema,
   MAX_AGENT_QUEUED_TURN_TEXT_LENGTH,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
 } from 'librechat-data-provider';
@@ -43,6 +43,7 @@ const CAPABILITY = { supported: true, durability: 'durable', protocolVersion: 2 
 interface QueuedTurnConversation {
   agent_id?: string;
   endpoint?: string;
+  endpointType?: string;
   tenantId?: string;
 }
 
@@ -206,11 +207,14 @@ function matchesReplayIntent(
 /** The agent a conversation's queued turns run: its saved agent, or, for a
  * model-only chat, the ephemeral target whose turns replay the run's settings. */
 function queueTarget(conversation: QueuedTurnConversation): string | undefined {
-  const { endpoint, agent_id: agentId } = conversation;
+  const { endpoint, endpointType, agent_id: agentId } = conversation;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return undefined;
+  }
   if (isAgentsEndpoint(endpoint)) {
     return typeof agentId === 'string' && !isEphemeralAgentId(agentId) ? agentId : undefined;
   }
-  if (endpoint == null || isAssistantsEndpoint(endpoint)) {
+  if (endpoint == null) {
     return undefined;
   }
   return Constants.EPHEMERAL_AGENT_ID;

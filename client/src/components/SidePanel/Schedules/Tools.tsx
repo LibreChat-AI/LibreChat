@@ -12,6 +12,23 @@ import { FORM_ID } from './values';
 export default function Tools({ f }: { f: ScheduleForm }) {
   const localize = useLocalize();
   const title = useId();
+  return (
+    <section aria-labelledby={title} className="flex flex-col gap-4">
+      <h2 id={title} className="text-sm font-medium">
+        {localize('com_ui_events_grant_title')}
+      </h2>
+      <ToolFields f={f} />
+    </section>
+  );
+}
+
+/**
+ * The controls behind {@link Tools}, for an editor that lays out its own section: the strict
+ * MCP switch, the workspace roots, the tool choice, and the confirmation a change of roots
+ * needs before the form can save. `formId` keeps the control ids unique per form.
+ */
+export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: string }) {
+  const localize = useLocalize();
   const [editingAgent, edit] = useState<string | null>(null);
   const {
     control,
@@ -21,31 +38,28 @@ export default function Tools({ f }: { f: ScheduleForm }) {
     values: { selectedAgentId },
   } = f;
   return (
-    <section aria-labelledby={title} className="flex flex-col gap-4">
-      <h2 id={title} className="text-sm font-medium">
-        {localize('com_ui_events_grant_title')}
-      </h2>
+    <>
       <Controller
         name="mcpStrict"
         control={control}
         render={({ field }) => (
           <div className="flex items-start gap-2">
             <Checkbox
-              id={`${FORM_ID}-mcp-strict`}
+              id={`${formId}-mcp-strict`}
               checked={field.value}
-              aria-labelledby={`${FORM_ID}-mcp-strict-label`}
-              aria-describedby={`${FORM_ID}-mcp-strict-note`}
+              aria-labelledby={`${formId}-mcp-strict-label`}
+              aria-describedby={`${formId}-mcp-strict-note`}
               onCheckedChange={(checked) => field.onChange(checked === true)}
             />
             <div className="space-y-1">
               <Label
-                id={`${FORM_ID}-mcp-strict-label`}
-                htmlFor={`${FORM_ID}-mcp-strict`}
+                id={`${formId}-mcp-strict-label`}
+                htmlFor={`${formId}-mcp-strict`}
                 className="text-sm font-medium"
               >
                 {localize('com_ui_schedule_mcp_strict')}
               </Label>
-              <p id={`${FORM_ID}-mcp-strict-note`} className="text-text-secondary text-xs">
+              <p id={`${formId}-mcp-strict-note`} className="text-text-secondary text-xs">
                 {localize('com_ui_schedule_mcp_strict_note')}
               </p>
             </div>
@@ -80,20 +94,20 @@ export default function Tools({ f }: { f: ScheduleForm }) {
       {authorization.enabled && workspaces.changed && selectedAgentId !== '' && (
         <div className="flex items-center gap-2">
           <Checkbox
-            id={`${FORM_ID}-workspace-confirm`}
-            aria-labelledby={`${FORM_ID}-workspace-confirm-label`}
+            id={`${formId}-workspace-confirm`}
+            aria-labelledby={`${formId}-workspace-confirm-label`}
             checked={workspaces.confirmed}
             onCheckedChange={(checked) => workspaces.confirm(checked === true)}
           />
           <Label
-            id={`${FORM_ID}-workspace-confirm-label`}
-            htmlFor={`${FORM_ID}-workspace-confirm`}
+            id={`${formId}-workspace-confirm-label`}
+            htmlFor={`${formId}-workspace-confirm`}
             className="text-sm"
           >
             {localize('com_ui_schedule_workspaces_confirm')}
           </Label>
         </div>
       )}
-    </section>
+    </>
   );
 }

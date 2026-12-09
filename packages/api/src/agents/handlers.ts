@@ -3719,6 +3719,9 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
+  if (skill.source != null && skill.source !== 'inline') {
+    return errorResult(tc, 'Externally managed skills are read-only.');
+  }
   if (!options.updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
   }

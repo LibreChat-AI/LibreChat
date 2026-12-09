@@ -110,6 +110,16 @@ const ERROR_CASES = [
 
   /* ---------- request rejected before or during invocation ---------- */
   payloadCase('Moderation flagged the input', { type: ErrorTypes.MODERATION }),
+  payloadCase(
+    'A content filter blocked the input',
+    {
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      source: 'messages',
+      field: 'text',
+    },
+    { covers: ErrorTypes.CONTENT_FILTER_BLOCK },
+  ),
   payloadCase('Prompt exceeds the token limit', {
     type: ErrorTypes.INPUT_LENGTH,
     info: '234856 / 172627',

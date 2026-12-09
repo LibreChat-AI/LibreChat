@@ -67,9 +67,21 @@ it('limits the state to the owner and live conversation', async () => {
   expect(await methods.getPlayground(scope)).toBeNull();
 });
 
-it('refuses Assistants and protected actor history', async () => {
-  await mongoose.models.Conversation.updateOne(scope, { endpoint: 'assistants' });
+it.each([
+  { conversation: { endpoint: 'assistants', endpointType: 'openAI' } },
+  { conversation: { endpointType: 'azureAssistants' } },
+  { message: { endpoint: 'assistants' } },
+])('refuses archived history: %j', async ({ conversation, message }) => {
+  if (conversation) {
+    await mongoose.models.Conversation.updateOne(scope, { $set: conversation });
+  }
+  if (message) {
+    await mongoose.models.Message.create({ ...scope, messageId: 'archived', ...message });
+  }
   expect(await methods.getPlayground(scope)).toMatchObject({ reason: 'assistants_history_locked' });
+});
+
+it('refuses protected actor history', async () => {
   await mongoose.models.Conversation.collection.updateOne(scope, {
     $set: { endpoint: 'agents', 'agentEventActor.checkpoint': { turn: 1 } },
   });

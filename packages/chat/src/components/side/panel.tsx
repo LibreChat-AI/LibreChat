@@ -1,6 +1,6 @@
 import { memo, useRef, useEffect, useCallback } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
-import { useAtom, useStore, useSetAtom } from 'jotai';
+import { useAtom, useStore, useSetAtom, useAtomValue } from 'jotai';
 import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
@@ -25,6 +25,7 @@ import {
 import { SIDE_CHAT_PANE, sideChatDraftFamily } from '../../react/side/state';
 import { clearMatchingDrainAfterAbort } from '../../core/steer/drain';
 import { useChatSurface } from '../../react/subagents/surface';
+import { showStopButtonByIndex } from '../../react/generation';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
 import { useSideChatHost } from '../../react/side/host';
 import { useChatHost } from '../../react/chat/host';
@@ -75,7 +76,9 @@ function SideChatComposer({
     enterToSend,
     composerBindings: { shortcutsEnabled, submitOverride, yieldedChords },
   } = useChatSurface();
-  const { ask, isSubmitting, stopGenerating } = contract;
+  const { ask, index, isSubmitting, stopGenerating } = contract;
+  /** Up while a run can still be stopped, not while one that is over is settling. */
+  const showStop = useAtomValue(showStopButtonByIndex(index));
 
   const field = useRef<HTMLTextAreaElement>(null);
   const focused = useRef(false);
@@ -162,9 +165,10 @@ function SideChatComposer({
     [enterToSend, shortcutsEnabled, submitOverride, yieldedChords],
   );
 
-  const stopProps: ComposerStopProps = isSubmitting
-    ? { onStop: () => void stopGenerating(), stopLabel: localize('com_nav_stop_generating') }
-    : {};
+  const stopProps: ComposerStopProps =
+    isSubmitting && showStop
+      ? { onStop: () => void stopGenerating(), stopLabel: localize('com_nav_stop_generating') }
+      : {};
 
   return (
     <div className={cn('shrink-0 px-3 pt-2', clearsFooter ? 'pb-10' : 'pb-4')}>

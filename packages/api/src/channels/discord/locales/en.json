@@ -1,0 +1,19 @@
+{
+  "askUnconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /ask again.",
+  "rejectedAnswer": "The agent could not start this answer.",
+  "emptyAnswer": "The agent finished without a text answer.",
+  "stoppedAnswer": "The agent stopped before completing the answer.",
+  "accessChanged": "This answer could not be delivered because access changed.",
+  "askLink": "Run /link in this channel before asking the agent.",
+  "unconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /link again.",
+  "verification": "Verification code",
+  "unbound": "This channel isn't connected to an agent.",
+  "unboundLink": "This channel isn't connected to a LibreChat agent yet. Ask a server admin to connect it in LibreChat Settings.",
+  "linked": "Your LibreChat account is linked to this channel.",
+  "notLinked": "This channel is connected. Your LibreChat account isn't linked.",
+  "start": "Open LibreChat to choose your account, then run /link here to confirm it.",
+  "open": "Open LibreChat",
+  "confirm": "Confirm account",
+  "confirmPrompt": "Confirm this LibreChat account:",
+  "expired": "This confirmation has expired. Run /link again."
+}

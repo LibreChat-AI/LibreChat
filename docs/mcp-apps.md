@@ -206,8 +206,7 @@ An App tool declares its View on `_meta.ui.resourceUri` (the deprecated `ui/reso
 accepted for compatibility). LibreChat reads that exact URI from the same authenticated MCP
 connection during the original tool call and persists the selected App-profile document. The tool
 result sent to the View remains unchanged, including any embedded resource body; an embedded body
-does not replace the required `resources/read` document. MCP tools invoked through Assistants and
-Azure Assistants retain the App attachment alongside their canonical model-visible tool text.
+does not replace the required `resources/read` document.
 
 Each persisted App also carries an opaque server binding issued from the exact authenticated MCP
 target used by the original call. LibreChat validates that binding before loading stored inline HTML

@@ -5,12 +5,10 @@ import {
   isAgentsEndpoint,
   isConfiguredSender,
   toMinimalFeedback,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type {
   AgentDisplay,
   TFeedback,
-  Assistant,
   TConversation,
   SearchResultData,
   TUpdateFeedbackRequest,
@@ -42,7 +40,6 @@ export type MessageActions = {
   agent: AgentDisplay | undefined;
   feedback: TFeedback | undefined;
   getCanCopy: () => boolean;
-  assistant: Assistant | undefined;
   enterEdit: (cancel?: boolean) => void;
   conversation: TConversation | null;
   messageLabel: string | undefined;
@@ -99,9 +96,6 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     [messageId, setCurrentEditId],
   );
 
-  const assistantLookup = messagesHost.useAssistant(conversation?.endpoint, message?.model);
-  const assistant = isAssistantsEndpoint(conversation?.endpoint) ? assistantLookup : undefined;
-
   const agentLookup = partsHost.useAgent(message?.model || conversation?.agent_id || '');
   const agent = isAgentsEndpoint(conversation?.endpoint) ? agentLookup : undefined;
 
@@ -127,12 +121,10 @@ export default function useMessageActions(props: TMessageActions): MessageAction
       return usernameDisplay ? (user?.name ?? '') || user?.username : localize('com_user_message');
     } else if (agent) {
       return agent.name ?? 'Assistant';
-    } else if (assistant) {
-      return assistant.name ?? 'Assistant';
     } else {
       return message?.sender;
     }
-  }, [message, agent, assistant, usernameDisplay, user, localize]);
+  }, [message, agent, usernameDisplay, user, localize]);
 
   const writeFeedback = messagesHost.useMessageFeedback(
     conversation?.conversationId || '',
@@ -173,7 +165,6 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     agent,
     feedback,
     getCanCopy,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,

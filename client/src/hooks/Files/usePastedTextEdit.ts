@@ -2,12 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import { v4 } from 'uuid';
 import { useToastContext } from '@librechat/client';
 import { isComposerFileTaken, markComposerFilesTaken } from '@librechat/chat';
-import {
-  dataService,
-  EToolResources,
-  FileSources,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+import { dataService, EToolResources, FileSources } from 'librechat-data-provider';
 import type { PastedTextEdit } from '@librechat/chat/components';
 import type { TFile } from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
@@ -123,7 +118,7 @@ export default function usePastedTextEdit({
       if (stored != null && stored !== '') {
         return stored;
       }
-      /** Assistants and agent uploads are persisted without a `text` field, so a paste restored
+      /** Agent uploads are persisted without a `text` field, so a paste restored
        * from a draft has no copy in memory or on its record; the stored bytes are the only
        * remaining source. */
       if (user?.id != null && (file.type ?? '').startsWith('text/')) {
@@ -434,7 +429,7 @@ export default function usePastedTextEdit({
       const toolResource =
         (file.tool_resource as EToolResources | undefined) ??
         restoredToolResource ??
-        (isAssistantsEndpoint(conversation?.endpoint) ? undefined : EToolResources.context);
+        EToolResources.context;
 
       for (const previous of superseded.values()) {
         markComposerFilesTaken(attachmentIdsOf(previous));
@@ -558,7 +553,6 @@ export default function usePastedTextEdit({
     [
       editing,
       files,
-      conversation?.endpoint,
       isOriginatingComposer,
       isAttachedToComposer,
       consumePaste,

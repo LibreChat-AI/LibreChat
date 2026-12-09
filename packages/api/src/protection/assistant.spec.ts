@@ -1,5 +1,8 @@
+import winston from 'winston';
 import { once } from 'node:events';
+import { Writable } from 'node:stream';
 import { createServer } from 'node:http';
+import { baseLogFormat, logger } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   FileSources,
@@ -26,11 +29,15 @@ import {
   inspectAssistantHistory,
   settleAssistantPrefix,
 } from './assistant';
+import {
+  createTerminalRunErrorObserver,
+  getUserFacingGenerationError,
+  hasGenerationContentProtection,
+} from '~/agents/failures/terminal';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import { getUserFacingGenerationError } from '~/agents/failures/terminal';
 import { getPiiRegexProgramSize } from './programSize';
 import { createRun } from '~/agents/run';
 
@@ -46,6 +53,11 @@ const config = {
   },
 };
 const allowed = 'This is an approved answer.';
+const appConfig = {
+  config,
+  fileStrategy: FileSources.local,
+  imageOutputType: 'png',
+} satisfies NonNullable<Parameters<typeof createRun>[0]['appConfig']>;
 const writeChunk = (res: ServerResponse, delta: object, reason: string | null = null) => {
   res.write(
     `data: ${JSON.stringify({
@@ -60,7 +72,11 @@ const writeChunk = (res: ServerResponse, delta: object, reason: string | null = 
 
 beforeAll(() => setPiiRegexProgramSizer(getPiiRegexProgramSize));
 
-async function fixture(parts: (string | Record<string, unknown>)[], hold?: Promise<void>) {
+async function fixture(
+  parts: (string | Record<string, unknown>)[],
+  hold?: Promise<void>,
+  rejection?: object,
+) {
   const outbound: string[] = [];
   let started!: () => void;
   const firstChunk = new Promise<void>((resolve) => {
@@ -70,6 +86,11 @@ async function fixture(parts: (string | Record<string, unknown>)[], hold?: Promi
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     outbound.push(Buffer.concat(chunks).toString());
+    if (rejection != null) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(rejection));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const [index, content] of parts.entries()) {
       writeChunk(res, {
@@ -154,7 +175,7 @@ async function setup(
     interactiveAssistant: true,
     tokenCounter: () => 1,
     messages,
-    appConfig: { config, fileStrategy: FileSources.local, imageOutputType: 'png' },
+    appConfig,
     customHandlers: {
       [GraphEvents.ON_RUN_STEP]: {
         handle: (_event, data) =>
@@ -574,6 +595,74 @@ it('does not release a pending reply after Stop', async () => {
     expect(JSON.stringify(contentParts)).not.toContain('This is an');
   } finally {
     release();
+    await provider.close();
+  }
+});
+
+it('logs only safe terminal diagnostics when the provider rejects an assistant-protected run', async () => {
+  const body = 'synthetic provider body';
+  const stack = 'synthetic provider stack';
+  const alias = 'synthetic provider error alias';
+  const rejection = {
+    error: { message: `Provider echoed ${marker}`, body, stack, error: { message: alias } },
+  };
+  const provider = await fixture([], undefined, rejection);
+  const lines: string[] = [];
+  const capture = new winston.transports.Stream({
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(String(chunk));
+        done();
+      },
+    }),
+    // Same formatter as the production error-file transport, with an in-memory sink.
+    format: winston.format.combine(baseLogFormat, winston.format.json()),
+  });
+  const protectionEnabled = hasGenerationContentProtection(appConfig);
+  const observer = createTerminalRunErrorObserver({
+    logger,
+    protectionEnabled,
+    responseMessageId: '78847296-b174-4127-a342-78efa427d4a5',
+    source: '[assistant protection test]',
+  });
+
+  logger.add(capture);
+  try {
+    expect(protectionEnabled).toBe(true);
+    const { stream } = await setup(provider.agent, {
+      messages: [new HumanMessage(marker)],
+      modelCallbacks: [observer.modelCallback],
+    });
+    await expect(
+      stream().catch((error: unknown) => {
+        observer.log(error);
+        throw error;
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(marker),
+      stack: expect.stringContaining(marker),
+      error: rejection.error,
+    });
+
+    expect(provider.outbound).toHaveLength(1);
+    expect(provider.outbound[0]).toContain(marker);
+    const output = lines.join('');
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        message: '[assistant protection test] Upstream model error',
+        status: 400,
+        errorCode: 'UPSTREAM_MODEL_ERROR',
+        errorOrigin: 'model_provider',
+        traceId: '3a90048362ec9a2e717c6b77769b9a54',
+      }),
+    );
+    for (const value of [marker, body, stack, alias]) {
+      expect(output).not.toContain(value);
+    }
+    expect(output).not.toMatch(/"(?:body|response|stack|error|cause|errors|exception)"\s*:/);
+  } finally {
+    logger.remove(capture);
     await provider.close();
   }
 });

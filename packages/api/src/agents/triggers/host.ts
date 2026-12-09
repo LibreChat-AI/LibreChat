@@ -1,5 +1,6 @@
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -18,6 +19,8 @@ import {
   parseAgentEventActorDetachedCompletion,
 } from './detachedAction';
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
+import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
@@ -192,7 +195,11 @@ export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
   getBaseUrl: (options?: { localOnly?: boolean }) => string;
   /** Mint a short-lived token for the envelope's already-authenticated principal. */
-  mintToken: (principal: AgentRunPrincipal, envelope: AgentTriggerEnvelope) => MaybePromise<string>;
+  mintToken: (
+    principal: AgentRunPrincipal,
+    envelope: AgentTriggerEnvelope,
+    digest?: string,
+  ) => MaybePromise<string>;
   /** Optional user-timezone resolver for dynamic date variables in a new run. */
   getTimezone?: (
     principal: AgentRunPrincipal,
@@ -535,14 +542,6 @@ function triggerUrl(baseUrl: string, path: string, mode: AgentTriggerMode): stri
   return url.toString();
 }
 
-function fireUrl(baseUrl: string): string {
-  return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'fire');
-}
-
-function continueUrl(baseUrl: string): string {
-  return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'continue');
-}
-
 function steerUrl(baseUrl: string): string {
   return triggerUrl(baseUrl, '/api/agents/chat/steer/deliver', 'steer');
 }
@@ -593,6 +592,33 @@ function parseStartResult(
     ...(generationCreatedAt != null && { generationCreatedAt }),
     ...(responseMessageId != null && { responseMessageId }),
   };
+}
+
+function parseFixedStartResult(
+  payload: unknown,
+  conversationId: string | undefined,
+  deliveryKey: string,
+): AgentTriggerFireResult | undefined {
+  if (
+    payload == null ||
+    typeof payload !== 'object' ||
+    !conversationId ||
+    !('fixedDispatchVersion' in payload) ||
+    payload.fixedDispatchVersion !== 1 ||
+    !('status' in payload) ||
+    (payload.status !== 'started' && payload.status !== 'resumed') ||
+    !('conversationId' in payload) ||
+    payload.conversationId !== conversationId ||
+    !('deliveryKey' in payload) ||
+    payload.deliveryKey !== deliveryKey ||
+    'streamId' in payload
+  )
+    return;
+  const epoch = requireSafeInteger(
+    'generationCreatedAt' in payload ? payload.generationCreatedAt : undefined,
+  );
+  if (!epoch) return;
+  return { mode: 'fire', status: payload.status, conversationId, generationCreatedAt: epoch };
 }
 
 function resolveParentMessageId(
@@ -721,14 +747,27 @@ async function startRun(
     }
     const readyPreparation = preparation?.status === 'ready' ? preparation : undefined;
     const input = placed(envelope, readyPreparation?.input ?? envelope.input);
-    const parentMessageId = resolveParentMessageId(preparation, envelope);
-    const [token, resolvedTimezone, baseUrl] = await Promise.all([
+    const anchor = fixedDispatchAnchor(envelope);
+    const fixed = anchor != null;
+    if (
+      fixed !==
+      (context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1)
+    ) {
+      throw executionError('Fixed schedule dispatch requires its exact worker capability', {
+        mode,
+        certainty: 'definite',
+        retryable: false,
+        code: 'FIXED_DISPATCH_UNAVAILABLE',
+      });
+    }
+    const parentMessageId = anchor ?? resolveParentMessageId(preparation, envelope);
+    const [legacyToken, resolvedTimezone, baseUrl] = await Promise.all([
       setupValue(
-        () => deps.mintToken(envelope.principal, envelope),
+        () => (fixed ? undefined : deps.mintToken(envelope.principal, envelope)),
         mode,
         scope,
         context.signal,
-      ).then((value) => requireToken(value, mode)),
+      ).then((value) => (fixed ? undefined : requireToken(value, mode))),
       setupValue(
         () => deps.getTimezone?.(envelope.principal, envelope),
         mode,
@@ -738,7 +777,8 @@ async function startRun(
       setupValue(
         () =>
           deps.getBaseUrl(
-            detachedCompletion != null ||
+            fixed ||
+              detachedCompletion != null ||
               readyPreparation?.admissionSource != null ||
               (mode === 'fire' &&
                 envelope.event.source.type === SUBSCRIPTION_SOURCE &&
@@ -768,11 +808,141 @@ async function startRun(
       ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
     const ephemeral = readyPreparation?.ephemeral;
-    /** A model-only turn posts to the same admission path: the trigger token is
-     * valid only there, and the body's endpoint selects the model. */
-    const url = fire ? fireUrl(baseUrl) : continueUrl(baseUrl);
+    // Model-only turns use the same admission route; the body selects the model.
+    const path = fixed ? FIXED_SCHEDULE_DISPATCH_PATH : `/api/agents/chat/${EModelEndpoint.agents}`;
+    const url = triggerUrl(baseUrl, path, fire ? 'fire' : mode);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
+    const body = JSON.stringify({
+      ...ephemeral?.body,
+      text: input,
+      ...(ephemeral != null
+        ? { endpoint: ephemeral.endpoint }
+        : { endpoint: EModelEndpoint.agents, agent_id: envelope.target.agentId }),
+      parentMessageId,
+      ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
+        expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,
+      }),
+      ...(!fire &&
+        envelope.mode === 'continue' && {
+          conversationId: envelope.target.conversationId,
+        }),
+      ...(readyPreparation?.files != null && {
+        files: readyPreparation.files,
+      }),
+      ...(readyPreparation?.quotes != null && {
+        quotes: readyPreparation.quotes,
+      }),
+      ...(readyPreparation?.codeApprovalMode != null && {
+        codeApprovalMode: readyPreparation.codeApprovalMode,
+      }),
+      ...(readyPreparation?.manualSkills != null && {
+        manualSkills: readyPreparation.manualSkills,
+      }),
+      ...(readyPreparation?.reasoningOverride != null && {
+        reasoningOverride: readyPreparation.reasoningOverride,
+      }),
+      isContinued: false,
+      isRegenerate: false,
+      clientRequestId: context.idempotencyKey,
+      generationProtocolVersion: 2,
+      ...(readyPreparation?.admissionSource != null && {
+        agentContinuationAdmission: readyPreparation.admissionSource,
+      }),
+      ...(envelope.mode === 'continue' &&
+        envelope.target.bindingId != null && {
+          agentEventDelivery: {
+            deliveryKey: context.idempotencyKey,
+            /** Identity only, matching the `fire` body: the actor uses this
+             * to bind an invocation, never to build the turn's prompt. The
+             * source payload is unbounded and would push large deliveries
+             * past the chat route's body limit. */
+            event: {
+              id: envelope.event.id,
+              type: envelope.event.type,
+              occurredAt: envelope.event.occurredAt,
+              source: envelope.event.source,
+            },
+            ...(envelope.expectedAction != null && {
+              expectedAction: envelope.expectedAction,
+            }),
+            ...(detachedCompletion == null ? {} : { internalCompletion: detachedCompletion }),
+            ...(kept && { trigger: kept }),
+          },
+        }),
+      /** Any other continuation names its event here, identity only as above, so the
+       * route can tell what delivery started every run the engine starts. */
+      ...(!fire &&
+        envelope.mode === 'continue' &&
+        envelope.target.bindingId == null && {
+          agentEvent: {
+            id: envelope.event.id,
+            type: envelope.event.type,
+            occurredAt: envelope.event.occurredAt,
+            source: envelope.event.source,
+            /** A subscription's continuation carries its event for the turn, as a fire does. */
+            ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+              envelope.event.payload != null && {
+                detail: envelope.event.payload,
+              }),
+          },
+        }),
+      ...(completion && {
+        agentCompletion: {
+          version: 1,
+          sourceId: envelope.event.source.id,
+          ...(readyPreparation?.scheduleMCPIdentity && {
+            scheduleMCPIdentity: readyPreparation.scheduleMCPIdentity,
+          }),
+          ...(kept && { trigger: kept }),
+        },
+      }),
+      ...(fire && {
+        agentTrigger: {
+          version: envelope.version,
+          deliveryId: envelope.deliveryId,
+          event: {
+            id: envelope.event.id,
+            type: envelope.event.type,
+            occurredAt: envelope.event.occurredAt,
+            source: envelope.event.source,
+          },
+          ...(start != null
+            ? { metadata: { ...start, watchRecovery: true } }
+            : run?.metadata !== undefined && { metadata: run.metadata }),
+          ...(scheduleRetry && { scheduleRetry: true }),
+          /** What a subscription's event was about, for the turn's first message and
+           * the model. The router wrote this payload from the bounded catalog fields, so
+           * unlike an outside sender's payload it cannot outgrow the chat route's body
+           * limit; the route reads each field again before keeping it. */
+          ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+            envelope.event.payload != null && {
+              detail: envelope.event.payload,
+            }),
+        },
+      }),
+      ...(fixed
+        ? { fixedDispatchVersion: 1, conversationId: run?.conversationId }
+        : newConversationId != null && { newConversationId }),
+      ...(run?.chatProjectId != null && {
+        chatProjectId: run.chatProjectId,
+      }),
+      ...(run?.files != null && { files: run.files }),
+      ...(typeof timezone === 'string' && timezone.trim().length > 0
+        ? { timezone: timezone.trim() }
+        : {}),
+    });
+    const token = fixed
+      ? requireToken(
+          await setupValue(
+            () => deps.mintToken(envelope.principal, envelope, fixedDispatchDigest(body)),
+            mode,
+            scope,
+            context.signal,
+          ),
+          mode,
+        )
+      : legacyToken;
     await readyPreparation?.beginDispatch?.();
     try {
       response = await fetcher(url, {
@@ -793,123 +963,8 @@ async function startRun(
             : {}),
           [GENERATION_PROTOCOL_HEADER]: '2',
         },
-        body: JSON.stringify({
-          ...ephemeral?.body,
-          text: input,
-          ...(ephemeral != null
-            ? { endpoint: ephemeral.endpoint }
-            : { endpoint: EModelEndpoint.agents, agent_id: envelope.target.agentId }),
-          parentMessageId,
-          ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
-            expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,
-          }),
-          ...(!fire &&
-            envelope.mode === 'continue' && {
-              conversationId: envelope.target.conversationId,
-            }),
-          ...(readyPreparation?.files != null && {
-            files: readyPreparation.files,
-          }),
-          ...(readyPreparation?.quotes != null && {
-            quotes: readyPreparation.quotes,
-          }),
-          ...(readyPreparation?.codeApprovalMode != null && {
-            codeApprovalMode: readyPreparation.codeApprovalMode,
-          }),
-          ...(readyPreparation?.manualSkills != null && {
-            manualSkills: readyPreparation.manualSkills,
-          }),
-          ...(readyPreparation?.reasoningOverride != null && {
-            reasoningOverride: readyPreparation.reasoningOverride,
-          }),
-          isContinued: false,
-          isRegenerate: false,
-          clientRequestId: context.idempotencyKey,
-          generationProtocolVersion: 2,
-          ...(readyPreparation?.admissionSource != null && {
-            agentContinuationAdmission: readyPreparation.admissionSource,
-          }),
-          ...(envelope.mode === 'continue' &&
-            envelope.target.bindingId != null && {
-              agentEventDelivery: {
-                deliveryKey: context.idempotencyKey,
-                /** Identity only, matching the `fire` body: the actor uses this
-                 * to bind an invocation, never to build the turn's prompt. The
-                 * source payload is unbounded and would push large deliveries
-                 * past the chat route's body limit. */
-                event: {
-                  id: envelope.event.id,
-                  type: envelope.event.type,
-                  occurredAt: envelope.event.occurredAt,
-                  source: envelope.event.source,
-                },
-                ...(envelope.expectedAction != null && {
-                  expectedAction: envelope.expectedAction,
-                }),
-                ...(detachedCompletion == null ? {} : { internalCompletion: detachedCompletion }),
-                ...(kept && { trigger: kept }),
-              },
-            }),
-          /** Any other continuation names its event here, identity only as above, so the
-           * route can tell what delivery started every run the engine starts. */
-          ...(!fire &&
-            envelope.mode === 'continue' &&
-            envelope.target.bindingId == null && {
-              agentEvent: {
-                id: envelope.event.id,
-                type: envelope.event.type,
-                occurredAt: envelope.event.occurredAt,
-                source: envelope.event.source,
-                /** A subscription's continuation carries its event for the turn, as a fire does. */
-                ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
-                  envelope.event.payload != null && {
-                    detail: envelope.event.payload,
-                  }),
-              },
-            }),
-          ...(completion && {
-            agentCompletion: {
-              version: 1,
-              sourceId: envelope.event.source.id,
-              ...(readyPreparation?.scheduleMCPIdentity && {
-                scheduleMCPIdentity: readyPreparation.scheduleMCPIdentity,
-              }),
-              ...(kept && { trigger: kept }),
-            },
-          }),
-          ...(fire && {
-            agentTrigger: {
-              version: envelope.version,
-              deliveryId: envelope.deliveryId,
-              event: {
-                id: envelope.event.id,
-                type: envelope.event.type,
-                occurredAt: envelope.event.occurredAt,
-                source: envelope.event.source,
-              },
-              ...(start != null
-                ? { metadata: { ...start, watchRecovery: true } }
-                : run?.metadata !== undefined && { metadata: run.metadata }),
-              ...(scheduleRetry && { scheduleRetry: true }),
-              /** What a subscription's event was about, for the turn's first message and
-               * the model. The router wrote this payload from the bounded catalog fields, so
-               * unlike an outside sender's payload it cannot outgrow the chat route's body
-               * limit; the route reads each field again before keeping it. */
-              ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
-                envelope.event.payload != null && {
-                  detail: envelope.event.payload,
-                }),
-            },
-          }),
-          ...(newConversationId != null && { newConversationId }),
-          ...(run?.chatProjectId != null && {
-            chatProjectId: run.chatProjectId,
-          }),
-          ...(run?.files != null && { files: run.files }),
-          ...(typeof timezone === 'string' && timezone.trim().length > 0
-            ? { timezone: timezone.trim() }
-            : {}),
-        }),
+        body,
+        ...(fixed && { redirect: 'error' }),
       });
     } catch (error) {
       const definite = isDefiniteConnectFailure(error);
@@ -960,7 +1015,10 @@ async function startRun(
       throw executionError(`Agent trigger ${mode} was rejected (${response.status}): ${message}`, {
         mode,
         certainty: 'definite',
-        retryable: isRetryableStatus(response.status) || deferredContinue,
+        retryable:
+          isRetryableStatus(response.status) ||
+          deferredContinue ||
+          (fixed && response.status === 409 && errorCode(payload) === 'PARENT_NOT_READY'),
         deferWithoutAttempt: deferredContinue,
         code: code ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
         status: response.status,
@@ -992,7 +1050,9 @@ async function startRun(
         status: response.status,
       });
     }
-    const result = parseStartResult(payload, mode);
+    const result = fixed
+      ? parseFixedStartResult(payload, run?.conversationId, context.idempotencyKey)
+      : parseStartResult(payload, mode);
     if (result == null) {
       throw executionError(`Agent trigger ${mode} returned an invalid success response`, {
         mode,

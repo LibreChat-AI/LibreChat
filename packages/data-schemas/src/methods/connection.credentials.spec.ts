@@ -91,6 +91,23 @@ describe("an install's tokens", () => {
     );
   });
 
+  it('only reads credentials when every binding field matches', async () => {
+    const binding = await linear();
+    await as('tenant-a', () => connections.grant(binding.id, pair()));
+    await expect(connections.credentials({ binding })).resolves.toEqual(pair());
+    for (const mismatch of [
+      { id: 'conn_missing' },
+      { provider: 'github' },
+      { installation: 'different-workspace' },
+      { tenantId: 'tenant-b' },
+      { tenantId: undefined },
+    ] as const) {
+      await expect(
+        connections.credentials({ binding: { ...binding, ...mismatch } }),
+      ).resolves.toBeNull();
+    }
+  });
+
   it('are on no read a caller is shown, nor on an ordinary find', async () => {
     const connection = await linear();
     await as('tenant-a', () => connections.grant(connection.id, pair()));

@@ -129,8 +129,16 @@ export default function ChatScreen({
       }
       landing={landing}
       renderColumn={renderColumn}
-      starters={starters}
-      readOnlyNote={chrome.readOnly ? localize('com_ui_subagent_thread_read_only') : undefined}
+      starters={chrome.readOnly ? null : starters}
+      readOnlyNote={
+        chrome.readOnly
+          ? localize(
+              chrome.parentConversationId != null
+                ? 'com_ui_subagent_thread_read_only'
+                : 'com_ui_conversation_read_only',
+            )
+          : undefined
+      }
       composer={renderComposer?.({
         isLanding: view.isLanding,
         footerBelow: chrome.footerBelow,

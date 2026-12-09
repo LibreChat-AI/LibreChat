@@ -42,7 +42,7 @@ export default function useSkillForm({
   });
 
   const isNew = skill == null;
-  const readOnly = !isNew && !permissions.canEdit;
+  const readOnly = !isNew && (!permissions.canEdit || (skill.source ?? 'inline') !== 'inline');
   const file = params.get('file');
   const openFile = file != null && file !== 'SKILL.md' && !isNew ? file : null;
 
