@@ -283,6 +283,11 @@ describe('telemetry SDK lifecycle', () => {
     ['POST', '/api/agents/chat/resume', true],
     ['POST', '/api/agents/responses/id/review', true],
     ['POST', '/api/agents/chatty', false],
+    ['POST', 'http://example.test/api/agents/chat/resume?attempt=1', true],
+    ['POST', 'http://example.test/api/agents/responses/id/review', true],
+    ['GET', 'http://example.test/api/agents/chat/stream/id?resume=true', true],
+    ['GET', 'http://example.test/api/agents/chatty/stream/id', false],
+    ['POST', '/api/agents/chat/../other', true],
   ])('handles incoming replay telemetry for %s %s', (method, url, ignored) => {
     const request = new IncomingMessage(new Socket());
     request.method = method;

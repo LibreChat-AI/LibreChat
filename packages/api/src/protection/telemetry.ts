@@ -1,3 +1,4 @@
+import { parse } from 'node:url';
 import { context, trace } from '@opentelemetry/api';
 import { decideDestinationWrite } from 'librechat-data-provider';
 import { suppressTracing, unsuppressTracing } from '@opentelemetry/core';
@@ -9,15 +10,7 @@ function hasChatProtection(app?: AppConfig): boolean {
   return (
     app?.config?.outputProtection !== undefined ||
     app?.messageFilter?.pii != null ||
-    app?.filters?.messages?.pii != null ||
-    app?.filters?.agentInstructions?.pii != null ||
-    app?.filters?.conversationStarters?.pii != null ||
-    app?.filters?.skills?.pii != null ||
-    app?.filters?.memories?.pii != null ||
-    app?.filters?.files?.pii != null ||
-    app?.filters?.toolArguments?.pii != null ||
-    app?.filters?.modelParameters?.pii != null ||
-    app?.filters?.actionMetadata?.pii != null
+    Object.values(app?.filters ?? {}).some((source) => source?.pii != null)
   );
 }
 
@@ -40,23 +33,31 @@ export function allowsProtectedTrace(tenantId?: string, writeId?: string): boole
   }).ok;
 }
 
+const replayPath = /^\/api\/agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)/i;
+const submissionPath =
+  /^\/api\/agents\/(?:chat(?:\/|$)|responses\/[^/]+\/(?:review|cancel)(?:\/|$))/i;
+
+function requestPath(url?: string): string {
+  if (url == null) return '';
+  // Match Express's origin-form fast path and legacy parser for absolute-form targets.
+  if (url.startsWith('/') && !/[#\s]/.test(url)) return url.split('?', 1)[0];
+  try {
+    return parse(url).pathname ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /** Replay can outlive the policy snapshot that admitted generation. */
 export function isChatReplayRequest(method?: string, url?: string): boolean {
-  if ((method !== 'GET' && method !== 'HEAD') || url == null) return false;
-  const path = url.split('?', 1)[0];
-  return /^\/api\/agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)/i.test(path);
+  return (method === 'GET' || method === 'HEAD') && replayPath.test(requestPath(url));
 }
 
 /** The inbound span starts before authentication can resolve the tenant's policy. */
 export function isChatTelemetryCandidate(method?: string, url?: string): boolean {
-  return (
-    isChatReplayRequest(method, url) ||
-    (method === 'POST' &&
-      url != null &&
-      /^\/api\/agents\/(?:chat(?:[/?]|$)|responses\/[^/?]+\/(?:review|cancel)(?:[/?]|$))/i.test(
-        url,
-      ))
-  );
+  return method === 'POST'
+    ? submissionPath.test(requestPath(url))
+    : isChatReplayRequest(method, url);
 }
 
 export const protectChatReplayTelemetry: RequestHandler = (req, _res, next) => {

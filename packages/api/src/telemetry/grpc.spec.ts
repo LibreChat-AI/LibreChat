@@ -70,7 +70,7 @@ function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () 
 function replay(tenantId: string, emit: () => Promise<void>): Promise<void> {
   const req = Object.assign({} as Request, {
     method: 'GET',
-    originalUrl: '/api/agents/chat/stream/synthetic-generation?resume=true',
+    originalUrl: 'http://example.test/api/agents/chat/stream/synthetic-generation?resume=true',
   });
   return tenantStorage.run(
     { tenantId },
@@ -202,6 +202,7 @@ describe('OTLP/gRPC export', () => {
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-b')),
       ]);
       for (const source of [
+        'prompts',
         'agentInstructions',
         'conversationStarters',
         'skills',
@@ -291,6 +292,7 @@ describe('OTLP/gRPC export', () => {
       'protected-config-failure',
       'protected-error-handler',
       'protected-reattach',
+      'protected-prompts',
       'protected-agentInstructions',
       'protected-conversationStarters',
       'protected-skills',
