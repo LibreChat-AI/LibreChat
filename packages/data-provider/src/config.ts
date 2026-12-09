@@ -5911,6 +5911,11 @@ export const configSchema = z.object({
       leaseWaitMs: permissionLeaseWaitSchema,
       leasePollMs: z.number().int().min(1).max(60000).default(50),
       leaseIndexBuildWaitMs: z.number().int().min(1).max(60000).default(2000),
+      /**
+       * Minutes between re-syncs of a signed-in user's Entra ID group memberships while their
+       * OpenID session keeps refreshing. Unset syncs them at sign-in only.
+       */
+      groupSyncIntervalMinutes: z.number().int().min(5).max(1440).optional(),
     })
     .optional(),
   cache: z.boolean().default(true),
@@ -6714,6 +6719,10 @@ export enum CacheKeys {
    * Key for pending WebAuthn (passkey) ceremony challenges (one-time-use, short TTL).
    */
   PASSKEY_CHALLENGE = 'PASSKEY_CHALLENGE',
+  /**
+   * Key for each user's last Entra ID group membership sync (TTL is the configured interval).
+   */
+  GROUP_SYNC = 'GROUP_SYNC',
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';

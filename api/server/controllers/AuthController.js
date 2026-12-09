@@ -54,6 +54,7 @@ const {
   sendOpenIDAuthResponse,
 } = require('~/server/services/OpenIDRefreshRecovery');
 const OpenIDRefreshFlight = require('~/server/services/OpenIDRefreshFlight');
+const { resyncOnRefresh } = require('~/server/services/GroupResync');
 
 const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
 /**
@@ -320,7 +321,9 @@ const refreshController = async (req, res) => {
         return res.status(403).send('Invalid OpenID refresh token');
       }
 
-      return await runInUserTenant(refreshUser, async () => {
+      /** Filled once the refreshed tokens are issued to this session. */
+      let refreshed = {};
+      const response = await runInUserTenant(refreshUser, async () => {
         let successfulRefreshToken = refreshToken;
         let refreshResult;
         try {
@@ -414,6 +417,7 @@ const refreshController = async (req, res) => {
           req,
           res,
         });
+        refreshed = { user, accessToken: tokenset.access_token };
         return await withOpenIDResponseDelivery(
           {
             res,
@@ -426,6 +430,12 @@ const refreshController = async (req, res) => {
             ),
         );
       });
+      /**
+       * Not awaited, and outside the user's tenant scope: the sync establishes that scope
+       * itself, exactly as it does when it runs from the sign-in callback.
+       */
+      resyncOnRefresh(refreshed.user, refreshed.accessToken);
+      return response;
     } catch (error) {
       if (isOpenIDRefreshOwnershipError(error) || isOpenIDSessionMissingError(error)) {
         clearOpenIDAuthTokens(
