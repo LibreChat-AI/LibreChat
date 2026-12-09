@@ -587,7 +587,7 @@ describe('Agent Management create handler', () => {
   it.each([true, false])(
     'rejects caller-supplied official state %s before creation',
     async (value) => {
-      const deps = makeDeps();
+      const deps = makeManagementDeps();
       const response = makeResponse();
 
       await createAgentManagementCreateHandler(deps)(

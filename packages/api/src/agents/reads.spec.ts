@@ -211,7 +211,10 @@ describe('Agent Management read handlers', () => {
       req.user = user;
       next();
     });
-    app.get('/agents', createAgentManagementReadHandlers(deps).list);
+    const list = createAgentManagementReadHandlers(deps).list;
+    app.get('/agents', (req, res, next) => {
+      void list(req, res).catch(next);
+    });
 
     const response = await request(app).get('/agents?is_official=true');
 
