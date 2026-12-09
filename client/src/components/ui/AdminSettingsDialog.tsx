@@ -419,9 +419,12 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
       <OGDialog open={isDialogOpen} onOpenChange={handleDialogOpenChange}>
         <OGDialogTrigger asChild>{trigger ?? defaultTrigger}</OGDialogTrigger>
         <OGDialogContent
-          className={dialogContentClassName ?? 'w-11/12 max-w-2xl gap-0 overflow-hidden p-0'}
+          className={
+            dialogContentClassName ??
+            'flex max-h-[90dvh] w-11/12 max-w-2xl flex-col gap-0 overflow-hidden p-0'
+          }
         >
-          <OGDialogHeader className="px-5 py-5 pe-14 text-start sm:px-6">
+          <OGDialogHeader className="shrink-0 px-5 py-5 pe-14 text-start sm:px-6">
             <div className="flex items-center gap-3">
               <div className="border-border-light bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl border">
                 <ShieldEllipsis className="size-5" aria-hidden="true" />
@@ -439,8 +442,8 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
             </div>
           </OGDialogHeader>
 
-          <form onSubmit={handleSubmit(onSubmit)}>
-            <div className="space-y-4 p-4 sm:p-6">
+          <form onSubmit={handleSubmit(onSubmit)} className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
               <div className="border-border-light bg-surface-secondary grid gap-3 rounded-xl border p-4 sm:grid-cols-[minmax(0,1fr)_9rem] sm:items-center">
                 <span id={roleLabelId} className="text-text-primary text-sm font-semibold">
                   {localize('com_ui_role_select')}
@@ -502,7 +505,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
               )}
             </div>
 
-            <OGDialogFooter className="items-center bg-transparent px-4 py-4 sm:px-6">
+            <OGDialogFooter className="shrink-0 items-center bg-transparent px-4 py-4 sm:px-6">
               {hasSharing && (
                 <span className="text-text-secondary text-sm sm:me-auto">
                   {localize('com_ui_admin_share_applies', { role: selectedRole })}
