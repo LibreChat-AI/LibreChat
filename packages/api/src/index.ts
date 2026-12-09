@@ -171,6 +171,7 @@ export { createChannelStorageConfigReader } from './channels/config';
 export * from './channels/service';
 export * from './channels/discord/client';
 export * from './channels/discord/runtime';
+export * from './channels/discord/limits';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
@@ -182,6 +183,7 @@ export {
 export type { DiscordChannels, DiscordRegistration } from './channels/discord/normalize';
 export * from './channels/discord/browser';
 export * from './channels/discord/personal';
+export * from './channels/discord/keys';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { CommandName } from './manifest';
 import { desired, remoteCommands } from './manifest';
@@ -25,6 +26,21 @@ const guildPermissionsSchema = z.object({
 });
 const guildMemberSchema = z.object({
   roles: z.array(channelSnowflakeSchema),
+});
+const channelSchema = z.object({
+  id: channelSnowflakeSchema,
+  guild_id: channelSnowflakeSchema,
+  type: z.number().int(),
+  name: z
+    .string()
+    .trim()
+    .max(100)
+    .nullish()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  permission_overwrites: z
+    .array(overwriteSchema)
+    .nullish()
+    .transform((value) => value ?? []),
 });
 const guildSchema = z.object({ id: channelSnowflakeSchema, name: z.string().min(1).max(256) });
 const applicationSchema = z.object({
@@ -61,7 +77,33 @@ export interface DiscordProviderConfig {
   maxResponseBytes: number;
   /** Requested bot permissions, selected by the host's enabled capabilities. */
   botPermissions: string;
+  /** Lifetime of cached bot-token metadata reads; 0 or absent disables the cache. */
+  metadataCacheMs?: number;
 }
+
+/** Short-lived shared store for parsed Discord metadata; failures are treated as misses. */
+export interface DiscordMetadataCache {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown, ttl: number): Promise<unknown>;
+}
+
+/**
+ * Process-wide state for bot-token lookups, shared by every client a factory creates: identical
+ * lookups in flight share one request, and a 429 pauses that token's lookups until it lifts.
+ */
+export interface DiscordLookupState {
+  inflight: Map<string, Promise<unknown>>;
+  pausedUntil: Map<string, number>;
+}
+
+export function createDiscordLookupState(): DiscordLookupState {
+  return { inflight: new Map(), pausedUntil: new Map() };
+}
+
+/** How long a refused lookup (401, 403, 404) is remembered, at most. */
+const refusalCacheMs = 60_000;
+/** The longest a 429 pauses a token's lookups. */
+const maxPauseMs = 60_000;
 
 export interface VerifiedDiscordApplication {
   applicationId: string;
@@ -98,6 +140,8 @@ export interface VerifyDiscordApplication {
   botToken: string;
   expectedBotUserId?: string;
   expectedPublicKey?: string;
+  /** Skips cached metadata; required when the answer authorizes a write. */
+  fresh?: boolean;
 }
 
 export interface ExchangeDiscordGuild {
@@ -130,6 +174,8 @@ export interface DiscordProviderClient {
     channelId: string;
     memberId?: string;
     botToken: string;
+    /** Skips cached metadata; required when the answer authorizes a write. */
+    fresh?: boolean;
   }): Promise<
     DiscordProviderResult<{
       channelId: string;
@@ -148,7 +194,10 @@ export interface DiscordProviderClient {
 }
 
 class ProviderFailure extends Error {
-  constructor(readonly code: DiscordProviderError) {
+  constructor(
+    readonly code: DiscordProviderError,
+    readonly retryAfterMs?: number,
+  ) {
     super(code);
   }
 }
@@ -233,14 +282,19 @@ function computeChannelPermissions(input: {
 export function createDiscordProviderClient(deps: {
   config: DiscordProviderConfig;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
+  cache?: DiscordMetadataCache;
+  lookups?: DiscordLookupState;
 }): DiscordProviderClient {
-  const { requestTimeoutMs, maxResponseBytes, botPermissions } = deps.config;
+  const { requestTimeoutMs, maxResponseBytes, botPermissions, metadataCacheMs = 0 } = deps.config;
+  const lookups = deps.lookups ?? createDiscordLookupState();
   const redirectUri = trustedRedirect(deps.config.redirectUri);
   if (
     !Number.isSafeInteger(requestTimeoutMs) ||
     requestTimeoutMs < 1 ||
     !Number.isSafeInteger(maxResponseBytes) ||
     maxResponseBytes < 1 ||
+    !Number.isSafeInteger(metadataCacheMs) ||
+    metadataCacheMs < 0 ||
     !permissions.safeParse(botPermissions).success
   )
     throw new TypeError('Invalid Discord provider configuration');
@@ -272,7 +326,13 @@ export function createDiscordProviderClient(deps: {
       }
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
-        if (response.status === 429) failure('rate_limited');
+        if (response.status === 429) {
+          const seconds = Number(response.headers.get('retry-after'));
+          throw new ProviderFailure(
+            'rate_limited',
+            Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 1000,
+          );
+        }
         if (response.status >= 500) failure('provider_unavailable');
         failure('provider_refused');
       }
@@ -316,15 +376,83 @@ export function createDiscordProviderClient(deps: {
     }
   }
 
+  const cache = metadataCacheMs > 0 ? deps.cache : undefined;
+  const refused = z.object({ refused: z.literal('provider_refused') });
+  /**
+   * Bot-token GET for read-only metadata. Only the schema-parsed value is cached, under a
+   * digest of the token, so a rotated token never shares entries and no credential is stored.
+   * A `fresh` read skips cached values but refreshes them with what it read. Refusals are
+   * remembered briefly and a 429 pauses the token, so repeated reads do not spend Discord's
+   * invalid request budget, which is shared with interaction replies.
+   */
+  async function lookup<T>(
+    kind: string,
+    path: string,
+    token: string,
+    schema: z.ZodType<T>,
+    fresh = false,
+  ): Promise<T> {
+    const owner = createHash('sha256').update(token).digest('hex');
+    const key = `${owner}:${kind}:${path}`;
+    const until = lookups.pausedUntil.get(owner);
+    if (until !== undefined) {
+      if (until > Date.now()) failure('rate_limited');
+      lookups.pausedUntil.delete(owner);
+    }
+    if (cache && !fresh) {
+      let stored: unknown;
+      try {
+        stored = await cache.get(key);
+      } catch {
+        // An unavailable cache is a miss.
+      }
+      if (refused.safeParse(stored).success) failure('provider_refused');
+      const hit = schema.safeParse(stored);
+      if (hit.success) return hit.data;
+    }
+    const remember = async (value: unknown, ttl: number) => {
+      try {
+        await cache?.set(key, value, ttl);
+      } catch {
+        // The provider answer stands even when it cannot be cached.
+      }
+    };
+    const load = async () => {
+      try {
+        const value = parse(
+          schema,
+          await request(path, { headers: { Authorization: `Bot ${token}` } }),
+        );
+        await remember(value, metadataCacheMs);
+        return value;
+      } catch (error) {
+        if (error instanceof ProviderFailure && error.code === 'provider_refused')
+          await remember({ refused: error.code }, Math.min(metadataCacheMs, refusalCacheMs));
+        if (error instanceof ProviderFailure && error.code === 'rate_limited')
+          lookups.pausedUntil.set(
+            owner,
+            Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs),
+          );
+        throw error;
+      }
+    };
+    const flight = `${fresh ? 'fresh' : 'cached'}:${key}`;
+    let pending = lookups.inflight.get(flight) as Promise<T> | undefined;
+    if (!pending) {
+      pending = load().finally(() => lookups.inflight.delete(flight));
+      lookups.inflight.set(flight, pending);
+    }
+    return pending;
+  }
+
   async function verifiedApplication(
     input: VerifyDiscordApplication,
   ): Promise<VerifiedDiscordApplication> {
     snowflake(input.applicationId);
     credential(input.botToken);
-    const headers = { Authorization: `Bot ${input.botToken}` };
     const [app, bot] = await Promise.all([
-      request('/applications/@me', { headers }).then((value) => parse(applicationSchema, value)),
-      request('/users/@me', { headers }).then((value) => parse(botSchema, value)),
+      lookup('application', '/applications/@me', input.botToken, applicationSchema, input.fresh),
+      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh),
     ]);
     if (
       app.id !== input.applicationId ||
@@ -382,7 +510,7 @@ export function createDiscordProviderClient(deps: {
         return resultError(error);
       }
     },
-    async inspectChannel({ application, guildId, channelId, memberId, botToken }) {
+    async inspectChannel({ application, guildId, channelId, memberId, botToken, fresh }) {
       try {
         snowflake(guildId);
         snowflake(channelId);
@@ -392,35 +520,18 @@ export function createDiscordProviderClient(deps: {
           botToken,
           expectedPublicKey: application.publicKey,
           expectedBotUserId: application.botUserId,
+          fresh,
         });
-        const headers = { Authorization: `Bot ${botToken}` };
         const targetMemberId = memberId ?? bot.botUserId;
         const [channel, guild, member] = await Promise.all([
-          request(`/channels/${channelId}`, { headers }).then((data) =>
-            parse(
-              z.object({
-                id: channelSnowflakeSchema,
-                guild_id: channelSnowflakeSchema,
-                type: z.number().int(),
-                name: z
-                  .string()
-                  .trim()
-                  .max(100)
-                  .nullish()
-                  .transform((value) => (value && value.length > 0 ? value : undefined)),
-                permission_overwrites: z
-                  .array(overwriteSchema)
-                  .nullish()
-                  .transform((value) => value ?? []),
-              }),
-              data,
-            ),
-          ),
-          request(`/guilds/${guildId}`, { headers }).then((data) =>
-            parse(guildPermissionsSchema, data),
-          ),
-          request(`/guilds/${guildId}/members/${targetMemberId}`, { headers }).then((data) =>
-            parse(guildMemberSchema, data),
+          lookup('channel', `/channels/${channelId}`, botToken, channelSchema, fresh),
+          lookup('roles', `/guilds/${guildId}`, botToken, guildPermissionsSchema, fresh),
+          lookup(
+            'member',
+            `/guilds/${guildId}/members/${targetMemberId}`,
+            botToken,
+            guildMemberSchema,
+            fresh,
           ),
         ]);
         if (channel.id !== channelId || channel.guild_id !== guildId || guild.id !== guildId)
@@ -483,6 +594,7 @@ export function createDiscordProviderClient(deps: {
           botToken: input.botToken,
           expectedBotUserId: input.application.botUserId,
           expectedPublicKey: input.application.publicKey,
+          fresh: true,
         });
         const grant = parse(
           grantSchema,
@@ -523,11 +635,12 @@ export function createDiscordProviderClient(deps: {
             (BigInt(managed.permissions) & manageGuildOrAdministrator) === BigInt(0))
         )
           failure('missing_permissions');
-        const guild = parse(
+        const guild = await lookup(
+          'guild',
+          `/guilds/${grant.guild.id}`,
+          input.botToken,
           guildSchema,
-          await request(`/guilds/${grant.guild.id}`, {
-            headers: { Authorization: `Bot ${input.botToken}` },
-          }),
+          true,
         );
         if (guild.id !== grant.guild.id) failure('guild_changed');
         // OAuth user tokens and provider payloads never leave this private exchange.

@@ -22,8 +22,10 @@ import type {
 } from '@librechat/data-schemas';
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
+import type { DiscordKeyring } from './keys';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { reconcileCommands } from './registration';
+import { discordCredentialScope } from './keys';
 
 type Applications = ReturnType<typeof createDiscordApplicationStorage>;
 type Guilds = ReturnType<typeof createDiscordGuildStorage>;
@@ -90,12 +92,15 @@ export function createDiscordManagementService(deps: {
   provider: DiscordProviderClient;
   canManage: (principal: DiscordManagementPrincipal) => Promise<boolean>;
   settings: () => Promise<DiscordManagementSettings>;
-  encrypt: (value: string) => Promise<string>;
-  decrypt: (value: string) => Promise<string>;
+  keys: Pick<DiscordKeyring, 'seal' | 'open' | 'fresh'>;
   now?: () => number;
   logError?: (metadata: SafeErrorMetadata) => void;
 }) {
   const now = deps.now ?? Date.now;
+  const scope = (app: { applicationId: string; generation: string }) =>
+    discordCredentialScope(getTenantId() || undefined, app.applicationId, app.generation);
+  const open = (value: string, app: { applicationId: string; generation: string }) =>
+    deps.keys.open('cred', value, scope(app));
   async function authorized(principal: DiscordManagementPrincipal): Promise<boolean> {
     const tenantId = getTenantId();
     return Boolean(
@@ -160,7 +165,7 @@ export function createDiscordManagementService(deps: {
           applicationId,
           revision,
           write,
-          botToken: await deps.decrypt(application.encryptedBotToken),
+          botToken: await open(application.encryptedBotToken, application),
           ttl: config.commandRecreationTtlMs,
           allowed: async () => {
             const [actor, policy, current] = await Promise.all([
@@ -210,7 +215,7 @@ export function createDiscordManagementService(deps: {
               application: { ...app, name: app.name ?? '' },
               guildId: found.guild.guildId,
               channelId: input.externalChannelId,
-              botToken: await deps.decrypt(app.encryptedBotToken),
+              botToken: await open(app.encryptedBotToken, app),
             });
             if (!(await allowed(principal, agentId))) return failure('forbidden');
             if (
@@ -278,7 +283,8 @@ export function createDiscordManagementService(deps: {
           application: { ...app, name: app.name ?? '' },
           guildId: guild.guildId,
           channelId: input.externalChannelId,
-          botToken: await deps.decrypt(app.encryptedBotToken),
+          botToken: await open(app.encryptedBotToken, app),
+          fresh: true,
         });
         if (!checked.ok) return failure(checked.error.code);
         if (!(await allowed(principal, agentId))) return failure('forbidden');
@@ -375,32 +381,70 @@ export function createDiscordManagementService(deps: {
         )
           return failure('application_changed');
         const botToken =
-          data.botToken ?? (current ? await deps.decrypt(current.encryptedBotToken) : '');
+          data.botToken ?? (current ? await open(current.encryptedBotToken, current) : '');
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');
         const verified = await deps.provider.verifyApplication({
           applicationId: data.applicationId,
           botToken,
           ...(current ? { expectedBotUserId: current.botUserId } : {}),
+          fresh: true,
         });
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');
         if (!verified.ok) return verified;
-        const [encryptedBotToken, encryptedClientSecret] = await Promise.all([
-          data.botToken ? deps.encrypt(data.botToken) : undefined,
-          data.clientSecret ? deps.encrypt(data.clientSecret) : undefined,
+        // A first publication becomes its own generation, so the envelope can be bound to it
+        // before the record exists. A kept credential from an earlier format or key is sealed again.
+        const operationId = randomUUID();
+        const bound = scope({
+          applicationId: data.applicationId,
+          generation: current?.generation ?? operationId,
+        });
+        const sealed = async (next: string | undefined, stored: string | undefined) => {
+          if (next) return deps.keys.seal('cred', next, bound);
+          if (!stored || !current || deps.keys.fresh(stored)) return stored;
+          return deps.keys.seal('cred', await open(stored, current), bound);
+        };
+        const [encryptedBot, encryptedSecret] = await Promise.all([
+          sealed(data.botToken, current?.encryptedBotToken),
+          sealed(data.clientSecret, current?.encryptedClientSecret),
         ]);
         if (!(await authorized(principal))) return failure('forbidden');
         const config = await settings();
         if (!config.enabled) return failure('not_configured');
-        const encryptedBot = encryptedBotToken ?? current?.encryptedBotToken;
-        const encryptedSecret = encryptedClientSecret ?? current?.encryptedClientSecret;
         if (!encryptedBot || !encryptedSecret) return failure('invalid_input');
+        // Saving without new secrets for the same verified application only re-seals the stored
+        // envelopes (a key rotation), so commands, admission and consent keep the revision.
+        if (
+          current &&
+          !data.botToken &&
+          !data.clientSecret &&
+          (data.name ?? verified.value.name) === current.name &&
+          verified.value.publicKey === current.publicKey &&
+          verified.value.botUserId === current.botUserId
+        ) {
+          if (
+            encryptedBot === current.encryptedBotToken &&
+            encryptedSecret === current.encryptedClientSecret
+          ) {
+            const { encryptedBotToken: _token, encryptedClientSecret: _secret, ...view } = current;
+            return { ok: true, value: view };
+          }
+          const resealed = await deps.applications.reseal({
+            applicationId: current.applicationId,
+            revision: current.revision,
+            stored: current,
+            sealed: { encryptedBotToken: encryptedBot, encryptedClientSecret: encryptedSecret },
+          });
+          return resealed.ok
+            ? { ok: true, value: resealed.application }
+            : failure('application_changed');
+        }
         const write = await deps.applications.configure({
           actorId: principal.id,
           applicationId: verified.value.applicationId,
           expectedRevision: data.expectedRevision,
-          operationId: randomUUID(),
+          operationId,
           claimTtlMs: config.applicationClaimTtlMs,
           credentials: {
             name: data.name ?? verified.value.name,
@@ -488,8 +532,8 @@ export function createDiscordManagementService(deps: {
         if (!application || application.revision !== flow.applicationRevision)
           return failure('application_changed');
         const [botToken, clientSecret] = await Promise.all([
-          deps.decrypt(application.encryptedBotToken),
-          deps.decrypt(application.encryptedClientSecret),
+          open(application.encryptedBotToken, application),
+          open(application.encryptedClientSecret, application),
         ]);
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');

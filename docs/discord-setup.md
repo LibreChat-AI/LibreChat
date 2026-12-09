@@ -30,6 +30,23 @@ The gateway listens on loopback port 3082 by default. Change the host port with 
 3. In the agent builder, bind a text channel that the bot can view. In that channel, run `/link`, accept as the intended LibreChat user in the browser, then press the private **Confirm account** button as the same Discord user.
 4. Run `/status` and verify the linked state. Ask another channel member to confirm the reply is private. Run `/ask` with a harmless prompt and verify one private answer and one new conversation owned by the linked account. Verify a second user cannot read that conversation. Use an explicit public request separately to verify public delivery.
 
+## Limit management requests
+
+Settings reads that reach Discord, management writes and provider metadata lookups are unlimited and uncached by default. To bound them per user and cache Discord metadata briefly:
+
+```yaml
+endpoints:
+  agents:
+    channels:
+      discord:
+        management:
+          readsPerMinute: 15
+          writesPerMinute: 30
+          metadataCacheMs: 45000
+```
+
+A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
+
 ## Logs and metrics
 
 LibreChat writes one `info` line per Discord decision. Lines carry only the fields below: no prompts, tokens, message content, user, server or channel IDs. `correlationId` is the Discord interaction ID and joins all three events; `traceId` joins the API line to the gateway line.
@@ -56,3 +73,34 @@ The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `late
 Suggested alert:
 
 - Durable path ACK: p95 of `discord_ingress_latency_seconds{path="durable"}` above 1,500 ms.
+
+## Rotate the credential key
+
+> **Warning:** `CREDS_KEY` also encrypts credentials outside Discord (user API keys, plugin and MCP
+> credentials, Slack tokens), and those have no previous-key reader. Changing `CREDS_KEY` makes
+> them unreadable. Rotate only on a deployment that stores no such credentials, or after
+> re-entering them.
+
+Discord bot tokens, client secrets and queued interactions are sealed with keys derived from
+`CREDS_KEY`. To rotate it:
+
+1. Stop the gateway and wait until queued interactions have drained (they expire after at most
+   15 minutes). Per-member and per-channel queue limits and ordering are keyed with `CREDS_KEY`,
+   so work queued under the old key must not overlap work queued under the new one.
+2. Set `CREDS_KEY_PREVIOUS` to the current `CREDS_KEY` and set `CREDS_KEY` to the new 64-character
+   hex key, then restart LibreChat and start the gateway.
+3. In Settings, open each Discord application, choose **Update credentials** and save with the
+   credential fields blank. The stored credentials are sealed with the new key; the application
+   keeps its revision, so registered commands and linked accounts keep working.
+4. After every application was saved and `inbox.retentionMs` (24 hours by default) has passed,
+   remove `CREDS_KEY_PREVIOUS` and restart.
+
+`CREDS_KEY_PREVIOUS` must be a 64-character hex key when set; any other value stops Discord from
+reading stored data until it is fixed. Values stored before this format carry no key id and no
+integrity tag: they are tried with both keys, and only a result that has the shape of a token or
+an interaction is accepted. A retried `/ask` keeps its conversation across the restart, and a
+redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREVIOUS` is set.
+
+Upgrading to this release changes the stored format of queued interactions. Stop the gateway and
+let the queue drain before replacing the API pods, so no older pod claims an interaction it
+cannot read, and do not rotate `CREDS_KEY` in the same restart.

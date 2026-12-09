@@ -23,10 +23,11 @@ export interface DiscordInboxSubmission {
   expiresAt: Date;
 }
 
+/** A sealed `v4:` envelope, or the `v3:` format of occurrences admitted before it. */
 export const discordInboxCiphertext: z.ZodType<string> = z
   .string()
   .max(65536)
-  .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/);
+  .regex(/^(?:v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+|v4:[\w-]{11}:[\w-]{16}:[\w-]{22}:[\w-]+)$/);
 const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
@@ -80,13 +81,16 @@ function free(used: number[], limit: number): number | undefined {
 /** Enqueue and quota reservation share a single document and its unique indexes. */
 export function createDiscordInboxStorage(
   db: typeof import('mongoose'),
-  routingKey: Buffer,
+  /** The current routing key, then keys a rotation retired: duplicates match under any of them. */
+  routing: Buffer | readonly Buffer[],
   readPolicy: () => Promise<Partial<DiscordChannelConfig['inbox']>> = async () => ({}),
 ) {
-  if (routingKey.length < 32)
+  const keys = Array.isArray(routing) ? routing : [routing];
+  if (!keys.length || keys.some((key) => key.length < 32))
     throw new TypeError('Discord inbox routing key must be at least 32 bytes');
-  const hash = (value: object) =>
-    createHmac('sha256', routingKey).update(digest(value)).digest('hex');
+  const sign = (key: Buffer, value: object) =>
+    createHmac('sha256', key).update(digest(value)).digest('hex');
+  const hash = (value: object) => sign(keys[0], value);
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
   return {
@@ -98,13 +102,15 @@ export function createDiscordInboxStorage(
       const partition = tenant();
       const scope = { tenantId: partition ?? null, applicationId: parsed.applicationId };
       const key = { ...scope, eventId: parsed.eventId };
-      const fingerprint = hash({
+      const identity = {
         ...key,
         actorId: parsed.actorId,
         guildId: parsed.guildId,
         channelId: parsed.channelId,
         bodyHash: parsed.bodyHash,
-      });
+      };
+      const fingerprint = hash(identity);
+      const known = new Set(keys.map((routingKey) => sign(routingKey, identity)));
       const actorKey = hash({ ...scope, actor: parsed.actorId });
       const channelKey = hash({ ...scope, channel: parsed.channelId, guild: parsed.guildId });
       const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
@@ -121,7 +127,8 @@ export function createDiscordInboxStorage(
         row: { fingerprint?: string; expiresAt: Date; publicReply?: boolean } | null,
       ): Outcome | null => {
         if (!row) return null;
-        if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
+        if (!row.fingerprint || !known.has(row.fingerprint))
+          return { ok: false, code: 'event_conflict' };
         if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         return {
           ok: true,

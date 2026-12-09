@@ -41,6 +41,7 @@ export type DiscordWorkerReason =
   | 'executed'
   | 'finished'
   | 'unreadable'
+  | 'key_unavailable'
   | 'mismatch'
   | 'lease_lapsed'
   | 'delivery_retry'

@@ -8,8 +8,9 @@ import {
   createDiscordWebhookPause,
   tenantStorage,
 } from '@librechat/data-schemas';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
 import { createDiscordTelemetry } from './telemetry';
@@ -38,6 +39,7 @@ describe.each(['standalone', 'replica set'])(
       lag: jest.fn(),
       rateWait: jest.fn(),
     };
+    const keys = createDiscordDeploymentKeys(process.env);
     const effects = createDiscordEffectStorage(db);
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
@@ -57,7 +59,7 @@ describe.each(['standalone', 'replica set'])(
       generation: { start: jest.fn(), answer: jest.fn(), stop: jest.fn() },
       authorize: jest.fn(),
       canUse: jest.fn(),
-      key: () => Buffer.alloc(32, 1),
+      key: jest.fn((legacy: boolean) => Buffer.alloc(32, legacy ? 2 : 1)),
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
@@ -66,8 +68,7 @@ describe.each(['standalone', 'replica set'])(
       ask,
       execute,
       dropped,
-      encrypt: encryptCredential,
-      decrypt: decryptCredential,
+      keys,
       webhook: createDiscordWebhookClient({
         fetch: request,
         pause: createDiscordWebhookPause(db),
@@ -97,6 +98,11 @@ describe.each(['standalone', 'replica set'])(
       now = new Date(),
       ttl = 60000,
       visible = true,
+      {
+        legacy = false,
+        sealedFor,
+        sealer = keys,
+      }: { legacy?: boolean; sealedFor?: string; sealer?: typeof keys } = {},
     ) => {
       const event = {
         ...shape,
@@ -108,7 +114,13 @@ describe.each(['standalone', 'replica set'])(
           ...(visible && { askOwner: owner }),
         }),
       };
-      const payload = await encryptCredential(JSON.stringify(event));
+      const payload = legacy
+        ? await encryptCredential(JSON.stringify(event))
+        : sealer.seal(
+            'inbox',
+            JSON.stringify(event),
+            discordInboxScope(tenantId, applicationId, sealedFor ?? eventId),
+          );
       return scoped(() =>
         inbox.submit(
           {
@@ -180,6 +192,24 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
     });
+
+    it.each([false, true])(
+      'starts a turn queued by an earlier release with the key it was queued under (legacy %s)',
+      async (legacy) => {
+        ask.authorize.mockResolvedValue(owner);
+        ask.generation.start.mockClear();
+        ask.generation.start.mockResolvedValue(receipt);
+        await submit(legacy ? '61' : '62', 'ask', new Date(), 60000, false, { legacy });
+        await scoped(() => mark(applicationId, legacy ? '61' : '62'));
+        request.mockResolvedValueOnce(Response.json({ id: '55' }));
+        await work();
+        expect(ask.generation.start).toHaveBeenCalledWith(
+          expect.anything(),
+          owner.agentId,
+          Buffer.alloc(32, legacy ? 2 : 1),
+        );
+      },
+    );
 
     it('persists a replaced generation receipt and hands off with the conversation link', async () => {
       const replacedReceipt = {
@@ -366,6 +396,45 @@ describe.each(['standalone', 'replica set'])(
       ]);
       expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
       expect(invalid.mock.calls).toEqual([[429]]);
+    });
+
+    it('executes a payload stored in the earlier format and seals its reply', async () => {
+      await submit('71', 'status', new Date(), 60000, true, { legacy: true });
+      await scoped(() => mark(applicationId, '71'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      const stored = await db.models.DiscordInbox.collection.findOne({ eventId: '71' });
+      expect(stored?.encryptedReply).toMatch(/^v4:/);
+      await expect(
+        keys.open(
+          'inbox',
+          stored?.encryptedReply,
+          discordInboxScope(tenantId, applicationId, '71'),
+        ),
+      ).resolves.toContain('Not linked');
+    });
+
+    it('discards a payload sealed for another interaction without executing it', async () => {
+      await submit('72', 'status', new Date(), 60000, true, { sealedFor: '73' });
+      await scoped(() => mark(applicationId, '72'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).toHaveBeenCalledTimes(1);
+      await expect(
+        db.models.DiscordInbox.collection.findOne({ eventId: '72' }),
+      ).resolves.toMatchObject({ state: 'expired' });
+    });
+
+    it('keeps a payload sealed under a key this pod does not have for a pod that does', async () => {
+      const rotated = createDiscordDeploymentKeys({ CREDS_KEY: 'cd'.repeat(32) });
+      await submit('74', 'status', new Date(), 60000, true, { sealer: rotated });
+      await scoped(() => mark(applicationId, '74'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).not.toHaveBeenCalled();
+      const row = await db.models.DiscordInbox.collection.findOne({ eventId: '74' });
+      expect(row?.state).not.toBe('expired');
+      expect(row?.availableAt?.getTime()).toBeGreaterThan(Date.now());
     });
 
     it('prepares status immediately, waits for the flush and retries an early PATCH 404 exactly once', async () => {
