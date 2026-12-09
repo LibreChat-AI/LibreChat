@@ -289,6 +289,66 @@ it('withholds replay when policy or scope is missing and admits a fresh authoriz
   ).toBe(false);
 });
 
+it('projects only turn identity from unchecked legacy snapshots on status and sync', () => {
+  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+    streamId: 'chat',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', responseMessageId: 'reply' },
+  });
+  const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
+  const state = Object.assign({} as NonNullable<Parameters<typeof authorizeAssistantResume>[2]>, {
+    runSteps: [{ stepDetails: { tool_calls: [{ args: marker, output: marker }] } }],
+    titleEvent: { data: { title: marker } },
+    replayEvents: [{ event: 'on_run_step_delta', data: marker }],
+    userMessage: { messageId: 'request', parentMessageId: 'parent', text: marker },
+    aggregatedContent: [{ type: 'text', text: marker }],
+  });
+  const projected = authorizeAssistantResume(req, job, state);
+  expect(projected).toEqual({
+    runSteps: [],
+    aggregatedContent: [],
+    conversationId: 'chat',
+    responseMessageId: 'reply',
+    userMessage: { messageId: 'request', parentMessageId: 'parent', conversationId: 'chat' },
+  });
+  expect(
+    projectAssistantReplayEvent(req, job, {
+      sync: true,
+      resumeState: state,
+      pendingEvents: state.replayEvents,
+    }),
+  ).toEqual({
+    sync: true,
+    resumeState: projected,
+    pendingEvents: [],
+  });
+});
+
+it('allows an authenticated empty abort terminal but not unchecked partial prose', () => {
+  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+    streamId: 'chat',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true as const },
+  });
+  const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
+  const event = {
+    final: true,
+    aborted: true,
+    responseMessage: { unfinished: true, text: '', content: [] },
+  };
+  expect(createAssistantReplayGuard(req, job)(event)).toBe(true);
+  expect(
+    createAssistantReplayGuard({ ...req, user: { ...req.user, tenantId: 'tenant-b' } }, job)(event),
+  ).toBe(false);
+  expect(createAssistantReplayGuard({ user: req.user }, job)(event)).toBe(false);
+  expect(
+    createAssistantReplayGuard(
+      req,
+      job,
+    )({ ...event, responseMessage: { ...event.responseMessage, text: allowed } }),
+  ).toBe(false);
+});
+
 it('does not append a clean-looking delta without SDK release evidence', () => {
   const append = jest.fn();
   const protection = createAssistantProtection(config.outputProtection.assistantText);

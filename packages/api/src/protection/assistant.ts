@@ -697,7 +697,20 @@ export function authorizeAssistantResume(
       return null;
     if (!permitsIncrementalReplay(req.config, job)) {
       if (req.config?.config?.outputProtection?.assistantText == null) return null;
-      return { ...state, aggregatedContent: [], replayEvents: undefined };
+      const user = state.userMessage;
+      return {
+        runSteps: [],
+        aggregatedContent: [],
+        conversationId: job.metadata.conversationId ?? job.streamId,
+        responseMessageId: job.metadata.responseMessageId ?? state.responseMessageId,
+        ...(user && {
+          userMessage: {
+            messageId: user.messageId,
+            parentMessageId: user.parentMessageId,
+            conversationId: job.metadata.conversationId ?? job.streamId,
+          },
+        }),
+      };
     }
     authorizeAssistantPersistence(
       req.config,
@@ -790,7 +803,12 @@ export function createAssistantReplayGuard(
         (reply.unfinished || excludeAssistantPrefix(reply)) &&
         !permitsIncrementalReplay(req.config, job)
       ) {
-        return false;
+        const emptyAbort =
+          'aborted' in event &&
+          event.aborted === true &&
+          (reply.text == null || reply.text === '') &&
+          (reply.content == null || (Array.isArray(reply.content) && reply.content.length === 0));
+        if (!emptyAbort) return false;
       }
       return check(reply);
     }
