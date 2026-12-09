@@ -60,12 +60,22 @@ export function createDiscordProofStorage(db: typeof import('mongoose')): Discor
       ]);
       if (!live || !(record.expiresAt > now)) return false;
       // Only the newest proof for a ticket stays open, so a replayed accept cannot pile up states.
-      await model.deleteMany({
+      // The unique (tenant, user, ticket) key makes the replacement atomic: of two concurrent
+      // starts, the later write wins and the earlier state can no longer be consumed.
+      const owner = {
         tenantId: tenant() ?? null,
         userId: record.userId,
         ticketHash: record.ticketHash,
-      });
-      await model.create({ ...record, tenantId: tenant() });
+      };
+      const replace = () =>
+        model.replaceOne(owner, { ...record, tenantId: tenant() }, { upsert: true });
+      try {
+        await replace();
+      } catch (error) {
+        if ((error as { code?: number }).code !== 11000) throw error;
+        // A concurrent start inserted first; replace its row instead.
+        await replace();
+      }
       // Erasure sweeps this collection once: a state inserted after its sweep must not outlive it.
       if (await active(db, record.userId, tenant())) return true;
       await model.deleteOne({ stateHash: record.stateHash, tenantId: tenant() ?? null });

@@ -88,6 +88,21 @@ describe.each(['standalone', 'replica set'])('Discord identity proof state on %s
     });
   });
 
+  it('leaves exactly one open proof when two starts for a ticket race', async () => {
+    const first = start();
+    const second = { ...start(), ticketHash: first.ticketHash };
+    await scope(() => Promise.all([store.start(first), store.start(second)]));
+    const claim = ({ stateHash, nonceHash, userId }: typeof first) => ({
+      stateHash,
+      nonceHash,
+      userId,
+    });
+    const results = await scope(() =>
+      Promise.all([store.consume(claim(first)), store.consume(claim(second))]),
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
   it('refuses expired, malformed and unowned states and never returns an expired one', async () => {
     await expect(
       scope(() => store.start({ ...start(), expiresAt: new Date(Date.now() - 1000) })),
@@ -109,14 +124,15 @@ describe.each(['standalone', 'replica set'])('Discord identity proof state on %s
   it('removes a state whose owner stopped being active while it was inserted', async () => {
     const model = createDiscordProofModel(db);
     const input = start();
-    const create = jest.spyOn(model, 'create').mockImplementationOnce(async (...args) => {
-      create.mockRestore();
-      const created = await model.create(...(args as Parameters<typeof model.create>));
-      await db.models.User.collection.updateOne(
-        { _id: user },
-        { $set: { agentTriggerDeletionStartedAt: new Date() } },
-      );
-      return created;
+    const replace = jest.spyOn(model, 'replaceOne').mockImplementationOnce((...args) => {
+      replace.mockRestore();
+      return model.replaceOne(...args).then(async (created) => {
+        await db.models.User.collection.updateOne(
+          { _id: user },
+          { $set: { agentTriggerDeletionStartedAt: new Date() } },
+        );
+        return created;
+      }) as unknown as ReturnType<typeof model.replaceOne>;
     });
     try {
       await expect(scope(() => store.start(input))).resolves.toBe(false);

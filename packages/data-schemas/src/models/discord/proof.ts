@@ -38,6 +38,8 @@ export function createDiscordProofModel(
   schema.index({ stateHash: 1 }, { unique: true });
   schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   schema.index({ tenantId: 1, userId: 1 });
+  // One open proof per user and ticket: starting another replaces it.
+  schema.index({ tenantId: 1, userId: 1, ticketHash: 1 }, { unique: true });
   applyTenantIsolation(schema);
   return mongoose.model<DiscordProofRecord>('DiscordProof', schema);
 }
