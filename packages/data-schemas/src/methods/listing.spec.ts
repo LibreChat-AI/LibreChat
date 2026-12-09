@@ -268,3 +268,42 @@ describe('approveListingVersion', () => {
     });
   });
 });
+
+describe('setListingVersionTools', () => {
+  it('stores the tools of an MCP version only once it is approved', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Tracker', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'mcpServer',
+        slug: 'tracker',
+        ownerId: OWNER,
+        source: { type: ResourceType.MCPSERVER, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const version = await listings.createListingVersion({
+        listingId,
+        kind: 'mcpServer',
+        payload: { type: 'streamable-http', url: 'https://mcp.example.com/mcp', title: 'Tracker' },
+        payloadHash: 'h',
+        requires: [],
+        capabilities: [],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      const ListingVersion = mongoose.models.ListingVersion;
+      const tools = async () =>
+        (await ListingVersion.findById(version._id).lean<{ approvedTools?: string[] }>())
+          ?.approvedTools;
+
+      await listings.setListingVersionTools(version._id, ['search']);
+      expect(await tools()).toBeUndefined();
+      await listings.approveListingVersion({ listingId, versionId: version._id });
+      await listings.setListingVersionTools(version._id, ['search', 'create_issue']);
+      expect(await tools()).toEqual(['search', 'create_issue']);
+    });
+  });
+});

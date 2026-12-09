@@ -247,6 +247,26 @@ describe('publishing a skill', () => {
     expect(outcome.listing).toMatchObject({ state: 'published', latestVersion: 2 });
   });
 
+  it('queues a first version whose kind reports a cross-domain OAuth host, even under autoApprove', async () => {
+    const prompt = createPromptKind({ getPromptGroup: (filter) => db.getPromptGroup(filter) });
+    const flagged = createPublishService({
+      db,
+      kinds: createKindRegistry([
+        { ...prompt, capabilities: () => ['oauthMismatch:login.evil.example.org'] },
+      ]),
+      checkPermission: async () => true,
+      grantPermission: async () => undefined,
+    });
+    const result = await inTenant(async () => {
+      const id = await createPrompt();
+      return flagged.first(context(), { source: { type: 'promptGroup', id } });
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { reviewState: 'pending', capabilities: ['oauthMismatch:login.evil.example.org'] },
+    });
+  });
+
   it('releases an approval whose baseline moved and approves against the current one', async () => {
     const outcome = await inTenant(async () => {
       const id = await createSkill({ frontmatter: { 'allowed-tools': ['Read'] } });

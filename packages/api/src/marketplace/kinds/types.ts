@@ -116,3 +116,20 @@ export function widensCapabilities(
 ): boolean {
   return next.some((capability) => !approved.includes(capability));
 }
+
+/**
+ * Whether a version needs a moderator's decision: it widens the approved capabilities, or it
+ * carries an OAuth host on another registrable domain that no approved version already had.
+ * With no approved version (`approved` null) only the cross-domain flag applies.
+ */
+export function requiresReview(
+  next: readonly ListingCapability[],
+  approved: readonly string[] | null,
+): boolean {
+  if (approved && widensCapabilities(next, approved)) {
+    return true;
+  }
+  return next.some(
+    (capability) => capability.startsWith('oauthMismatch:') && !approved?.includes(capability),
+  );
+}

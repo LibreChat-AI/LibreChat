@@ -17,9 +17,9 @@ import type {
   Model,
 } from 'mongoose';
 import type { IAclEntry } from '~/types';
+import { normalizePrincipalId, principalClauses } from '~/utils/principal';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { principalClauses } from '~/utils/principal';
 import { MAX_PERM_BITS } from '~/common/permissions';
 import { getSafeErrorFields } from '~/utils/errors';
 import { RoleBits } from '~/common/enum';
@@ -278,6 +278,12 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     filter: Record<string, unknown>,
     options?: { session?: ClientSession },
   ) => Promise<DeleteResult>;
+  revokePermission: (params: {
+    principalType: PrincipalType;
+    principalId: string | Types.ObjectId;
+    resourceType: ResourceType;
+    resourceId: string | Types.ObjectId;
+  }) => Promise<number>;
   deletePrincipalAclEntries: (principal: {
     principalType: PrincipalType;
     principalId: string | Types.ObjectId;
@@ -701,6 +707,28 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ): Promise<DeleteResult> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.deleteMany(filter, options || {});
+  }
+
+  /**
+   * Removes one principal's entries on one resource. The ids are normalized to the types the
+   * grant stores (ObjectId for users and groups), so a string id matches its row; the tenant
+   * partition applies like any other ACL query. Returns the number of entries removed.
+   */
+  async function revokePermission(params: {
+    principalType: PrincipalType;
+    principalId: string | Types.ObjectId;
+    resourceType: ResourceType;
+    resourceId: string | Types.ObjectId;
+  }): Promise<number> {
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const { principalType, principalId, resourceType, resourceId } = params;
+    const result = await AclEntry.deleteMany({
+      principalType,
+      principalId: normalizePrincipalId(principalId, principalType),
+      resourceType,
+      resourceId: new Types.ObjectId(resourceId),
+    });
+    return result.deletedCount;
   }
 
   /**
@@ -1166,6 +1194,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     findAccessibleResources,
     deleteAclEntriesForUser,
     deleteAclEntries,
+    revokePermission,
     deletePrincipalAclEntries,
     replaceRoleBits,
     bulkWriteAclEntries,
