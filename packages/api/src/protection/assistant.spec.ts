@@ -30,6 +30,8 @@ import {
   inspectAssistantHistory,
   settleAssistantPrefix,
   processAssistantStream,
+  authorizeAssistantPersistence,
+  protectAssistantDeltas,
 } from './assistant';
 import {
   createTerminalRunErrorObserver,
@@ -212,6 +214,41 @@ function jobManager() {
   manager.initialize();
   return manager;
 }
+
+it('does not append a clean-looking delta without SDK release evidence', () => {
+  const append = jest.fn();
+  const protection = createAssistantProtection(config.outputProtection.assistantText);
+  const handler = protectAssistantDeltas(protection, 'run', { handle: append });
+  expect(() =>
+    handler.handle(GraphEvents.ON_MESSAGE_DELTA, {
+      id: 'message',
+      delta: { content: [{ type: 'text', text: allowed }] },
+    }),
+  ).toThrow(ProviderTextProtectionError);
+  expect(append).not.toHaveBeenCalled();
+});
+
+it('rejects unsafe or cross-tenant assistant writes and allows a fresh clean projection', () => {
+  const owner = { id: 'owner', tenantId: 'tenant-a' };
+  const row = { messageId: 'reply', conversationId: 'chat', text: allowed };
+  const save = jest.fn();
+  const write = (
+    candidate: Parameters<typeof authorizeAssistantPersistence>[3],
+    user = owner.id,
+  ) => {
+    authorizeAssistantPersistence(appConfig, owner, user, candidate);
+    save(candidate);
+  };
+  expect(() => write({ ...row, text: marker })).toThrow(ProviderTextProtectionError);
+  expect(() => write({ ...row, tenantId: 'tenant-b' })).toThrow(ProviderTextProtectionError);
+  expect(() => write(row, 'another-owner')).toThrow(ProviderTextProtectionError);
+  expect(() => write({ ...row, content: [{ type: 'think', think: marker }] })).toThrow(
+    ProviderTextProtectionError,
+  );
+  expect(save).not.toHaveBeenCalled();
+  write(row);
+  expect(save).toHaveBeenCalledWith(row);
+});
 
 it('validates only the implemented output scope', () => {
   expect(outputProtectionSchema.safeParse(config.outputProtection).success).toBe(true);

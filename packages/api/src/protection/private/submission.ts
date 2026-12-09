@@ -10,6 +10,7 @@ import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher } from './crypto';
 import type { ServerRequest } from '../../types';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
+import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
 import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
@@ -390,7 +391,11 @@ export async function savePrivateTextMessage(
 ): ReturnType<MessageMethods['saveMessage']> {
   const [ctx, message, metadata] = args;
   const capture = req == null ? undefined : captures.get(req);
-  if (message.isCreatedByUser !== true) return save(...args);
+  if (message.isCreatedByUser !== true) {
+    const request = req as ServerRequest | undefined;
+    authorizeAssistantPersistence(request?.config, request?.user, ctx.userId, message);
+    return save(...args);
+  }
   if (capture == null) {
     if (message.privacyRevision != null) throw unavailable();
     return save(...args);

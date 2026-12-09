@@ -2244,7 +2244,7 @@ async function continueRequest({
         const savePartialMessage = () =>
           persistEventTurnSnapshot(req, () =>
             disconnectSnapshots.save(
-              saveMessage,
+              (...args) => savePrivateTextMessage(saveMessage, req, ...args),
               {
                 userId,
                 messageHistoryRevision: req.observedHistory?.revision,
@@ -3340,7 +3340,9 @@ async function continueRequest({
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
-        const savedResponseMessage = await saveMessage(
+        const savedResponseMessage = await savePrivateTextMessage(
+          saveMessage,
+          req,
           reqCtx,
           {
             ...response,

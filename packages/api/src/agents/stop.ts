@@ -10,6 +10,7 @@ import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { ConversationWriteContext } from '~/conversations/save';
 import type { AbortResult } from '~/stream/interfaces/IJobStore';
+import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
@@ -17,6 +18,7 @@ import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
+import { authorizeAssistantPersistence } from '~/protection/assistant';
 import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
@@ -47,6 +49,7 @@ export interface StopGenerationInput {
     checkpointer?: Parameters<typeof captureAgentCheckpointGeneration>[1];
   };
   interfaceConfig?: Parameters<MessageMethods['saveMessage']>[0]['interfaceConfig'];
+  appConfig?: AssistantConfig;
   /** The caller's temporary-chat flag, used only when the job does not carry one. */
   isTemporary?: boolean;
 }
@@ -662,11 +665,12 @@ async function persistStoppedTurn(
     }
 
     try {
-      const persistedResponse = await deps.messages.saveMessage(
-        messageContext,
-        responseMessage as Parameters<MessageMethods['saveMessage']>[1],
-        { context: `${CONTEXT} - abort endpoint`, requireParent: plan.requireParent },
-      );
+      const response = responseMessage as Parameters<MessageMethods['saveMessage']>[1];
+      authorizeAssistantPersistence(input.appConfig, user, messageContext.userId, response);
+      const persistedResponse = await deps.messages.saveMessage(messageContext, response, {
+        context: `${CONTEXT} - abort endpoint`,
+        requireParent: plan.requireParent,
+      });
       if (!persistedResponse) {
         throw new Error('Abort response was not persisted');
       }

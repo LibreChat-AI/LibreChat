@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
+import { isReservedTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import {
   Providers,
   initializeModel,
@@ -25,6 +25,7 @@ import type {
   Run,
   IState,
   AgentInputs,
+  EventHandler,
   ProviderTextProtection,
   ProviderTextProtectionResult,
 } from '@librechat/agents';
@@ -54,11 +55,13 @@ interface Owner {
 }
 
 type AssistantGraph = Run<IState>;
+type Authority = Owner & { resolvePrincipal: () => Owner | undefined };
 
-const owners = new WeakMap<AssistantGraph, Owner>();
+const owners = new WeakMap<AssistantGraph, Authority>();
 const execution = new AsyncLocalStorage<{
-  readonly owner: Owner;
+  readonly owner: Authority;
   readonly policy: ProviderTextProtection;
+  approved?: string;
 }>();
 
 /** Keep one SDK policy object per compiled policy so concurrent attempts share its buffer budget. */
@@ -72,7 +75,7 @@ export function gateAssistantRelease(policy: AssistantProtection): AssistantProt
       if (!result.ok) return result;
       if (input.signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
       const active = execution.getStore();
-      const principal = tenantStorage.getStore();
+      const principal = active?.owner.resolvePrincipal();
       if (
         active?.policy !== gated ||
         active.owner.tenantId === SYSTEM_TENANT_ID ||
@@ -99,19 +102,21 @@ export function gateAssistantRelease(policy: AssistantProtection): AssistantProt
         binding: {
           ...binding,
           tenantId: principal?.tenantId || '_',
-          scopeId: principal?.userId ?? '',
+          scopeId: principal?.id ?? '',
         },
         version: destinationPolicyVersion,
         proof: gated.batching == null ? 'clean' : 'prefix_checked',
       });
-      return allowed.ok ? result : { version: 1, ok: false, error: { code: 'blocked' } };
+      if (!allowed.ok) return { version: 1, ok: false, error: { code: 'blocked' } };
+      active.approved = result.value.content;
+      return result;
     },
   };
   release.set(policy, gated);
   return gated;
 }
 
-export function bindAssistantOwner(run: AssistantGraph, owner: Owner): void {
+export function bindAssistantOwner(run: AssistantGraph, owner: Authority): void {
   owners.set(run, owner);
 }
 
@@ -123,6 +128,61 @@ export function processAssistantStream(
   const policy = run.Graph?.providerTextProtection;
   if (owner == null || policy == null) return run.processStream(...args);
   return execution.run({ owner, policy }, () => run.processStream(...args));
+}
+
+/** Check the SDK-released text before the host aggregates or appends it for replay. */
+export function protectAssistantDeltas(
+  policy: ProviderTextProtection,
+  runId: string,
+  handler?: EventHandler,
+): EventHandler {
+  return {
+    handle(event, data, metadata, graph) {
+      if (data == null || !('delta' in data) || !('content' in data.delta)) {
+        throw new ProviderTextProtectionError('unsupported');
+      }
+      let text = '';
+      for (const part of data.delta.content ?? []) {
+        if (part.type !== 'text' || !('text' in part) || typeof part.text !== 'string') {
+          throw new ProviderTextProtectionError('unsupported');
+        }
+        text += part.text;
+      }
+      if (text !== '') {
+        const active = execution.getStore();
+        const principal = active?.owner.resolvePrincipal();
+        if (active?.policy !== policy || !active.approved?.startsWith(text)) {
+          throw new ProviderTextProtectionError('blocked');
+        }
+        const prefix = policy.batching != null;
+        const binding = {
+          tenantId: active.owner.tenantId || '_',
+          scopeId: active.owner.id,
+          writeId: `${runId}:${randomUUID()}`,
+        };
+        const write: DestinationWrite = {
+          destination: 'persisted_message',
+          scope: 'owner',
+          source: 'assistant_reply',
+          payload: prefix ? 'approved_prefix' : 'canonical_text',
+          binding,
+        };
+        if (
+          principal == null ||
+          principal.tenantId !== active.owner.tenantId ||
+          !decideDestinationWrite(write, {
+            ...write,
+            binding: { ...binding, scopeId: principal.id },
+            version: destinationPolicyVersion,
+            proof: prefix ? 'prefix_checked' : 'clean',
+          }).ok
+        )
+          throw new ProviderTextProtectionError('blocked');
+        active.approved = active.approved.slice(text.length);
+      }
+      return handler?.handle(event, data, metadata, graph);
+    },
+  };
 }
 
 const admitted = new WeakSet<object>();
@@ -405,6 +465,98 @@ export function createAssistantModel(
     throw new ProviderTextProtectionError('unsupported');
   };
   return model;
+}
+
+type Projection = {
+  readonly messageId?: string;
+  readonly conversationId?: string | null;
+  readonly text?: string;
+  readonly content?: readonly unknown[];
+  readonly finish_reason?: string | null;
+  readonly unfinished?: boolean;
+  readonly isCreatedByUser?: boolean;
+  readonly tenantId?: string;
+};
+
+/** Reinspect the exact text projection. A stream decision does not authorize a message write. */
+export function authorizeAssistantPersistence(
+  config: AssistantConfig | undefined,
+  owner: Owner | undefined,
+  userId: string,
+  message: Projection,
+): void {
+  const policy = config?.config?.outputProtection?.assistantText;
+  if (policy == null) return;
+  if (
+    owner == null ||
+    !userId ||
+    owner.id !== userId ||
+    owner.tenantId === SYSTEM_TENANT_ID ||
+    isReservedTenantId(owner.tenantId) ||
+    (message.tenantId != null && message.tenantId !== owner.tenantId) ||
+    !message.messageId ||
+    !message.conversationId
+  ) {
+    throw new ProviderTextProtectionError('blocked');
+  }
+  const protection = createAssistantProtection(policy);
+  const parts: string[] = [];
+  let remaining = protection.maxCharacters;
+  for (const part of message.content ?? []) {
+    if (
+      part == null ||
+      typeof part !== 'object' ||
+      !('type' in part) ||
+      part.type !== 'text' ||
+      !('text' in part) ||
+      typeof part.text !== 'string'
+    ) {
+      throw new ProviderTextProtectionError('unsupported');
+    }
+    remaining -= part.text.length;
+    if (remaining < 0) throw new ProviderTextProtectionError('overflow');
+    parts.push(part.text);
+  }
+  const text = parts.join('');
+  if (message.text && text && message.text !== text) {
+    throw new ProviderTextProtectionError('unsupported');
+  }
+  const content = text || message.text || '';
+  if (!content) return;
+  if (protection.classify(content) !== 'prose')
+    throw new ProviderTextProtectionError('unsupported');
+  const signal = AbortSignal.timeout(protection.timeoutMs);
+  const started = performance.now();
+  const result = protection.inspect({
+    version: 1,
+    content,
+    target: { source: 'message', field: 'text', provenance: 'model' },
+    signal,
+  });
+  if (!result.ok) throw new ProviderTextProtectionError(result.error.code);
+  if (result.value.content !== content || performance.now() - started >= protection.timeoutMs) {
+    throw new ProviderTextProtectionError('blocked');
+  }
+  const prefix = excludeAssistantPrefix(message) || message.unfinished === true;
+  const write: DestinationWrite = {
+    destination: 'persisted_message',
+    scope: 'owner',
+    source: 'assistant_reply',
+    payload: prefix ? 'approved_prefix' : 'canonical_text',
+    binding: {
+      tenantId: owner.tenantId || '_',
+      scopeId: userId,
+      writeId: JSON.stringify([message.conversationId, message.messageId, randomUUID()]),
+    },
+  };
+  if (
+    !decideDestinationWrite(write, {
+      ...write,
+      proof: prefix ? 'prefix_checked' : 'clean',
+      version: destinationPolicyVersion,
+    }).ok
+  )
+    throw new ProviderTextProtectionError('blocked');
 }
 
 /** Old assistant text is not trusted merely because the host loaded it. */

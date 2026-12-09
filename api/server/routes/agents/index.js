@@ -745,6 +745,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           user: req.user,
           generationCreatedAt,
           agents: req.config?.endpoints?.agents,
+          appConfig: req.config,
           interfaceConfig: req.config?.interfaceConfig,
           isTemporary: req.body?.isTemporary,
         },

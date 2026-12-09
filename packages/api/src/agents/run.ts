@@ -113,18 +113,19 @@ import {
   applySol62Constraints,
 } from '~/endpoints/openai/llm';
 import {
+  createAssistantModel,
+  createAssistantProtection,
+  gateAssistantRelease,
+  bindAssistantOwner,
+  protectAssistantDeltas,
+  inspectAssistantHistory,
+} from '~/protection/assistant';
+import {
   CHECK_BACKGROUND_TASK_NAME,
   registerBackgroundTaskTool,
   stripBackgroundFromToolRegistry,
   stripBackgroundFromToolDefinitions,
 } from '~/agents/background';
-import {
-  createAssistantModel,
-  createAssistantProtection,
-  gateAssistantRelease,
-  bindAssistantOwner,
-  inspectAssistantHistory,
-} from '~/protection/assistant';
 import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
@@ -3691,6 +3692,17 @@ export async function createRun({
     };
   }
 
+  if (protection != null) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_MESSAGE_DELTA]: protectAssistantDeltas(
+        protection,
+        resolvedRunId,
+        runHandlers?.[GraphEvents.ON_MESSAGE_DELTA],
+      ),
+    };
+  }
+
   const assistantModel =
     protection == null
       ? undefined
@@ -3869,7 +3881,16 @@ export async function createRun({
     if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
       throw new ProviderTextProtectionError('incompatible');
     }
-    bindAssistantOwner(run, { id: user?.id ?? '', tenantId: tenantId ?? user?.tenantId });
+    bindAssistantOwner(run, {
+      id: user?.id ?? '',
+      tenantId: tenantId ?? user?.tenantId,
+      resolvePrincipal: () => {
+        const principal = tenantStorage.getStore();
+        return principal?.userId == null
+          ? undefined
+          : { id: principal.userId, tenantId: principal.tenantId };
+      },
+    });
     run.Graph.overrideModel = assistantModel;
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
