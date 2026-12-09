@@ -1,0 +1,397 @@
+import { useEffect, useRef, useState } from 'react';
+import { AccessRoleIds, ResourceType, ListingErrorCodes } from 'librechat-data-provider';
+import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
+import {
+  Alert,
+  Button,
+  OGDialog,
+  Spinner,
+  OGDialogClose,
+  OGDialogTemplate,
+} from '@librechat/client';
+import type {
+  ListingKind,
+  TPublishPreview,
+  TPublishListingResponse,
+} from 'librechat-data-provider';
+import type { Finding, Visibility } from './model';
+import type { TranslationKeys } from '~/hooks';
+import {
+  usePublishVersionMutation,
+  usePreviewListingMutation,
+  usePublishListingMutation,
+  readFailure,
+} from '~/data-provider/Marketplace/publish';
+import { DetailsStep, ReviewStep, VisibilityStep, CapabilityList, FindingsList } from './Steps';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { PUBLISH_SOURCE, usePublishAccess } from './access';
+import { marketplaceErrorKey } from './errors';
+import { useLocalize } from '~/hooks';
+import { parseTags } from './model';
+
+type Step = 'details' | 'review' | 'visibility' | 'done';
+
+export interface PublishDialogProps {
+  kind: ListingKind;
+  /** The id of the resource to publish: the prompt group, skill, MCP server or agent. */
+  sourceId: string;
+  name: string;
+  summary?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Where focus returns when the dialog closes. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
+}
+
+function Wizard({
+  kind,
+  sourceId,
+  name,
+  summary = '',
+}: Omit<PublishDialogProps, 'open' | 'onOpenChange' | 'triggerRef'>) {
+  const localize = useLocalize();
+  const { canShareEveryone, canShare, scope } = usePublishAccess(kind);
+  const [step, setStep] = useState<Step>('details');
+  const [prefill] = useState({ name: name.slice(0, 128), summary: summary.slice(0, 512) });
+  const [draft, setDraft] = useState({
+    ...prefill,
+    category: '',
+    tags: '',
+  });
+  const [changelog, setChangelog] = useState('');
+  const [listingId, setListingId] = useState<string>();
+  const latest = useRef(0);
+  const previewed = useRef('');
+  const running = useRef(false);
+  const [preview, setPreview] = useState<TPublishPreview>();
+  const held = useRef(preview);
+  held.current = preview;
+  const [previewFailure, setPreviewFailure] = useState<{
+    key: TranslationKeys;
+    findings: Finding[];
+  }>();
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [visibility, setVisibility] = useState<Visibility>('private');
+  const [result, setResult] = useState<TPublishListingResponse>();
+  const [failure, setFailure] = useState<{ key: TranslationKeys; findings: Finding[] }>();
+  const [shared, setShared] = useState<'applied' | 'failed'>();
+  const [sharing, setSharing] = useState(false);
+
+  const publish = usePublishListingMutation();
+  const publishVersion = usePublishVersionMutation();
+  const dryRun = usePreviewListingMutation();
+  const permissions = useUpdateResourcePermissionsMutation();
+  const versionMode = listingId != null;
+  const pending = publish.isLoading || publishVersion.isLoading || permissions.isLoading;
+  const parsed = parseTags(draft.tags);
+  const warned = (preview?.warnings.length ?? 0) > 0;
+  const blocked = step === 'review' && (preview == null || (warned && !acknowledged));
+  const lastStep: Step = versionMode ? 'review' : 'visibility';
+
+  /** Takes the listing id explicitly so the preview and the submission apply the same rules. */
+  const buildBody = (existing?: string) => {
+    /* A new version keeps the stored card: untouched prefilled fields are left out so they cannot overwrite it. */
+    const keep = (value: string, initial: string) =>
+      existing != null && value === initial ? undefined : value.trim() || undefined;
+    const card = {
+      name: keep(draft.name, prefill.name),
+      /* Left out when empty, the server keeps the stored (or derived) value instead of blanking it. */
+      summary: keep(draft.summary, prefill.summary),
+      category: draft.category.trim() || undefined,
+      tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+    };
+    return {
+      card,
+      changelog: changelog.trim() || undefined,
+      acknowledgeWarnings: acknowledged ? true : undefined,
+    };
+  };
+
+  /** Dry run: what would be published, before anything is stored. */
+  const review = (existing = listingId) => {
+    previewed.current = changelog;
+    running.current = true;
+    setPreview(undefined);
+    setPreviewFailure(undefined);
+    setAcknowledged(false);
+    setStep('review');
+    const body = buildBody(existing);
+    const token = ++latest.current;
+    dryRun.mutate(
+      {
+        listingId: existing,
+        body: existing ? body : { source: { type: PUBLISH_SOURCE[kind], id: sourceId }, ...body },
+      },
+      {
+        onSuccess: (data) => {
+          if (token === latest.current) {
+            running.current = false;
+            setPreview(data);
+          }
+        },
+        onError: (error) => {
+          if (token !== latest.current) {
+            return;
+          }
+          running.current = false;
+          const { code, findings: found = [], listingId: other } = readFailure(error);
+          if (code === ListingErrorCodes.ALREADY_LISTED && other && !existing) {
+            setListingId(other);
+            review(other);
+            return;
+          }
+          setPreviewFailure({ key: marketplaceErrorKey(error), findings: found });
+        },
+      },
+    );
+  };
+
+  /** The latest dry run, so the effect below re-runs on edits only and still previews current input. */
+  const rerun = useRef(review);
+  rerun.current = review;
+
+  /** The digest covers the changelog, so an edit after the preview drops it and re-runs the dry run. */
+  useEffect(() => {
+    if (step !== 'review') {
+      return;
+    }
+    if (changelog === previewed.current) {
+      /* An edit reverted inside the debounce cleared the preview and cancelled the timer: preview again. */
+      if (held.current != null || running.current) {
+        return;
+      }
+      const restore = setTimeout(() => rerun.current(), 0);
+      return () => clearTimeout(restore);
+    }
+    latest.current++;
+    running.current = false;
+    setPreview(undefined);
+    const timer = setTimeout(() => rerun.current(), 400);
+    return () => clearTimeout(timer);
+  }, [changelog, step]);
+
+  const submit = () => {
+    setFailure(undefined);
+    const body = { ...buildBody(listingId), previewDigest: preview?.digest };
+    const handlers = {
+      onSuccess: async (data: TPublishListingResponse) => {
+        setResult(data);
+        setStep('done');
+        if (versionMode || visibility !== 'tenant' || data.listingState !== 'published') {
+          return;
+        }
+        try {
+          await permissions.mutateAsync({
+            resourceType: ResourceType.LISTING,
+            resourceId: data.listingId,
+            data: {
+              updated: [],
+              removed: [],
+              public: true,
+              publicAccessRoleId: AccessRoleIds.LISTING_VIEWER,
+            },
+          });
+          setShared('applied');
+        } catch {
+          setShared('failed');
+        }
+      },
+      onError: (error: unknown) => {
+        const { code, findings: found = [], listingId: existing } = readFailure(error);
+        if (code === ListingErrorCodes.WARNINGS_UNACKNOWLEDGED) {
+          setPreview((current) => current && { ...current, warnings: found });
+          setAcknowledged(false);
+          setStep('review');
+        } else if (code === ListingErrorCodes.PREVIEW_CHANGED) {
+          review(listingId);
+          setPreviewFailure({ key: marketplaceErrorKey(error), findings: [] });
+        } else if (code === ListingErrorCodes.ALREADY_LISTED && existing && !versionMode) {
+          setListingId(existing);
+          review(existing);
+        } else {
+          setFailure({ key: marketplaceErrorKey(error), findings: found });
+        }
+      },
+    };
+    /** The promises settle even if the wizard remounts, which a per-call callback would not survive. */
+    const request = listingId
+      ? publishVersion.mutateAsync({ listingId, ...body })
+      : publish.mutateAsync({ source: { type: PUBLISH_SOURCE[kind], id: sourceId }, ...body });
+    request.then(handlers.onSuccess, handlers.onError);
+  };
+
+  const next = () => {
+    setFailure(undefined);
+    if (step === 'details') {
+      review();
+      return;
+    }
+    setStep('visibility');
+  };
+  const back = () => {
+    latest.current++;
+    setStep(step === 'visibility' ? 'review' : 'details');
+  };
+
+  const title = versionMode
+    ? localize('com_marketplace_publish_version')
+    : localize('com_marketplace_publish');
+  const submitting = step === lastStep;
+  const approved = result?.reviewState === 'approved';
+
+  let main;
+  if (step === 'details') {
+    main = <DetailsStep draft={draft} onChange={setDraft} tagsInvalid={parsed.invalid} />;
+  } else if (step === 'review') {
+    main = (
+      <ReviewStep
+        draft={draft}
+        tags={parsed.tags}
+        preview={preview}
+        versionMode={versionMode}
+        changelog={changelog}
+        onChangelog={setChangelog}
+        loading={dryRun.isLoading}
+        failure={
+          previewFailure && (
+            <Alert variant="error">
+              <div>
+                <p>{localize(previewFailure.key)}</p>
+                {previewFailure.findings.length > 0 && (
+                  <FindingsList findings={previewFailure.findings} />
+                )}
+              </div>
+            </Alert>
+          )
+        }
+        acknowledged={acknowledged}
+        onAcknowledge={setAcknowledged}
+      />
+    );
+  } else if (step === 'visibility') {
+    main = (
+      <VisibilityStep
+        value={visibility}
+        onChange={setVisibility}
+        canShareEveryone={canShareEveryone}
+        canShare={canShare}
+      />
+    );
+  } else {
+    main = (
+      <div className="flex flex-col gap-4">
+        <Alert variant={approved ? 'success' : 'info'} role="status">
+          {approved
+            ? localize('com_marketplace_result_published')
+            : localize('com_marketplace_result_pending')}
+        </Alert>
+        <CapabilityList capabilities={result?.capabilities ?? []} />
+        {!versionMode && visibility !== 'private' && !approved && (
+          <p className="text-text-secondary text-sm">
+            {localize('com_marketplace_share_after_approval')}
+          </p>
+        )}
+        {approved && visibility === 'shared' && result && (
+          <>
+            <Button type="button" variant="outline" onClick={() => setSharing(true)}>
+              {localize('com_marketplace_choose_audience')}
+            </Button>
+            <GenericGrantAccessDialog
+              open={sharing}
+              onOpenChange={setSharing}
+              resourceDbId={result.listingId}
+              resourceId={result.listingId}
+              resourceName={draft.name}
+              resourceType={ResourceType.LISTING}
+              scopeType={scope}
+              canSharePublic={canShareEveryone}
+            />
+          </>
+        )}
+        {shared === 'applied' && (
+          <p className="text-text-secondary text-sm">{localize('com_marketplace_shared_tenant')}</p>
+        )}
+        {shared === 'failed' && (
+          <Alert variant="warning">{localize('com_marketplace_share_failed')}</Alert>
+        )}
+      </div>
+    );
+  }
+
+  const error = failure && (
+    <Alert variant="error" className="mt-4">
+      <div>
+        <p>{localize(failure.key)}</p>
+        {failure.findings.length > 0 && <FindingsList findings={failure.findings} />}
+      </div>
+    </Alert>
+  );
+
+  return (
+    <OGDialogTemplate
+      title={title}
+      description={step === 'done' ? undefined : localize('com_marketplace_publish_desc')}
+      className="max-w-lg"
+      showCancelButton={step !== 'done'}
+      cancelDisabled={pending}
+      main={
+        <>
+          {main}
+          {step !== 'done' && error}
+        </>
+      }
+      buttons={
+        step === 'details' || step === 'done' ? undefined : (
+          <Button type="button" variant="outline" onClick={back} disabled={pending}>
+            {localize('com_ui_back')}
+          </Button>
+        )
+      }
+      selection={
+        step === 'done' ? (
+          <OGDialogClose asChild>
+            <Button type="button">{localize('com_ui_done')}</Button>
+          </OGDialogClose>
+        ) : (
+          <Button
+            type="button"
+            variant={submitting ? 'submit' : 'default'}
+            disabled={
+              pending ||
+              (step === 'details' && (draft.name.trim() === '' || parsed.invalid)) ||
+              (step === 'review' && (blocked || dryRun.isLoading)) ||
+              (step === 'visibility' && warned && !acknowledged)
+            }
+            onClick={submitting ? submit : next}
+          >
+            {pending && <Spinner className="size-4" />}
+            {submitting ? localize('com_ui_submit') : localize('com_ui_continue')}
+          </Button>
+        )
+      }
+    />
+  );
+}
+
+/** Publishes a prompt, skill, MCP server or agent: details, review, visibility, then submit. */
+export default function PublishDialog({
+  open,
+  onOpenChange,
+  triggerRef,
+  ...props
+}: PublishDialogProps) {
+  /** A fresh wizard per opening: the state of an earlier run never greets the next one. */
+  const [opened, setOpened] = useState(open);
+  const [session, setSession] = useState(0);
+  if (open !== opened) {
+    setOpened(open);
+    if (open) {
+      setSession((value) => value + 1);
+    }
+  }
+  return (
+    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
+      <Wizard key={session} {...props} />
+    </OGDialog>
+  );
+}

@@ -4,6 +4,7 @@ import { ResourceType } from 'librechat-data-provider';
 import { Button, TooltipAnchor } from '@librechat/client';
 import type { TSkill } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import DeleteSkill from '~/components/Skills/dialogs/DeleteSkill';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
@@ -30,8 +31,15 @@ export default function Menu({
   const localize = useLocalize();
   const [deleting, setDeleting] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
+  const publish = usePublishEntry({
+    kind: 'skill',
+    sourceId: skill._id,
+    name: skill.name,
+    summary: skill.description,
+  });
 
   const items: MenuItemProps[] = [
+    ...(publish.item ? [publish.item] : []),
     {
       label: localize('com_agents_editor_leave_discard'),
       icon: <RotateCcw className="text-text-secondary size-4" aria-hidden="true" />,
@@ -43,6 +51,7 @@ export default function Menu({
   return (
     <>
       {hasItems(items) && <More items={items} />}
+      {publish.dialog}
       {canDelete && (
         <>
           <TooltipAnchor

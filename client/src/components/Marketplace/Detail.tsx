@@ -3,13 +3,16 @@ import { ArrowLeft, Flag } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { ListingErrorCodes } from 'librechat-data-provider';
 import { Alert, Button, Chip, Skeleton } from '@librechat/client';
+import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { TListingDetail, TListingReview, ListingState } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { Intent } from './InstallDialog';
 import { useListingQuery, useListingInstallQuery, useListingReviewsQuery } from '~/data-provider';
+import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_V2_PATH } from '~/components/Workspace/paths';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { KINDS, errorCode, formatCount } from './meta';
-import { useAuthContext, useLocalize } from '~/hooks';
+import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
 import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
@@ -133,6 +136,8 @@ function Body({ detail }: { detail: TListingDetail }) {
     installed && listing.kind === 'mcpServer' && status.data?.state === 'needs_auth';
   const author = listing.author?.name || listing.author?.username;
   const isOwner = listing.mine === true || (!!user?.id && listing.author?.id === user.id);
+  const { canShareEveryone, scope } = usePublishAccess(listing.kind);
+  const { hasPermission } = useResourcePermissions(ResourceType.LISTING, listing.id);
 
   return (
     <article className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4">
@@ -168,6 +173,17 @@ function Body({ detail }: { detail: TListingDetail }) {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {hasPermission(PermissionBits.SHARE) && (
+            <GenericGrantAccessDialog
+              disabled={!offered}
+              resourceDbId={listing.id}
+              resourceId={listing.id}
+              resourceName={listing.card.name}
+              resourceType={ResourceType.LISTING}
+              scopeType={scope}
+              canSharePublic={canShareEveryone}
+            />
+          )}
           {offered && !status.isError && status.data?.updateAvailable === true && (
             <Button variant="submit" onClick={() => setIntent('update')}>
               {localize('com_marketplace_update')}

@@ -4,6 +4,7 @@ import { ResourceType } from 'librechat-data-provider';
 import { Button, OGDialog, OGDialogTemplate, Spinner, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '~/common/menus';
 import type { MCPServerDefinition } from '~/hooks';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useLocalize } from '~/hooks';
@@ -30,8 +31,15 @@ export default function Menu({
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const name = server.config?.title || server.serverName;
+  const publish = usePublishEntry({
+    kind: 'mcpServer',
+    sourceId: server.dbId,
+    name,
+    summary: server.config?.description,
+  });
 
   const items: MenuItemProps[] = [
+    ...(publish.item ? [publish.item] : []),
     {
       label: localize('com_agents_editor_leave_discard'),
       icon: <RotateCcw className="text-text-secondary size-4" aria-hidden="true" />,
@@ -43,6 +51,7 @@ export default function Menu({
   return (
     <>
       {hasItems(items) && <More items={items} />}
+      {publish.dialog}
       <TooltipAnchor
         description={localize('com_ui_delete')}
         render={
