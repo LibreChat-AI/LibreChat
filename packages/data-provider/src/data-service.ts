@@ -53,6 +53,7 @@ import type {
   DiscordApplicationSummary,
   DiscordRegistrationStatus,
   DiscordGuildsPage,
+  DiscordAgentBindingsPage,
   DiscordBindingTarget,
   DiscordBindingChange,
   DiscordBindingStatus,
@@ -341,6 +342,14 @@ export function registerDiscordCommands(
   return request.post(endpoints.discordCommands(applicationId), { revision });
 }
 
+export function getDiscordAgentBindings(
+  agentId: string,
+  cursor?: string,
+): Promise<DiscordAgentBindingsPage> {
+  return request.get(
+    endpoints.discordAgentBindings(agentId) + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
 export function getDiscordBinding(
   agentId: string,
   target: DiscordBindingTarget,

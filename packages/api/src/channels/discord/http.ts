@@ -92,6 +92,7 @@ function clearDiscordOAuthCookies(res: Response, publicBaseUrl: string, id: stri
 }
 
 export interface DiscordManagementHandlers {
+  agentBindings: RequestHandler;
   applications: RequestHandler;
   guilds: RequestHandler;
   binding: RequestHandler;
@@ -224,6 +225,20 @@ export function createDiscordManagementHandlers(deps: {
     });
   }
   return {
+    agentBindings: browser(async (req, res, principal) => {
+      const id = agent.safeParse(req.params.agentId);
+      const query = z
+        .object({
+          cursor: z
+            .string()
+            .regex(/^[a-f0-9]{24}$/)
+            .optional(),
+        })
+        .strict()
+        .safeParse(req.query);
+      if (!id.success || !query.success) return void res.sendStatus(400);
+      send(res, await deps.service.agentBindings(principal, id.data, query.data.cursor));
+    }),
     binding: binding('binding'),
     bind: binding('bind'),
     unbind: binding('unbind'),

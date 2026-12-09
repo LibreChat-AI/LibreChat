@@ -21,6 +21,7 @@ export function createBindingModel(db: typeof import('mongoose')): Model<Binding
       createdBy: { type: String, required: true },
       installationRevision: { type: String, required: true },
       token: { type: String, required: true },
+      channelName: String,
     },
     { _id: false },
   );
@@ -37,6 +38,7 @@ export function createBindingModel(db: typeof import('mongoose')): Model<Binding
     pending: grant.clone().add({ expiresAt: Date, leaseId: String }),
   });
   schema.index({ tenantId: 1, installationId: 1, externalChannelId: 1 }, { unique: true });
+  schema.index({ tenantId: 1, 'current.agentId': 1, _id: 1 });
   schema.index({ tenantId: 1, 'current.createdBy': 1 });
   schema.index({ tenantId: 1, 'pending.createdBy': 1 });
   schema.index({ tenantId: 1, installationOwner: 1 });

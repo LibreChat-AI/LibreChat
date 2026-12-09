@@ -757,3 +757,42 @@ it('checks the linked member’s resolved channel permissions before returning a
     value: { name: 'private' },
   });
 });
+
+it('returns a trimmed channel name during bot inspection and omits blank or null names', async () => {
+  const channelId = '109';
+  payloads[`/guilds/${guildId}`] = {
+    id: guildId,
+    name: 'Guild',
+    owner_id: '108',
+    roles: [{ id: guildId, permissions: '1024' }],
+  };
+  payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [] };
+  payloads[`/channels/${channelId}`] = {
+    id: channelId,
+    guild_id: guildId,
+    type: 0,
+    name: ' librechat ',
+  };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({
+    ok: true,
+    value: {
+      channelId,
+      name: 'librechat',
+      missingNativePermissions: ['SEND_MESSAGES', 'READ_MESSAGE_HISTORY'],
+    },
+  });
+  for (const name of [null, '   ']) {
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0, name };
+    await expect(
+      client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+    ).resolves.toEqual({
+      ok: true,
+      value: {
+        channelId,
+        missingNativePermissions: ['SEND_MESSAGES', 'READ_MESSAGE_HISTORY'],
+      },
+    });
+  }
+});

@@ -242,6 +242,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       tenantStorage.run({ tenantId }, () => next());
     });
     const origin = createSameOriginGuard({ trustedOrigins: [publicBaseUrl, clientBaseUrl] });
+    app.get(`${base}/agents/:agentId/bindings`, handlers.agentBindings);
     app.get(`${base}/agents/:agentId/binding`, handlers.binding);
     app.put(`${base}/agents/:agentId/binding`, origin, handlers.bind);
     app.delete(`${base}/agents/:agentId/binding`, origin, handlers.unbind);
@@ -773,9 +774,15 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
         .send(body);
     providerFetch.mockClear();
     await change(input).expect(403);
+    await get(path + 's').expect(403);
     expect(providerFetch).not.toHaveBeenCalled();
     await models.AclEntry.collection.insertOne({ ...acl, permBits: PermissionBits.SHARE });
-    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0 };
+    payloads[`/channels/${channelId}`] = {
+      id: channelId,
+      guild_id: guildId,
+      type: 0,
+      name: 'librechat',
+    };
     payloads[`/guilds/${guildId}`] = {
       id: guildId,
       name: 'Verified guild',
@@ -795,6 +802,20 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const fallbackCount = fallbackReads.mock.calls.length;
     fallbackReads.mockRestore();
     expect(fallbackCount).toBe(0);
+    providerFetch.mockClear();
+    expect((await get(path + 's').expect(200)).body.bindings).toEqual([
+      expect.objectContaining({
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+        serverName: 'Verified guild',
+        channelName: 'librechat',
+        revision: bound.body.revision,
+      }),
+    ]);
+    await get(path + 's')
+      .query({ cursor: 'invalid' })
+      .expect(400);
+    expect(providerFetch).not.toHaveBeenCalled();
     expect((await get(path).query(target).expect(200)).body).toMatchObject({
       assignedToThisAgent: true,
       revision: bound.body.revision,
@@ -824,12 +845,28 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       'outgoing_share_required',
     );
     await models.AclEntry.collection.updateOne(acl, { $set: { permBits: PermissionBits.SHARE } });
+    payloads[`/channels/${channelId}`] = {
+      id: channelId,
+      guild_id: guildId,
+      type: 0,
+      name: 'support',
+    };
     const contenders = await Promise.all([
       change(replacement, otherPath),
       change(replacement, otherPath),
     ]);
     expect(contenders.map((res) => res.status).sort()).toEqual([200, 409]);
     const replaced = contenders.find((res) => res.status === 200)!;
+    providerFetch.mockClear();
+    expect((await get(otherPath + 's').expect(200)).body.bindings).toEqual([
+      expect.objectContaining({
+        externalChannelId: channelId,
+        serverName: 'Verified guild',
+        channelName: 'support',
+        revision: replaced.body.revision,
+      }),
+    ]);
+    expect(providerFetch).not.toHaveBeenCalled();
     await change(replacement, otherPath).expect(409);
     await models.Agent.collection.deleteOne({ _id: other });
     expect((await get(path).query(target).expect(200)).body.occupied).toBe(false);
