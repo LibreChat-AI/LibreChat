@@ -239,6 +239,7 @@ describe('manage dialog', () => {
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
     // The rejected revision stays on screen until a reread succeeds, so it cannot be resent.
     expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeDisabled();
+    expect(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)).toBeEnabled();
     const reads = service.getChannelProviderLinks.mock.calls.length;
     service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor ? page([link('d5', { state: 'revoked' })]) : page([link('d1')], 'c2'),

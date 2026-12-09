@@ -74,9 +74,10 @@ export default function Manage({
   const links = useProviderLinks(principalKey, provider, open);
   const revoke = useRevokeLink(principalKey, provider);
   const revokeAll = useRevokeAll(principalKey, provider);
-  // A failed read (a reconciling reread included) may hold revisions the server already moved
-  // past, so writes wait for a successful Retry.
-  const busy = revoke.isLoading || revokeAll.isLoading || links.isError;
+  const busy = revoke.isLoading || revokeAll.isLoading;
+  // After a failed read (a reconciling reread included) the rows may hold revisions the server
+  // already moved past, so writes wait for a successful Retry; closing the dialog does not.
+  const locked = busy || links.isError;
   const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
@@ -217,7 +218,7 @@ export default function Manage({
                   label={label(link)}
                   scope={scope(link) || undefined}
                   confirming={confirm === link.linkId}
-                  busy={busy}
+                  busy={locked}
                   register={(node) => {
                     if (node) buttons.current.set(link.linkId, node);
                     else buttons.current.delete(link.linkId);
@@ -278,7 +279,7 @@ export default function Manage({
                 ref={bulkConfirmRef}
                 variant="destructive"
                 size="sm"
-                disabled={busy}
+                disabled={locked}
                 onClick={() =>
                   revokeAll.mutate(summary.activeCount, {
                     onSuccess: () => {
@@ -300,7 +301,7 @@ export default function Manage({
                 ref={bulkRef}
                 variant="outline"
                 className="me-auto"
-                disabled={busy}
+                disabled={locked}
                 onClick={() => {
                   revoke.reset();
                   revokeAll.reset();
