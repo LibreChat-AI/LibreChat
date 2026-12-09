@@ -1,9 +1,21 @@
-import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
-import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
+import {
+  ErrorTypes,
+  ContentTypes,
+  decideDestinationWrite,
+  destinationPolicyVersion,
+} from 'librechat-data-provider';
+import type {
+  DestinationEvidence,
+  DestinationWrite,
+  FiltersConfig,
+  MessageFilterPiiConfig,
+} from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
+import type { AssistantConfig } from '../assistant';
 import type { PrivateTextCipher } from './crypto';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
+import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
 import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
@@ -272,21 +284,36 @@ export function createPrivateTextIngress(options: {
   };
 }
 
+type SubmissionRequest = { user?: { id?: string; tenantId?: string }; config?: AssistantConfig };
+
 /** Only a user turn that will persist its sidecar advertises an owner-readable revision. */
 export function stampPrivateTextMessage<T extends PrivateTextMessage>(
-  req: object | undefined,
+  req: SubmissionRequest | undefined,
   message: T,
   willPersist = true,
 ): T & { privacyRevision?: string } {
   const capture = req == null ? undefined : captures.get(req);
+  if (capture == null || message.isCreatedByUser !== true) return message;
+  const principal = req?.user;
+  const write: DestinationWrite = {
+    destination: 'interactive_output',
+    scope: 'owner',
+    source: 'user_message',
+    payload: 'canonical_text',
+    binding: policyBinding(principal?.id ?? '', principal?.tenantId ?? '', capture.revision),
+  };
   if (
-    willPersist &&
-    capture != null &&
-    message.isCreatedByUser === true &&
-    message.text === capture.text
-  ) {
-    message.privacyRevision = capture.revision;
-  }
+    capture.admissionState() === false ||
+    message.text !== capture.text ||
+    !decideDestinationWrite(write, {
+      ...write,
+      binding: policyBinding(capture.userId, capture.tenantId, capture.revision),
+      version: destinationPolicyVersion,
+      proof: 'redacted',
+    }).ok
+  )
+    throw unavailable();
+  if (willPersist) message.privacyRevision = capture.revision;
   return message;
 }
 
@@ -355,22 +382,47 @@ export function stampPreliminaryPrivateTextMessage<T extends PrivateTextMessage>
   return message;
 }
 
+function policyBinding(userId: string, tenantId: string, writeId: string) {
+  return {
+    tenantId: tenantId === '' ? 'standalone' : `tenant:${tenantId}`,
+    scopeId: userId,
+    writeId,
+  };
+}
+
 /** Encrypts against final server-resolved message identity, then commits both views in one write. */
 export async function savePrivateTextMessage(
   save: MessageMethods['saveMessage'],
-  req: object | undefined,
+  req: SubmissionRequest | undefined,
   ...args: Parameters<MessageMethods['saveMessage']>
 ): ReturnType<MessageMethods['saveMessage']> {
   const [ctx, message, metadata] = args;
   const capture = req == null ? undefined : captures.get(req);
-  if (capture == null || message.isCreatedByUser !== true) {
+  if (message.isCreatedByUser !== true) {
+    const user = req?.user;
+    authorizeAssistantPersistence(
+      req?.config,
+      user?.id == null ? undefined : { id: user.id, tenantId: user.tenantId },
+      ctx.userId,
+      message,
+    );
     return save(...args);
   }
-  if (capture.admissionState() === false || message.text !== capture.text) {
+  if (capture == null) {
+    if (message.privacyRevision != null) throw unavailable();
+    return save(...args);
+  }
+  const principal = req?.user;
+  if (
+    capture.admissionState() === false ||
+    message.text !== capture.text ||
+    principal?.id !== capture.userId ||
+    (principal.tenantId ?? '') !== capture.tenantId
+  ) {
     throw unavailable();
   }
   if (
-    ctx.userId !== capture.userId ||
+    (message.tenantId != null && message.tenantId !== capture.tenantId) ||
     !message.messageId ||
     !message.conversationId ||
     message.newMessageId
@@ -378,6 +430,21 @@ export async function savePrivateTextMessage(
     throw unavailable();
   }
   const revision = capture.revision;
+  const writeId = JSON.stringify([message.conversationId, message.messageId, revision]);
+  const write: DestinationWrite = {
+    destination: 'persisted_message',
+    scope: 'owner',
+    source: 'user_message',
+    payload: 'canonical_text',
+    binding: policyBinding(ctx.userId, capture.tenantId, writeId),
+  };
+  const evidence: DestinationEvidence = {
+    ...write,
+    binding: policyBinding(capture.userId, capture.tenantId, writeId),
+    version: destinationPolicyVersion,
+    proof: 'redacted',
+  };
+  if (!decideDestinationWrite(write, evidence).ok) throw unavailable();
   const original = capture.cipher.open(capture.envelope, [
     capture.userId,
     capture.tenantId,
@@ -387,6 +454,12 @@ export async function savePrivateTextMessage(
     original,
     privateTextBinding(capture.userId, capture.tenantId, { ...message, privacyRevision: revision }),
   );
+  const sidecar: DestinationWrite = { ...write, payload: 'owner_original' };
+  if (
+    !decideDestinationWrite(sidecar, { ...evidence, payload: 'owner_original', proof: 'sealed' }).ok
+  ) {
+    throw unavailable();
+  }
   const saved = await save(
     ctx,
     { ...message, tenantId: capture.tenantId || undefined },
@@ -404,6 +477,121 @@ export async function savePrivateTextMessage(
     throw unavailable();
   }
   return saved;
+}
+
+/** An edited reply may reuse an existing protected parent, but cannot rewrite it. */
+async function verifyEditedPrivateParent(
+  get: MessageMethods['getPersistedPrivateTextId'],
+  req: SubmissionRequest,
+  edited: boolean,
+  userId: string,
+  message: Parameters<MessageMethods['saveMessage']>[1],
+): Promise<{ _id: string } | undefined> {
+  if (!edited || message.privacyRevision == null || captures.has(req)) return;
+  const tenantId = req.user?.tenantId;
+  if (
+    !userId ||
+    req.user?.id !== userId ||
+    message.isCreatedByUser !== true ||
+    (message.tenantId != null && message.tenantId !== tenantId) ||
+    !message.privacyRevision ||
+    !message.messageId ||
+    !message.conversationId ||
+    message.newMessageId ||
+    typeof message.text !== 'string'
+  ) {
+    throw unavailable();
+  }
+  const id = await get({
+    userId,
+    tenantId,
+    messageId: message.messageId,
+    conversationId: message.conversationId,
+    text: message.text,
+    privacyRevision: message.privacyRevision,
+  });
+  if (!id) throw unavailable();
+  return { _id: id };
+}
+
+type PausedMessage = Parameters<MessageMethods['saveMessage']>[1];
+type SavedTurn = { message?: object | null; conversation?: object | null };
+
+/** Verify a reused parent, or retry the writes needed before publishing a pause. */
+export async function persistPausedUserMessage<Options>({
+  req,
+  edited,
+  userId,
+  message,
+  client,
+  get,
+  save,
+  recover,
+  observe,
+}: {
+  req: SubmissionRequest;
+  edited: boolean;
+  userId: string;
+  message: PausedMessage | null | undefined;
+  client?: {
+    skipSaveUserMessage?: boolean;
+    skipSaveConvo?: boolean;
+    getSaveOptions?: () => Options;
+    saveMessageToDatabase?: (
+      message: PausedMessage,
+      options: Options,
+      userId: string,
+    ) => Promise<SavedTurn | null | undefined>;
+  };
+  get: MessageMethods['getPersistedPrivateTextId'];
+  save: (message: PausedMessage) => ReturnType<MessageMethods['saveMessage']>;
+  recover: (row: { _id?: unknown }, context: string) => Promise<unknown>;
+  observe: (write: Promise<SavedTurn>) => void;
+}): Promise<void> {
+  if (client?.skipSaveUserMessage) return;
+  if (!message) throw new Error('User message was unavailable before HITL pause');
+
+  const parent = await verifyEditedPrivateParent(get, req, edited, userId, message);
+  const context = 'api/server/controllers/agents/request.js';
+  if (parent) {
+    await recover(parent, `${context} - verified paused user reference`);
+    return;
+  }
+
+  if (
+    typeof client?.saveMessageToDatabase === 'function' &&
+    typeof client.getSaveOptions === 'function'
+  ) {
+    // Retry both the message and conversation writes, and report them to the signal.
+    const saved = await client.saveMessageToDatabase(message, client.getSaveOptions(), userId);
+    if (!saved?.message) throw new Error('User message could not be persisted before HITL pause');
+    if (!client.skipSaveConvo && !saved.conversation) {
+      throw new Error('Conversation could not be persisted before HITL pause');
+    }
+    observe(Promise.resolve(saved));
+    return;
+  }
+
+  const saved = await save(message);
+  if (!saved) throw new Error('User message could not be persisted before HITL pause');
+  await recover(saved, `${context} - recovered paused user reference`);
+}
+
+export async function saveTerminalUserMessage(
+  store: Pick<MessageMethods, 'saveMessage' | 'getPersistedPrivateTextId'>,
+  req: SubmissionRequest,
+  edited: boolean,
+  ...args: Parameters<MessageMethods['saveMessage']>
+): Promise<{ _id?: unknown } | null | undefined> {
+  return (
+    (await verifyEditedPrivateParent(
+      store.getPersistedPrivateTextId,
+      req,
+      edited,
+      args[0].userId,
+      args[1],
+    )) ?? savePrivateTextMessage(store.saveMessage, req, ...args)
+  );
 }
 
 /** Must complete before sendCompletion. Existing cancellation/deletion still owns the run. */

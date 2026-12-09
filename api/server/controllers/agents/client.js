@@ -244,6 +244,8 @@ const {
   getGoogleHistoryFormatOptions,
   excludeAssistantPrefix,
   settleAssistantPrefix,
+  assistantFailureNotice,
+  processAssistantStream,
 } = require('@librechat/api');
 const {
   Run,
@@ -5084,7 +5086,7 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await run.processStream({ messages: invocationMessages }, config, {
+          await processAssistantStream(run, { messages: invocationMessages }, config, {
             callbacks: {
               [Callback.TOOL_ERROR]: logToolError,
             },
@@ -5200,7 +5202,7 @@ class AgentClient extends BaseClient {
         this.modelBoundCurrentFiles = [];
         this.contentParts.push({
           type: ContentTypes.ERROR,
-          [ContentTypes.ERROR]: err.message,
+          [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
         });
       } else if (isAgentRunCancellation(err, abortController.signal)) {
         logger.debug(
@@ -5238,8 +5240,9 @@ class AgentClient extends BaseClient {
         this.contentParts.push({
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
-            videoError ??
             protection.notice ??
+            assistantFailureNotice(appConfig) ??
+            videoError ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',

@@ -39,8 +39,8 @@ jest.mock('@librechat/api', () => ({
   authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
   rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
   rejectFixedStreamReference: jest.requireActual('@librechat/api').rejectFixedStreamReference,
-  rejectBatchedAssistantSteer: (...args) =>
-    jest.requireActual('@librechat/api').rejectBatchedAssistantSteer(...args),
+  rejectProtectedAssistantSteer: (...args) =>
+    jest.requireActual('@librechat/api').rejectProtectedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {

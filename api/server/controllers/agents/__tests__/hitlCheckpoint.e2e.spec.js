@@ -108,6 +108,10 @@ jest.mock('~/server/middleware', () => ({
   messageIpLimiter: mockPass,
   strictConfigMiddleware: mockPass,
   messageUserLimiter: mockPass,
+  loadReplayConfig: (req) =>
+    jest.requireActual('@librechat/api').createReplayConfigLoader(async () => ({ config: {} }))(
+      req,
+    ),
   loadStreamKeepaliveMs: () => 0,
 }));
 jest.mock('~/server/middleware/validate/subagentThreadTurn', () => mockPass);

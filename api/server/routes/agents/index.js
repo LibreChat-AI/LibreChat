@@ -10,7 +10,7 @@ const {
   toStopResponse,
   canStopGeneration,
   isPendingActionStale,
-  toClientPendingAction,
+  projectAssistantPendingAction,
   getGenerationElapsedMs,
   isTemporaryGeneration,
   getJoblessStatus,
@@ -31,7 +31,10 @@ const {
   startSseKeepalive,
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
+  authorizeAssistantResume,
+  createReplayWriter,
+  activateReplay,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -50,6 +53,7 @@ const {
   strictConfigMiddleware,
   messageUserLimiter,
   loadStreamKeepaliveMs,
+  loadReplayConfig,
 } = require('~/server/middleware');
 const SteerController = require('~/server/controllers/agents/steer');
 const {
@@ -292,6 +296,8 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     logger.warn(`[AgentStream] Refusing stream with invalid generation identity: ${streamId}`);
     return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
   }
+  await loadReplayConfig(req);
+  if (attachmentAbortController.signal.aborted) return;
   const streamTelemetry = createSseStreamTelemetry({
     req,
     res,
@@ -307,29 +313,12 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   res.setHeader(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
   res.flushHeaders();
   streamTelemetry.recordHeadersFlushed();
-  /** Started only for an authorized attachment, and never awaited: the keepalive runs at
-   * the default interval until the narrow config read resolves. */
+  /** Reuse the replay policy read for the keepalive interval. */
   startSseKeepalive(res, loadStreamKeepaliveMs(req));
 
   logger.debug(`[AgentStream] Client subscribed to ${streamId}, resume: ${isResume}`);
 
-  const writeEvent = (event, options = {}) => {
-    if (generationProtocolVersion < GENERATION_PROTOCOL_V2 && event?.event === 'on_steer_updated') {
-      return true;
-    }
-    if (!res.writableEnded) {
-      const eventName = options.eventName ?? 'message';
-      const payload = `event: ${eventName}\ndata: ${JSON.stringify(event)}\n\n`;
-      res.write(payload);
-      streamTelemetry.recordWrite(payload, { final: options.final });
-      if (typeof res.flush === 'function') {
-        res.flush();
-      }
-      return true;
-    }
-
-    return false;
-  };
+  const writeEvent = createReplayWriter(req, res, job, streamTelemetry, generationProtocolVersion);
 
   const onDone = (event) => {
     streamTelemetry.recordFinalEventEmitted();
@@ -374,33 +363,24 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
   };
 
   if (isResume) {
-    const { subscription, resumeState, pendingEvents } =
-      await GenerationJobManager.subscribeWithResume(streamId, writeEvent, onDone, onError, {
+    const replay = await GenerationJobManager.subscribeWithResume(
+      streamId,
+      writeEvent,
+      onDone,
+      onError,
+      {
         signal: attachmentAbortController.signal,
         expectedCreatedAt: authorizedGenerationCreatedAt,
-      });
-
-    if (subscription && !attachmentAbortController.signal.aborted && !res.writableEnded) {
-      if (resumeState) {
-        writeEvent({ sync: true, resumeState, pendingEvents });
-        GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt);
-        logger.debug(
-          `[AgentStream] Sent sync event for ${streamId} with ${resumeState.runSteps.length} run steps, ${pendingEvents.length} pending events`,
-        );
-      } else if (pendingEvents.length > 0) {
-        for (const event of pendingEvents) {
-          writeEvent(event);
-        }
-        logger.warn(
-          `[AgentStream] Resume state null for ${streamId}, replayed ${pendingEvents.length} gap events directly`,
-        );
-      }
-      subscription.activate();
-    } else {
-      subscription?.unsubscribe();
-    }
-
-    result = subscription;
+      },
+    );
+    result = activateReplay(
+      replay,
+      res,
+      attachmentAbortController.signal,
+      writeEvent,
+      () => GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt),
+      streamId,
+    );
   } else {
     result = await GenerationJobManager.subscribe(streamId, writeEvent, onDone, onError, {
       signal: attachmentAbortController.signal,
@@ -590,6 +570,7 @@ const chatStatus = async (req, res) => {
     }
   }
 
+  resumeState = authorizeAssistantResume(req, job, resumeState);
   res.json({
     active: isActive,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
@@ -608,7 +589,7 @@ const chatStatus = async (req, res) => {
     // projection only — resumeContext/requestFingerprint stay server-side.
     pendingAction:
       job.status === 'requires_action' && pendingLive
-        ? toClientPendingAction(pendingAction)
+        ? projectAssistantPendingAction(req.config, job)
         : undefined,
   });
 };
@@ -745,6 +726,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           user: req.user,
           generationCreatedAt,
           agents: req.config?.endpoints?.agents,
+          appConfig: req.config,
           interfaceConfig: req.config?.interfaceConfig,
           isTemporary: req.body?.isTemporary,
         },
@@ -802,7 +784,7 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
 router.post(
   '/chat/compact',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   requireTermsAcceptance,
   ...steerLimiters,
   (req, res) =>
@@ -817,7 +799,7 @@ router.post(
 router.post(
   '/chat/steer',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -839,7 +821,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -873,7 +855,7 @@ router.post(
 router.post(
   '/chat/steer/arm',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   SteerController.SteerArmController,
 );
