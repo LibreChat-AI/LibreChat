@@ -239,7 +239,7 @@ test.describe('auth screens are vertically centered', () => {
     )) {
       const page = await context.newPage();
       await page.setViewportSize({ width: 390, height: 480 });
-      await serveConfig(page);
+      await serveConfig(page, undefined, screen.config);
       await open(page, screen);
 
       const box = await measure(page);
