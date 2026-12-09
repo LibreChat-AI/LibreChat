@@ -488,7 +488,8 @@ export function ThemeProvider({
   target,
 }: ThemeProviderProps): JSX.Element {
   const scoped = target !== undefined;
-  const root = scoped ? target : typeof document === 'undefined' ? null : document.documentElement;
+  const root =
+    target ?? (scoped || typeof document === 'undefined' ? null : document.documentElement);
   const initialThemeState = useRef<InitialThemeState | undefined>(undefined);
   if (!initialThemeState.current) {
     if (propThemeDefinition && isValidThemeDefinition(propThemeDefinition)) {
@@ -514,12 +515,9 @@ export function ThemeProvider({
     }
   }
 
+  const fallback = scoped ? 'system' : getInitialTheme();
   const initialAppearance =
-    initialTheme && isAppearanceMode(initialTheme)
-      ? initialTheme
-      : scoped
-        ? 'system'
-        : getInitialTheme();
+    initialTheme && isAppearanceMode(initialTheme) ? initialTheme : fallback;
   const [theme, setThemeState] = useState<AppearanceMode>(initialAppearance);
   /**
    * Seeded from the mode string alone, never from a media query, so a server

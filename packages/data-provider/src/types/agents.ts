@@ -1200,7 +1200,7 @@ export type Agent = {
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
-  artifacts?: ArtifactModes;
+  artifacts?: ArtifactModes | '';
   recursion_limit?: number;
   isPublic?: boolean;
   /**

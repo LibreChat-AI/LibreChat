@@ -16,7 +16,8 @@ import type {
 import type { OptionWithIcon, ExtendedFile } from './types';
 
 export type TAgentOption = OptionWithIcon &
-  Agent & {
+  Omit<Agent, 'provider'> & {
+    provider: AgentProvider | OptionWithIcon;
     knowledge_files?: Array<[string, ExtendedFile]>;
     context_files?: Array<[string, ExtendedFile]>;
     code_files?: Array<[string, ExtendedFile]>;
@@ -70,7 +71,7 @@ export type AgentForm = {
   agent_ids?: string[];
   edges?: GraphEdge[];
   subagents?: AgentSubagentsConfig;
-  [AgentCapabilities.artifacts]?: ArtifactModes | string;
+  [AgentCapabilities.artifacts]?: ArtifactModes | '';
   recursion_limit?: number;
   support_contact?: SupportContact;
   conversation_starters?: string[];

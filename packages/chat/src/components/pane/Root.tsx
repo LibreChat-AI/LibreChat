@@ -5,13 +5,12 @@ import { createStore, Provider } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { createDragDropManager } from 'dnd-core';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import en from '@librechat/chat/locales/en.json' with { type: 'json' };
-import fr from '@librechat/chat/locales/fr.json' with { type: 'json' };
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librechat/client';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import { locales } from './locales';
 
 export type ChatRootProps = {
   children: ReactNode;
@@ -28,7 +27,7 @@ export function ChatRoot({ children, theme, backend }: ChatRootProps): ReactElem
       initAsync: false,
       lng: typeof navigator === 'undefined' ? 'en' : navigator.language,
       fallbackLng: 'en',
-      resources: { en: { translation: en }, fr: { translation: fr } },
+      resources: locales,
     });
     return { i18n, store: createStore(), query: new QueryClient() };
   });

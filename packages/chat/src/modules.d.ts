@@ -3,8 +3,3 @@ declare module 'katex/dist/katex.min.css';
 declare module 'katex/dist/contrib/copy-tex.js';
 
 declare const __PACKED_CHAT__: boolean;
-
-declare module '@librechat/chat/locales/*.json' {
-  const messages: Record<string, string>;
-  export default messages;
-}

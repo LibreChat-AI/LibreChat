@@ -68,7 +68,7 @@ try {
   });
   await writeFile(
     join(root, '.yarnrc.yml'),
-    'nodeLinker: node-modules\nnpmRegistryServer: https://registry.npmjs.org\n',
+    'nodeLinker: node-modules\nenableImmutableInstalls: false\nnpmRegistryServer: https://registry.npmjs.org\n',
   );
   await writeFile(
     join(root, 'package.json'),

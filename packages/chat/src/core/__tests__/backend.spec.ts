@@ -69,9 +69,11 @@ it('retries a dropped start acknowledgement with one request identity per send',
           isTemporary: false,
         },
       });
-    const first = expect(send()).rejects.toMatchObject({ response: { status: 403 } });
-    await jest.runAllTimersAsync();
-    await first;
+    const first = send();
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ response: { status: 403 } }),
+      jest.runAllTimersAsync(),
+    ]);
     await expect(send()).rejects.toMatchObject({ response: { status: 403 } });
     const [initial, retry, next] = fetch.mock.calls.map(
       ([, init]) => JSON.parse(String(init?.body)).clientRequestId,
