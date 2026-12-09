@@ -75,8 +75,11 @@ jest.mock('~/db/models', () => ({
 
 describe('PUT /:conversationId/:messageId/feedback', () => {
   let app;
-  const { exportBrowserFeedback, requireFeedbackEnabled, applyForcedRetention } =
-    require('@librechat/api');
+  const {
+    exportBrowserFeedback,
+    requireFeedbackEnabled,
+    applyForcedRetention,
+  } = require('@librechat/api');
   const { getAppConfig } = require('~/server/services/Config');
   const { updateMessage } = require('~/models');
 
