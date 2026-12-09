@@ -5,11 +5,13 @@ import type { ListingMCP, ListingMCPDeps } from '../mcp';
 import type { MCPServerInstallDeps } from './mcpServer';
 import type { PromptInstallDeps } from './prompt';
 import type { InstallerRegistry } from './types';
+import type { AgentInstallDeps } from './agent';
 import { createSkillInstaller, createSkillFileRemover, createSkillCacheHooks } from './skill';
 import { createMCPServerInstaller } from './mcpServer';
 import { createInstallerRegistry } from './types';
 import { createPromptCacheHooks } from './hooks';
 import { createPromptInstaller } from './prompt';
+import { createAgentInstaller } from './agent';
 import { createListingMCP } from '../mcp';
 
 type Granted = 'grantPermission' | 'onPromoted' | 'onRemoved';
@@ -20,11 +22,20 @@ type SkillWired =
   | 'deleteSkill'
   | 'saveSkillFile'
   | 'getDeploymentSkillIds';
+type AgentWired =
+  | 'grantPermission'
+  | 'invalidateUserDoc'
+  | 'createAgent'
+  | 'toolFilterDeps'
+  | 'domainParser'
+  | 'listingMCP'
+  | 'getDeploymentSkillIds';
 
 export interface MarketplaceInstallersDeps {
   /** The database methods the installers read and write through. */
   db: Omit<PromptInstallDeps, Granted> &
     Omit<SkillInstallDeps, SkillWired> &
+    Omit<AgentInstallDeps, AgentWired> &
     Pick<SkillFileRemoverDeps, 'deleteSkillFile'> &
     ListingMCPDeps['db'] &
     Pick<ListingMCPDeps, 'deleteAclEntries' | 'revokePermission'>;
@@ -36,6 +47,9 @@ export interface MarketplaceInstallersDeps {
   /** The deployment's own skills, which a user's skill-state pruning must never drop. */
   getDeploymentSkillIds: SkillInstallDeps['getDeploymentSkillIds'];
   getStrategyFunctions: SkillFileRemoverDeps['getStrategyFunctions'];
+  domainParser: AgentInstallDeps['domainParser'];
+  createAgent: AgentInstallDeps['createAgent'];
+  toolFilterDeps: AgentInstallDeps['toolFilterDeps'];
   /** The MCP runtime the marketplace-owned servers are materialized on. */
   mcp: Omit<ListingMCPDeps, 'db' | 'grantPermission' | 'deleteAclEntries' | 'revokePermission'>;
   caches: { linkedInstructions: LinkedInstructionsCache; authUserDoc: AuthUserDocCacheStore };
@@ -81,6 +95,16 @@ export function createMarketplaceInstallers(deps: MarketplaceInstallersDeps): {
       ...createSkillCacheHooks(caches.authUserDoc),
     }),
     createMCPServerInstaller({ listingMCP, checkPermission, findAccessibleResources }),
+    createAgentInstaller({
+      ...db,
+      listingMCP,
+      grantPermission,
+      domainParser: deps.domainParser,
+      createAgent: deps.createAgent,
+      toolFilterDeps: deps.toolFilterDeps,
+      getDeploymentSkillIds,
+      ...createSkillCacheHooks(caches.authUserDoc),
+    }),
   ]);
   return { installers, listingMCP };
 }

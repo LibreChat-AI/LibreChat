@@ -193,7 +193,11 @@ export function createPublishService(deps: PublishDeps): PublishService {
     const loaded = await kind.load(
       {
         req: context.req,
-        limits: { ...context.config.skills, maxPromptLength: context.config.prompts.maxLength },
+        limits: {
+          ...context.config.skills,
+          maxPromptLength: context.config.prompts.maxLength,
+          agents: context.config.agents,
+        },
       },
       sourceId,
     );
@@ -297,7 +301,10 @@ export function createPublishService(deps: PublishDeps): PublishService {
       payload: prepared.projection.payload,
       ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
       payloadHash: prepared.hash,
-      requires: [],
+      requires: (kind.requires?.(prepared.projection) ?? []).map((entry) => ({
+        listingId: entry.listingId,
+        minVersion: entry.minVersion,
+      })),
       capabilities: prepared.capabilities,
       ...(input.changelog ? { changelog: input.changelog } : {}),
       scan: prepared.scan,

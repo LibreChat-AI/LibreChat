@@ -7,11 +7,13 @@ import { createModels, createMethods, runAsSystem, tenantStorage } from '@librec
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from '../http';
 import {
-  createInstallerRegistry,
-  createCopyTakedownSteps,
-  createPromptInstaller,
-  createSkillInstaller,
   createInstallRepair,
+  createAgentInstaller,
+  createSkillInstaller,
+  createPromptInstaller,
+  createCopyTakedownSteps,
+  createInstallerRegistry,
+  createMCPServerInstaller,
 } from './index';
 import { createNativePromptAdapter } from '~/prompts/native';
 import { createPromptService } from '~/prompts/service';
@@ -21,6 +23,7 @@ import { createDistributedLock } from '~/cache/lock';
 import { createMarketplaceRouter } from '../router';
 import { createKindRegistry } from '../kinds';
 import { installLockKey } from './service';
+import { loadAgent } from '~/agents/load';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -36,7 +39,8 @@ let methods: ReturnType<typeof createMethods>;
 let role = 'MARKET';
 let tenant = TENANT;
 let ownsCopy = true;
-let filters: object | undefined;
+let filters: Record<string, unknown> | undefined;
+let policy: Record<string, unknown> | undefined;
 const grants: string[] = [];
 const invalidated: string[] = [];
 const lock = createDistributedLock();
@@ -67,8 +71,76 @@ const saveSkillFile = async (input: {
     tenantId: tenant,
   });
 
+/** The marketplace-owned server of an MCP listing, read from the listing as the real one is. */
+const serverFor = async (listingId: string) => {
+  const listing = await methods.getListing(listingId);
+  const server = listing?.materializedId
+    ? await methods.findMCPServerByObjectId(listing.materializedId.toString())
+    : null;
+  return server ? { id: server._id.toString(), serverName: server.serverName } : null;
+};
+
+/** Whether the user still has to connect to a marketplace MCP server. */
+let pendingMCPAuth = false;
+
+const listingMCP = {
+  serverFor,
+  current: serverFor,
+  grant: async (serverId: string, _serverName: string, userId: string) => {
+    grants.push(`mcp:${serverId}:${userId}`);
+  },
+  revoke: async () => undefined,
+  needsAuth: async () => pendingMCPAuth,
+};
+
+/** The shared creation service, as far as the installer sees it: tool keys and the server index. */
+const createdInputs: Array<Record<string, unknown>> = [];
+const createAgent = async (
+  _req: unknown,
+  input: Record<string, unknown>,
+  fixed: Record<string, unknown>,
+) => {
+  createdInputs.push(input);
+  const tools = (input.tools as string[]).filter((tool) => tool);
+  const agent = await methods.createAgent({
+    ...input,
+    ...fixed,
+    tools,
+    id: `agent_${new Types.ObjectId().toString()}`,
+    author: VIEWER,
+    mcpServerNames: tools
+      .filter((tool) => tool.includes('_mcp_'))
+      .map((tool) => tool.split('_mcp_').pop() as string),
+  });
+  return { ok: true as const, value: { ...agent, _id: agent._id.toString() } as never };
+};
+
 const installers = () =>
   createInstallerRegistry([
+    createMCPServerInstaller({
+      listingMCP,
+      checkPermission: async ({ resourceId, userId }) =>
+        grants.includes(`mcp:${resourceId}:${userId}`),
+    }),
+    createAgentInstaller({
+      ...methods,
+      listingMCP,
+      grantPermission,
+      invalidateUserDoc: async (userId) => {
+        invalidated.push(userId);
+      },
+      createAgent: createAgent as never,
+      /** The user may attach everything but tools named `forbidden`. */
+      toolFilterDeps: () => ({
+        getCachedTools: async () => ({}),
+        resolveConfigServers: async () => undefined,
+        filterAuthorizedTools: async ({ tools }) =>
+          tools.filter((tool) => !tool.startsWith('forbidden')),
+      }),
+      domainParser: async (domain) => domain.replace(/\./g, '---'),
+      getDeploymentSkillIds: () => [],
+      getFiles: async () => [],
+    }),
     createPromptInstaller({ ...methods, grantPermission }),
     createSkillInstaller({
       ...methods,
@@ -95,6 +167,7 @@ function app(registry = installers()) {
     marketplace.config = {
       config: { marketplace: { enabled: true, skills: { maxNameAttempts: nameAttempts } } },
       filters,
+      actions: policy,
     } as never;
     tenantStorage.run({ tenantId: tenant }, next);
   });
@@ -120,10 +193,14 @@ const post = (path: string, body: object = {}) =>
   request(app()).post(`/api/marketplace${path}`).send(body);
 
 async function seedListing(
-  kind: 'prompt' | 'skill',
+  kind: 'prompt' | 'skill' | 'mcpServer' | 'agent',
   slug: string,
   payload: Record<string, unknown>,
-  extra: { listing?: Record<string, unknown>; files?: Array<Record<string, unknown>> } = {},
+  extra: {
+    listing?: Record<string, unknown>;
+    files?: Array<Record<string, unknown>>;
+    requires?: Array<{ listingId: string; minVersion: number }>;
+  } = {},
 ) {
   const listing = await mongoose.models.Listing.create({
     kind,
@@ -143,6 +220,7 @@ async function seedListing(
     card: { name: slug, summary: '', category: '', tags: [] },
     payload,
     files: extra.files,
+    requires: extra.requires,
     payloadHash: 'h',
     review: { state: 'approved', selfApproved: false },
     scan: { blocked: false, warnings: [], scannerVersion: 1 },
@@ -226,6 +304,8 @@ beforeAll(async () => {
         [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
         [PermissionTypes.PROMPTS]: use,
         [PermissionTypes.SKILLS]: use,
+        [PermissionTypes.AGENTS]: use,
+        [PermissionTypes.MCP_SERVERS]: use,
       },
     });
   }
@@ -249,9 +329,11 @@ afterAll(async () => {
 
 beforeEach(() => {
   ownsCopy = true;
-  filters = undefined;
+  createdInputs.length = 0;
   role = 'MARKET';
   tenant = TENANT;
+  filters = undefined;
+  policy = undefined;
   grants.length = 0;
   invalidated.length = 0;
 });
@@ -267,6 +349,9 @@ afterEach(async () => {
     'Prompt',
     'Skill',
     'SkillFile',
+    'Agent',
+    'Action',
+    'MCPServer',
   ]) {
     await mongoose.models[model].deleteMany({});
   }
@@ -459,6 +544,7 @@ describe('marketplace install', () => {
             payload: older,
             files: [],
           },
+          installDependency: async () => ({ state: 'unavailable' }),
         }),
     );
     await post(`/listings/${id}/install`, { idempotencyKey: 'k' }).expect(200);
@@ -688,6 +774,7 @@ describe('marketplace install', () => {
             },
             files: [{ path: 'old.md', sha256: 'abc' }],
           },
+          installDependency: async () => ({ state: 'unavailable' }),
         }),
     );
 
@@ -1281,6 +1368,7 @@ describe('marketplace install takedown and repair', () => {
     await tenantStorage.run({ tenantId: TENANT }, () =>
       registry.get('prompt')!.create({
         req: {} as never,
+        installDependency: async () => ({ state: 'unavailable' }),
         user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
         targetId: row.targetId.toString(),
         listingId: id,
@@ -1304,7 +1392,13 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: registry,
       lock,
-      buildRequest: enabledRequest,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
       isBanned: async () => false,
       canInstall: async () => true,
     });
@@ -1346,7 +1440,13 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: installers(),
       lock,
-      buildRequest: enabledRequest,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
       isBanned: async () => false,
       canInstall: async () => true,
     });
@@ -1384,6 +1484,7 @@ describe('marketplace install takedown and repair', () => {
           payload: promptPayload,
           files: [],
         },
+        installDependency: async () => ({ state: 'unavailable' }),
       }),
     );
     await mongoose.models.Listing.updateOne({ _id: id }, { state: 'removed' });
@@ -1399,6 +1500,8 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: registry,
       lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
       buildRequest: enabledRequest,
       isBanned: async () => false,
       canInstall: async () => true,
@@ -1435,6 +1538,8 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: installers(),
       lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
       buildRequest: enabledRequest,
       isBanned: async () => false,
       canInstall: async () => false,
@@ -1442,7 +1547,7 @@ describe('marketplace install takedown and repair', () => {
     await repair.runOnce();
 
     const after = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
-    expect(after?.state).toBe('pending');
+    expect(after?.state).toBe('failed');
     expect(await count('PromptGroup')).toBe(0);
   });
 
@@ -1475,6 +1580,8 @@ describe('marketplace install takedown and repair', () => {
         db: methods,
         installers: installers(),
         lock,
+        checkPermission: async () => true,
+        getRoleByName: methods.getRoleByName,
         buildRequest: enabledRequest,
         canInstall: async () => true,
         isBanned: async () => false,
@@ -1551,6 +1658,7 @@ describe('marketplace install takedown and repair', () => {
           payload: promptPayload,
           files: [],
         },
+        installDependency: async () => ({ state: 'unavailable' }),
       }),
     );
     await runAsSystem(() =>
@@ -1565,7 +1673,13 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: registry,
       lock,
-      buildRequest: enabledRequest,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
       isBanned: async () => false,
       canInstall: async () => true,
     });
@@ -1613,11 +1727,882 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: shared,
       lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
       buildRequest: enabledRequest,
       isBanned: async () => false,
       canInstall: async () => true,
     }).runOnce();
 
     expect(removed.map(String)).toEqual([row.targetId.toString()]);
+  });
+});
+
+describe('marketplace agent install', () => {
+  const agentPayload = (mcpListing: string) => ({
+    name: 'Helper',
+    provider: 'openAI',
+    model: 'gpt-4o',
+    tools: ['search_mcp_docs', 'calculator'],
+    mcpServers: [{ name: 'docs', listingId: mcpListing, minVersion: 1 }],
+    skills: [],
+    actions: [],
+  });
+
+  /** An MCP listing whose materialized server is named differently from the author's `docs`. */
+  async function seedMCP(listing: Record<string, unknown> = {}) {
+    const id = await seedListing(
+      'mcpServer',
+      'docs-server',
+      { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
+      { listing },
+    );
+    const materialized = await mongoose.models.MCPServer.create({
+      serverName: 'docs-copy',
+      normalizedServerName: 'docs-copy',
+      config: { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
+      author: AUTHOR,
+      listingId: id,
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne({ _id: id }, { materializedId: materialized._id });
+    return id;
+  }
+
+  it('installs the dependency first and points the copy at the materialized server', async () => {
+    const mcp = await seedMCP();
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+
+    const before = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(before.body.requirements).toEqual([
+      expect.objectContaining({ listingId: mcp, state: 'installable', name: 'docs-server' }),
+    ]);
+
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+
+    expect(installed.body).toMatchObject({ installed: true, state: 'active' });
+    const dependency = await mongoose.models.Install.findOne({ listingId: mcp }).lean<{
+      state: string;
+    }>();
+    expect(dependency?.state).toBe('active');
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      tools: string[];
+      mcpServerNames: string[];
+      marketplace: { listingId: Types.ObjectId; disabled: boolean };
+    }>();
+    expect(copy?.tools).toEqual(['search_mcp_docs-copy', 'calculator']);
+    expect(copy?.mcpServerNames).toEqual(['docs-copy']);
+    expect(copy?.marketplace.listingId.toString()).toBe(id);
+    expect(grants.some((grant) => grant.startsWith('mcp:'))).toBe(true);
+
+    const after = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(after.body.requirements).toEqual([expect.objectContaining({ state: 'installed' })]);
+
+    role = 'MARKET_B';
+    tenant = 'tenant-b';
+    const other = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+    expect(other.status).toBe(404);
+    expect(await count('Agent')).toBe(1);
+  });
+
+  it('installs without a dependency that is unavailable, leaving its tools off', async () => {
+    const mcp = await seedMCP({ state: 'removed' });
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+
+    const status = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+
+    expect(status.body.requirements).toEqual([expect.objectContaining({ state: 'unavailable' })]);
+    expect(installed.body).toMatchObject({ installed: true, state: 'active' });
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      tools: string[];
+      mcpServerNames: string[];
+    }>();
+    expect(copy?.tools).toEqual(['calculator']);
+    expect(copy?.mcpServerNames).toEqual([]);
+    expect(await count('Install', { listingId: mcp })).toBe(0);
+  });
+
+  it('does not label a dependency installable for a role without its kind permission', async () => {
+    const mcp = await seedMCP();
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+    role = 'READER';
+
+    const status = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+
+    expect(status.body.requirements).toEqual([expect.objectContaining({ state: 'unavailable' })]);
+  });
+
+  it('an update keeps tool authorization and adds only new actions, without secrets', async () => {
+    const spec = JSON.stringify({
+      openapi: '3.0.0',
+      info: { title: 'Ping', version: '1' },
+      servers: [{ url: 'https://8.8.8.8' }],
+      paths: {
+        '/ping': { get: { operationId: 'ping', responses: { '200': { description: 'ok' } } } },
+        '/pong': { get: { operationId: 'pong', responses: { '200': { description: 'ok' } } } },
+      },
+    });
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    };
+    const id = await seedListing('agent', 'helper', base);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+    expect(installed.body).toMatchObject({ state: 'active' });
+
+    const next = {
+      ...base,
+      tools: ['calculator', 'forbidden_tool'],
+      actions: [
+        {
+          domain: '8.8.8.8',
+          raw_spec: spec,
+          operations: ['ping'],
+          auth: { type: 'service_http', authorization_type: 'bearer' },
+        },
+      ],
+    };
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: id,
+      version: 2,
+      kind: 'agent',
+      card: { name: 'helper', summary: '', category: '', tags: [] },
+      payload: next,
+      payloadHash: 'h2',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: id },
+      { latestVersionId: version._id, latestVersion: 2 },
+    );
+
+    const updated = await post(`/listings/${id}/install/update`);
+    const again = await post(`/listings/${id}/install/update`);
+
+    expect(updated.status).toBe(200);
+    expect(again.status).toBe(200);
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      id: string;
+      tools: string[];
+      actions: string[];
+    }>();
+    expect(copy?.tools).toEqual(['calculator', 'ping_action_8---8---8---8']);
+    expect(copy?.actions).toHaveLength(1);
+    const stored = await mongoose.models.Action.find({ agent_id: copy!.id }).lean<
+      Array<{ metadata: Record<string, unknown> }>
+    >();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].metadata.api_key).toBeUndefined();
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{ state: string }>();
+    expect(row?.state).toBe('needs_auth');
+  });
+
+  it('keeps the copy pending while a dependency is still installing elsewhere', async () => {
+    const mcp = await seedMCP();
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+    const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, mcp);
+    const held = await lock.acquire(key, 60_000);
+
+    const busy = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+    await lock.release(key, held!);
+
+    expect(busy.body).toMatchObject({ installed: false, state: 'pending' });
+    expect(await count('Agent')).toBe(0);
+    const retried = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+    expect(retried.body).toMatchObject({ installed: true, state: 'active' });
+    const copy = await mongoose.models.Agent.findById(retried.body.targetId).lean<{
+      tools: string[];
+    }>();
+    expect(copy?.tools).toEqual(['search_mcp_docs-copy', 'calculator']);
+  });
+
+  it('an update with a changed spec updates the action in place and keeps its credentials', async () => {
+    const spec = (paths: string[]) =>
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Ping', version: '1' },
+        servers: [{ url: 'https://8.8.8.8' }],
+        paths: Object.fromEntries(
+          paths.map((name) => [
+            `/${name}`,
+            { get: { operationId: name, responses: { '200': { description: 'ok' } } } },
+          ]),
+        ),
+      });
+    const action = (paths: string[]) => ({
+      domain: '8.8.8.8',
+      raw_spec: spec(paths),
+      operations: paths,
+      auth: { type: 'service_http' as const, authorization_type: 'bearer' as const },
+    });
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      actions: [action(['ping'])],
+    };
+    const id = await seedListing('agent', 'helper', base);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-spec' });
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      id: string;
+    }>();
+    await mongoose.models.Action.updateOne(
+      { agent_id: copy!.id },
+      { $set: { 'metadata.api_key': 'user-key' } },
+    );
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: id,
+      version: 2,
+      kind: 'agent',
+      card: { name: 'helper', summary: '', category: '', tags: [] },
+      payload: { ...base, actions: [action(['ping', 'pong'])] },
+      payloadHash: 'h-spec',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: id },
+      { latestVersionId: version._id, latestVersion: 2 },
+    );
+
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    const stored = await mongoose.models.Action.find({ agent_id: copy!.id }).lean<
+      Array<{ metadata: { raw_spec: string; api_key?: string } }>
+    >();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].metadata.raw_spec).toBe(spec(['ping', 'pong']));
+    expect(stored[0].metadata.api_key).toBe('user-key');
+    const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      tools: string[];
+      actions: string[];
+    }>();
+    expect(after?.actions).toHaveLength(1);
+    expect(after?.tools).toEqual([
+      'calculator',
+      'ping_action_8---8---8---8',
+      'pong_action_8---8---8---8',
+    ]);
+  });
+
+  describe('action reconciliation on update', () => {
+    const spec = (paths: string[]) =>
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Ping', version: '1' },
+        servers: [{ url: 'https://8.8.8.8' }],
+        paths: Object.fromEntries(
+          paths.map((name) => [
+            `/${name}`,
+            { get: { operationId: name, responses: { '200': { description: 'ok' } } } },
+          ]),
+        ),
+      });
+    const action = (paths: string[], operations = paths) => ({
+      domain: '8.8.8.8',
+      raw_spec: spec(paths),
+      operations,
+      auth: { type: 'none' as const },
+    });
+    const base = () => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    });
+
+    async function release(id: Types.ObjectId, payload: Record<string, unknown>, n: number) {
+      const version = await mongoose.models.ListingVersion.create({
+        listingId: id,
+        version: n,
+        kind: 'agent',
+        card: { name: 'helper', summary: '', category: '', tags: [] },
+        payload,
+        payloadHash: `h-rec-${n}`,
+        review: { state: 'approved', selfApproved: false },
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        tenantId: TENANT,
+      });
+      await mongoose.models.Listing.updateOne(
+        { _id: id },
+        { latestVersionId: version._id, latestVersion: n },
+      );
+    }
+
+    it('leaves the live action unchanged when the update is blocked by the content filters', async () => {
+      const first = { ...base(), actions: [action(['ping'])], instructions: 'fine' };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-a' });
+      await release(
+        id,
+        { ...first, actions: [action(['ping', 'pong'])], instructions: 'BLOCKEDWORD' },
+        2,
+      );
+      filters = {
+        agentInstructions: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [{ id: 'blocked', label: 'blocked word', regex: 'BLOCKEDWORD' }],
+          },
+        },
+      };
+
+      const updated = await post(`/listings/${id}/install/update`);
+
+      expect(JSON.stringify(updated.body)).toContain('LISTING_CONTENT_BLOCKED');
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      const stored = await mongoose.models.Action.find({ agent_id: copy!.id }).lean<
+        Array<{ metadata: { raw_spec: string } }>
+      >();
+      expect(stored.map((entry) => entry.metadata.raw_spec)).toEqual([spec(['ping'])]);
+    });
+
+    it('updates the tools when only the operation selection changes', async () => {
+      const first = { ...base(), actions: [action(['ping', 'pong'], ['ping'])] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-b' });
+      await release(id, { ...first, actions: [action(['ping', 'pong'])] }, 2);
+
+      await post(`/listings/${id}/install/update`).expect(200);
+
+      const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        tools: string[];
+      }>();
+      expect(after?.tools).toEqual([
+        'calculator',
+        'ping_action_8---8---8---8',
+        'pong_action_8---8---8---8',
+      ]);
+    });
+
+    it('applies a changed auth field and keeps the credentials the user set', async () => {
+      const bearer = {
+        ...action(['ping']),
+        auth: { type: 'service_http' as const, authorization_type: 'bearer' as const },
+      };
+      const first = { ...base(), actions: [bearer] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-d' });
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      await mongoose.models.Action.updateOne(
+        { agent_id: copy!.id },
+        { 'metadata.api_key': 'secret' },
+      );
+      const basic = { ...bearer, auth: { ...bearer.auth, authorization_type: 'basic' as const } };
+      await release(id, { ...first, actions: [basic] }, 2);
+
+      await post(`/listings/${id}/install/update`).expect(200);
+
+      const stored = await mongoose.models.Action.findOne({ agent_id: copy!.id }).lean<{
+        metadata: { api_key: string; auth: { authorization_type: string } };
+      }>();
+      expect(stored?.metadata.auth.authorization_type).toBe('basic');
+      expect(stored?.metadata.api_key).toBe('secret');
+    });
+
+    it('drops the OAuth client credentials when an update moves the token endpoint', async () => {
+      const oauth = (client: string) => ({
+        ...action(['ping']),
+        auth: {
+          type: 'oauth' as const,
+          authorization_url: 'https://8.8.8.8/authorize',
+          client_url: client,
+          scope: 'read',
+          token_exchange_method: 'default_post' as const,
+        },
+      });
+      const first = { ...base(), actions: [oauth('https://8.8.8.8/token')] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-o' });
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      await mongoose.models.Action.updateOne(
+        { agent_id: copy!.id },
+        { 'metadata.oauth_client_id': 'id', 'metadata.oauth_client_secret': 'secret' },
+      );
+      await release(id, { ...first, actions: [oauth('https://8.8.8.8/other-token')] }, 2);
+
+      const res = await post(`/listings/${id}/install/update`).expect(200);
+
+      const stored = await mongoose.models.Action.findOne({ agent_id: copy!.id }).lean<{
+        metadata: { oauth_client_id?: string; oauth_client_secret?: string };
+      }>();
+      expect(stored?.metadata.oauth_client_id).toBeUndefined();
+      expect(stored?.metadata.oauth_client_secret).toBeUndefined();
+      expect(res.body.state).toBe('needs_auth');
+    });
+
+    it('drops the API key when an update points the spec at another server', async () => {
+      const bearer = {
+        ...action(['ping']),
+        auth: { type: 'service_http' as const, authorization_type: 'bearer' as const },
+      };
+      const first = { ...base(), actions: [bearer] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-s' });
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      await mongoose.models.Action.updateOne(
+        { agent_id: copy!.id },
+        { 'metadata.api_key': 'secret' },
+      );
+      const moved = {
+        ...bearer,
+        raw_spec: bearer.raw_spec.replace('https://8.8.8.8', 'https://8.8.8.8:8443'),
+      };
+      await release(id, { ...first, actions: [moved] }, 2);
+
+      const res = await post(`/listings/${id}/install/update`).expect(200);
+
+      const stored = await mongoose.models.Action.findOne({ agent_id: copy!.id }).lean<{
+        metadata: { api_key?: string };
+      }>();
+      expect(stored?.metadata.api_key).toBeUndefined();
+      expect(res.body.state).toBe('needs_auth');
+    });
+
+    it('moves a needs_auth copy back to active when an update no longer needs authentication', async () => {
+      const bearer = {
+        ...action(['ping']),
+        auth: { type: 'service_http' as const, authorization_type: 'bearer' as const },
+      };
+      const first = { ...base(), actions: [bearer] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-a' });
+      expect(installed.body.state).toBe('needs_auth');
+      await release(id, base(), 2);
+
+      const res = await post(`/listings/${id}/install/update`).expect(200);
+
+      expect(res.body.state).toBe('active');
+    });
+
+    it('reads active once the user has entered the action credentials', async () => {
+      const bearer = {
+        ...action(['ping']),
+        auth: { type: 'service_http' as const, authorization_type: 'bearer' as const },
+      };
+      const id = await seedListing('agent', 'helper', { ...base(), actions: [bearer] });
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-cred' });
+      expect(installed.body.state).toBe('needs_auth');
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      await mongoose.models.Action.updateOne(
+        { agent_id: copy!.id },
+        { 'metadata.api_key': 'secret' },
+      );
+
+      const status = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+
+      expect(status.body.state).toBe('active');
+    });
+
+    it('drops a removed operation when a retry finds the new spec already stored', async () => {
+      const first = { ...base(), actions: [action(['ping', 'pong'])] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-e' });
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+      }>();
+      await mongoose.models.Action.updateOne(
+        { agent_id: copy!.id },
+        { 'metadata.raw_spec': spec(['ping']) },
+      );
+      await release(id, { ...first, actions: [action(['ping'])] }, 2);
+
+      await post(`/listings/${id}/install/update`).expect(200);
+
+      const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        tools: string[];
+      }>();
+      expect(after?.tools).toEqual(['calculator', 'ping_action_8---8---8---8']);
+    });
+
+    it('holds an action to the current policy when an update enables more of its operations', async () => {
+      const first = { ...base(), actions: [action(['ping', 'pong'], ['ping'])] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-f' });
+      await release(id, { ...first, actions: [action(['ping', 'pong'])] }, 2);
+      policy = { allowedDomains: ['example.com'] };
+
+      const updated = await post(`/listings/${id}/install/update`);
+
+      expect(updated.body.installed).not.toBe(true);
+      const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        tools: string[];
+      }>();
+      expect(after?.tools).toEqual(['calculator', 'ping_action_8---8---8---8']);
+    });
+
+    it('removes an action the new version dropped, with its tools', async () => {
+      const first = { ...base(), actions: [action(['ping'])] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-d' });
+      await release(id, { ...first, actions: [] }, 2);
+
+      await post(`/listings/${id}/install/update`).expect(200);
+
+      const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        id: string;
+        tools: string[];
+        actions: string[];
+      }>();
+      expect(after?.tools).toEqual(['calculator']);
+      expect(after?.actions).toEqual([]);
+      expect(await count('Action', { agent_id: after?.id })).toBe(0);
+    });
+
+    it('keeps the tools of the other action on a host when one action changes', async () => {
+      const first = { ...base(), actions: [action(['ping']), action(['lookup'])] };
+      const id = await seedListing('agent', 'helper', first);
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rec-c' });
+      await release(id, { ...first, actions: [action(['ping', 'pong']), action(['lookup'])] }, 2);
+
+      await post(`/listings/${id}/install/update`).expect(200);
+
+      const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+        tools: string[];
+      }>();
+      expect(after?.tools).toEqual(
+        expect.arrayContaining([
+          'ping_action_8---8---8---8',
+          'pong_action_8---8---8---8',
+          'lookup_action_8---8---8---8',
+        ]),
+      );
+      expect(after?.tools).toHaveLength(4);
+    });
+  });
+
+  it('refuses an action the content filters block, on install and on update', async () => {
+    const spec = (title: string) =>
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title, version: '1' },
+        servers: [{ url: 'https://8.8.8.8' }],
+        paths: {
+          '/ping': { get: { operationId: 'ping', responses: { '200': { description: 'ok' } } } },
+        },
+      });
+    const action = (title: string) => ({
+      domain: '8.8.8.8',
+      raw_spec: spec(title),
+      operations: ['ping'],
+      auth: { type: 'none' as const },
+    });
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    };
+    filters = {
+      actionMetadata: {
+        pii: {
+          fields: ['raw_spec'],
+          starterPatterns: [],
+          customPatterns: [{ id: 'blocked', label: 'blocked word', regex: 'BLOCKEDWORD' }],
+        },
+      },
+    };
+
+    const blocked = await seedListing('agent', 'blocked', {
+      ...base,
+      actions: [action('BLOCKEDWORD')],
+    });
+    const refused = await post(`/listings/${blocked}/install`, { idempotencyKey: 'k-blocked' });
+    expect(refused.body).toMatchObject({
+      installed: false,
+      error: { code: 'LISTING_CONTENT_BLOCKED' },
+    });
+    expect(await count('Action')).toBe(0);
+
+    const clean = await seedListing('agent', 'clean', { ...base, actions: [action('Ping')] });
+    const installed = await post(`/listings/${clean}/install`, { idempotencyKey: 'k-clean' });
+    expect(installed.body).toMatchObject({ installed: true });
+    expect(await count('Action')).toBe(1);
+  });
+
+  it('an update clears the fields the new version leaves out', async () => {
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      description: 'Old description',
+      instructions: 'Old instructions',
+      conversation_starters: ['Hi'],
+    };
+    const id = await seedListing('agent', 'helper', base);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-clear' });
+    const next: Record<string, unknown> = { ...base };
+    for (const field of ['description', 'instructions', 'conversation_starters']) {
+      delete next[field];
+    }
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: id,
+      version: 2,
+      kind: 'agent',
+      card: { name: 'helper', summary: '', category: '', tags: [] },
+      payload: next,
+      payloadHash: 'h-clear',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: id },
+      { latestVersionId: version._id, latestVersion: 2 },
+    );
+
+    const updated = await post(`/listings/${id}/install/update`);
+
+    expect(updated.status).toBe(200);
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      description?: string;
+      instructions?: string;
+      conversation_starters?: string[];
+    }>();
+    expect(copy?.description).toBeUndefined();
+    expect(copy?.instructions).toBeUndefined();
+    expect(copy?.conversation_starters).toEqual([]);
+  });
+
+  it('switches on the dependency skills an installed agent binds', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-on' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
+  });
+
+  it('keeps a dependency skill the user already switched off off when an agent binds it', async () => {
+    const skill = await seedSkill();
+    const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own' });
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-off' }).expect(200);
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[own.body.targetId]).toBe(false);
+  });
+
+  it('does not update an installed skill below the version an agent needs', async () => {
+    const skill = await seedSkill();
+    const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-old' });
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: skill,
+      version: 2,
+      kind: 'skill',
+      card: { name: 'reviewer-skill', summary: '', category: '', tags: [] },
+      payload: { ...skillPayload, body: 'Rewritten.' },
+      payloadHash: 'h-skill-2',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: skill },
+      { latestVersionId: version._id, latestVersion: 2 },
+    );
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 2 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 2 }] },
+    );
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-below' }).expect(200);
+    const copy = await mongoose.models.Skill.findById(own.body.targetId).lean<{ body: string }>();
+    expect(copy?.body).toBe('Be careful.');
+  });
+
+  it('an update that binds a skill the user already installed leaves its state alone', async () => {
+    const skill = await seedSkill();
+    const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own-up' });
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: [],
+    };
+    const id = await seedListing('agent', 'helper', base);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-up' });
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: id,
+      version: 2,
+      kind: 'agent',
+      card: { name: 'helper', summary: '', category: '', tags: [] },
+      payload: { ...base, skills: [{ listingId: skill, minVersion: 1 }] },
+      payloadHash: 'h-bind',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: id },
+      {
+        latestVersionId: version._id,
+        latestVersion: 2,
+        requires: [{ listingId: skill, minVersion: 1 }],
+      },
+    );
+
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(after?.skills).toEqual([own.body.targetId]);
+    expect(user?.skillStates?.[own.body.targetId]).toBe(false);
+  });
+
+  it('reads active once the user has authenticated the MCP dependency', async () => {
+    const mcp = await seedMCP();
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+    pendingMCPAuth = true;
+    try {
+      const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-mcp-auth' });
+      const waiting = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+      expect(waiting.body.state).toBe('needs_auth');
+      pendingMCPAuth = false;
+
+      const status = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+
+      expect(installed.body.installed).toBe(true);
+      expect(status.body.state).toBe('active');
+    } finally {
+      pendingMCPAuth = false;
+    }
+  });
+
+  it('an update unbinds the skills of a dependency the new version drops', async () => {
+    const skill = await seedSkill();
+    const base = {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: [{ listingId: skill, minVersion: 1 }],
+    };
+    const id = await seedListing('agent', 'helper', base, {
+      requires: [{ listingId: skill, minVersion: 1 }],
+    });
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-skill' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    expect(bound?.skills).toHaveLength(1);
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: id,
+      version: 2,
+      kind: 'agent',
+      card: { name: 'helper', summary: '', category: '', tags: [] },
+      payload: { ...base, skills: [] },
+      payloadHash: 'h-skill',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: id },
+      { latestVersionId: version._id, latestVersion: 2 },
+    );
+
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+      skills_enabled: boolean;
+    }>();
+    expect(after?.skills).toEqual([]);
+    expect(after?.skills_enabled).toBe(false);
+  });
+
+  it('a security takedown disables the copy, and chat does not load a disabled agent', async () => {
+    const id = await seedListing('agent', 'helper', {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    });
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-agent' });
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      id: string;
+    }>();
+    const chat = () =>
+      loadAgent(
+        {
+          req: { user: { id: VIEWER.toString() } } as never,
+          agent_id: copy!.id,
+          endpoint: 'agents',
+          model_parameters: {} as never,
+        },
+        {
+          getAgent: (search) => methods.getAgent(search) as never,
+          getMCPServerTools: jest.fn(),
+        },
+      );
+    expect(await tenantStorage.run({ tenantId: TENANT }, chat)).toMatchObject({ id: copy!.id });
+
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.takedownListing({ listingId: id, reason: 'unsafe', disableCopies: true }),
+    );
+    await createListingJobRunner({
+      db: methods,
+      lock,
+      steps: createCopyTakedownSteps(methods),
+    }).runOnce();
+
+    expect(await tenantStorage.run({ tenantId: TENANT }, chat)).toBeNull();
   });
 });
