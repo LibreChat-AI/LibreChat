@@ -475,27 +475,29 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               installationId: { $in: installations },
               externalChannelId: { $in: [...new Set(rows.map((row) => row.channelId))] },
             })
-            .select('installationId externalChannelId current.token')
+            .select('installationId externalChannelId current.token current.installationRevision')
             .read('primary')
             .lean(),
           createGuildModel(db)
             .find({ tenantId: partition, _id: { $in: installations }, state: 'active' })
-            .select('_id')
+            .select('_id revision')
             .read('primary')
             .lean(),
         ]);
-        const tokens = new Map(
-          slots.map((slot) => [
-            slot.installationId + ':' + slot.externalChannelId,
-            slot.current?.token,
-          ]),
+        const current = new Map(
+          slots.map((slot) => [slot.installationId + ':' + slot.externalChannelId, slot.current]),
         );
-        const connected = new Set(guilds.map((guild) => String(guild._id)));
-        moved += rows.filter(
-          (row) =>
-            !connected.has(row.installationId) ||
-            tokens.get(row.installationId + ':' + row.channelId) !== row.bindingRevision,
-        ).length;
+        // A reconnected guild gets a new revision; a binding granted under the old one no longer reads.
+        const revisions = new Map(guilds.map((guild) => [String(guild._id), guild.revision]));
+        moved += rows.filter((row) => {
+          const slot = current.get(row.installationId + ':' + row.channelId);
+          const revision = revisions.get(row.installationId);
+          return (
+            revision === undefined ||
+            slot?.token !== row.bindingRevision ||
+            slot?.installationRevision !== revision
+          );
+        }).length;
         if (rows.length < size) break;
       }
       // Rows past the scan cap are unchecked, so they count as needing attention rather than

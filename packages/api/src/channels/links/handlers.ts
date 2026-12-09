@@ -5,7 +5,6 @@ import type { ChannelLinkAdapter, ChannelLinkFailure } from './types';
 import type { ApiChannelRegistration } from '../registry';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { ChannelLinkPrincipal } from '../identity';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { browserRoute } from '../identityHttp';
 
 export interface ChannelLinkHandlers {
@@ -86,13 +85,10 @@ export function createChannelLinkHandlers(deps: {
     summary: browserRoute(
       async (_req, res, principal) => {
         const { summaryScanLimit, snapshotLimit } = await deps.links();
-        // One provider's outage leaves the others listed; the failure is logged, not answered.
+        // A provider's outage rejects the whole summary (503), so it never reads as no links.
         const rows = await Promise.all(
           [...adapters.values()].map((adapter) =>
-            adapter.summary(principal, summaryScanLimit, snapshotLimit).catch((error: unknown) => {
-              deps.logError?.(getSafeErrorMetadata(error));
-              return null;
-            }),
+            adapter.summary(principal, summaryScanLimit, snapshotLimit),
           ),
         );
         res.json({

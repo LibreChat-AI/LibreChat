@@ -563,9 +563,15 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
           channelId: '32',
         };
         const gone = row(userId, 'active');
+        // Reconnected: the guild is active again under a new revision the binding never saw.
+        const stale = row(userId, 'active');
         const owner = operator();
         const guilds = createGuildModel(db);
-        const guild = (installationId: string, state: 'active' | 'disconnected') => ({
+        const guild = (
+          installationId: string,
+          state: 'active' | 'disconnected',
+          revision = 'r',
+        ) => ({
           _id: installationId,
           tenantId,
           applicationId: live.applicationId,
@@ -575,11 +581,12 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
           applicationOwner: owner,
           createdBy: owner,
           state,
-          revision: randomUUID(),
+          revision,
         });
         await guilds.create([
           guild(live.installationId, 'active'),
           guild(gone.installationId, 'disconnected'),
+          guild(stale.installationId, 'active', randomUUID()),
         ]);
         const slot = (value: typeof live, token: string) => ({
           tenantId,
@@ -596,24 +603,26 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
           slot(live, live.bindingRevision),
           slot(moved, randomUUID()),
           slot(gone, gone.bindingRevision),
+          slot(stale, stale.bindingRevision),
         ]);
         await insert(
           live,
           moved,
           gone,
+          stale,
           row(userId, 'accepted'),
           row(userId, 'revoked'),
           row(userId, 'active', { expiresAt: new Date(Date.now() - 1000) }),
         );
         const find = jest.spyOn(createBindingModel(db), 'find');
         try {
-          expect(await storage.tally(userId, 200)).toEqual({ total: 6, active: 3, attention: 3 });
+          expect(await storage.tally(userId, 200)).toEqual({ total: 7, active: 4, attention: 4 });
           expect(find).toHaveBeenCalledTimes(1);
         } finally {
           find.mockRestore();
         }
         // Batches of one still check every live row against its slot and guild.
-        expect(await storage.tally(userId, 1)).toEqual({ total: 6, active: 3, attention: 3 });
+        expect(await storage.tally(userId, 1)).toEqual({ total: 7, active: 4, attention: 4 });
         expect(await storage.tally(operator(), 200)).toEqual({ total: 0, active: 0, attention: 0 });
       }));
 

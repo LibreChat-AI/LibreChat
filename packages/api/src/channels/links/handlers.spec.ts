@@ -591,11 +591,12 @@ test('a page asks storage for at most the configured page size', async () => {
   }
 });
 
-test('one provider failing leaves the other providers in the summary', async () => {
-  const tally = jest.spyOn(consent, 'tally').mockRejectedValueOnce(new Error('down'));
+test('a provider outage answers 503 instead of a summary without that provider', async () => {
+  const tally = jest.spyOn(consent, 'tally').mockRejectedValueOnce(new Error('secret detail'));
   try {
-    const { body } = await get('/links/summary').expect(200);
-    expect(body.providers.map(({ provider }: { provider: string }) => provider)).toEqual(['slack']);
+    const res = await get('/links/summary').expect(503);
+    expect(res.body).toEqual({ error: { code: 'unavailable' } });
+    expect(JSON.stringify(res.body)).not.toContain('secret detail');
   } finally {
     tally.mockRestore();
   }
