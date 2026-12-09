@@ -454,7 +454,7 @@ export interface ToolExecuteOptions {
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
     learning?: SkillLearningMode | null;
-    author?: Types.ObjectId;
+    author?: { toString(): string };
     tenantId?: string;
     alwaysApply?: boolean;
     /**

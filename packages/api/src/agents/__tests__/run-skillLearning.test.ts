@@ -35,6 +35,7 @@ const agent = {
   maxContextTokens: 100_000,
   toolContextMap: {},
   skillAuthoringAvailable: true,
+  accessibleSkillIds: ['skill_1'],
 };
 
 const skill = { _id: 'skill_1', learning: 'review' as const, source: 'inline' };

@@ -1057,7 +1057,7 @@ export function createSkillMethods(
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
   listSkillLearningTargets: (
     name: string,
-  ) => Promise<Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>>;
+  ) => Promise<Array<Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }>>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1316,13 +1316,15 @@ export function createSkillMethods(
    */
   async function listSkillLearningTargets(
     name: string,
-  ): Promise<Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>> {
+  ): Promise<Array<Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }>> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const docs = await Skill.find(
       { name, deletingAt: { $exists: false } },
-      { _id: 1, learning: 1, source: 1 },
+      { _id: 1, author: 1, learning: 1, source: 1 },
     ).lean();
-    return docs as unknown as Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>;
+    return docs as unknown as Array<
+      Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }
+    >;
   }
 
   async function getSkillByName(

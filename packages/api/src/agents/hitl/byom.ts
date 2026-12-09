@@ -86,11 +86,20 @@ type CodeEnvironmentPolicyAgent = {
   }[];
 };
 
-function collectCodeEnvironmentPolicyAgents(
-  roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
-): CodeEnvironmentPolicyAgent[] {
-  const agents: CodeEnvironmentPolicyAgent[] = [];
-  const visited = new Set<CodeEnvironmentPolicyAgent>();
+/** The subagent links of an initialized agent, as every run-wide policy collector walks them. */
+export type PolicyAgentTree<T> = {
+  subagentAgentConfigs?: readonly (T | null | undefined)[];
+  lazySubagentConfigs?: readonly (T | null | undefined)[];
+  subagentGraphMemberMetadata?: readonly (T | null | undefined)[];
+  subagentGraphConfigs?: readonly { memberConfigs?: readonly (T | null | undefined)[] }[];
+};
+
+/** Every agent reachable from the run's roots, each once: explicit, lazy and graph subagents. */
+export function collectPolicyAgents<T extends PolicyAgentTree<T>>(
+  roots: readonly (T | null | undefined)[],
+): T[] {
+  const agents: T[] = [];
+  const visited = new Set<T>();
   const pending = [...roots];
   for (let index = 0; index < pending.length; index++) {
     const agent = pending[index];
@@ -120,7 +129,7 @@ export function markNativeCodeToolApprovalRequests(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Agents.ToolApprovalInterruptPayload {
   const provenance = new Map<string, { native: boolean; conflicting: boolean }>();
-  for (const agent of collectCodeEnvironmentPolicyAgents(roots)) {
+  for (const agent of collectPolicyAgents(roots)) {
     const definitions = [...(agent.toolDefinitions ?? []), ...(agent.toolRegistry?.values() ?? [])];
     for (const definition of definitions) {
       const name = definition.name;
@@ -155,7 +164,7 @@ export function collectNativeEditFileAgentIds(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Set<string> {
   const agentIds = new Set<string>();
-  for (const agent of collectCodeEnvironmentPolicyAgents(roots)) {
+  for (const agent of collectPolicyAgents(roots)) {
     if (!agent.id) continue;
     let native = false;
     let conflicting = false;
@@ -224,7 +233,7 @@ export function collectAttachedCodeEnvironmentAgentIds(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Set<string> {
   const attachedAgentIds = new Set<string>();
-  for (const agent of collectCodeEnvironmentPolicyAgents(roots)) {
+  for (const agent of collectPolicyAgents(roots)) {
     const routable =
       agent.codeExecutionChoices?.some((choice) => choice.environmentType === 'attached') === true;
     if (agent.id && (agent.codeExecutionContext?.environmentType === 'attached' || routable)) {
@@ -245,7 +254,7 @@ export function collectAttachedCodeEnvironmentPolicySettings(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Map<string, AttachedCodeEnvironmentPolicySettings> {
   const settingsByAgentId = new Map<string, AttachedCodeEnvironmentPolicySettings>();
-  for (const agent of collectCodeEnvironmentPolicyAgents(roots)) {
+  for (const agent of collectPolicyAgents(roots)) {
     if (agent.id && agent.codeExecutionContext?.environmentType === 'attached') {
       settingsByAgentId.set(agent.id, {
         configSchema: agent.codeExecutionContext.codeEnvironmentConfigSchema,
@@ -266,7 +275,7 @@ export function collectAttachedCodeRoutePolicies(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Map<string, AttachedCodeEnvironmentPolicySettings[]> {
   const policiesByAgentId = new Map<string, AttachedCodeEnvironmentPolicySettings[]>();
-  for (const agent of collectCodeEnvironmentPolicyAgents(roots)) {
+  for (const agent of collectPolicyAgents(roots)) {
     const policies = [agent.codeExecutionContext, ...(agent.codeExecutionChoices ?? [])]
       .filter((context) => context?.environmentType === 'attached')
       .map((context) => ({

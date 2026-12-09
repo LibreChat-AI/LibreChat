@@ -7,9 +7,11 @@ import type {
 } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
+import type { PolicyAgentTree } from '~/agents/hitl/byom';
 import type { ServerRequest } from '~/types';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { collectPolicyAgents } from '~/agents/hitl/byom';
 import { SKILL_FILE_PREFIX } from '~/agents/skills';
 
 /** Tools that can write a skill when their path is under `skills/`. */
@@ -27,6 +29,8 @@ export interface SkillLearningEntry {
   ids?: ReadonlySet<string>;
   verdict: 'ask';
   reason: SkillLearningReason;
+  /** The agent that made the call, recorded on the revision. */
+  agentId?: string;
 }
 
 /** Per-request learning state shared by the approval hook and the write handler. */
@@ -45,9 +49,12 @@ export interface SkillWriteOrigin {
   agentId?: string;
 }
 
+type SkillId = { toString(): string };
+
 /** A skill row as far as learning needs it. */
 export interface SkillLearningTarget {
-  _id: { toString(): string };
+  _id: SkillId;
+  author?: SkillId | null;
   learning?: SkillLearningMode | null;
   source?: string | null;
 }
@@ -59,10 +66,12 @@ export interface SkillLearningDeps {
   canEditSkill: (params: { req: ServerRequest; skillId: string }) => Promise<boolean>;
 }
 
-/** Agent-like objects the run admits; only the authoring flag and id matter here. */
-interface LearningAgent {
+/** An initialized agent as far as learning needs it, with its subagents. */
+export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   id?: string;
   skillAuthoringAvailable?: boolean;
+  /** Skills the agent's write handler can resolve by name (its catalog scope). */
+  accessibleSkillIds?: readonly SkillId[];
 }
 
 export interface SkillLearningRun {
@@ -142,9 +151,15 @@ export function resolveSkillLearningRun({
     return undefined;
   }
   const authors = new Set<string>();
-  for (const agent of agents) {
-    if (agent?.skillAuthoringAvailable === true && agent.id) {
+  const scopes = new Map<string, Set<string>>();
+  for (const agent of collectPolicyAgents(agents)) {
+    if (agent.skillAuthoringAvailable === true && agent.id) {
       authors.add(agent.id);
+      const scope = scopes.get(agent.id) ?? new Set<string>();
+      for (const skillId of agent.accessibleSkillIds ?? []) {
+        scope.add(skillId.toString());
+      }
+      scopes.set(agent.id, scope);
     }
   }
   if (authors.size === 0) {
@@ -156,7 +171,7 @@ export function resolveSkillLearningRun({
     state = { config, origin, temporary: isTemporaryTurn(req), ledger: new Map() };
     states.set(req, state);
   }
-  const decide = createDecision({ req, state, deps });
+  const decide = createDecision({ req, state, deps, scopes });
   const admissionHook: HookCallback<'PreToolUse'> = async () => ({ decision: 'ask' });
   return {
     state,
@@ -188,11 +203,30 @@ function createDecision({
   req,
   state,
   deps,
+  scopes,
 }: {
   req: ServerRequest;
   state: SkillLearningState;
   deps: SkillLearningDeps;
+  /** Each authoring agent's resolvable skill ids. */
+  scopes: ReadonlyMap<string, ReadonlySet<string>>;
 }): HookCallback<'PreToolUse'> {
+  /**
+   * Whether the handler could write this row for the agent: the handler resolves a name inside
+   * the agent's scope, or falls back to the caller's own skill of that name. An unknown agent
+   * gets the union of every scope, so the hook can over-ask but never miss a target.
+   */
+  const reachable = (row: SkillLearningTarget, agentId?: string): boolean => {
+    const skillId = row._id.toString();
+    if (row.author != null && row.author.toString() === req.user?.id) {
+      return true;
+    }
+    const scope = agentId != null ? scopes.get(agentId) : undefined;
+    if (scope) {
+      return scope.has(skillId);
+    }
+    return [...scopes.values()].some((ids) => ids.has(skillId));
+  };
   return async (input) => {
     if (!WRITE_TOOL_SET.has(input.toolName)) {
       return {};
@@ -202,6 +236,7 @@ function createDecision({
       return {};
     }
     const id = input.toolUseId;
+    const agentId = input.executingAgentId;
     if (state.temporary) {
       state.ledger.delete(id);
       return { decision: 'deny', reason: 'Skills cannot be changed in a temporary chat' };
@@ -217,6 +252,9 @@ function createDecision({
           if (effectiveLearningMode(row.learning, state.config) === 'off') {
             return;
           }
+          if (!reachable(row, agentId)) {
+            return;
+          }
           const skillId = row._id.toString();
           if (await deps.canEditSkill({ req, skillId })) {
             ids.add(skillId);
@@ -224,10 +262,10 @@ function createDecision({
         }),
       );
       if (ids.size > 0) {
-        return ask(state, id, { name, ids, verdict: 'ask', reason: 'review' });
+        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'review' });
       }
       if (state.config.requireReviewForModelEdits) {
-        return ask(state, id, { name, ids, verdict: 'ask', reason: 'required' });
+        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
       }
       state.ledger.delete(id);
       return {};
@@ -236,7 +274,7 @@ function createDecision({
         tool: input.toolName,
         message: error instanceof Error ? error.name : 'unknown',
       });
-      return ask(state, id, { name, verdict: 'ask', reason: 'unresolved' });
+      return ask(state, id, { name, agentId, verdict: 'ask', reason: 'unresolved' });
     }
   };
 }
@@ -317,7 +355,7 @@ export function authorizeSkillWrite({
     ok: true,
     mode,
     reviewed: true,
-    origin: state?.origin ?? {},
+    origin: { ...state?.origin, ...(entry.agentId != null && { agentId: entry.agentId }) },
     revisions: config.revisions,
   };
 }
@@ -327,5 +365,8 @@ export function canSkillLearningPause(
   req: ServerRequest | undefined,
   agents: ReadonlyArray<LearningAgent | null | undefined>,
 ): boolean {
-  return readConfig(req).enabled && agents.some((agent) => agent?.skillAuthoringAvailable === true);
+  return (
+    readConfig(req).enabled &&
+    collectPolicyAgents(agents).some((agent) => agent.skillAuthoringAvailable === true)
+  );
 }

@@ -7,7 +7,7 @@ import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
-const AGENT = { id: 'agent_a', skillAuthoringAvailable: true };
+const AGENT = { id: 'agent_a', skillAuthoringAvailable: true, accessibleSkillIds: ['skill_1'] };
 
 function makeReq({
   learning = { enabled: true },
@@ -125,6 +125,29 @@ describe('skill learning gate', () => {
     );
     expect(output.decision).toBe('ask');
   });
+  it('ignores a same-named review skill the executing agent cannot reach', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [{ ...AGENT, accessibleSkillIds: ['skill_off'] }],
+      deps: makeDeps([
+        { _id: 'skill_off', learning: 'off', source: 'inline' },
+        { _id: 'skill_other', author: 'user_2', learning: 'review', source: 'inline' },
+      ]),
+    });
+    const input = { ...call('skills/style/SKILL.md'), executingAgentId: 'agent_a' } as Input;
+    expect(await run!.hook(true)(input, new AbortController().signal)).toEqual({});
+  });
+
+  it('gates a skill-authoring subagent even when the primary agent cannot author', () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [
+        { id: 'primary', subagentAgentConfigs: [{ id: 'child', skillAuthoringAvailable: true }] },
+      ],
+      deps: makeDeps([reviewSkill]),
+    });
+    expect(run?.admission[0].agentIds?.has('child')).toBe(true);
+  });
 });
 
 describe('skill write authority', () => {
@@ -162,6 +185,12 @@ describe('skill write authority', () => {
       skill: reviewSkill,
     });
     expect(result).toMatchObject({ ok: true, reviewed: true, mode: 'review' });
+
+    const input = { ...call('skills/style/SKILL.md', 'call_10'), executingAgentId: 'agent_b' };
+    await run!.hook(true)(input as Input, new AbortController().signal);
+    expect(
+      authorizeSkillWrite({ req, toolCallId: 'call_10', name: 'style', skill: reviewSkill }),
+    ).toMatchObject({ ok: true, origin: { agentId: 'agent_b' } });
   });
 
   it('leaves writes to off skills as they are today', () => {
