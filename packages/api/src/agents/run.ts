@@ -87,6 +87,7 @@ import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
+import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
@@ -179,6 +180,7 @@ import { hasModelBoundContentProtection } from '../middleware/modelBoundContent'
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
+import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
@@ -2685,6 +2687,8 @@ export async function createRun({
   runFiles,
   watch,
   sessionReads,
+  sessionSend,
+  sessionSendApproval,
   steering,
   activityLabel,
   activityPhase,
@@ -2816,6 +2820,8 @@ export async function createRun({
   /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
   watch?: { agentId: string; tools: GenericTool[] };
   sessionReads?: SessionTools;
+  sessionSend?: SessionSend;
+  sessionSendApproval?: Parameters<SessionSend['forRun']>[0];
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -3088,6 +3094,23 @@ export async function createRun({
     }
     return pressure;
   };
+  const root = agents[0];
+  const send =
+    hitlCapable &&
+    approvalCard &&
+    !summarizeOnly &&
+    !isTemporary &&
+    !granted &&
+    grantExecution == null &&
+    !eventActorCheckpointing &&
+    registration == null &&
+    sessionSend?.agentId === root.id &&
+    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false &&
+    !root.toolRegistry?.has(SEND_MESSAGE) &&
+    !root.toolDefinitions?.some(({ name }) => name === SEND_MESSAGE) &&
+    !root.tools?.some((item) => item?.name === SEND_MESSAGE)
+      ? sessionSend?.forRun(sessionSendApproval)
+      : undefined;
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -3494,6 +3517,17 @@ export async function createRun({
     ) {
       graphTools = [...(graphTools ?? []), ...sessionReads.tools];
     }
+    if (
+      send != null &&
+      !isSubagent &&
+      agent === agents[0] &&
+      sessionSend?.agentId === agent.id &&
+      !toolRegistry?.has(SEND_MESSAGE) &&
+      !toolDefinitions.some(({ name }) => name === SEND_MESSAGE) &&
+      !tools?.some((item) => item?.name === SEND_MESSAGE)
+    ) {
+      graphTools = [...(graphTools ?? []), send.tool];
+    }
     if (graphTools) {
       /**
        * Typed structurally — not as `AgentInputs['graphTools']` — because the
@@ -3680,7 +3714,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
-    asks: builderApproval.asks,
+    asks: sessionSendApprovalAsks(builderApproval.asks, send && sessionSend),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3742,6 +3776,7 @@ export async function createRun({
       ...(attachedHook ? [{ hook: attachedHook }] : []),
     ],
     nativeEditFileAgentIds,
+    send?.hook,
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   approvalWiring?.hooks.register('PostToolBatch', {

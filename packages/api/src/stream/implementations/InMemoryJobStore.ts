@@ -2165,6 +2165,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
     ) {
       return STEER_ENQUEUE_NOT_RUNNING;
     }
+    if (
+      item.sessionExecutionId != null &&
+      (!usesReceiptSafeProtocol(job) ||
+        job.sessionMessageCapable !== true ||
+        job.providerExecutionId !== item.sessionExecutionId)
+    ) {
+      return STEER_ENQUEUE_NOT_RUNNING;
+    }
     if (!usesReceiptSafeProtocol(job)) {
       return this.enqueueSteerVersioned(streamId, item, wantsPreempt, expectedCreatedAt);
     }
@@ -2202,6 +2210,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     ) {
       delete persisted.quotes;
     }
+    if (item.sessionExecutionId != null) job.sessionMessage = true;
     queue.push(persisted);
     const receipt: SteerReceipt = {
       ...receiptInput,

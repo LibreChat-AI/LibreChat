@@ -65,6 +65,7 @@ const {
   restoreExecutionContext,
   restorePromptTimes,
   collectApprovedToolCalls,
+  sessionSendApprovalEvidence,
   asksEveryUse,
   recoverTurnMessageReference,
   applyForcedRetention,
@@ -1926,6 +1927,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       const resumeClient = () =>
         client.resumeCompletion({
           resumeValue: mapped.resumeValue,
+          sessionSendApproval: sessionSendApprovalEvidence(
+            pendingAction.payload,
+            req.body.decisions,
+          ),
           reviewedToolApprovals: {
             bindings: pendingAction.toolApprovalBindings,
             decisions: req.body.decisions ?? [],

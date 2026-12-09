@@ -84,6 +84,12 @@
     "authConfig": []
   },
   {
+    "name": "Send Message",
+    "pluginKey": "send_message",
+    "description": "Send text to another of your agent chats after your one-time approval.",
+    "authConfig": []
+  },
+  {
     "name": "Ask User",
     "pluginKey": "ask_user_question",
     "description": "Let the agent pause mid-run to ask you a clarifying question and wait for your answer.",

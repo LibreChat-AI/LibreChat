@@ -8,6 +8,7 @@ import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from './hooks';
 import type { MCPToolAlias } from '~/tools/classification';
 import { isHITLEnabled, mapToolApprovalPolicy } from './policy';
+import { SEND_MESSAGE } from '../sessions/contract';
 import { buildToolApprovalHooks } from './hooks';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
@@ -62,6 +63,7 @@ export function buildHITLRunWiring(
   mcpToolAliases: readonly MCPToolAlias[] = [],
   resolvedProgrammaticHooks?: readonly ResolvedToolApprovalHook[],
   nativeEditFileAgentIds: ReadonlySet<string> = new Set(),
+  sessionReview?: HookCallback<'PreToolUse'>,
 ): HITLRunWiring | undefined {
   if (!isHITLEnabled(policy)) {
     return undefined;
@@ -106,6 +108,13 @@ export function buildHITLRunWiring(
   const registeredAliases = new Set(
     aliases.map(({ name, aliasName }) => `${name}\u0000${aliasName}`),
   );
+  if (sessionReview) {
+    registry.register('PreToolUse', {
+      hooks: [
+        (input, signal) => (input.toolName === SEND_MESSAGE ? sessionReview(input, signal) : {}),
+      ],
+    });
+  }
   // Static config-driven policy (mode/allow/deny/ask) — the baseline.
   registry.register('PreToolUse', {
     hooks: [
