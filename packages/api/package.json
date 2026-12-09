@@ -129,7 +129,7 @@
     "@opentelemetry/instrumentation-express": "^0.56.0",
     "@opentelemetry/instrumentation-http": "^0.222.0",
     "@opentelemetry/instrumentation-ioredis": "^0.55.0",
-    "@opentelemetry/instrumentation-mongodb": "^0.60.0",
+    "@opentelemetry/instrumentation-mongodb": "^0.62.0",
     "@opentelemetry/instrumentation-mongoose": "^0.67.0",
     "@opentelemetry/instrumentation-undici": "^0.18.0",
     "@opentelemetry/resources": "^2.6.1",
