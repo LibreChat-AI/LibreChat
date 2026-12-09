@@ -29,4 +29,12 @@ describe('BarChart', () => {
     const tooltip = document.getElementById(slider.getAttribute('aria-describedby') ?? '');
     expect(tooltip).toHaveTextContent('Mon');
   });
+
+  it('stays at the first value when there are no columns to move between', () => {
+    render(chart([]));
+    const slider = screen.getByRole('slider', { name: 'Messages' });
+    fireEvent.focus(slider);
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(slider).toHaveAttribute('aria-valuenow', '0');
+  });
 });

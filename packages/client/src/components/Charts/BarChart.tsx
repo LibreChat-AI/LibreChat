@@ -46,7 +46,8 @@ export const BarChart: React.FC<BarChartProps> = ({
   const count = categories.length;
   /** Indices are held to the columns there are now, so fewer categories never leave the
    *  tooltip or the slider on one that is gone. */
-  const within = (index: number | null) => (index != null && index < count ? index : null);
+  const within = (index: number | null) =>
+    index != null && index >= 0 && index < count ? index : null;
   const [picked, setActive] = React.useState<number | null>(null);
   const active = within(picked);
   /** The column the tooltip stays on while it fades out after the pointer leaves. */
@@ -81,6 +82,9 @@ export const BarChart: React.FC<BarChartProps> = ({
       .join(', ');
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (count === 0) {
+      return;
+    }
     const last = count - 1;
     const back = Math.max(0, (active ?? last + 1) - 1);
     const forward = Math.min(last, (active ?? -1) + 1);
