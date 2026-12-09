@@ -51,6 +51,7 @@ import {
   FileContext,
   FileSources,
   PermissionTypes,
+  RetentionMode,
   AgentCapabilities,
   configSchema,
   setFileConfigRegexCompiler,
@@ -64,7 +65,12 @@ import type {
   FiltersConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
-import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
+import type {
+  RequestBody,
+  ServerRequest,
+  InitializeResultBase,
+  EndpointTokenConfig,
+} from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
 import type { InitializeAgentDbMethods } from '../initialize';
 import type { CodeExecutionContext } from '../execution';
@@ -9337,5 +9343,63 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     const projectCall = calls.find((c) => c.files.some((f) => f.file_id === projectFile.file_id));
     expect(convCall?.consumedBytes).toBe(8000);
     expect(projectCall?.consumedBytes).toBe(13000);
+  });
+});
+
+describe('initializeAgent — inline memory on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode; runtimeOnly?: boolean };
+
+  async function inlineMemory({ isTemporary, retentionMode, runtimeOnly }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [Tools.memory];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    const body = { isTemporary } as RequestBody;
+    Object.assign(req, { body, config: appConfig });
+    const context = runtimeOnly
+      ? { runtime: { user: req.user, appConfig, requestBody: body, turnStartedAt: Date.now() } }
+      : { req, res };
+    const result = await initializeAgent(
+      {
+        ...context,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+        memoryAvailable: true,
+      },
+      db,
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      tools: names.filter((name) => name === 'set_memory' || name === 'delete_memory'),
+      registered: result.memoryToolsRegistered,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }],
+    ['a normal turn without a request', { runtimeOnly: true }],
+  ])('registers set_memory and delete_memory for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({
+      tools: ['set_memory', 'delete_memory'],
+      registered: true,
+    });
+  });
+
+  it.each([
+    ['a temporary chat', { isTemporary: true }],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+    [
+      'forced ephemeral retention without a request',
+      { retentionMode: RetentionMode.EPHEMERAL, runtimeOnly: true },
+    ],
+  ])('registers no memory tool for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({ tools: [], registered: false });
   });
 });

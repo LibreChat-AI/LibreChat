@@ -43,7 +43,6 @@ export * from './roles';
 export * from './types';
 export * from './types/agents';
 export * from './types/responseAccounting';
-export * from './types/assistants';
 export * from './types/content';
 export * from './types/tools';
 export * from './types/files';
@@ -59,6 +58,7 @@ export * from './types/graph';
 export * from './types/insights';
 export * from './types/traces';
 export * from './types/transport';
+export * from './handoff';
 export type {
   OutputTextProtectionPolicy,
   OutputProtectionConfig,
@@ -86,6 +86,8 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  chatResume,
+  fixedScheduleStream,
   sharedFileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
@@ -122,6 +124,7 @@ export * from './approval';
 export * from './types/channels';
 export * from './types/responseReview';
 export * from './types/channelIdentity';
+export * from './channelProvider';
 export * from './channelLink';
 export * from './types/channelFeedback';
 export * from './types/channelRuns';
@@ -138,3 +141,6 @@ export * from './agents/references';
 export * from './compactionHistory';
 export * from './playground';
 export * from './memory';
+export * from './types/discord';
+
+export * from './protectionPolicy';

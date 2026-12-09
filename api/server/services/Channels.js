@@ -35,6 +35,7 @@ const {
 } = require('./Responses');
 
 const responseStorage = createResponseStorage(mongoose, {
+  ...db.fixedScheduleWrites,
   getMCPAppMessageBudget: db.getMCPAppMessageBudget,
 });
 const getChannelConfig = policy.config;
@@ -105,6 +106,8 @@ const cleanup = createChannelCleanupRuntime({
 });
 const identityHandlers = createChannelIdentityHandlers({
   identity: authority.identity,
+  discord: require('./DiscordControl').browser,
+  personal: require('./DiscordControl').personal,
   guard: handlers.service,
 });
 const feedback = createChannelFeedbackRuntime({

@@ -1,4 +1,4 @@
-import type { Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { expect, test } from '../fixtures';
 import { openChatHistory } from './sidebar';
 
@@ -73,6 +73,22 @@ function makeSyntheticProjects(count: number): SyntheticProject[] {
   });
 }
 
+/** The projects list scrolls inside the page column, not the whole page. */
+async function scrollProjectsToEnd(page: Page) {
+  await page
+    .getByRole('main')
+    .getByRole('list', { name: 'Your projects' })
+    .evaluate((list) => {
+      let node = list.parentElement;
+      while (node && !/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+        node = node.parentElement;
+      }
+      if (node) {
+        node.scrollTop = node.scrollHeight;
+      }
+    });
+}
+
 async function fulfillJson(route: Route, status: number, body: unknown) {
   await route.fulfill({
     status,
@@ -97,22 +113,20 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     const firstItem = list.getByRole('listitem').first();
     await expect(firstItem).toHaveAttribute('aria-setsize', '1010');
-    const mountedArticles = await page.locator('main article').count();
+    const mountedArticles = await page.locator('main [role="listitem"] > div').count();
     expect(mountedArticles).toBeGreaterThan(0);
     expect(mountedArticles).toBeLessThan(60);
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     // Scroll to the bottom and verify the final project mounts cleanly.
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await scrollProjectsToEnd(page);
     await expect(
-      page.locator('main article').filter({ hasText: 'Synthetic Project 1010' }),
+      page.locator('main [role="listitem"] > div').filter({ hasText: 'Synthetic Project 1010' }),
     ).toBeVisible();
 
     // Sidebar caps inline project rows to 5 and provides an All projects path.
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     if ((await projectsToggle.getAttribute('aria-expanded')) === 'false') {
       await projectsToggle.click();
@@ -154,7 +168,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     failInitial = false;
     await mainAlert.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect(page.locator('main article').first()).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('main [role="listitem"] > div').first()).toBeVisible({
+      timeout: 15000,
+    });
     await expect(mainAlert).toHaveCount(0);
 
     // Mid-list cursor failure keeps page-1 cards and retries page 2 on demand.
@@ -175,25 +191,21 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    await expect(page.locator('main article').first()).toBeVisible();
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await expect(page.locator('main [role="listitem"] > div').first()).toBeVisible();
+    await scrollProjectsToEnd(page);
     const page2Alert = page
       .getByRole('main')
       .getByRole('alert')
       .filter({ hasText: 'Could not load projects' });
     await expect(page2Alert).toBeVisible({ timeout: 25000 });
-    expect(await page.locator('main article').count()).toBeGreaterThan(0);
+    expect(await page.locator('main [role="listitem"] > div').count()).toBeGreaterThan(0);
 
     failPage2 = false;
     await page2Alert.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page2Alert).toHaveCount(0, { timeout: 15000 });
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await scrollProjectsToEnd(page);
     await expect(
-      page.locator('main article').filter({ hasText: 'Synthetic Project 36' }),
+      page.locator('main [role="listitem"] > div').filter({ hasText: 'Synthetic Project 36' }),
     ).toBeVisible();
 
     // Workspace distinguishes HTTP 500 (retryable) from HTTP 404 (not found).
@@ -226,7 +238,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.setViewportSize({ width: 320, height: 568 });
     await page.goto('/projects', { timeout: 15000 });
-    await expect(page.locator('main article').first()).toBeVisible();
+    await expect(page.locator('main [role="listitem"] > div').first()).toBeVisible();
 
     for (const variant of [
       { fontSize: '24px', dir: 'ltr' },
@@ -241,7 +253,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
       const geometry = await page.evaluate(() => {
         const main = document.querySelector('main');
-        const card = document.querySelector('main article');
+        const card = document.querySelector('main [role="listitem"] > div');
         const moreBtn = card?.querySelector('button[aria-label="More options"]');
         const cardRect = card?.getBoundingClientRect();
         const moreRect = moreBtn?.getBoundingClientRect();
@@ -294,10 +306,10 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    const firstCard = page.locator('main article').first();
+    const firstCard = page.locator('main [role="listitem"] > div').first();
     await expect(firstCard).toContainText('1,284 chats');
     await expect(firstCard).toContainText('Nov 28, 2026');
-    const secondCard = page.locator('main article').nth(1);
+    const secondCard = page.locator('main [role="listitem"] > div').nth(1);
     await expect(secondCard).toContainText('1 chat');
     await expect(page.getByRole('main')).not.toContainText('1970');
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
@@ -342,7 +354,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    const card = page.locator('main article').filter({ hasText: 'Synthetic Project 4' });
+    const card = page
+      .locator('main [role="listitem"] > div')
+      .filter({ hasText: 'Synthetic Project 4' });
     const trigger = card.getByRole('button', { name: 'More options', exact: true });
     await trigger.focus();
     await page.keyboard.press('Enter');
@@ -364,7 +378,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toBeHidden();
     const renamedCard = page
-      .locator('main article')
+      .locator('main [role="listitem"] > div')
       .filter({ hasText: 'Synthetic Project 4 Renamed' });
     await expect(renamedCard).toBeVisible();
 
@@ -396,7 +410,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.goto('/c/new', { timeout: 15000 });
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     const sidebarSection = projectsToggle.locator(
       'xpath=ancestor::div[contains(@class,"group/section")]',

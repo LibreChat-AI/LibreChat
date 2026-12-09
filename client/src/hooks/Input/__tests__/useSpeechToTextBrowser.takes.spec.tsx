@@ -19,6 +19,8 @@ jest.mock('react-speech-recognition/lib/NativeSpeechRecognition', () => {
 
     start() {}
 
+    addEventListener() {}
+
     stop() {
       Promise.resolve().then(() => this.onend?.());
     }

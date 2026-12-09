@@ -48,13 +48,6 @@ describe('file content inspection policy', () => {
     expect(
       canInspectUploadExtractedTextAfterProcessing({
         ...baseInput,
-        endpoint: 'assistants',
-        mimeType: 'application/pdf',
-      }),
-    ).toBe(false);
-    expect(
-      canInspectUploadExtractedTextAfterProcessing({
-        ...baseInput,
         toolResource: EToolResources.file_search,
         mimeType: 'application/pdf',
       }),

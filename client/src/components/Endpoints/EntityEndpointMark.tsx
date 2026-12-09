@@ -1,13 +1,8 @@
 import { Feather } from 'lucide-react';
-import { Sparkles } from '@librechat/client';
 import { EModelEndpoint } from 'librechat-data-provider';
 
 export function isEntityEndpoint(endpoint?: string | null): boolean {
-  return (
-    endpoint === EModelEndpoint.agents ||
-    endpoint === EModelEndpoint.assistants ||
-    endpoint === EModelEndpoint.azureAssistants
-  );
+  return endpoint === EModelEndpoint.agents;
 }
 
 export function EntityEndpointMark({
@@ -19,10 +14,6 @@ export function EntityEndpointMark({
 }) {
   if (endpoint === EModelEndpoint.agents) {
     return <Feather className={className} aria-hidden="true" />;
-  }
-
-  if (endpoint === EModelEndpoint.assistants || endpoint === EModelEndpoint.azureAssistants) {
-    return <Sparkles className={className} aria-hidden="true" />;
   }
 
   return null;

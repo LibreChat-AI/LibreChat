@@ -1,6 +1,10 @@
 import { tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
-import { beginPrimaryAgentAccess, takeAuthorizedPrimaryAgent } from './authorized';
+import {
+  beginPrimaryAgentAccess,
+  takeAuthorizedPrimaryAgent,
+  takeBoundedPrimaryAgent,
+} from './authorized';
 
 const agent = {
   id: 'agent_A',
@@ -33,6 +37,29 @@ describe('primary agent authorization handoff', () => {
       expect(takeAuthorizedPrimaryAgent({ ...req }, agent.id)).toBeUndefined();
       expect(takeAuthorizedPrimaryAgent(req, agent.id)).toBe(agent);
       expect(takeAuthorizedPrimaryAgent(req, agent.id)).toBeUndefined();
+    });
+  });
+
+  it('passes the loaded proof to the bounded sender exactly once', () => {
+    scoped(() => {
+      const req = request();
+      beginPrimaryAgentAccess(req)(agent.id, agent);
+      expect(takeAuthorizedPrimaryAgent(req, agent.id, true)).toBe(agent);
+      expect(takeBoundedPrimaryAgent({ ...req }, agent.id)).toBeUndefined();
+      expect(takeBoundedPrimaryAgent(req, agent.id)).toBe(agent);
+      expect(takeBoundedPrimaryAgent(req, agent.id)).toBeUndefined();
+    });
+  });
+
+  it('invalidates a loaded proof when authority changes', () => {
+    scoped(() => {
+      const req = request();
+      beginPrimaryAgentAccess(req)(agent.id, agent);
+      expect(takeAuthorizedPrimaryAgent(req, agent.id, true)).toBe(agent);
+      req.user.role = 'changed';
+      expect(takeBoundedPrimaryAgent(req, agent.id)).toBeUndefined();
+      req.user.role = 'USER';
+      expect(takeBoundedPrimaryAgent(req, agent.id)).toBeUndefined();
     });
   });
 

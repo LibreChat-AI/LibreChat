@@ -46,8 +46,11 @@ async function openRail(page: Page, theme: ThemeChoice, mode: Mode) {
   const selected = page.locator('[data-testid^="nav-panel-"][aria-pressed="true"]');
   await expect(selected).toHaveCount(1);
   await expect(selected).toBeVisible();
+  /** Projects opens its own page instead of a panel, so it never takes the selected state. */
   const idleId = await page
-    .locator('[data-testid^="nav-panel-"][aria-pressed="false"]')
+    .locator(
+      '[data-testid^="nav-panel-"][aria-pressed="false"]:not([data-testid="nav-panel-projects"])',
+    )
     .first()
     .getAttribute('data-testid');
   const idle = page.getByTestId(idleId ?? '');

@@ -30,12 +30,14 @@ import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
 import SettingsConnections from '~/components/Events/SettingsConnections';
+import SavedMemories from '~/components/SidePanel/Memories/SavedMemories';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
+import DiscordSettings from '~/components/Channels/discord/Settings';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import SidebarContent from '../SettingsTabs/General/SidebarContent';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
@@ -71,7 +73,7 @@ import MemoryToggle from './MemoryToggle';
 import DisplayName from './DisplayName';
 import store from '~/store';
 
-const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
+const { GENERAL, CHAT, SPEECH, DATA, MEMORIES, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
   // General · Appearance
@@ -675,15 +677,24 @@ export const registry: SettingEntry[] = [
     Component: CacheTTSSwitch,
   },
 
-  // Data controls · Memory
+  // Memories
   {
     id: 'referenceSavedMemories',
-    tab: DATA,
+    tab: MEMORIES,
     section: 'memory',
     labelKey: 'com_ui_reference_saved_memories',
     keywords: ['memory', 'personalization'],
     show: (ctx) => ctx.hasMemoryOptOut,
     Component: MemoryToggle,
+  },
+  {
+    id: 'savedMemories',
+    tab: MEMORIES,
+    section: 'saved',
+    labelKey: 'com_ui_memories',
+    keywords: ['memory', 'remember', 'saved', 'usage', 'personalization'],
+    show: (ctx) => ctx.hasMemoryAccess,
+    Component: SavedMemories,
   },
   // Data controls · Code execution
   {
@@ -848,6 +859,15 @@ export const registry: SettingEntry[] = [
   },
   // Account · Connected accounts
   {
+    id: 'discordApplications',
+    tab: ACCOUNT,
+    section: 'connections',
+    labelKey: 'com_ui_discord_applications',
+    keywords: ['discord', 'application', 'bot', 'guild', 'commands', 'server'],
+    show: (ctx) => ctx.discordManagement === true,
+    Component: DiscordSettings,
+  },
+  {
     id: 'slackWorkspaces',
     tab: ACCOUNT,
     section: 'connections',
@@ -860,7 +880,7 @@ export const registry: SettingEntry[] = [
     tab: ACCOUNT,
     section: 'connections',
     labelKey: 'com_ui_channel_link_personal',
-    keywords: ['slack', 'channel', 'identity', 'link', 'revoke'],
+    keywords: ['slack', 'discord', 'channel', 'identity', 'link', 'revoke'],
     Component: LinksSettings,
   },
   {

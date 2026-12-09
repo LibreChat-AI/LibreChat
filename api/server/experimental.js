@@ -41,6 +41,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -630,6 +631,7 @@ if (cluster.isMaster) {
     });
 
     indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+    indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(
@@ -752,7 +754,6 @@ if (cluster.isMaster) {
     app.use('/api/balance', routes.balance);
     app.use('/api/models', routes.models);
     app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
-    app.use('/api/assistants', routes.assistants);
     app.use('/api/files', await routes.files.initialize());
     app.use(
       '/images/',

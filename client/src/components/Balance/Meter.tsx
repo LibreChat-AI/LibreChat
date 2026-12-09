@@ -3,38 +3,39 @@ import { useTimeTick } from '@librechat/chat/react';
 import { Progress, Skeleton } from '@librechat/client';
 import type { BalanceSummary, BalanceTone, CurrencyConfig } from '~/utils';
 import type { BalanceState } from '~/hooks/useBalanceSummary';
-import { formatBalanceAmount, formatResetDate, formatTimeUntil } from '~/utils/balance';
+import {
+  formatBalanceAmount,
+  formatResetDate,
+  formatTimeUntil,
+  usageFigure,
+} from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
 
 export const TONE_TEXT: Record<BalanceTone, string> = {
   normal: 'text-text-primary',
-  warning: 'text-text-warning',
-  danger: 'text-text-destructive',
+  warning: 'text-status-warning',
+  danger: 'text-status-error',
 };
 
-const TONE_VARIANT = {
+export const TONE_VARIANT = {
   normal: 'default',
   warning: 'warning',
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What is left, in the unit the deployment chose to show; null when the allowance is unknown. */
-export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
+/** What has been used, in the unit the deployment chose to show (what remains without an
+ *  allowance, or above it). `compact` shortens an amount too long for a glance. */
+export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig, compact = false) {
   const localize = useLocalize();
-  const { display, credits, usedPercent } = summary;
-  if (display === 'percent') {
-    return usedPercent == null
-      ? null
-      : { value: `${100 - usedPercent}%`, unit: localize('com_ui_usage_left') };
+  const figure = usageFigure(summary, currency, compact);
+  if (figure == null) {
+    return null;
   }
-  return {
-    value: formatBalanceAmount(credits, display, currency),
-    unit: localize(display === 'credits' ? 'com_ui_usage_credits_left' : 'com_ui_usage_left'),
-  };
+  return { value: figure.value, unit: localize(figure.unit) };
 }
 
-function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
+export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): string {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   /** Re-render once a minute so "in 5 minutes" counts down while the view stays open */
@@ -73,9 +74,17 @@ function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig): stri
     : localize('com_ui_balance_refill_amount_when_empty', { 0: amount });
 }
 
-function Reading({ summary, currency }: { summary: BalanceSummary; currency?: CurrencyConfig }) {
+function Reading({
+  summary,
+  currency,
+  compact,
+}: {
+  summary: BalanceSummary;
+  currency?: CurrencyConfig;
+  compact?: boolean;
+}) {
   const localize = useLocalize();
-  const figure = useFigure(summary, currency);
+  const figure = useFigure(summary, currency, compact);
   const refill = useRefillText(summary, currency);
   const { tone, usedPercent } = summary;
   return (
@@ -85,8 +94,13 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
           {localize('com_ui_balance_usage_unavailable')}
         </p>
       ) : (
-        <p className="flex items-baseline gap-1.5" data-testid="balance-value">
-          <span className={cn('text-2xl font-semibold tabular-nums', TONE_TEXT[tone])}>
+        <p className="flex flex-wrap items-baseline gap-x-1.5" data-testid="balance-value">
+          <span
+            className={cn(
+              'min-w-0 text-2xl font-semibold wrap-anywhere tabular-nums',
+              TONE_TEXT[tone],
+            )}
+          >
             {figure.value}
           </span>{' '}
           <span className="text-text-secondary text-sm">{figure.unit}</span>
@@ -101,10 +115,7 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
         />
       )}
       <p
-        className={cn(
-          'text-xs',
-          tone === 'danger' ? 'text-text-destructive' : 'text-text-secondary',
-        )}
+        className={cn('text-xs', tone === 'danger' ? 'text-status-error' : 'text-text-secondary')}
         data-testid="balance-refill"
       >
         {tone === 'danger' ? localize('com_ui_balance_empty_refill', { 0: refill }) : refill}
@@ -113,14 +124,17 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
   );
 }
 
-/** One figure, a thin bar and a line on the reset; the sidebar card and Settings both show it. */
+/** One figure, a thin bar and a line on the reset; the sidebar card and Settings both show it.
+ *  The sidebar passes `compact` to read a billion credits short; Settings keeps the exact one. */
 export default function Meter({
   state,
   currency,
+  compact,
   className,
 }: {
   state: BalanceState;
   currency?: CurrencyConfig;
+  compact?: boolean;
   className?: string;
 }) {
   const localize = useLocalize();
@@ -147,7 +161,9 @@ export default function Meter({
           {localize('com_ui_balance_error')}
         </p>
       )}
-      {state.status === 'success' && <Reading summary={state.summary} currency={currency} />}
+      {state.status === 'success' && (
+        <Reading summary={state.summary} currency={currency} compact={compact} />
+      )}
     </div>
   );
 }

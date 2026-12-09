@@ -34,9 +34,10 @@
  * This is the stateless shape OpenAI defines: no run is suspended, nothing is
  * checkpointed, and no per-caller state is held between the two requests.
  *
- * The handoff needs the client call to be the turn's only call, so each tool's
- * description asks the model for that shape, and a batch that mixes one with a
- * server tool is answered with the same instruction rather than executed.
+ * The handoff needs every call of the turn to be the caller's, so a run that
+ * also has server tools asks the model to call each client tool on its own, and
+ * a batch that mixes one with a server tool is answered with the same
+ * instruction rather than executed.
  */
 import { logger } from '@librechat/data-schemas';
 import type {
@@ -239,6 +240,21 @@ export interface RunStepHandler {
   handle: (event: string, data: unknown, metadata?: unknown, graph?: StandardGraph) => void;
 }
 
+/** Marks the calls to a caller-declared tool as invoked, so the turn can route to END. */
+function markClientToolCalls(
+  graph: StandardGraph,
+  calls: Array<{ id?: string; name?: string }> | undefined,
+  clientToolNames: Set<string>,
+): void {
+  const invoked = graph.invokedToolIds ?? new Set<string>();
+  for (const call of calls ?? []) {
+    if (call?.id != null && call.id !== '' && clientToolNames.has(call.name ?? '')) {
+      invoked.add(call.id);
+    }
+  }
+  graph.invokedToolIds = invoked;
+}
+
 /**
  * Wraps the run-step handler so that a call to a caller-declared tool ends the
  * run instead of being executed on the server.
@@ -257,6 +273,12 @@ export interface RunStepHandler {
  * they precede routing. That second ordering is the one part of the mechanism
  * unit tests cannot prove — it needs an integration test against the pinned SDK
  * build.
+ *
+ * Only the first call of a streamed batch is certain to arrive here. The SDK
+ * keys its run steps on `invokedToolIds.size`, so the first mark moves every
+ * later chunk of the turn onto a fresh step, and the calls that follow arrive as
+ * `on_run_step_delta` alone. {@link createClientToolRunStepDeltaHandler} marks
+ * those.
  *
  * `toolsCondition` marks a turn invoked only when *every* call on it is, so a
  * model that calls a client tool and a server tool in the same batch still
@@ -283,17 +305,41 @@ export function createClientToolRunStepHandler({
       const stepData = data as {
         stepDetails?: { tool_calls?: Array<{ id?: string; name?: string }> };
       };
-      const invoked = graph.invokedToolIds ?? new Set<string>();
-      for (const toolCall of stepData?.stepDetails?.tool_calls ?? []) {
-        if (
-          toolCall?.id != null &&
-          toolCall.id !== '' &&
-          clientToolNames.has(toolCall.name ?? '')
-        ) {
-          invoked.add(toolCall.id);
-        }
+      markClientToolCalls(graph, stepData?.stepDetails?.tool_calls, clientToolNames);
+    },
+  };
+}
+
+/**
+ * Wraps the run-step delta handler so a call announced only by a delta is marked
+ * like one announced by a run step.
+ *
+ * A streamed chunk that opens a call carries its `id` and `name` together, and
+ * for every call after the first of a batch that chunk is the only place they
+ * appear: see {@link createClientToolRunStepHandler}. A chunk that continues a
+ * call carries neither and is ignored. The delegate runs first, so the call has
+ * its `function_call` item before it is marked.
+ */
+export function createClientToolRunStepDeltaHandler({
+  delegate,
+  clientToolNames,
+}: {
+  delegate: RunStepHandler;
+  clientToolNames: Set<string>;
+}): RunStepHandler {
+  if (clientToolNames.size === 0) {
+    return delegate;
+  }
+  return {
+    handle: (event, data, metadata, graph) => {
+      delegate.handle(event, data, metadata, graph);
+      if (graph == null) {
+        return;
       }
-      graph.invokedToolIds = invoked;
+      const deltaData = data as {
+        delta?: { tool_calls?: Array<{ id?: string; name?: string }> };
+      };
+      markClientToolCalls(graph, deltaData?.delta?.tool_calls, clientToolNames);
     },
   };
 }
@@ -416,6 +462,7 @@ export interface ClientToolHandoff {
    */
   clientToolNames: ReadonlySet<string>;
   wrapRunStep: (delegate: RunStepHandler) => RunStepHandler;
+  wrapRunStepDelta: (delegate: RunStepHandler) => RunStepHandler;
   wrapToolExecute: (
     delegate: ToolExecuteHandler,
     onDeferred?: (callId: string, output: string) => void,
@@ -454,6 +501,7 @@ export function createClientToolHandoff({
       appliedTools: [],
       clientToolNames: new Set<string>(),
       wrapRunStep: identity,
+      wrapRunStepDelta: identity,
       wrapToolExecute: identity,
     };
   }
@@ -472,6 +520,7 @@ export function createClientToolHandoff({
       appliedTools: [],
       clientToolNames: new Set<string>(),
       wrapRunStep: identity,
+      wrapRunStepDelta: identity,
       wrapToolExecute: identity,
       error:
         `function tool name is already provided by this agent: ${shadowed.join(', ')}; ` +
@@ -486,6 +535,8 @@ export function createClientToolHandoff({
       .map(({ strict: _strict, ...applied }) => applied),
     clientToolNames: names,
     wrapRunStep: (delegate) => createClientToolRunStepHandler({ delegate, clientToolNames: names }),
+    wrapRunStepDelta: (delegate) =>
+      createClientToolRunStepDeltaHandler({ delegate, clientToolNames: names }),
     wrapToolExecute: (delegate, onDeferred) =>
       createClientToolExecuteHandler({ delegate, clientToolNames: names, responseId, onDeferred }),
   };

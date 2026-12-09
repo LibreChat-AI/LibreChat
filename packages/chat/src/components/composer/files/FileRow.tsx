@@ -24,7 +24,6 @@ export type FileRowProps = {
   setFiles: Dispatch<SetStateAction<Map<string, ExtendedFile>>>;
   setFilesLoading?: Dispatch<SetStateAction<boolean>>;
   fileFilter?: (file: ExtendedFile) => boolean;
-  assistant_id?: string;
   agent_id?: string;
   tool_resource?: EToolResources;
   index?: number;
@@ -46,7 +45,6 @@ export default function FileRow({
   setFiles,
   abortUpload,
   setFilesLoading,
-  assistant_id,
   agent_id,
   tool_resource,
   index,
@@ -64,7 +62,7 @@ export default function FileRow({
   );
 
   const { useDeleteFile, getPreviewUrl } = useFilesHost();
-  const deleteFile = useDeleteFile({ agent_id, assistant_id, tool_resource, index });
+  const deleteFile = useDeleteFile({ agent_id, tool_resource, index });
 
   useEffect(() => {
     if (!setFilesLoading) return;

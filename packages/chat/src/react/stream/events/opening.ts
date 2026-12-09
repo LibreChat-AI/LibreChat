@@ -10,7 +10,6 @@ import type { EventHandlerContext } from './context';
 import { hasRealTitle, MESSAGE_UPDATE_INTERVAL, buildCreatedInitialResponse } from '../../../core';
 export type TSyncData = {
   sync: boolean;
-  thread_id: string;
   messages?: TMessage[];
   requestMessage: TMessage;
   responseMessage: TMessage;
@@ -103,7 +102,7 @@ export default function useTurnHandlers(ctx: EventHandlerContext): TurnHandlers 
 
   const syncHandler = useCallback(
     (data: TSyncData, submission: EventSubmission) => {
-      const { conversationId, thread_id, responseMessage, requestMessage } = data;
+      const { conversationId, responseMessage, requestMessage } = data;
       const { initialResponse, messages: _messages, userMessage, isTemporary = false } = submission;
       drafts.adopt(submission.conversation, conversationId, runIndex);
       /** Swap the optimistic user row for the server-stamped one IN PLACE.
@@ -142,7 +141,6 @@ export default function useTurnHandlers(ctx: EventHandlerContext): TurnHandlers 
             ...prevState,
             ...acknowledgedCodeEnvironment(prevState, submission),
             conversationId,
-            thread_id,
             ...titleState,
             messages: [requestMessage.messageId, responseMessage.messageId],
           }) as TConversation;
@@ -167,7 +165,6 @@ export default function useTurnHandlers(ctx: EventHandlerContext): TurnHandlers 
             ...prevState,
             ...acknowledgedCodeEnvironment(prevState, submission),
             conversationId,
-            thread_id,
             messages: [requestMessage.messageId, responseMessage.messageId],
           }) as TConversation;
           return update;

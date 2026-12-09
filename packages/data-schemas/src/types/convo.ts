@@ -277,6 +277,7 @@ export interface PlaygroundPublication {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
   playgroundReceipt?: {
@@ -287,6 +288,8 @@ export interface IConversation extends Document {
     action: string;
     base: string | null;
   };
+  fixedScheduleHold?: string;
+  fixedScheduleClaim?: string;
   messageHistoryRevision?: string;
   messageDeletionInProgress?: string;
   conversationId: string;
@@ -325,6 +328,8 @@ export interface IConversation extends Document {
   imageDetail?: string;
   agent_id?: string;
   codeApprovalMode?: CodeApprovalMode;
+  /** When the owner last chose `codeApprovalMode` outside a turn; server-written only. */
+  codeApprovalModeChangedAt?: Date;
   /** Private fence advanced when an admitted generation reads its decision. */
   codeEnvironmentRevision?: number;
   codeEnvironmentMode?: CodeEnvironmentMode;
@@ -363,7 +368,6 @@ export interface IConversation extends Document {
   agentEventActorLegacyTurn?: IAgentEventActorLegacyTurn;
   /** Private current suspended invocation; see {@link IAgentEventActorSuspension}. */
   agentEventActorSuspension?: IAgentEventActorSuspension;
-  assistant_id?: string;
   instructions?: string;
   stop?: string[];
   isArchived?: boolean;

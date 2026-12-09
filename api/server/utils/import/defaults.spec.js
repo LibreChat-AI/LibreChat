@@ -1,9 +1,14 @@
 const { EModelEndpoint, openAISettings, anthropicSettings } = require('librechat-data-provider');
 
 const mockGetModelsConfig = jest.fn();
+const mockGetEndpointsConfig = jest.fn();
 
 jest.mock('~/server/controllers/ModelController', () => ({
   getModelsConfig: (...args) => mockGetModelsConfig(...args),
+}));
+
+jest.mock('~/server/services/Config', () => ({
+  getEndpointsConfig: (...args) => mockGetEndpointsConfig(...args),
 }));
 
 jest.mock('@librechat/data-schemas', () => {
@@ -145,6 +150,34 @@ describe('resolveImportDefaultEndpoint', () => {
     expect(result).toEqual({ endpoint: EModelEndpoint.anthropic, model: 'claude-opus-4-7' });
   });
 
+  // The models catalog also lists built-in providers the deployment never set up.
+  it('skips an endpoint the deployment does not serve to the user', async () => {
+    mockGetModelsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.openAI]: ['gpt-4o'],
+      [EModelEndpoint.anthropic]: ['claude-opus-4-7'],
+    });
+    mockGetEndpointsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.agents]: {},
+      [EModelEndpoint.anthropic]: {},
+    });
+
+    const result = await resolveImportDefaultEndpoint({ requestUserId: 'user-1' });
+
+    expect(result).toEqual({ endpoint: EModelEndpoint.anthropic, model: 'claude-opus-4-7' });
+  });
+
+  it('keeps the models config choice when the served endpoints cannot be read', async () => {
+    mockGetModelsConfig.mockResolvedValueOnce({
+      [EModelEndpoint.openAI]: ['gpt-4o'],
+      [EModelEndpoint.anthropic]: ['claude-opus-4-7'],
+    });
+    mockGetEndpointsConfig.mockRejectedValueOnce(new Error('boom'));
+
+    const result = await resolveImportDefaultEndpoint({ requestUserId: 'user-1' });
+
+    expect(result).toEqual({ endpoint: EModelEndpoint.openAI, model: 'gpt-4o' });
+  });
+
   it('selects a custom endpoint when no preferred endpoint has models', async () => {
     mockGetModelsConfig.mockResolvedValueOnce({
       'my-custom': ['custom-model-1'],
@@ -157,8 +190,8 @@ describe('resolveImportDefaultEndpoint', () => {
 
   it('skips stateful assistant endpoints and selects a stateless one', async () => {
     mockGetModelsConfig.mockResolvedValueOnce({
-      [EModelEndpoint.assistants]: ['gpt-4o'],
-      [EModelEndpoint.azureAssistants]: ['gpt-4o'],
+      assistants: ['gpt-4o'],
+      azureAssistants: ['gpt-4o'],
       'my-custom': ['custom-model-1'],
     });
 
@@ -169,8 +202,8 @@ describe('resolveImportDefaultEndpoint', () => {
 
   it('falls back to OpenAI defaults when only assistant endpoints expose models', async () => {
     mockGetModelsConfig.mockResolvedValueOnce({
-      [EModelEndpoint.assistants]: ['gpt-4o'],
-      [EModelEndpoint.azureAssistants]: ['gpt-4o'],
+      assistants: ['gpt-4o'],
+      azureAssistants: ['gpt-4o'],
     });
 
     const result = await resolveImportDefaultEndpoint({ requestUserId: 'user-1' });

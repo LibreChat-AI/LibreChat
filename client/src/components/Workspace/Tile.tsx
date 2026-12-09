@@ -43,8 +43,8 @@ export function Tile({
   /** A line under the description, such as a date or a count. */
   meta?: ReactNode;
   /** Controls of the item's own, such as edit and delete, laid over the tile's last line (which
-   *  keeps clear of them). A tile that holds controls is not itself a target, so give it
-   *  neither `to` nor `onClick`. */
+   *  keeps clear of them). On a tile that also opens they sit beside its target, never inside
+   *  it, so each stays its own stop in the tab order. */
   actions?: ReactNode;
   /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
   actionsGutter?: string;
@@ -102,7 +102,7 @@ export function Tile({
           <span className="mt-1 flex min-w-0 justify-start">
             <span
               /* Clipped to one line, so the whole text shows on hover; a reader whose
-                 tile offers no other way in, such as a memory without edit access, still sees it. */
+                 tile offers no other way in, such as an item without edit access, still sees it. */
               dir="auto"
               title={description}
               className="text-text-secondary max-w-full truncate text-xs leading-relaxed"
@@ -111,10 +111,10 @@ export function Tile({
             </span>
           </span>
         ) : (
-          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed">
+          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere">
             <bdi
               /* Clipped to two lines, so the whole text shows on hover; a reader whose
-                 tile offers no other way in, such as a memory without edit access, still sees it. */
+                 tile offers no other way in, such as an item without edit access, still sees it. */
               dir="auto"
               title={description}
             >
@@ -153,7 +153,7 @@ export function Tile({
     );
   }
   return (
-    <div className="border-border-light flex rounded-2xl border">
+    <div className="border-border-light relative flex rounded-2xl border">
       {to != null ? (
         <OverflowTooltip
           description={title}
@@ -180,6 +180,7 @@ export function Tile({
           }
         />
       )}
+      {actions != null && <div className="absolute inset-e-2 bottom-2">{actions}</div>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import {
   Constants,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveSpecUserToggles,
 } from 'librechat-data-provider';
 import type { AgentQueuedTurnEphemeralRun, IUser } from '@librechat/data-schemas';
@@ -23,7 +23,7 @@ export interface EphemeralRunRequestBody {
 
 /**
  * The run a model-only chat's request starts, as a queued turn behind it
- * replays it; undefined for a saved agent or an Assistants endpoint.
+ * replays it; undefined for a saved agent or a retired endpoint.
  * `modelSpecs` is the app config's list, which resolves the tools a spec turns
  * on by default, the same way the run's loader resolves them.
  */
@@ -37,7 +37,7 @@ export function toEphemeralRun(
     typeof endpoint !== 'string' ||
     endpoint === '' ||
     isAgentsEndpoint(endpoint) ||
-    isAssistantsEndpoint(endpoint)
+    isRetiredEndpoint(endpoint)
   ) {
     return undefined;
   }

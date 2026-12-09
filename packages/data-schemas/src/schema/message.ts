@@ -5,6 +5,7 @@ import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -162,9 +163,6 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: [{ type: mongoose.Schema.Types.Mixed }],
       default: undefined,
       meiliIndex: true,
-    },
-    thread_id: {
-      type: String,
     },
     /* frontend components */
     iconURL: {

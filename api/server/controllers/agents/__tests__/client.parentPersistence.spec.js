@@ -62,13 +62,18 @@ it.each(['delayed', 'failed', 'existing', 'other owner', 'other tenant'])(
       const { findOneAndUpdate } = mongoose.models.Conversation.collection;
       jest
         .spyOn(mongoose.models.Conversation.collection, 'findOneAndUpdate')
-        .mockImplementation(async function (filter, ...args) {
-          if (filter.conversationId === conversationId && filter.user === userId) {
+        .mockImplementation(async function (filter, update, options) {
+          // The fixed-schedule claim also writes this row, but does not attach the message.
+          if (
+            filter.conversationId === conversationId &&
+            filter.user === userId &&
+            update.$addToSet?.messages?.$each?.length > 0
+          ) {
             upserting.resolve();
             await release.promise;
             if (fail) throw new Error('Injected parent conversation write failure');
           }
-          return findOneAndUpdate.call(this, filter, ...args);
+          return findOneAndUpdate.call(this, filter, update, options);
         });
 
       const req = {
@@ -138,8 +143,17 @@ it.each(['delayed', 'failed', 'existing', 'other owner', 'other tenant'])(
       try {
         const saved = await persistence;
         expect(saved.message).toMatchObject({ conversationId, user: userId });
-        if (fail) expect(saved.conversation).toEqual({ message: 'Error saving conversation' });
-        else expect(saved.conversation).toMatchObject({ conversationId, user: userId, tenantId });
+        if (fail) {
+          expect(saved.conversation).toEqual({ message: 'Error saving conversation' });
+        } else {
+          expect(saved.conversation).toMatchObject({ conversationId, user: userId, tenantId });
+          await expect(db.getConvo(userId, conversationId)).resolves.toMatchObject({
+            conversationId,
+            user: userId,
+            tenantId,
+            messages: expect.arrayContaining([saved.message._id]),
+          });
+        }
         const expected = mode === 'delayed' || mode === 'existing' ? 'completed' : 'error';
         for (
           let attempt = 0;

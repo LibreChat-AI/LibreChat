@@ -33,7 +33,7 @@ function ActiveConversationObserver() {
   return <div data-testid="active-project-id">{conversation?.chatProjectId ?? 'none'}</div>;
 }
 
-function renderDialog(initialPath = '/projects/proj-1') {
+function renderDialog(initialPath = '/workspace/projects/proj-1') {
   const showToast = jest.fn();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
@@ -52,12 +52,12 @@ function renderDialog(initialPath = '/projects/proj-1') {
           <MemoryRouter initialEntries={[initialPath]}>
             <Routes>
               <Route
-                path="/projects/:projectId"
+                path="/workspace/projects/:projectId"
                 element={
                   <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
                 }
               />
-              <Route path="/projects" element={<div data-testid="projects-index" />} />
+              <Route path="/workspace/projects" element={<div data-testid="projects-index" />} />
             </Routes>
           </MemoryRouter>
         </ToastContext.Provider>
@@ -94,7 +94,7 @@ describe('ProjectDeleteDialog', () => {
           }),
       );
 
-    const { onOpenChange, queryClient, showToast } = renderDialog('/projects/proj-1');
+    const { onOpenChange, queryClient, showToast } = renderDialog('/workspace/projects/proj-1');
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
     expect(screen.getByTestId('active-project-id')).toHaveTextContent('proj-1');

@@ -21,10 +21,12 @@ interface Approval {
 }
 
 const approvals = new WeakMap<PrimaryAgentRequest, Approval>();
+const loaded = new WeakMap<PrimaryAgentRequest, Approval>();
 
 /** Capture the authority before the ACL lookup; publish only its successful resolution. */
 export function beginPrimaryAgentAccess(req: PrimaryAgentRequest): Remember {
   approvals.delete(req);
+  loaded.delete(req);
   const { id: userId, role, tenantId: userTenant } = req.user ?? {};
   const tenantId = getTenantId();
   if (
@@ -48,15 +50,31 @@ export function beginPrimaryAgentAccess(req: PrimaryAgentRequest): Remember {
 export function takeAuthorizedPrimaryAgent(
   req: PrimaryAgentRequest,
   id: string,
+  retainForBounded = false,
 ): Agent | undefined {
   const approval = approvals.get(req);
   if (!approval) {
     return;
   }
   approvals.delete(req);
+  if (matchesPrimaryAgent(req, id, approval)) {
+    if (retainForBounded) loaded.set(req, approval);
+    return approval.agent;
+  }
+}
+
+/** The private bounded path can use the exact ACL proof consumed by the endpoint loader. */
+export function takeBoundedPrimaryAgent(req: PrimaryAgentRequest, id: string): Agent | undefined {
+  const approval = loaded.get(req);
+  loaded.delete(req);
+  if (approval != null && matchesPrimaryAgent(req, id, approval)) return approval.agent;
+  return takeAuthorizedPrimaryAgent(req, id);
+}
+
+function matchesPrimaryAgent(req: PrimaryAgentRequest, id: string, approval: Approval): boolean {
   const { agent, userId, role, tenantId } = approval;
   const userTenant = req.user?.tenantId;
-  if (
+  return (
     !req.resumeReplayed &&
     agent.id === id &&
     userId === req.user?.id &&
@@ -64,9 +82,7 @@ export function takeAuthorizedPrimaryAgent(
     tenantId === getTenantId() &&
     tenantId === (req.tenantId ?? userTenant ?? undefined) &&
     (userTenant == null || userTenant === tenantId)
-  ) {
-    return agent;
-  }
+  );
 }
 
 interface AccessRequest extends Pick<Request, 'body' | 'params' | 'user'> {

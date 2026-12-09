@@ -16,7 +16,6 @@ interface ToggleSwitchProps {
   onCheckedChange?: (value: boolean) => void;
   showSwitch?: boolean;
   disabled?: boolean;
-  strongLabel?: boolean;
 }
 
 function isRecoilState<T>(atom: unknown): atom is RecoilState<T> {
@@ -33,7 +32,6 @@ const RecoilToggle: React.FC<
   switchId,
   onCheckedChange,
   disabled = false,
-  strongLabel = false,
 }) => {
   const [switchState, setSwitchState] = useRecoilState(stateAtom);
   const localize = useLocalize();
@@ -48,9 +46,7 @@ const RecoilToggle: React.FC<
   return (
     <div className="flex items-center justify-between">
       <div className="flex items-center space-x-2">
-        <div id={labelId}>
-          {strongLabel ? <strong>{localize(localizationKey)}</strong> : localize(localizationKey)}
-        </div>
+        <div id={labelId}>{localize(localizationKey)}</div>
         {badge}
         {hoverCardText && <InfoHoverCard side={ESide.Bottom} text={localize(hoverCardText)} />}
       </div>
@@ -77,7 +73,6 @@ const JotaiToggle: React.FC<
   switchId,
   onCheckedChange,
   disabled = false,
-  strongLabel = false,
 }) => {
   const [switchState, setSwitchState] = useAtom(stateAtom);
   const localize = useLocalize();
@@ -92,9 +87,7 @@ const JotaiToggle: React.FC<
   return (
     <div className="flex items-center justify-between">
       <div className="flex items-center space-x-2">
-        <div id={labelId}>
-          {strongLabel ? <strong>{localize(localizationKey)}</strong> : localize(localizationKey)}
-        </div>
+        <div id={labelId}>{localize(localizationKey)}</div>
         {badge}
         {hoverCardText && <InfoHoverCard side={ESide.Bottom} text={localize(hoverCardText)} />}
       </div>

@@ -98,7 +98,7 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   ) {
     res.status(400).json({
       code: toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-      error: 'content_filter_block',
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
       message: toolText
         ? 'Start a new text-only Agent chat to use tool output protection.'
         : 'Start a regular text-only Agent turn to use assistant reply protection.',
@@ -125,24 +125,6 @@ export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
     return next();
   }
   res.status(501).json({ code: 'STEER_UNSUPPORTED' });
-};
-
-export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {
-  const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (!requiresAssistantProtection(config)) {
-    return next();
-  }
-  res.status(400).json({
-    code:
-      config?.config?.outputProtection?.toolText != null
-        ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED
-        : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    error: 'content_filter_block',
-    message:
-      config?.config?.outputProtection?.toolText != null
-        ? 'Tool output protection is not supported on this endpoint.'
-        : 'Assistant reply protection is not supported on this endpoint.',
-  });
 };
 
 export function isAssistantProtectionError(error: unknown): boolean {

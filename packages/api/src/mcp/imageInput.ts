@@ -9,15 +9,12 @@ const MCP_IMAGE_INPUT_CANDIDATES = ['image/png', 'image/jpeg', 'image/gif', 'ima
 
 /**
  * `fileConfig.endpoints` keys that must never opt a custom endpoint into MCP image artifacts:
- * fallback keys inherited by other endpoints, plus Assistants endpoints which submit only the
- * serialized tool output string and ignore image artifacts.
+ * fallback keys inherited by other endpoints.
  */
 const EXCLUDED_ENDPOINT_KEYS = new Set<string>([
   'default',
   EModelEndpoint.custom,
   EModelEndpoint.agents,
-  EModelEndpoint.assistants,
-  EModelEndpoint.azureAssistants,
 ]);
 
 /**
@@ -55,7 +52,6 @@ function declaresOwnMimeTypes(fileConfig: TFileConfig, endpoint: string): boolea
  * an admin listed in that endpoint's own `fileConfig.endpoints.<name>.supportedMimeTypes`. A
  * list it inherits (the built-in default, or an admin's `default`, `custom` or `agents` entry)
  * never counts, so a text-only model behind a custom endpoint keeps receiving no image input.
- * Assistants endpoints are always excluded because they submit only text tool outputs.
  */
 type ImageInputConfigRequest = {
   config?: {

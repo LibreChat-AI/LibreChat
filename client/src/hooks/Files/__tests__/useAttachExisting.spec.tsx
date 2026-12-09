@@ -192,7 +192,7 @@ describe('useAttachExisting', () => {
       refused('com_ui_attach_error');
     });
 
-    it('refuses OpenAI-stored files outside the assistants endpoint', () => {
+    it('refuses files stored on the retired provider', () => {
       attach(file({ source: FileSources.openai }));
       refused('com_ui_attach_error_openai');
     });
@@ -274,30 +274,18 @@ describe('useAttachExisting', () => {
     );
   });
 
-  it('warns but still attaches a non-OpenAI file on the assistants endpoint', () => {
-    mockConversation = { endpoint: EModelEndpoint.assistants };
-    mockFileConfig = {
-      endpoints: { [EModelEndpoint.assistants]: { supportedMimeTypes: ['application/pdf'] } },
-    };
-    attach();
-    expect(mockShowToast).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'com_ui_attach_warn_endpoint', status: 'warning' }),
-    );
-    expect(mockAddFile).toHaveBeenCalled();
-  });
-
   it('uses the resolved agent provider instead of the stale conversation endpoint', () => {
-    attach(file({ source: FileSources.openai }), {
-      endpoint: EModelEndpoint.assistants,
-      endpointFileConfig: {
-        supportedMimeTypes: [/^application\/pdf$/],
-        fileSizeLimit: 5 * MB,
+    mockConversation = { endpoint: EModelEndpoint.agents, agent_id: 'agent_saved' };
+    mockFileConfig = {
+      endpoints: {
+        [EModelEndpoint.agents]: { disabled: true },
+        [EModelEndpoint.anthropic]: { supportedMimeTypes: ['application/pdf'] },
       },
-    });
+    };
 
-    expect(mockAddFile).toHaveBeenCalled();
-    expect(mockShowToast).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'com_ui_attach_error_openai' }),
-    );
+    attach(file(), { endpoint: EModelEndpoint.anthropic });
+
+    expect(mockAddFile).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).not.toHaveBeenCalled();
   });
 });

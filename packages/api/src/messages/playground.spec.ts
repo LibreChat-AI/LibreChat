@@ -144,7 +144,7 @@ it('stamps forced retention before staging an insert', async () => {
   deps.retentionStore.stampForcedRetention.mockClear();
 });
 
-it('derives identity from configured models or a viewable agent and rejects hosted Assistants', async () => {
+it('derives identity from configured models or a viewable agent and rejects retired endpoints', async () => {
   const sources = {
     checkAccess: jest.fn().mockResolvedValue(true),
     getRoleByName: jest.fn(),

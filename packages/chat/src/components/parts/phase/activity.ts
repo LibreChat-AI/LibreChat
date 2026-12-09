@@ -55,10 +55,10 @@ export type LiveActivity = {
 /** Every key a live header can say, so the host's typed `localize` fits. */
 type LiveActivityKey =
   | ToolFriendlyNameKey
-  | 'com_assistants_completed_function'
-  | 'com_assistants_preparing_action'
-  | 'com_assistants_running_action'
-  | 'com_assistants_running_var'
+  | 'com_ui_completed_function'
+  | 'com_ui_preparing_action'
+  | 'com_ui_running_action'
+  | 'com_ui_running_var'
   | 'com_ui_background_finished'
   | 'com_ui_background_running'
   | 'com_ui_background_tasks_checked'
@@ -79,7 +79,7 @@ type LiveToolCall = Agents.ToolCall & { subagent_content?: StoredContentPart[] }
 
 /**
  * The agents-shaped call — the only variant a live header can name. The
- * legacy Assistants variants (code interpreter, retrieval, function) carry no
+ * historical tool variants (code interpreter, retrieval, function) carry no
  * top-level `args`; a span made only of those is left unfolded.
  */
 export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | undefined => {
@@ -164,7 +164,7 @@ function toolCallLine(
     return {
       text: label
         ? localize('com_ui_tool_preparing', { 0: label })
-        : localize('com_assistants_preparing_action'),
+        : localize('com_ui_preparing_action'),
       generic: true,
     };
   }
@@ -182,13 +182,12 @@ function toolCallLine(
     };
   }
   if (!label) {
-    return { text: localize('com_assistants_running_action'), generic: true };
+    return { text: localize('com_ui_running_action'), generic: true };
   }
   return {
-    text: localize(
-      meta?.hasOutput === true ? 'com_assistants_completed_function' : 'com_assistants_running_var',
-      { 0: label },
-    ),
+    text: localize(meta?.hasOutput === true ? 'com_ui_completed_function' : 'com_ui_running_var', {
+      0: label,
+    }),
     generic: true,
   };
 }
