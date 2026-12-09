@@ -349,8 +349,14 @@ export function authorizeSkillWrite({
   }
   const entry = state?.ledger.get(toolCallId);
   const id = skill?._id.toString();
+  /** A review taken when no skill of that name existed covers the caller's own skill created
+   *  since, as when one approved batch creates a skill and then writes its files. */
+  const created =
+    entry?.ids?.size === 0 && skill?.author != null && skill.author.toString() === req?.user?.id;
   const matches =
-    entry != null && entry.name === name && (entry.ids == null || id == null || entry.ids.has(id));
+    entry != null &&
+    entry.name === name &&
+    (entry.ids == null || id == null || created || entry.ids.has(id));
   if (!matches) {
     return {
       ok: false,

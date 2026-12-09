@@ -439,10 +439,12 @@ jest.mock('@librechat/api', () => ({
   findAgentEventAppliedAction: (...args) => mockFindAgentEventAppliedAction(...args),
   createAgentEventActionRecorder: (...args) => mockCreateAgentEventActionRecorder(...args),
   resolveAgentTurnExecutionPlan: (...args) => mockResolveAgentTurnExecutionPlan(...args),
-  isHITLEnabled: (policy) => policy?.enabled === true,
-  canSkillLearningPause: () => false,
-  agentRequestsAskUserQuestion: (agent) =>
-    agent?.toolDefinitions?.some((tool) => tool?.name === 'ask_user_question') === true,
+  canEventActorPause: (req, agents) =>
+    req?.config?.endpoints?.agents?.toolApproval?.enabled === true ||
+    agents.some(
+      (agent) =>
+        agent?.toolDefinitions?.some((tool) => tool?.name === 'ask_user_question') === true,
+    ),
   isAgentEventRetentionActive: (expiredAt) =>
     expiredAt == null || new Date(expiredAt).getTime() > Date.now(),
   createMCPRuntimeRequestBody: ({

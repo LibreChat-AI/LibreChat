@@ -205,6 +205,27 @@ describe('skill write authority', () => {
     ).toMatchObject({ ok: true, origin: { agentId: 'agent_b' } });
   });
 
+  it('admits a reviewed file write to a skill the same approved batch created', async () => {
+    const req = makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } });
+    const run = resolveSkillLearningRun({ req, agents: [AGENT], deps: makeDeps([]) });
+    await run!.hook(true)(
+      call('skills/fresh/references/guide.md', 'call_file', 'create_file'),
+      new AbortController().signal,
+    );
+    const created = { _id: 'skill_new', author: 'user_1', learning: null, source: 'inline' };
+    expect(
+      authorizeSkillWrite({ req, toolCallId: 'call_file', name: 'fresh', skill: created }).ok,
+    ).toBe(true);
+    expect(
+      authorizeSkillWrite({
+        req,
+        toolCallId: 'call_file',
+        name: 'fresh',
+        skill: { ...created, author: 'user_2' },
+      }).ok,
+    ).toBe(false);
+  });
+
   it('leaves writes to off skills as they are today', () => {
     const result = authorizeSkillWrite({
       req: makeReq(),

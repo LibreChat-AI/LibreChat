@@ -74,9 +74,7 @@ const {
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   findAgentEventAppliedAction,
   createAgentEventActionRecorder,
-  isHITLEnabled,
-  canSkillLearningPause,
-  agentRequestsAskUserQuestion,
+  canEventActorPause,
   resolveAgentTurnExecutionPlan,
   logAgentMemorySnapshot,
   getCodeWorkspaceSelectionErrorDetails,
@@ -2397,10 +2395,7 @@ async function continueRequest({
       client?.options?.agent,
       ...(client?.agentConfigs?.values?.() ?? []),
     ].filter(Boolean);
-    const eventActorMayPause =
-      isHITLEnabled(agentsConfig?.toolApproval) ||
-      eventActorAgents.some(agentRequestsAskUserQuestion) ||
-      canSkillLearningPause(req, eventActorAgents);
+    const eventActorMayPause = canEventActorPause(req, eventActorAgents);
     const turnExecutionPlan = resolveAgentTurnExecutionPlan({
       conversationId,
       parentMessageId,
