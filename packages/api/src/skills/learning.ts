@@ -868,11 +868,16 @@ export function authorizeSkillWrite({
     };
   }
   const automatic = entry.verdict === 'automatic';
-  if (automatic && mode !== 'automatic') {
+  /** Content from outside can arrive between the hook and this write; it voids the verdict. */
+  const stale =
+    automatic &&
+    (mode !== 'automatic' || state?.taint != null || (req != null && foreignSkill(req)));
+  if (stale) {
     release(state as SkillLearningState);
+    state?.ledger.delete(toolCallId);
     return {
       ok: false,
-      error: `Skill "${name}" no longer applies edits automatically. Retry the edit so it can be reviewed.`,
+      error: `Skill "${name}" can no longer change without review in this conversation. Retry the edit so it can be reviewed.`,
     };
   }
   const held =

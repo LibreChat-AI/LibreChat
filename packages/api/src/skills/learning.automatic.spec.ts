@@ -192,6 +192,14 @@ describe('automatic skill learning', () => {
     expect(reasons).toContain('turn_cap');
   });
 
+  it('refuses a cleared write when an untrusted result arrived before it ran', async () => {
+    const { req, run, hook, signal } = setup();
+    await hook(edit(), signal);
+    await run.track({ toolName: 'web_search', toolInput: {} } as never, signal as never);
+    const gate = authorizeSkillWrite({ req, toolCallId: 'call_1', name: 'style', skill: SKILL });
+    expect(gate.ok).toBe(false);
+  });
+
   it('refuses an applied write when the skill left automatic mode after the hook', async () => {
     const { req, hook, signal } = setup();
     await hook(edit(), signal);
