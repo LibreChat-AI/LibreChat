@@ -12,7 +12,7 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   });
   await page.goto('/');
   const outside = page.getByTestId('outside-utility');
-  const scope = page.getByTestId('scope');
+  const scope = page.locator('.librechat');
   const hostState = () =>
     outside.evaluate((node) => {
       const style = getComputedStyle(node);
@@ -39,9 +39,9 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   });
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(scope.locator('strong')).toHaveText('Plain assistant reply');
-  await expect(page.locator('#store')).toHaveText('false:false');
-  await page.getByRole('button', { name: 'Toggle shared atom' }).click();
-  await expect(page.locator('#store')).toHaveText('true:true');
+  await expect(page.locator('#store')).toHaveText('false');
+  await page.getByRole('button', { name: 'Toggle host atom' }).click();
+  await expect(page.locator('#store')).toHaveText('true');
   await expect(page.getByTestId('locale')).toHaveText('Copier le code');
   await expect(page.getByTestId('inside-utility')).toBeHidden();
   await expect(scope).toHaveClass(/\blight\b/);
@@ -56,9 +56,7 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   expect(await hostState()).toEqual(before);
 
   await page.getByRole('button', { name: 'Portal menu' }).click();
-  await expect(
-    scope.locator('#portal').getByRole('menuitem', { name: 'Portal item' }),
-  ).toBeVisible();
+  await expect(scope.getByRole('menuitem', { name: 'Portal item' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Add code' }).click();
   await expect(scope.locator('.hljs-keyword')).toHaveText('const');
@@ -69,9 +67,7 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   await expect.poll(() => fonts.some((url) => url.includes('KaTeX_'))).toBe(true);
   expect(await hostState()).toEqual(before);
   await page.getByRole('button', { name: 'Unmount chat' }).click();
-  await expect(scope).not.toHaveClass(/\b(dark|light)\b/);
-  await expect(scope).toHaveAttribute('data-theme', 'original');
-  await expect(scope.locator('#portal')).toBeEmpty();
+  await expect(scope).toHaveCount(0);
   expect(await hostState()).toEqual(before);
   expect(errors).toEqual([]);
 });

@@ -23,6 +23,12 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
       },
       body: payload && JSON.stringify(payload),
       signal,
+    }).catch((error: unknown) => {
+      if (signal?.aborted || !(error instanceof TypeError)) throw error;
+      throw Object.assign(new Error('Chat network request failed'), {
+        cause: error,
+        code: 'ERR_NETWORK',
+      });
     });
     if (!response.ok) {
       const data: unknown = await response.json().catch(() => undefined);

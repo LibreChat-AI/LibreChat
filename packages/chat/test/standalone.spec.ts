@@ -74,7 +74,7 @@ describe('the stylesheet for an app without Tailwind', () => {
     /** A pseudo-element stays last, and an ancestor such as the dark class stays where it is. */
     expect(selectors).toContain(`${INSIDE}::placeholder`);
     expect(selectors).toContain(`.prose li${INSIDE}::marker`);
-    expect(selectors).toContain(`html.high-contrast .markdown th${INSIDE}`);
+    expect(selectors).toContain(`:where(.librechat).high-contrast .markdown th${INSIDE}`);
     expect(selectors).toContain(`.dark\\:opacity-25:is(.dark *)${INSIDE}`);
     expect(selectors).toContain(`.group-hover\\:opacity-100:is(:where(.group):hover *)${INSIDE}`);
   });

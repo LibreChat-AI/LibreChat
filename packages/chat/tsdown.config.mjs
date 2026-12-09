@@ -33,6 +33,7 @@ export default defineConfig({
   deps: packed
     ? {
         alwaysBundle: bundled,
+        neverBundle: [/^@librechat\/chat\/locales\//],
         dts: { alwaysBundle: bundled, neverBundle: ['winston', /^zod(?:\/|$)/] },
         onlyBundle: false,
       }

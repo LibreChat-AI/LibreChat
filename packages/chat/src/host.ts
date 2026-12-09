@@ -3,9 +3,9 @@ export {
   DropdownPopup,
   PortalProvider,
   ThemeProvider,
-  toastState,
   useLocalize,
   useTheme,
-  useToast,
 } from '@librechat/client';
 export { EModelEndpoint } from 'librechat-data-provider';
+export { ChatRoot } from './components/pane/Root';
+export type { ChatRootProps } from './components/pane/Root';

@@ -1,42 +1,26 @@
 import { StrictMode, useState } from 'react';
-import { createStore, Provider, useAtomValue } from 'jotai';
+import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
-import { createInstance } from 'i18next';
 import { styled } from 'styled-components';
-import { I18nextProvider } from 'react-i18next';
 import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
 import languages from '@librechat/chat/locales/index.json';
-import {
-  DropdownPopup,
-  MenuButton,
-  PortalProvider,
-  ThemeProvider,
-  toastState,
-  useLocalize,
-  useTheme,
-  useToast,
-} from '@librechat/chat/host';
+import { DropdownPopup, MenuButton, ChatRoot, useLocalize, useTheme } from '@librechat/chat/host';
 
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
 
-const i18n = createInstance();
-void i18n.init({
-  initAsync: false,
-  lng: 'fr',
-  fallbackLng: 'en',
-  resources: { en: { translation: en }, fr: { translation: fr } },
-});
-if (!languages.includes('fr')) throw new Error('Missing locale index entry');
+if (!languages.includes('fr') || !fr.com_ui_copy_code || !en.com_ui_copy_code)
+  throw new Error('Missing locale index entry');
 
 const Host = styled.main`
   color: rgb(123, 45, 67);
   font-family: Georgia, serif;
 `;
 const store = createStore();
+const hostAtom = atom(false);
 
 let loads = 0;
 const lazy: LazyImport = (load) => {
@@ -47,18 +31,12 @@ const initial: MarkdownProps = { content: '**Plain assistant reply**', isLatestM
 
 function Controls() {
   const localize = useLocalize();
-  const hostToast = useAtomValue(toastState);
-  const { toast } = useToast();
   const { resolvedMode, setTheme } = useTheme();
   const [content, setContent] = useState(initial.content);
   const [status, setStatus] = useState('');
   const [menu, setMenu] = useState(false);
   return (
     <>
-      <button onClick={() => store.set(toastState, { ...hostToast, open: !hostToast.open })}>
-        Toggle shared atom
-      </button>
-      <output id="store">{`${hostToast.open}:${toast.open}`}</output>
       <p data-testid="locale">{localize('com_ui_copy_code')}</p>
       <button onClick={() => setTheme(resolvedMode === 'light' ? 'dark' : 'light')}>
         Toggle theme
@@ -93,8 +71,7 @@ function Controls() {
 
 function App() {
   const [mounted, setMounted] = useState(false);
-  const [target, setTarget] = useState<HTMLDivElement | null>(null);
-  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
+  const flag = useAtomValue(hostAtom);
   return (
     <>
       <Host data-testid="host">
@@ -105,34 +82,24 @@ function App() {
           {mounted ? 'Unmount chat' : 'Mount chat'}
         </button>
         <output id="lazy">0</output>
+        <button onClick={() => store.set(hostAtom, !flag)}>Toggle host atom</button>
+        <output id="store">{String(flag)}</output>
       </Host>
-      <div
-        ref={setTarget}
-        data-testid="scope"
-        className="librechat bg-surface-primary font-sans"
-        data-theme="original"
-      >
-        <div ref={setPortal} id="portal" />
-        {mounted && (
-          <Provider store={store}>
-            <I18nextProvider i18n={i18n}>
-              <ThemeProvider initialTheme="light" target={target}>
-                <PortalProvider container={portal}>
-                  <LazyImportProvider value={lazy}>
-                    <Controls />
-                  </LazyImportProvider>
-                </PortalProvider>
-              </ThemeProvider>
-            </I18nextProvider>
-          </Provider>
-        )}
-      </div>
+      {mounted && (
+        <ChatRoot theme={{ mode: 'light' }}>
+          <LazyImportProvider value={lazy}>
+            <Controls />
+          </LazyImportProvider>
+        </ChatRoot>
+      )}
     </>
   );
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Provider store={store}>
+      <App />
+    </Provider>
   </StrictMode>,
 );

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 
 const source = import.meta.dirname;
@@ -61,7 +62,7 @@ try {
   Object.assign(dependencies, {
     react: '18.3.1',
     'react-dom': '18.3.1',
-    jotai: process.env.FIXTURE_JOTAI ?? '2.9.2',
+    jotai: '2.9.0',
     'styled-components': '6.7.0',
   });
   await writeFile(
@@ -82,7 +83,7 @@ try {
         '@types/react': '18.3.28',
         '@types/react-dom': '18.3.7',
         typescript: '6.0.3',
-        vite: '7.3.8',
+        vite: '7.3.1',
       },
     }),
   );
@@ -95,18 +96,19 @@ try {
   const installed = join(root, 'node_modules', name);
   if ((await realpath(installed)) !== installed)
     throw new Error(`${name} is not installed from a tarball`);
-  for (const name of [
-    '@librechat/client',
-    'librechat-data-provider',
-    'tailwindcss',
-    'react-dnd',
-    'react-dnd-html5-backend',
-    '@tanstack/react-query',
-  ]) {
+  for (const name of ['@librechat/client', 'librechat-data-provider', 'tailwindcss']) {
     if (await realpath(join(root, 'node_modules', name)).catch(() => null)) {
       throw new Error(`Unexpected external package ${name}`);
     }
   }
+  const hostRequire = createRequire(join(root, 'package.json'));
+  const chatRequire = createRequire(join(installed, 'package.json'));
+  const hostJotai = hostRequire('jotai/package.json').version;
+  const chatJotai = chatRequire('jotai/package.json').version;
+  if (hostJotai !== '2.9.0' || chatJotai === hostJotai) {
+    throw new Error(`Expected distinct Jotai versions, found host ${hostJotai}, chat ${chatJotai}`);
+  }
+  console.log('Jotai:', JSON.stringify({ host: hostJotai, chat: chatJotai }));
   const dist = join(installed, 'dist');
   for (const path of await readdir(dist, { recursive: true })) {
     if (!/\.(mjs|cjs|mts|cts)$/.test(path)) continue;
@@ -125,7 +127,7 @@ try {
     const data = await readFile(join(root, 'node_modules', peer, 'package.json'), 'utf8');
     versions[peer] = JSON.parse(data).version;
   }
-  console.log('Fixture toolchain:', process.version, 'Yarn 4.14.1, TypeScript 6.0.3, Vite 7.3.8');
+  console.log('Fixture toolchain:', process.version, 'Yarn 4.14.1, TypeScript 6.0.3, Vite 7.3.1');
   console.log('Resolved peers:', JSON.stringify(versions));
   run('npx', ...yarn, 'build');
   run('npx', ...yarn, 'test');

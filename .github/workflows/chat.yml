@@ -62,6 +62,10 @@ jobs:
       - if: steps.version.outputs.ready == 'true'
         run: npx playwright install --with-deps chromium
       - if: steps.version.outputs.ready == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.23.4
+      - if: steps.version.outputs.ready == 'true'
         run: node e2e/packed-chat/run.mjs "$RUNNER_TEMP"
       - if: steps.version.outputs.ready == 'true'
         uses: actions/upload-artifact@v6

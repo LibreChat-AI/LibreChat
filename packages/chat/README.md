@@ -493,8 +493,7 @@ prereleases publish through OIDC from `main`. Use `next`, not `latest`, until th
 
 The standalone tarball includes the LibreChat UI primitives and protocol code used by chat. It
 requires neither companion package nor Tailwind. Import `@librechat/chat/standalone.css` once.
-A `.librechat` element is the style boundary. The package's `ThemeProvider` accepts that element
-as `target`; set the `PortalProvider` container to an element inside the same boundary.
+`ChatRoot` creates the `.librechat` style boundary and keeps themed portals inside it.
 
 The low-level `createChatBackend({ baseUrl, headers })` transport uses a LibreChat server's
 `/api/agents/chat` start, stream, status and abort routes, using generation protocol v2. `baseUrl`
@@ -519,13 +518,8 @@ claimed compatible.
 The full embed will take only a backend URL, a request header hook, and theme mapping. The
 low-level components above are not a substitute for that surface.
 
-For plain assistant replies, import `Markdown` from `@librechat/chat/markdown` and render it
-with `content` and `isLatestMessage={false}`. Use the i18next provider and the scoped theme
-and stylesheet described above. The renderer imports React, React DOM, Jotai, and react-i18next.
-It also loads Ariakit and Radix Dialog through the shared UI bundle; both install as regular
-dependencies. It does not load React Query, React DnD, its HTML5 backend, or Framer Motion.
-React Query and React DnD are optional peers. Install them when using the full chat entries,
-not when importing the renderer alone.
-
-Jotai 2.9.2 is the minimum: chat's atom-family cleanup uses `getParams()`, absent in 2.9.0
-and 2.9.1. Jotai 3 removed `atomFamily` from `jotai/utils` and is not supported.
+For plain assistant replies, import `ChatRoot` from `@librechat/chat/host` and `Markdown` from
+`@librechat/chat/markdown`. Wrap the renderer in `ChatRoot` and pass `content` and
+`isLatestMessage={false}` to `Markdown`. `ChatRoot` owns Jotai, React Query, translations and drag
+and drop. The external React host only supplies React and React DOM as peers; its Jotai version
+is independent of the package's.
