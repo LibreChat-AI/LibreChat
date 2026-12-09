@@ -49,6 +49,7 @@ export default function GenericGrantAccessDialog({
   resourceDbId,
   resourceId,
   resourceType,
+  scopeType,
   onGrantAccess,
   disabled = false,
   buttonClassName,
@@ -63,6 +64,8 @@ export default function GenericGrantAccessDialog({
   resourceId?: string | null;
   resourceName?: string;
   resourceType: ResourceType;
+  /** The resource type whose sharing scopes apply, when they differ from `resourceType` (a listing follows its kind). */
+  scopeType?: ResourceType;
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
@@ -90,7 +93,7 @@ export default function GenericGrantAccessDialog({
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const scopes = useShareScopes(resourceType);
+  const scopes = useShareScopes(scopeType ?? resourceType);
   const canSharePublic = scopes.everyone || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
@@ -335,7 +338,7 @@ export default function GenericGrantAccessDialog({
       size="sm"
       variant="ghost"
       aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName),
+        0: config?.getShareMessage(resourceName, localize),
       })}
       type="button"
       disabled={disabled}
@@ -350,7 +353,7 @@ export default function GenericGrantAccessDialog({
       size="sm"
       variant="outline"
       aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName),
+        0: config?.getShareMessage(resourceName, localize),
       })}
       type="button"
       disabled={disabled}
@@ -376,7 +379,7 @@ export default function GenericGrantAccessDialog({
   }
 
   const shareTitle = localize('com_ui_share_var', {
-    0: config?.getShareMessage(resourceName),
+    0: config?.getShareMessage(resourceName, localize),
   });
 
   const dialog = (
@@ -552,7 +555,7 @@ export default function GenericGrantAccessDialog({
                 <TooltipAnchor
                   description={
                     isCopying
-                      ? config?.getCopyUrlMessage()
+                      ? config?.getCopyUrlMessage(localize)
                       : localize('com_ui_copy_url_to_clipboard')
                   }
                   render={
@@ -575,7 +578,7 @@ export default function GenericGrantAccessDialog({
                         size="var(--theme-icon-size, 1rem)"
                       />
                       {isCopying
-                        ? config?.getCopyUrlMessage()
+                        ? config?.getCopyUrlMessage(localize)
                         : localize('com_ui_copy_url_to_clipboard')}
                     </Button>
                   }

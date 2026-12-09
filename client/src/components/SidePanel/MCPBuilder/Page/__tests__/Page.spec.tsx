@@ -18,6 +18,8 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
+  useShareScopes: () => ({ types: [], everyone: false, canShare: false }),
+  useResourcePermissions: () => ({ hasPermission: () => false }),
   useLocalizedConfig: () => (_value: unknown, fallback: string) => fallback,
   useCopyToClipboard: () => () => true,
 }));

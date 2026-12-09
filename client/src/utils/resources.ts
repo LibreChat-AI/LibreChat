@@ -1,4 +1,8 @@
 import { AccessRoleIds, ResourceType, apiBaseUrl } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
+
+/** The `useLocalize()` function, passed in so a config can resolve translated copy. */
+export type ResourceLocalize = (key: TranslationKeys) => string;
 
 export interface ResourceConfig {
   resourceType: ResourceType;
@@ -6,10 +10,10 @@ export interface ResourceConfig {
   defaultEditorRoleId: AccessRoleIds;
   defaultOwnerRoleId: AccessRoleIds;
   getResourceUrl?: (resourceId: string) => string;
-  getResourceName: (resourceName?: string) => string;
-  getShareMessage: (resourceName?: string) => string;
-  getManageMessage: (resourceName?: string) => string;
-  getCopyUrlMessage: () => string;
+  getResourceName: (resourceName?: string, localize?: ResourceLocalize) => string;
+  getShareMessage: (resourceName?: string, localize?: ResourceLocalize) => string;
+  getManageMessage: (resourceName?: string, localize?: ResourceLocalize) => string;
+  getCopyUrlMessage: (localize?: ResourceLocalize) => string;
 }
 
 const buildUrl = (path: string): string => {
@@ -75,6 +79,19 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
     getManageMessage: (name?: string) =>
       `Manage permissions for ${name && name !== '' ? name : 'skill'}`,
     getCopyUrlMessage: () => 'Skill URL copied',
+  },
+  [ResourceType.LISTING]: {
+    resourceType: ResourceType.LISTING,
+    defaultViewerRoleId: AccessRoleIds.LISTING_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.LISTING_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.LISTING_OWNER,
+    getResourceName: (name, localize) =>
+      name || localize?.('com_marketplace_listing_default') || '',
+    getShareMessage: (name, localize) =>
+      name || localize?.('com_marketplace_listing_default') || '',
+    getManageMessage: (name, localize) =>
+      `${localize?.('com_marketplace_listing_manage') ?? ''} ${name || localize?.('com_marketplace_listing_default') || ''}`.trim(),
+    getCopyUrlMessage: (localize) => localize?.('com_marketplace_listing_url_copied') ?? '',
   },
   [ResourceType.EVENT_CONNECTION]: {
     resourceType: ResourceType.EVENT_CONNECTION,
