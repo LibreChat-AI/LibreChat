@@ -65,6 +65,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let waveCount = 0;
   let openWave: Promise<void> | null = null;
   const sender = jest.fn();
+  const info = jest.fn<void, [string, Record<string, string | number>?]>();
   const revision = randomUUID();
   const registrationGeneration = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
@@ -180,6 +181,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       admission: createDiscordAdmissionLookup(db),
       markFlushed: createDiscordAckMarker(db),
       credentialKey: () => process.env.CREDS_KEY,
+      logger: { info },
     });
     app.use(express.json());
     app.get('/control/bootstrap', runtime.bootstrap);
@@ -475,6 +477,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
 
   it('authenticates the dedicated provider before signed ping or command admission', async () => {
     expect(acceptsChannelServiceToken('Bearer ' + discord, slack)).toBe(false);
+    info.mockClear();
     const ping = envelope({ application_id: applicationId, type: 1 });
     await submit(ping, slack).expect(401);
     await submit(ping).expect(200, { type: 1 });
@@ -488,6 +491,19 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     } finally {
       enabled = true;
     }
+    expect(
+      info.mock.calls.map(([event, fields]) => [event, fields?.reason, fields?.httpStatus]),
+    ).toEqual(
+      [
+        ['unauthorized_gateway', 401],
+        ['ok', 200],
+        ['unknown_application', 401],
+        ['application_mismatch', 400],
+        ['bad_signature', 401],
+        ['timestamp_skew', 401],
+        ['disabled', 404],
+      ].map((row) => ['discord.ingress.decision', ...row]),
+    );
   });
 
   it.each([false, true])(

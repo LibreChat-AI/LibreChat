@@ -29,3 +29,30 @@ The gateway listens on loopback port 3082 by default. Change the host port with 
 2. As the deployment owner, enter the dedicated application's credentials in Settings and configure the OAuth callback and public interaction route in the Developer Portal. Register the commands, install the application into a test server and verify the returned server name after reload.
 3. In the agent builder, bind a text channel that the bot can view. In that channel, run `/link`, accept as the intended LibreChat user in the browser, then press the private **Confirm account** button as the same Discord user.
 4. Run `/status` and verify the linked state. Ask another channel member to confirm the reply is private. Run `/ask` with a harmless prompt and verify one private answer and one new conversation owned by the linked account. Verify a second user cannot read that conversation. Use an explicit public request separately to verify public delivery.
+
+## Logs and metrics
+
+LibreChat writes one `info` line per Discord decision. Lines carry only the fields below: no prompts, tokens, message content, user, server or channel IDs. `correlationId` is the Discord interaction ID and joins all three events; `traceId` joins the API line to the gateway line.
+
+| Event                      | Fields                                                                                                                                                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discord.ingress.decision` | `correlationId`, `applicationId`, `path` (`ping`, `durable`, `refused`), `command`, `outcome` (`accepted`, `duplicate`, `refused`), `reason`, `httpStatus`, `latencyMs`, `traceId` |
+| `discord.delivery.outcome` | `correlationId`, `applicationId`, `command`, `route`, `attempts`, `httpStatus` (0 when nothing was sent), `outcome` (`ok`, `retry`, `discard`), `reason`                           |
+| `discord.worker.decision`  | `correlationId`, `applicationId`, `command`, `stage`, `outcome` (`prepared`, `delivered`, `deferred`, `discarded`, `handoff`), `reason`, `attempts`, `lagMs`                       |
+
+`correlationId` is absent from an ingress line refused before the interaction was verified and parsed. `reason` is always a fixed code, such as `bad_signature`, `timestamp_skew` or `rate_limited`.
+
+With `METRICS_SECRET` set, the LibreChat `/metrics` endpoint adds:
+
+- `discord_ingress_requests_total{path, command, outcome, http_status}`
+- `discord_ingress_latency_seconds{path}`
+- `discord_worker_queue_lag_seconds` (first claim of each interaction) and `discord_worker_active_leases`
+- `discord_delivery_outcomes_total{route, outcome, http_status}`
+- `discord_pacer_ratelimit_waits_total{scope}`
+- `discord_pacer_invalid_requests_total{status}` (401, 403 and 429 responses, which count toward Discord's invalid request limit)
+
+The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `latencyMs` and `traceId`, and exposes `channel_gateway_discord_interactions_total{status}` and `channel_gateway_discord_relay_seconds`.
+
+Suggested alert:
+
+- Durable path ACK: p95 of `discord_ingress_latency_seconds{path="durable"}` above 1,500 ms.

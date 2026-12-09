@@ -34,11 +34,14 @@ it('relays exact bytes with Discord-only service authentication and filters upst
   const response = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
   const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
   transport.mockResolvedValueOnce(response(policy));
+  const relayed = jest.fn();
+  log.info.mockClear();
   const app = await DiscordGatewayApp.start(
     config.config,
     log,
     new AbortController().signal,
     transport,
+    { relayed },
   );
   app.ready = true;
   const server = createServer((req, res) => void app.http(req, res));
@@ -103,6 +106,12 @@ it('relays exact bytes with Discord-only service authentication and filters upst
     expect(await deferred.json()).toEqual({ type: 5, data: { flags: 64 } });
     expect(deferred.headers.has('x-discord-admission')).toBe(false);
     expect(await received).toMatch(/\/control\/123\/ack\/987$/);
+    const traceparent = (index: number) =>
+      new Headers(transport.mock.calls[index][1]?.headers).get('traceparent');
+    const count = transport.mock.calls.length;
+    expect(traceparent(count - 2)).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(traceparent(count - 1)).toBe(traceparent(count - 2));
+    expect(traceparent(1)).not.toBe(traceparent(count - 2));
     transport.mockResolvedValueOnce(response({ type: 5, data: { flags: 0 } }));
     const visible = await fetch(base + '/discord/123/interactions', {
       method: 'POST',
@@ -110,6 +119,22 @@ it('relays exact bytes with Discord-only service authentication and filters upst
       body: raw,
     });
     expect(await visible.json()).toEqual({ type: 5, data: { flags: 0 } });
+    const lines = log.info.mock.calls.filter(([event]) => event === 'discord_ingress_relayed');
+    expect(lines.map(([, fields]) => fields.status)).toEqual([200, 401, 503, 200, 200]);
+    for (const [, fields] of lines) {
+      expect(Object.keys(fields).sort()).toEqual([
+        'applicationId',
+        'latencyMs',
+        'status',
+        'traceId',
+      ]);
+      expect(fields).toMatchObject({
+        applicationId: '123',
+        traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
+      });
+    }
+    expect(lines[3][1].traceId).toBe(traceparent(transport.mock.calls.length - 2)?.split('-')[1]);
+    expect(relayed.mock.calls.map(([status]) => status)).toEqual([200, 401, 503, 200, 200]);
     expect(JSON.stringify([...log.warn.mock.calls, ...log.error.mock.calls])).not.toContain(secret);
   } finally {
     server.closeAllConnections();

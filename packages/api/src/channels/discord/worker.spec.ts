@@ -12,6 +12,7 @@ import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
+import { createDiscordTelemetry } from './telemetry';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -28,6 +29,15 @@ describe.each(['standalone', 'replica set'])(
     const applicationId = '123';
     const request = jest.fn<Promise<Response>, [string, RequestInit?]>();
     const dropped = jest.fn();
+    const info = jest.fn<void, [string, Record<string, string | number>?]>();
+    const leases = jest.fn();
+    const invalid = jest.fn();
+    const metrics = {
+      ingress: jest.fn(),
+      delivery: jest.fn(),
+      lag: jest.fn(),
+      rateWait: jest.fn(),
+    };
     const effects = createDiscordEffectStorage(db);
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
@@ -65,6 +75,10 @@ describe.each(['standalone', 'replica set'])(
       }),
       timeoutMs: async () => 2000,
       scoped: (scope, run) => tenantStorage.run({ tenantId: scope }, run),
+      telemetry: createDiscordTelemetry({
+        logger: { info },
+        metrics: { ...metrics, leases, invalid },
+      }),
     });
     const shape = {
       applicationId,
@@ -266,7 +280,21 @@ describe.each(['standalone', 'replica set'])(
       expect(saved?.attempts ?? 0).toBe(0);
     });
 
+    it('reports a worker decision only after its storage write lands', async () => {
+      info.mockClear();
+      execute.mockRejectedValueOnce(new Error('transient'));
+      const defer = jest.spyOn(effects, 'defer').mockRejectedValueOnce(new Error('storage down'));
+      await submit('5', 'status');
+      await scoped(() => mark(applicationId, '5'));
+      await expect(work()).rejects.toThrow('storage down');
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      defer.mockRestore();
+    });
+
     it('lets a later status observe a confirmed effect while its private delivery backs off', async () => {
+      info.mockClear();
+      leases.mockClear();
+      invalid.mockClear();
       await submit('1', 'confirm');
       expect(await work()).toBe(false);
       await scoped(() => mark(applicationId, '1'));
@@ -288,6 +316,33 @@ describe.each(['standalone', 'replica set'])(
         ['private-2', 'PATCH'],
       ]);
       expect(JSON.parse(String(request.mock.calls[2][1]?.body)).content).toBe('Linked');
+      const logged = (event: string, keys: string[]) =>
+        info.mock.calls
+          .filter(([name]) => name === event)
+          .map(([, fields = {}]) => keys.map((key) => fields[key]));
+      expect(
+        logged('discord.worker.decision', [
+          'correlationId',
+          'command',
+          'stage',
+          'outcome',
+          'reason',
+        ]),
+      ).toEqual([
+        ['1', 'confirm', 'processing', 'prepared', 'executed'],
+        ['1', 'confirm', 'reply', 'deferred', 'delivery_retry'],
+        ['2', 'status', 'processing', 'prepared', 'executed'],
+        ['2', 'status', 'reply', 'delivered', 'finished'],
+      ]);
+      expect(
+        logged('discord.delivery.outcome', ['route', 'httpStatus', 'outcome', 'reason']),
+      ).toEqual([
+        ['GET @original', 200, 'ok', 'ack_verified'],
+        ['PATCH @original', 429, 'retry', 'rate_limited'],
+        ['PATCH @original', 200, 'ok', 'delivered'],
+      ]);
+      expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
+      expect(invalid.mock.calls).toEqual([[429]]);
     });
 
     it('prepares status immediately, waits for the flush and retries an early PATCH 404 exactly once', async () => {
