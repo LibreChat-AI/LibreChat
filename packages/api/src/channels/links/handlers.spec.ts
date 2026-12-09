@@ -92,12 +92,14 @@ const slackRows = [
   slackRow(5, 'active'),
 ];
 
+let slackAccess: (agentId: string) => Promise<boolean> = async () => true;
+
 function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snapshotLimit = 10_000) {
   slackStorage = createChannelIdentityStorage(mongoose);
   const identity = createChannelIdentityService({
     storage: slackStorage,
     channelIsCurrent: async () => true,
-    canUse: async () => true,
+    canUse: (identity) => slackAccess(identity.agentId),
     ticketLifetimeMs: hour,
     linkLifetimeMs: hour,
   });
@@ -247,6 +249,21 @@ test('summary counts each provider from the database and hides providers without
   ]);
   expect(inspect).not.toHaveBeenCalled();
   expect((await get('/links/summary', 'user-c').expect(200)).body).toEqual({ providers: [] });
+});
+
+test('a Slack link whose agent access was revoked counts as needing attention', async () => {
+  slackAccess = async () => false;
+  try {
+    const { body } = await get('/links/summary').expect(200);
+    expect(body.providers[0]).toMatchObject({
+      provider: 'slack',
+      activeCount: 3,
+      attentionCount: 4,
+      status: 'attention',
+    });
+  } finally {
+    slackAccess = async () => true;
+  }
 });
 
 test('Discord pages resolve destination names only for the rows of each page', async () => {

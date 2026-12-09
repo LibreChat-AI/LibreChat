@@ -392,10 +392,43 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       };
     },
     /** Stored states only: count queries over every row, no channel or permission reads. */
+    /**
+     * Stored counts, plus unexpired active rows the link page shows as unavailable (channel no
+     * longer current or agent access revoked). Checks up to `cap` rows in pages of `limit`; rows
+     * past the cap are unchecked and count as needing attention.
+     */
     async tally(
       principal: ChannelLinkPrincipal,
+      limit: number,
+      cap: number,
     ): Promise<{ total: number; active: number; attention: number }> {
-      return deps.storage.countChannelLinks(principal.tenantId, principal.userId, now());
+      const counts = await deps.storage.countChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        now(),
+      );
+      let seen = 0;
+      let unavailable = 0;
+      let after: string | undefined;
+      while (seen < Math.min(counts.active, cap)) {
+        const page = await deps.storage.pageChannelLinks(
+          principal.tenantId,
+          principal.userId,
+          after,
+          Math.min(limit, cap - seen),
+          now(),
+        );
+        if (!page.records.length) break;
+        seen += page.records.length;
+        const views = await Promise.all(page.records.map(currentView));
+        unavailable += views.filter((item) => item.state === 'unavailable').length;
+        if (!page.next) break;
+        after = page.next;
+      }
+      return {
+        ...counts,
+        attention: counts.attention + unavailable + Math.max(0, counts.active - seen),
+      };
     },
     /**
      * Reads the whole unexpired active snapshot first in pages of `limit`, confirms its size, then

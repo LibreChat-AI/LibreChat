@@ -32,8 +32,8 @@ export function createSlackLinkAdapter(
 ): ChannelLinkAdapter {
   return {
     provider: 'slack',
-    async summary(principal) {
-      return summarize('slack', await identity.tally(principal));
+    async summary(principal, limit, cap) {
+      return summarize('slack', await identity.tally(principal, limit, cap));
     },
     async page(principal, cursor, limit) {
       if (cursor !== undefined && !linkCursor.test(cursor))
