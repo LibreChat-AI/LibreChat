@@ -2,10 +2,12 @@ import { Model } from 'mongoose';
 import type {
   IListingDocument,
   IListingBlobDocument,
+  IListingReportDocument,
   IListingVersionDocument,
 } from '~/types/marketplace';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import listingVersionSchema from '~/schema/listingVersion';
+import listingReportSchema from '~/schema/listingReport';
 import listingBlobSchema from '~/schema/listingBlob';
 import listingSchema from '~/schema/listing';
 
@@ -31,5 +33,15 @@ export function createListingBlobModel(
   return (
     mongoose.models.ListingBlob ||
     mongoose.model<IListingBlobDocument>('ListingBlob', listingBlobSchema)
+  );
+}
+
+export function createListingReportModel(
+  mongoose: typeof import('mongoose'),
+): Model<IListingReportDocument> {
+  applyTenantIsolation(listingReportSchema);
+  return (
+    mongoose.models.ListingReport ||
+    mongoose.model<IListingReportDocument>('ListingReport', listingReportSchema)
   );
 }

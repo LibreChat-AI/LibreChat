@@ -1,0 +1,139 @@
+import type {
+  ListingKind,
+  TListingCard,
+  ListingCapability,
+  ListingVisibility,
+} from 'librechat-data-provider';
+import type { ModerationResult } from '@librechat/data-schemas';
+
+/** Anything that prints as an id, so a driver id type fits without being named here. */
+interface Ref {
+  toString(): string;
+}
+
+/** The listing fields the moderation routes read. */
+export interface ModerationListing {
+  _id: Ref;
+  visibility: string;
+  card?: { name?: string };
+}
+
+export interface QueueItem {
+  versionId: string;
+  version: number;
+  createdAt?: Date;
+  changelog?: string;
+  card: TListingCard;
+  capabilities: ListingCapability[];
+  scanWarnings: Array<{ path: string; rule: string }>;
+  /** Who submitted this version; absent on versions stored before it was recorded. */
+  submittedBy?: string;
+  listing: {
+    id: string;
+    kind: ListingKind;
+    slug: string;
+    state: string;
+    ownerId: string;
+    reports: number;
+    visibility?: ListingVisibility;
+    promoted?: boolean;
+  };
+  approvedCapabilities: ListingCapability[];
+}
+
+export interface PendingItem {
+  versionId: string;
+  listingId: string;
+  ownerId: string;
+  /** Who submitted the pending version; absent on versions stored before it was recorded. */
+  submittedBy?: string;
+  name: string;
+  kind: ListingKind;
+}
+
+export interface ReviewedVersion {
+  versionId: string;
+  version: number;
+  state: string;
+  createdAt?: Date;
+  changelog?: string;
+  card: TListingCard;
+  payload: Record<string, unknown>;
+  files: Array<{ path: string; size: number; sha256: string }>;
+  capabilities: ListingCapability[];
+  scanWarnings: Array<{ path: string; rule: string }>;
+  listing: { id: string; kind: ListingKind; slug: string; state: string };
+}
+
+export interface ReportedItem {
+  id: string;
+  kind: ListingKind;
+  slug: string;
+  state: string;
+  card: TListingCard;
+  reports: number;
+  visibility?: ListingVisibility;
+  promoted?: boolean;
+}
+
+export interface ReportItem {
+  reason: string;
+  note?: string;
+  versionId?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export interface ReviewItem {
+  versionId: string;
+  version: number;
+  state: string;
+  notes?: string;
+  reviewedAt?: Date;
+  createdAt?: Date;
+}
+
+/** The database methods the moderation routes call, in plain values. */
+export interface ModerationDb {
+  getListing: (id: string) => Promise<ModerationListing | null>;
+  listReviewQueue: (params: {
+    limit: number;
+    after?: { at: string; id: string; stalled?: boolean } | null;
+    graceMs?: number;
+  }) => Promise<{ items: QueueItem[]; next: { at: string; id: string; stalled?: boolean } | null }>;
+  getPendingVersion: (versionId: string) => Promise<ModerationResult<PendingItem>>;
+  approveListingVersion: (params: {
+    listingId: string;
+    versionId: string;
+    reviewerId: string;
+    selfApproved: boolean;
+    notes?: string;
+    graceMs?: number;
+  }) => Promise<{ ok: true } | { ok: false; code: string }>;
+  rejectListingVersion: (params: {
+    versionId: string;
+    reviewerId: string;
+    notes: string;
+    graceMs?: number;
+  }) => Promise<ModerationResult>;
+  setListingListed: (id: string, listed: boolean) => Promise<ModerationResult>;
+  setListingPromotion: (
+    id: string,
+    promotion: { promoted: true; rank: number } | { promoted: false },
+  ) => Promise<ModerationResult>;
+  reportListing: (params: {
+    listingId: string;
+    reporterId: string;
+    reason: string;
+    note?: string;
+  }) => Promise<ModerationResult<{ created: boolean }>>;
+  getListingAuthors: (ownerIds: string[]) => Promise<Map<string, { name?: string }>>;
+  getVersionForReview: (versionId: string) => Promise<ReviewedVersion | null>;
+  getListingBlob: (sha256: string) => Promise<string | null>;
+  listReportedListings: (params: {
+    limit: number;
+    after?: { reports: number; id: string } | null;
+  }) => Promise<{ items: ReportedItem[]; next: { reports: number; id: string } | null }>;
+  listListingReports: (listingId: string, limit: number) => Promise<ReportItem[]>;
+  listListingReviews: (listingId: string, limit: number) => Promise<ReviewItem[]>;
+}

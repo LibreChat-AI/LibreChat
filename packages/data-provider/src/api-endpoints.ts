@@ -335,6 +335,26 @@ export const listingVersions = (id: string) => `${listingsRoot}/${encodeURICompo
 
 export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
 
+const listingAction = (id: string, action: string) =>
+  `${listingsRoot}/${encodeURIComponent(id)}/${action}`;
+export const reviewQueue = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/review${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const reviewVersion = (versionId: string, decision: 'approve' | 'reject') =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}/${decision}`;
+export const reviewVersionDetail = (versionId: string) =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}`;
+export const reviewVersionFile = (versionId: string, path: string) =>
+  `${reviewVersionDetail(versionId)}/file?path=${encodeURIComponent(path)}`;
+export const reportedListings = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/reported${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingReports = (id: string) => listingAction(id, 'reports');
+export const listingReviews = (id: string) => listingAction(id, 'reviews');
+export const unlistListing = (id: string) => listingAction(id, 'unlist');
+export const relistListing = (id: string) => listingAction(id, 'relist');
+export const promoteListing = (id: string) => listingAction(id, 'promote');
+export const demoteListing = (id: string) => listingAction(id, 'demote');
+export const reportListing = (id: string) => listingAction(id, 'report');
+
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
 export const projects = (params: q.ProjectListParams = {}) => {
