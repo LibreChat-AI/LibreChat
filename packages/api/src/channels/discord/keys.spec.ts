@@ -168,8 +168,8 @@ describe('Discord keyring', () => {
     expect(dropped.verify('component', 'data', mac)).toBe(false);
     const [route] = before.routes();
     expect(rotated.routes().map((key) => key.equals(route))).toEqual([false, true]);
-    const deployed = createDiscordDeploymentKeys({ CREDS_KEY: first });
-    const routes = deployed.routes();
-    expect(routes[routes.length - 1].equals(Buffer.from(first, 'hex'))).toBe(true);
+    const deployed = createDiscordDeploymentKeys({ CREDS_KEY: second, CREDS_KEY_PREVIOUS: first });
+    const raw = deployed.routes().slice(-2);
+    expect(raw.map((key) => key.toString('hex'))).toEqual([second, first]);
   });
 });

@@ -100,4 +100,4 @@ redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREV
 
 Upgrading to this release changes the stored format of queued interactions. Stop the gateway (or
 let the queue drain) before replacing the API pods, so no older pod claims an interaction it
-cannot read.
+cannot read, and do not rotate `CREDS_KEY` in the same restart.

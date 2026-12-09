@@ -213,9 +213,9 @@ export function createDiscordDeploymentKeys(
     // Earlier releases fingerprinted queued interactions with the raw key: a redelivery that
     // crosses the upgrade is still recognized for as long as such rows are retained.
     legacyRoutes: () =>
-      typeof env.CREDS_KEY === 'string' && /^[a-f0-9]{64}$/i.test(env.CREDS_KEY)
-        ? [Buffer.from(env.CREDS_KEY, 'hex')]
-        : [],
+      [env.CREDS_KEY, env.CREDS_KEY_PREVIOUS]
+        .filter((key): key is string => typeof key === 'string' && /^[a-f0-9]{64}$/i.test(key))
+        .map((key) => Buffer.from(key, 'hex')),
     legacy: async (value) => {
       const parts = earlier.exec(value);
       if (!parts) return [await decryptCredential(value)];
