@@ -38,6 +38,8 @@ export interface TListingSummary {
   promoted: boolean;
   /** Whether the caller owns this listing. */
   mine: boolean;
+  /** Whether the caller has this listing installed. */
+  installed?: boolean;
   publishedAt?: string;
   updatedAt?: string;
 }
@@ -57,6 +59,8 @@ export interface TListingVersionSummary {
 
 /** The latest approved version: what an install is built from. */
 export interface TListingVersionDetail extends TListingVersionSummary {
+  /** The version id an install or update sends back as the one the user reviewed. */
+  id: string;
   payload: Record<string, unknown>;
   capabilities: ListingCapability[];
   requires: Array<{ listingId: string; minVersion: number }>;

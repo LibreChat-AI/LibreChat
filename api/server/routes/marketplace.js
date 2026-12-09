@@ -8,6 +8,8 @@ const {
   createSkillFileReader,
   createMarketplaceRouter,
 } = require('@librechat/api');
+const { distributedLock } = require('~/cache/distributedLock');
+const { installers } = require('~/server/services/MarketplaceInstallers');
 const { requireJwtAuth, checkBan } = require('~/server/middleware');
 const configMiddleware = require('~/server/middleware/config/app');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -29,9 +31,12 @@ router.use(
     getListingDetail: db.getListingDetail,
     getListingAuthors: db.getListingAuthors,
     getPromotedListings: db.getPromotedListings,
+    getInstalledListingIds: db.getInstalledListingIds,
     db,
     checkPermission,
     grantPermission,
+    installers,
+    lock: distributedLock,
     recordAuditEntry: db.recordAuditEntry,
     limiter: { limiterCache, removePorts },
     kinds: createKindRegistry([

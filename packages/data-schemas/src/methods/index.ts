@@ -259,6 +259,7 @@ import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createListingMethods, type ListingMethods } from './listing';
 import { createListingModerationMethods, type ListingModerationMethods } from './listingModeration';
 import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
+import { createListingInstallMethods, type ListingInstallMethods } from './listingInstall';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
 import type {
   SkillSyncStatusInput,
@@ -406,6 +407,7 @@ export type AllMethods = {
   ListingMethods &
   ListingModerationMethods &
   ListingBrowseMethods &
+  ListingInstallMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   ScheduleMethods &
@@ -689,6 +691,9 @@ export function createMethods(
     ...createListingBrowseMethods(mongoose, {
       findAccessibleResources: aclEntryMethods.findAccessibleResources,
     }),
+    ...createListingInstallMethods(mongoose, {
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),
@@ -720,6 +725,15 @@ export type {
   ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
+export { COUNTED_INSTALL_STATES } from './installs';
+export type {
+  InstallableListing,
+  InstallableResult,
+  InstallStatusRecord,
+  InstallRecord,
+  InstalledRef,
+  ListingInstallMethods,
+} from './listingInstall';
 export type {
   ListingRow,
   ListingBrowseMethods,

@@ -6,26 +6,30 @@ import {
   getMarketplaceConfig,
 } from 'librechat-data-provider';
 import type {
+  ListingRow,
+  InstalledRef,
+  BrowseListingsParams,
+  ListingDetailRecord,
+  ListingBrowseMethods,
+} from '@librechat/data-schemas';
+import type {
   ListingSort,
   TListingPage,
   TListingDetail,
   TListingSummary,
   TPromotedListings,
 } from 'librechat-data-provider';
-import type {
-  ListingRow,
-  BrowseListingsParams,
-  ListingDetailRecord,
-  ListingBrowseMethods,
-} from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
+import type { InstallerRegistry } from './install/types';
 import type { MarketplaceRequest } from './http';
 import { normalizeLimit, queryString } from '~/utils/query';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sendFailure } from './http';
 
 export interface ListingReadDeps extends ListingBrowseMethods {
+  getInstalledListingIds: (userId: string, listingIds: string[]) => Promise<InstalledRef[]>;
+  installers: InstallerRegistry;
   getUserPrincipals: (params: {
     userId: string;
     role?: string | null;
@@ -42,16 +46,58 @@ const iso = (date?: Date | string): string | undefined =>
   date ? new Date(date).toISOString() : undefined;
 
 /**
+ * The listings among `refs` whose copy still exists. A deleted copy leaves its row active, so
+ * the install status endpoint reports it as not installed; browse checks the page's installed
+ * rows the same way, in parallel.
+ */
+async function presentIds(
+  deps: ListingReadDeps,
+  refs: InstalledRef[],
+  userId: string,
+): Promise<Set<string>> {
+  const groups = new Map<string, InstalledRef[]>();
+  for (const ref of refs) {
+    groups.set(ref.targetType, [...(groups.get(ref.targetType) ?? []), ref]);
+  }
+  const present = await Promise.all(
+    [...groups].map(async ([type, group]): Promise<InstalledRef[]> => {
+      const installer = deps.installers.forResource(type);
+      if (!installer) {
+        return group;
+      }
+      if (installer.existing) {
+        const found = await installer.existing(
+          group.map((ref) => ref.targetId),
+          userId,
+        );
+        return group.filter((ref) => found.has(ref.targetId));
+      }
+      const flags = await Promise.all(group.map((ref) => installer.exists(ref.targetId)));
+      return group.filter((_, i) => flags[i]);
+    }),
+  );
+  return new Set(present.flat().map((ref) => ref.listingId));
+}
+
+/**
  * Maps rows to the response shape. The source resource, the materialized server and search
- * tokens are never selected, so none of them can reach a response. Per-viewer decorations that
- * arrive with installs (link 5) attach here, from one batched read started beside the authors.
+ * tokens are never selected, so none of them can reach a response. The viewer's `installed` flag
+ * comes from one batched read, started beside the author read.
  */
 async function toSummaries(
   deps: ListingReadDeps,
   rows: ListingRow[],
   viewerId: string,
 ): Promise<TListingSummary[]> {
-  const authors = await deps.getListingAuthors(rows.map((row) => row.ownerId));
+  const [authors, installed] = await Promise.all([
+    deps.getListingAuthors(rows.map((row) => row.ownerId)),
+    deps
+      .getInstalledListingIds(
+        viewerId,
+        rows.map((row) => row._id.toString()),
+      )
+      .then((refs) => presentIds(deps, refs, viewerId)),
+  ]);
   return rows.map((row) => {
     const owner = row.ownerId.toString();
     const author = authors.get(owner);
@@ -67,6 +113,7 @@ async function toSummaries(
       ...(row.latestVersion !== undefined && { version: row.latestVersion }),
       promoted: row.promoted === true,
       mine: owner === viewerId,
+      installed: installed.has(row._id.toString()),
       ...(row.publishedAt && { publishedAt: iso(row.publishedAt) }),
       ...(row.updatedAt && { updatedAt: iso(row.updatedAt) }),
     };
@@ -78,6 +125,7 @@ function toDetail(record: ListingDetailRecord, listing: TListingSummary): TListi
   return {
     listing,
     version: version && {
+      id: version._id.toString(),
       version: version.version,
       createdAt: iso(version.createdAt),
       changelog: version.changelog,

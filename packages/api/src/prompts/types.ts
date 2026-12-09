@@ -59,6 +59,8 @@ export interface PromptGroupRecord {
   readonly sourcePromptName?: string;
   readonly sourceProjectId?: string;
   readonly sourceDestination?: string;
+  /** A Marketplace copy; `disabled` is set by a security takedown. */
+  readonly marketplace?: { readonly disabled?: boolean };
 }
 
 /** A source-tagged selection; a mismatched `source` is rejected as `unsupported_source`. */
