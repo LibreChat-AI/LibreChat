@@ -31,4 +31,5 @@ export {
   authorizeAssistantFailureContent,
   createAssistantReplayGuard,
   projectAssistantReplayEvent,
+  projectAssistantPendingAction,
 } from './assistant';

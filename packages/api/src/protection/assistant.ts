@@ -35,6 +35,7 @@ import type { RequestHandler } from 'express';
 import type { GenerationJob, ResumeState } from '~/types/stream';
 import type { loadStrictAppConfig } from '~/app/strict';
 import { createPatternContentInspector } from './detectors/pattern';
+import { toClientPendingAction } from '~/agents/hitl/policy';
 import { resolveStrictAppConfig } from '~/app/service';
 
 export type AssistantConfig = {
@@ -732,6 +733,15 @@ export function authorizeAssistantResume(
   }
 }
 
+/** Assistant protection supports no tool approval payloads. */
+export function projectAssistantPendingAction(
+  config: AssistantConfig | undefined,
+  job: GenerationJob,
+): ReturnType<typeof toClientPendingAction> {
+  if (requiresReplay(job) || config?.config?.outputProtection?.assistantText != null) return;
+  return toClientPendingAction(job.metadata.pendingAction);
+}
+
 /** Uncertified streams can deliver control frames and a checked FINAL, not producer events. */
 export function projectAssistantReplayEvent(
   req: { config?: AssistantConfig; user?: Owner },
@@ -740,6 +750,14 @@ export function projectAssistantReplayEvent(
 ): object | null {
   if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
     return event;
+  if ('error' in event && !('event' in event) && !('final' in event)) {
+    return {
+      error: withheldNotice,
+      ...('generationProtocolVersion' in event && {
+        generationProtocolVersion: event.generationProtocolVersion,
+      }),
+    };
+  }
   if (permitsIncrementalReplay(req.config, job)) return event;
   if ('event' in event) return null;
   if ('sync' in event && event.sync === true) {

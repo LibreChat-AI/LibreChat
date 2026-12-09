@@ -10,7 +10,7 @@ const {
   toStopResponse,
   canStopGeneration,
   isPendingActionStale,
-  toClientPendingAction,
+  projectAssistantPendingAction,
   getGenerationElapsedMs,
   isTemporaryGeneration,
   getJoblessStatus,
@@ -590,7 +590,7 @@ const chatStatus = async (req, res) => {
     // projection only — resumeContext/requestFingerprint stay server-side.
     pendingAction:
       job.status === 'requires_action' && pendingLive
-        ? toClientPendingAction(pendingAction)
+        ? projectAssistantPendingAction(req.config, job)
         : undefined,
   });
 };
