@@ -193,13 +193,17 @@ export async function initializeOpenAI(
     user: user?.id,
   };
 
-  /** The endpoint's own block overrides `endpoints.all`, unlike the `streamRate` block below. */
+  /**
+   * Prompt-cache levers.
+   */
   const cacheConfig = (isAzureOpenAI ? azureConfig || undefined : openAIConfig) ?? {};
 
   const finalClientOptions: OpenAIConfigOptions = {
     ...clientOptions,
     requestIdentity: { userId: user?.id, tenantId: user?.tenantId },
     modelOptions,
+    promptCacheKeyEnabled: cacheConfig.promptCacheKey ?? allConfig?.promptCacheKey,
+    promptCacheScope: cacheConfig.promptCacheScope ?? allConfig?.promptCacheScope,
     promptCacheRetention: cacheConfig.promptCacheRetention ?? allConfig?.promptCacheRetention,
   };
 

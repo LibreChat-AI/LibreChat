@@ -36,6 +36,7 @@ import type {
   StreamPreemption,
   LCToolRegistry,
   SubagentConfig,
+  GraphEdge,
   SubagentResolveContext,
   SubagentConfigEntry,
   HookCallback,
@@ -162,6 +163,7 @@ import {
 } from './files/runtime';
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
+import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
@@ -535,6 +537,12 @@ type RunAgent = Omit<Agent, 'tools'> & {
   vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /**
+   * The author's `additional_instructions`, captured before the host appended
+   * this run's memory, file and tool context to the same field. Stable, so it
+   * belongs in the prompt cache identity; the appended remainder does not.
+   */
+  configuredAdditionalInstructions?: string;
   toolRegistry?: LCToolRegistry;
   /** Serializable tool definitions for event-driven execution */
   toolDefinitions?: LCTool[];
@@ -1462,14 +1470,18 @@ function resolveSummarizationProvider(
     }
     /**
      * On the agent's provider the SDK layers these over the agent's own client options, so this
-     * different endpoint replaces the agent's API mode, first-party declaration, reasoning and
-     * request kwargs (an Azure Astra agent's Responses routing, for one) instead of inheriting them.
+     * different endpoint replaces the agent's API mode, first-party declaration, reasoning,
+     * request kwargs (an Azure Astra agent's Responses routing, for one) and prompt-cache
+     * identity instead of inheriting them. The cache key in particular names the agent's stable
+     * prefix, which a summarization request does not send.
      */
     if (provider === target.agentProvider) {
       clientOverrides.useResponsesApi ??= false;
       clientOverrides.firstPartyEndpoint ??= false;
       clientOverrides.modelKwargs ??= {};
       clientOverrides.reasoning ??= undefined;
+      clientOverrides.promptCacheKey ??= undefined;
+      clientOverrides.promptCacheExplicit ??= false;
     }
     return { provider, clientOverrides };
   } catch (error) {
@@ -1799,6 +1811,61 @@ function shapeSummarizationConfig(
     parameters = { ...parameters, modelKwargs: kwargs };
   }
 
+  /**
+   * A summarization request on a different model inherits the agent's `prompt_cache_key`,
+   * which names a prefix that model never sees. The agent's own model keeps it: the SDK's
+   * cache-hit compaction resends the agent's system prompt and tools, so the key still routes
+   * to the machine holding that prefix.
+   */
+  const agentParameters = agent?.model_parameters as
+    | {
+        promptCacheKeyEnabled?: boolean;
+        promptCacheKey?: string;
+        modelKwargs?: Record<string, unknown>;
+      }
+    | undefined;
+  /**
+   * The target's own request kwargs, from both layers that can carry one.
+   */
+  const targetKwargs = isPlainObject(clientOverrides?.modelKwargs)
+    ? clientOverrides.modelKwargs
+    : undefined;
+  const ownKwargs =
+    targetKwargs != null || isPlainObject(userParameters?.modelKwargs)
+      ? { ...targetKwargs, ...(userParameters?.modelKwargs as Record<string, unknown> | undefined) }
+      : undefined;
+  if (
+    provider === fallbackProvider &&
+    model !== fallbackModel &&
+    parameters?.promptCacheKey == null
+  ) {
+    /**
+     * Whether `createRun` is going to synthesize one or an administrator
+     * already pinned it: either way the value names the agent's stable prefix,
+     * which this request does not send.
+     */
+    if (
+      agentParameters?.promptCacheKeyEnabled === true ||
+      agentParameters?.promptCacheKey != null
+    ) {
+      parameters = { ...parameters, promptCacheKey: undefined };
+    }
+    /**
+     * And the wire spelling of it, which an administrator can pin through `addParams`: the
+     * agent's request kwargs are inherited whole, so that key arrives on a request that does not
+     * send the prefix it names.
+     */
+    if (inheritedKwargs?.prompt_cache_key != null && ownKwargs?.prompt_cache_key == null) {
+      parameters = {
+        ...parameters,
+        modelKwargs: {
+          ...(isPlainObject(parameters?.modelKwargs) ? parameters.modelKwargs : {}),
+          prompt_cache_key: undefined,
+        },
+      };
+    }
+  }
+
   return {
     enabled:
       !targetUnavailable &&
@@ -1972,10 +2039,7 @@ function createLazySubagentConfig(
       false,
       onResolvedAgent,
     );
-    if (grandchildConfigs.length > 0) {
-      childInputs.subagentConfigs = grandchildConfigs;
-    }
-    return childInputs;
+    return sealSubagentInputs(childInputs, grandchildConfigs);
   };
   const config: SubagentConfig = {
     type: child.id,
@@ -2174,6 +2238,66 @@ export function anyAgentReplaysReasoningContent(
 }
 
 /**
+ * Stamps the deterministic `prompt_cache_key` onto one finished `AgentInputs`.
+ */
+function finalizePromptCacheKey(input: AgentInputs, handoffEdges?: readonly unknown[]): void {
+  const options = input.clientOptions as Partial<t.OAIClientOptions> | undefined;
+  if (options == null) {
+    return;
+  }
+  if (options.promptCacheKeyEnabled === true && options.promptCacheKey == null) {
+    options.promptCacheKey = buildPromptCacheKey(input, { handoffEdges });
+  }
+  for (const field of PROMPT_CACHE_MARKER_FIELDS) {
+    delete options[field];
+  }
+}
+
+/**
+ * Projects one outgoing handoff edge onto what the model actually sees of it.
+ */
+function handoffEdgeIdentity(edge: GraphEdge): unknown {
+  /**
+   * The generated transfer tool takes its input parameter only from a string prompt
+   * (`MultiAgentGraph` builds the schema when `typeof edge.prompt === 'string'`), so a
+   * callback prompt reaches the model in no form at all.
+   */
+  const prompt = typeof edge.prompt === 'string' ? edge.prompt : undefined;
+  return {
+    /**
+     * The tool the model sees is `lc_transfer_to_<to>`, and its description falls back to a
+     * template over the same value, so the target id is the whole of the destination's
+     * contribution, renaming the destination agent changes nothing in this tool.
+     */
+    /**
+     * One `lc_transfer_to_<destination>` tool per target, pushed in the order the targets are
+     * listed, so the order is part of the serialized tool prefix and stays in the identity,
+     * while a single target and a one-element list, which advertise the same tool, hash alike.
+     */
+    to: Array.isArray(edge.to) ? [...edge.to] : [edge.to],
+    ...(typeof edge.description === 'string' ? { description: edge.description } : {}),
+    /** Absent means `handoff`, so both spellings must hash alike. */
+    edgeType: edge.edgeType ?? 'handoff',
+    ...(prompt != null
+      ? {
+          prompt,
+          promptKey: typeof edge.promptKey === 'string' ? edge.promptKey : 'instructions',
+        }
+      : {}),
+  };
+}
+
+/**
+ * The handoff tools that leave one agent.
+ */
+function outgoingHandoffEdges(edges: readonly GraphEdge[] | undefined, agentId: string): unknown[] {
+  return (edges ?? [])
+    .filter((edge) => edge.edgeType !== 'direct')
+    .filter((edge) => (Array.isArray(edge.from) ? edge.from : [edge.from]).includes(agentId))
+    .map(handoffEdgeIdentity);
+}
+
+/**
  * Builds SubagentConfig entries for an agent: optional self-spawn plus any
  * explicit eager children and inert lazy descriptors. Returns an empty array
  * when subagents are disabled or no spawn targets are available.
@@ -2207,6 +2331,34 @@ function buildIsolatedAgentInputs(
     childInputs.toolDefinitions,
     childInputs.toolRegistry,
   );
+  /**
+   * Deliberately not finalized here.
+   */
+  return childInputs;
+}
+
+/**
+ * Gives one occurrence of an input its own mutable shell before it is sealed.
+ */
+function ownSealableInputs(input: AgentInputs): AgentInputs {
+  return {
+    ...input,
+    clientOptions: { ...(input.clientOptions ?? {}) },
+  } as AgentInputs;
+}
+
+/**
+ * Attaches a child's resolved descendants and seals its cache identity.
+ */
+function sealSubagentInputs(
+  childInputs: AgentInputs,
+  descendants: SubagentConfigEntry[],
+  handoffEdges?: readonly unknown[],
+): AgentInputs {
+  if (descendants.length > 0) {
+    childInputs.subagentConfigs = descendants;
+  }
+  finalizePromptCacheKey(childInputs, handoffEdges);
   return childInputs;
 }
 
@@ -2236,12 +2388,18 @@ function buildSubagentConfigs(
     countSubagentConfig(state);
     /**
      * Self-spawn reuses the parent's AgentInputs. When the parent has
-     * background or host-injected intent tools, provide a sanitized copy so
-     * the isolated child — which runs the direct/child-graph path rather
-     * than the host interceptors — doesn't advertise `run_in_background` /
+     * background or host-injected intent tools, the copy is sanitized so
+     * the isolated child (which runs the direct/child-graph path rather
+     * than the host interceptors) doesn't advertise `run_in_background` /
      * `check_background_task` or an injected `intent` param its direct tool
      * invocations would forward to tools that never declared it. The
      * resolver keeps a provided `agentInputs` even with `self: true`.
+     *
+     * The copy is provided even when nothing needs sanitizing, so the child
+     * is sealed under its own key: left to the SDK, it would spread the
+     * parent's finished inputs and send the parent's key with a prefix that
+     * lacks the delegation tool and `graphTools`, both of which the SDK
+     * strips from a self child.
      */
     const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
     const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
@@ -2249,16 +2407,19 @@ function buildSubagentConfigs(
       stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
-    selfConfig = {
-      self: true,
-      type: SELF_SUBAGENT_TYPE,
-      name: selfName,
-      description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
-      /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
-      maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
-      ...(hasBackground || hasInjectedIntent
-        ? {
-            agentInputs: {
+    /**
+     * Provided even when nothing needs sanitizing while a cache key is in play.
+     */
+    const needsOwnInputs =
+      hasBackground ||
+      hasInjectedIntent ||
+      (agentInput.clientOptions as Partial<t.OAIClientOptions> | undefined)
+        ?.promptCacheKeyEnabled === true;
+    let selfChildInputs: AgentInputs | undefined;
+    if (needsOwnInputs) {
+      selfChildInputs = ownSealableInputs(
+        hasBackground || hasInjectedIntent
+          ? {
               ...agentInput,
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
@@ -2277,9 +2438,19 @@ function buildSubagentConfigs(
                 detachedTasksEnabled && sanitizedToolRegistry != null
                   ? new Map(sanitizedToolRegistry)
                   : sanitizedToolRegistry,
-            },
-          }
-        : {}),
+            }
+          : agentInput,
+      );
+      delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
+    }
+    selfConfig = {
+      self: true,
+      type: SELF_SUBAGENT_TYPE,
+      name: selfName,
+      description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
+      /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
+      maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
+      ...(selfChildInputs != null ? { agentInputs: selfChildInputs } : {}),
     };
     configs.push(selfConfig);
   }
@@ -2323,9 +2494,7 @@ function buildSubagentConfigs(
       detachedTasksEnabled,
       onResolvedAgent,
     );
-    if (grandchildConfigs.length > 0) {
-      childInputs.subagentConfigs = grandchildConfigs;
-    }
+    sealSubagentInputs(childInputs, grandchildConfigs);
     configs.push({
       type: child.id,
       name: child.name ?? child.id,
@@ -2375,9 +2544,19 @@ function buildSubagentConfigs(
       type: definition.type,
       name: definition.name,
       description: definition.description,
-      agents: memberConfigs.map(
-        (member) =>
-          prebuiltGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toInput),
+      /**
+       * A graph member attaches no descendants, it delegates through the graph's edges rather
+       * than through a delegation tool of its own, but those edges are exactly what the SDK turns
+       * into its handoff tools, so each member is sealed with the ones that leave it.
+       */
+      agents: memberConfigs.map((member) =>
+        sealSubagentInputs(
+          ownSealableInputs(
+            prebuiltGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toInput),
+          ),
+          [],
+          outgoingHandoffEdges(definition.edges, member.id),
+        ),
       ),
       /**
        * The persisted API accepts `excludeResults: false` as the explicit
@@ -2422,6 +2601,10 @@ function buildSubagentConfigs(
     selfConfig.description += nests
       ? ' The copy can delegate to the same subagents.'
       : ' The copy cannot delegate to subagents; give a subtask that needs one to that subagent directly.';
+  }
+  if (selfConfig?.agentInputs != null) {
+    /** Sealed last: whether the copy nests decides the delegation tool its prefix carries. */
+    finalizePromptCacheKey(selfConfig.agentInputs);
   }
 
   return configs;
@@ -3011,6 +3194,38 @@ export async function createRun({
       ) as t.RunLLMConfig,
       agentCallbacks,
     );
+    /**
+     * The cache partition identity, taken from the authenticated user of this run rather than
+     * from the `user` field the request happens to carry.
+     */
+    const cacheOptions = llmConfig as Partial<t.OAIClientOptions>;
+    /**
+     * `_id` as well as `id`.
+     */
+    const scopeUserId =
+      typeof user?.id === 'string' && user.id.length > 0
+        ? user.id
+        : ((user as { _id?: unknown } | undefined)?._id?.toString() ?? undefined);
+    const scopeTenantId = tenantId ?? (user as { tenantId?: string } | undefined)?.tenantId;
+    if (cacheOptions.promptCacheKeyEnabled === true && isNonEmptyString(scopeTenantId)) {
+      cacheOptions.promptCacheTenantId = scopeTenantId;
+    }
+    if (cacheOptions.promptCacheKeyEnabled === true) {
+      if (isNonEmptyString(scopeUserId)) {
+        cacheOptions.promptCacheScopeId = scopeUserId;
+      } else if (cacheOptions.promptCacheScope !== 'shared') {
+        /**
+         * No identity, no key.
+         */
+        delete cacheOptions.promptCacheKeyEnabled;
+      }
+    }
+    /**
+     * The stable half of the dynamic tail.
+     */
+    if (typeof agent.configuredAdditionalInstructions === 'string') {
+      cacheOptions.promptCacheStableInstructions = agent.configuredAdditionalInstructions;
+    }
 
     const joinInstructionMap = (map?: Record<string, unknown>) =>
       Object.values(map ?? {})
@@ -3054,6 +3269,13 @@ export async function createRun({
       additionalInstructions = [additionalInstructions, skillInstructions]
         .filter(Boolean)
         .join('\n\n');
+      /** Configuration, not conversation: editing an always-applied skill retires the key. */
+      cacheOptions.promptCacheStableInstructions = [
+        cacheOptions.promptCacheStableInstructions,
+        skillInstructions,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     }
 
     /** Resolves issues with new OpenAI usage field */
@@ -3083,11 +3305,34 @@ export async function createRun({
      */
     let toolDefinitions = agent.toolDefinitions ?? [];
     let toolRegistry = agent.toolRegistry;
+    /**
+     * Definitions this conversation discovered through `tool_search` must not reach the cache
+     * identity: hashing them would give every conversation its own entry, which is the reuse the
+     * key exists for.
+     */
+    /** Null-prototype, so a tool named `__proto__` records an entry rather than a prototype. */
+    const configuredToolState: Record<string, { appended?: true; deferLoading?: boolean }> =
+      Object.create(null) as Record<string, { appended?: true; deferLoading?: boolean }>;
     if (!isSubagent && discoveredTools.size > 0 && agent.toolRegistry) {
+      const existingToolNames = new Set(toolDefinitions.map((d) => d.name));
+      /**
+       * Read before the override below, which rewrites `defer_loading` on the definitions
+       * themselves, `toolDefinitions` is built from the registry's own values, so those are the
+       * same objects the identity hashes.
+       */
+      for (const toolName of discoveredTools) {
+        const toolDef = agent.toolRegistry.get(toolName);
+        if (!toolDef) {
+          continue;
+        }
+        configuredToolState[toolName] = existingToolNames.has(toolName)
+          ? { deferLoading: toolDef.defer_loading }
+          : { appended: true };
+      }
+
       overrideDeferLoadingForDiscoveredTools(agent.toolRegistry, discoveredTools);
 
       /** Add discovered tools' definitions so the LLM can see their schemas */
-      const existingToolNames = new Set(toolDefinitions.map((d) => d.name));
       for (const toolName of discoveredTools) {
         if (existingToolNames.has(toolName)) {
           continue;
@@ -3254,6 +3499,9 @@ export async function createRun({
        */
       (agentInput as AgentInputs & { graphTools?: GenericTool[] }).graphTools = graphTools;
     }
+    if (Object.keys(configuredToolState).length > 0) {
+      cacheOptions.promptCacheConfiguredToolState = configuredToolState;
+    }
     return agentInput;
   };
 
@@ -3326,6 +3574,11 @@ export async function createRun({
     }
     enqueueSubagentChildren(config, pendingConfigs, visitedConfigIds, false, false);
   }
+  /**
+   * The run's handoff edges, which live on the first agent and become
+   * `lc_transfer_to_*` tools on whichever agent they leave from.
+   */
+  const runEdges = agents[0].edges ?? [];
   for (const agent of agents) {
     const agentInput = buildAgentInput(agent);
     if (summarizeOnly && agent === agents[0]) {
@@ -3371,6 +3624,12 @@ export async function createRun({
       agentInput.toolDefinitions = modelToolSurface.toolDefinitions;
       agentInput.toolRegistry = modelToolSurface.toolRegistry;
     }
+    /**
+     * Last, so the background-task tools registered just above are named, and
+     * carrying this agent's own outgoing handoff edges, the tools the graph
+     * generates for it are as much of its prefix as its own tool arrays.
+     */
+    finalizePromptCacheKey(agentInput, outgoingHandoffEdges(runEdges, agent.id));
     agentInputs.push(agentInput);
   }
 
