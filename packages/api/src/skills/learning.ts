@@ -1,3 +1,5 @@
+import yaml from 'js-yaml';
+import { isDeepStrictEqual } from 'node:util';
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { isEphemeralAgentId, resolveSkillLearningConfig } from 'librechat-data-provider';
@@ -133,8 +135,12 @@ export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   /** The agent's author; another user's agent brings instructions the caller did not write. */
   author?: SkillId | null;
   skillAuthoringAvailable?: boolean;
-  /** The provider's own web search is on for this agent. */
+  /** The provider's own web search or URL retrieval is on for this agent. */
   providerWebSearch?: boolean;
+  /** Files the agent reads this turn: the request's, and its own context files. */
+  requestAttachments?: readonly unknown[];
+  currentRequestAttachments?: readonly unknown[];
+  agentContextAttachments?: readonly unknown[];
   /** Skills the agent's write handler can resolve by name (its catalog scope). */
   accessibleSkillIds?: readonly SkillId[];
   manualSkillPrimes?: readonly PrimedSkill[];
@@ -543,6 +549,13 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
       if (agent.providerWebSearch === true) {
         return 'web_search';
       }
+      if (
+        hasItems(agent.requestAttachments) ||
+        hasItems(agent.currentRequestAttachments) ||
+        hasItems(agent.agentContextAttachments)
+      ) {
+        return 'files';
+      }
       const author = agent.author?.toString();
       if (!isEphemeralAgentId(agent.id) && (author == null || author !== userId)) {
         return 'agent';
@@ -929,7 +942,7 @@ export async function checkAutomaticWrite({
     logger.info('[skillLearning] skill_learning_held', { reason, stage: 'handler' });
     return { ok: false as const, reason, error };
   };
-  if (check.before.block !== check.after.block) {
+  if (!sameFrontmatter(check.before.block, check.after.block)) {
     return refuse(
       'frontmatter',
       `Automatic edits to skill "${name}" may change only the body below the frontmatter. Keep the frontmatter exactly as it is.`,
@@ -954,6 +967,25 @@ export async function checkAutomaticWrite({
     );
   }
   return { ok: true };
+}
+
+/**
+ * Whether two frontmatter blocks say the same thing. Byte equality first; otherwise both are
+ * parsed and compared as data, so a body edit to a skill whose stored YAML is formatted
+ * differently from the writer's output (quoting, spacing) is not mistaken for a field change.
+ */
+function sameFrontmatter(before: string | null, after: string | null): boolean {
+  if (before === after) {
+    return true;
+  }
+  if (before == null || after == null) {
+    return false;
+  }
+  try {
+    return isDeepStrictEqual(yaml.load(before), yaml.load(after));
+  } catch {
+    return false;
+  }
 }
 
 /** Start of the daily cap's window. */

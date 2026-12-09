@@ -68,6 +68,7 @@ function setup(
     deps?: SkillLearningDeps;
     branch?: SkillLearningBranch;
     used?: boolean;
+    agent?: typeof AGENT & Record<string, unknown>;
   } = {},
 ) {
   const { learning, deps = makeDeps(), used = true } = options;
@@ -76,7 +77,12 @@ function setup(
   if (used) {
     noteSkillUsed(req, { _id: 'skill_1', name: 'style', author: USER, source: 'inline' });
   }
-  const run = resolveSkillLearningRun({ req, agents: [AGENT], deps, branch })!;
+  const run = resolveSkillLearningRun({
+    req,
+    agents: [options.agent ?? AGENT],
+    deps,
+    branch,
+  })!;
   return { req, run, hook: run.hook(true), signal: new AbortController().signal };
 }
 
@@ -126,6 +132,16 @@ describe('automatic skill learning', () => {
         ]),
       },
       'shared',
+    ],
+    [
+      "an agent's own context files",
+      { agent: { ...AGENT, agentContextAttachments: [{ file_id: 'f' }] } },
+      'tainted',
+    ],
+    [
+      'provider web search or URL retrieval',
+      { agent: { ...AGENT, providerWebSearch: true } },
+      'tainted',
     ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
@@ -224,6 +240,15 @@ describe('checkAutomaticWrite', () => {
   const before = { block: '\nname: style\ndescription: Titles', body: 'Use short titles.\n' };
   const check = (after: typeof before, countToday = async () => 0) =>
     checkAutomaticWrite({ req: makeReq(), name: 'style', check: { before, after, countToday } });
+
+  it('treats differently formatted but equal frontmatter as unchanged', async () => {
+    expect(
+      await check({
+        block: '\nname: "style"\ndescription:   Titles',
+        body: 'Use short, plain titles.\n',
+      }),
+    ).toEqual({ ok: true });
+  });
 
   it('accepts a body-only edit within the limits', async () => {
     expect(await check({ ...before, body: 'Use short, plain titles.\n' })).toEqual({ ok: true });

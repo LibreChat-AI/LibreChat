@@ -100,6 +100,16 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     });
   });
 
+  it("counts a day's automatic edits even past the revisions it keeps", async () => {
+    const skillId = newSkillId();
+    for (const version of [2, 3, 4]) await committed(skillId, version, { mode: 'automatic' });
+    await committed(skillId, 5, { mode: 'automatic', held: 'tainted' });
+
+    expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(0);
+    const since = new Date(Date.now() - 86_400_000);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
+  });
+
   it('commits one row per version and leaves a settled row alone', async () => {
     const skillId = newSkillId();
     const winner = await methods.createPendingSkillRevision(pending(skillId));

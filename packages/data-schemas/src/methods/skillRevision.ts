@@ -59,7 +59,10 @@ export interface SkillRevisionMethods {
   }) => Promise<boolean>;
   /** Drops a pending row whose write did not happen. A committed row is never touched. */
   discardSkillRevision: (params: { skillId: string; attemptId: string }) => Promise<void>;
-  /** Deletes committed rows beyond the newest `keep` by version. Resolves to how many went. */
+  /**
+   * Deletes committed rows beyond the newest `keep` by version, except automatic edits of the
+   * last day, which the daily cap counts. Resolves to how many went.
+   */
   trimSkillRevisions: (params: { skillId: string; keep: number }) => Promise<number>;
   /** Committed rows without their content, newest first. `before` pages by `toVersion`. */
   listSkillRevisions: (params: {
@@ -84,6 +87,13 @@ export interface SkillRevisionMethods {
    * with the skill, through its cleanup; the rest stay as history without the account.
    */
   scrubSkillRevisionUser: (userId: string) => Promise<number>;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A committed agent edit that applied without review, as the daily cap counts it. */
+function isAutomatic(row: Pick<RevisionRow, 'actor' | 'mode' | 'held'>): boolean {
+  return row.actor === 'agent' && row.mode === 'automatic' && row.held == null;
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -171,12 +181,16 @@ export function createSkillRevisionMethods(
       throw new RangeError('keep must be a positive integer');
     }
     const skillId = new ObjectId(params.skillId);
-    const beyond = await model()
+    /** Automatic edits of the last day stay, since the daily cap counts them. */
+    const since = Date.now() - DAY_MS;
+    const rows = await model()
       .find({ skillId, status: 'committed' })
       .sort({ toVersion: -1 })
-      .skip(params.keep)
-      .select('_id')
+      .select('_id actor mode held createdAt')
       .lean();
+    const beyond = rows
+      .slice(params.keep)
+      .filter((row) => !(isAutomatic(row) && (row.createdAt?.getTime() ?? 0) >= since));
     if (beyond.length === 0) return 0;
     const result = await model().deleteMany({
       _id: { $in: beyond.map((row) => row._id) },
