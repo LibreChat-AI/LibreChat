@@ -3626,7 +3626,7 @@ describe('Sonnet 5.5 pricing', () => {
     'claude-sonnet-5.5',
     'anthropic/claude-sonnet-5-5',
     'global.anthropic.claude-sonnet-5-5',
-  ])('prices %s at the Sonnet 5 rate, without a long-context surcharge', (model) => {
+  ])('prices %s at the Sonnet 5 rate, with cache reads at the listed $0.10 per MTok', (model) => {
     for (const inputTokenCount of [1000, 200000, 1000000]) {
       expect(getMultiplier({ model, tokenType: 'prompt', inputTokenCount })).toBe(
         tokenValues['claude-sonnet-5'].prompt,
@@ -3637,9 +3637,7 @@ describe('Sonnet 5.5 pricing', () => {
       expect(getCacheMultiplier({ model, cacheType: 'write', inputTokenCount })).toBe(
         cacheTokenValues['claude-sonnet-5'].write,
       );
-      expect(getCacheMultiplier({ model, cacheType: 'read', inputTokenCount })).toBe(
-        cacheTokenValues['claude-sonnet-5'].read,
-      );
+      expect(getCacheMultiplier({ model, cacheType: 'read', inputTokenCount })).toBe(0.1);
     }
   });
 });
