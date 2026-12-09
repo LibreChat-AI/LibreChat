@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
-import { logger } from '@librechat/data-schemas';
 import { resolveSubagents } from 'librechat-data-provider';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import { ensureHandler } from '@langchain/core/callbacks/manager';
 import {
   Run,
@@ -2767,7 +2767,14 @@ export async function createRun({
     hitlCapable = false;
     steering = undefined;
   }
-  const toolProtection = toolText == null ? undefined : createCalculatorProtection(toolText);
+  const toolProtection =
+    toolText == null
+      ? undefined
+      : createCalculatorProtection(toolText, {
+          runId: resolvedRunId,
+          tenantId: tenantId ?? user?.tenantId,
+          resolveActiveTenant: () => tenantStorage.getStore()?.tenantId,
+        });
   if (
     output !== undefined &&
     toolText == null &&
