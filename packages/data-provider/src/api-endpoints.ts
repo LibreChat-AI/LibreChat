@@ -731,6 +731,13 @@ export const skillTree = ({ skillId, path = '' }: { skillId: string; path?: stri
 /* Skill active states (per-user overrides) */
 export const skillStates = () => `${BASE_URL}/api/user/settings/skills/active`;
 
+export const adminUsageSummary = (params?: {
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+  offset?: number;
+}) => `${BASE_URL}/api/admin/usage${buildQuery(params ?? {})}`;
+
 /* Langfuse connection (admin) */
 export const adminLangfuseConnection = () => `${BASE_URL}/api/admin/langfuse/connection`;
 export const adminLangfuseConnectionTest = () => `${adminLangfuseConnection()}/test`;

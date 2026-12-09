@@ -3,6 +3,7 @@ import type { TInterfaceConfig, TEndpointsConfig } from 'librechat-data-provider
 import useSideNavLinks from '../useSideNavLinks';
 
 const mockNavigate = jest.fn();
+let mockRole = 'USER';
 let mockScheduleUse = true;
 let mockEventUse = false;
 let mockEventsOn = false;
@@ -12,6 +13,7 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: { role: mockRole } }),
   useAgentCapabilities: () => ({ skillsEnabled: false }),
   useMCPServerManager: () => ({ availableMCPServers: [] }),
   useGetAgentsConfig: () => ({ agentsConfig: undefined }),
@@ -44,6 +46,7 @@ function links(schedules: TInterfaceConfig['schedules'] = true) {
 
 beforeEach(() => {
   mockNavigate.mockClear();
+  mockRole = 'USER';
   mockScheduleUse = true;
   mockEventUse = false;
   mockEventsOn = false;
@@ -74,5 +77,13 @@ describe('useSideNavLinks', () => {
     mockEventsOn = true;
     mockEventUse = false;
     expect(links().some((link) => link.id === 'automations')).toBe(false);
+  });
+
+  it('only offers the usage panel to admins alongside Automations', () => {
+    expect(links().some((link) => link.id === 'usage')).toBe(false);
+    mockRole = 'ADMIN';
+    const all = links();
+    expect(all.find((link) => link.id === 'usage')?.Component).toBeDefined();
+    expect(all.some((link) => link.id === 'automations')).toBe(true);
   });
 });
