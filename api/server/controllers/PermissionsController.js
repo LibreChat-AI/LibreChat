@@ -32,7 +32,7 @@ const db = require('~/models');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
 
 const afterPermissionUpdate = createPermissionUpdateHook({
-  syncListingVisibility: (id) => db.syncListingVisibility(id),
+  syncListingVisibility: (id, attempts) => db.syncListingVisibility(id, attempts),
 });
 
 const matchesCurrentTenant = (principal, tenantId) => {
