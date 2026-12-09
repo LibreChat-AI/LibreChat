@@ -30,6 +30,8 @@ export interface ContextAgent {
   toolContextMap?: Record<string, unknown>;
   /** Tool runtime context, by tool name: `runtime:<name>` parts. */
   dynamicToolContextMap?: Record<string, unknown>;
+  /** Set by `normalizeAdditionalInstructions`: the `init` block is trimmed before request parts. */
+  trimInitBlock?: boolean;
 }
 
 export const ContextPartKeys = {
@@ -158,9 +160,20 @@ export function assembleAdditionalInstructions(
   let text = joinBlocks(stageParts('init'));
   const request = stageParts('request');
   if (request.length > 0) {
-    text = joinBlocks([text.trim(), ...request]).trim();
+    text = joinBlocks([agent.trimInitBlock === true ? text.trim() : text, ...request]).trim();
   }
   return text || undefined;
+}
+
+/**
+ * Trims the tail as chat did with `additional_instructions?.trim()` before applying the request
+ * context; paths that never trimmed it (Responses, OpenAI-compatible) keep its bytes.
+ */
+export function normalizeAdditionalInstructions(agent: ContextAgent): void {
+  agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+  if (agent.contextParts != null) {
+    agent.trimInitBlock = true;
+  }
 }
 
 /**
