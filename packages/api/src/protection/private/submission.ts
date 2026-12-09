@@ -468,7 +468,7 @@ export async function savePrivateTextMessage(
 }
 
 /** An edited reply may reuse an existing protected parent, but cannot rewrite it. */
-export async function verifyEditedPrivateParent(
+async function verifyEditedPrivateParent(
   get: MessageMethods['getPersistedPrivateTextId'],
   req: ServerRequest,
   edited: boolean,
@@ -500,6 +500,69 @@ export async function verifyEditedPrivateParent(
   });
   if (!id) throw unavailable();
   return { _id: id };
+}
+
+type PausedMessage = Parameters<MessageMethods['saveMessage']>[1];
+type SavedTurn = { message?: object | null; conversation?: object | null };
+
+/** Verify a reused parent, or retry the writes needed before publishing a pause. */
+export async function persistPausedUserMessage<Options>({
+  req,
+  edited,
+  userId,
+  message,
+  client,
+  get,
+  save,
+  recover,
+  observe,
+}: {
+  req: ServerRequest;
+  edited: boolean;
+  userId: string;
+  message: PausedMessage | null | undefined;
+  client?: {
+    skipSaveUserMessage?: boolean;
+    skipSaveConvo?: boolean;
+    getSaveOptions?: () => Options;
+    saveMessageToDatabase?: (
+      message: PausedMessage,
+      options: Options,
+      userId: string,
+    ) => Promise<SavedTurn | null | undefined>;
+  };
+  get: MessageMethods['getPersistedPrivateTextId'];
+  save: (message: PausedMessage) => ReturnType<MessageMethods['saveMessage']>;
+  recover: (row: { _id?: unknown }, context: string) => Promise<unknown>;
+  observe: (write: Promise<SavedTurn>) => void;
+}): Promise<void> {
+  if (client?.skipSaveUserMessage) return;
+  if (!message) throw new Error('User message was unavailable before HITL pause');
+
+  const parent = await verifyEditedPrivateParent(get, req, edited, userId, message);
+  const context = 'api/server/controllers/agents/request.js';
+  if (parent) {
+    await recover(parent, `${context} - verified paused user reference`);
+    return;
+  }
+
+  if (
+    typeof client?.saveMessageToDatabase === 'function' &&
+    typeof client.getSaveOptions === 'function'
+  ) {
+    // Retry both the message and conversation writes, and report them to the signal.
+    const saved = await client.saveMessageToDatabase(message, client.getSaveOptions(), userId);
+    if (!saved?.message) throw new Error('User message could not be persisted before HITL pause');
+    if (!client.skipSaveConvo && !saved.conversation) {
+      throw new Error('Conversation could not be persisted before HITL pause');
+    }
+    observe(Promise.resolve(saved));
+    return;
+  }
+
+  const saved = await save(message);
+  if (!saved) throw new Error('User message could not be persisted before HITL pause');
+  await recover(saved, `${context} - recovered paused user reference`);
 }
 
 export async function saveTerminalUserMessage(

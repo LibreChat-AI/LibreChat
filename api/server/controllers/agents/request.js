@@ -95,7 +95,7 @@ const {
   authorizeAssistantFailureContent,
   savePrivateTextMessage,
   saveTerminalUserMessage,
-  verifyEditedPrivateParent,
+  persistPausedUserMessage,
   getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
@@ -3034,50 +3034,15 @@ async function continueRequest({
           );
           if (ownsPausePersistence) {
             try {
-              /** BaseClient awaits its first user/conversation write before the
-               * pause hook, but deliberately swallows a failed/falsy user save
-               * and may still record the id locally. Re-save idempotently for
-               * every ordinary user turn before exposing the approval. */
-              if (!client?.skipSaveUserMessage) {
-                if (!userMessage) {
-                  throw new Error('User message was unavailable before HITL pause');
-                }
-                const existingParent = await verifyEditedPrivateParent(
-                  getPersistedPrivateTextId,
-                  req,
-                  !!editedContent,
-                  userId,
-                  userMessage,
-                );
-                if (existingParent) {
-                  await recoverMessageReference(
-                    existingParent,
-                    'api/server/controllers/agents/request.js - verified paused user reference',
-                  );
-                } else if (
-                  typeof client.saveMessageToDatabase === 'function' &&
-                  typeof client.getSaveOptions === 'function'
-                ) {
-                  /** Retry through BaseClient so a failure before its original
-                   * saveConvo is repaired along with the message row. Direct
-                   * saveMessage alone cannot recreate that conversation. */
-                  const savedUserTurn = await client.saveMessageToDatabase(
-                    userMessage,
-                    client.getSaveOptions(),
-                    userId,
-                  );
-                  if (!savedUserTurn?.message) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  if (!client.skipSaveConvo && !savedUserTurn.conversation) {
-                    throw new Error('Conversation could not be persisted before HITL pause');
-                  }
-                  /** This re-save reports its own conversation write, which the signal has
-                   * not seen: it does not run through `getReqData`. */
-                  convoSignal.observeMessageWrite(Promise.resolve(savedUserTurn));
-                } else {
-                  // Custom clients used by integrations/tests may not inherit BaseClient.
-                  const savedUserMessage = await savePrivateTextMessage(
+              await persistPausedUserMessage({
+                req,
+                edited: !!editedContent,
+                userId,
+                message: userMessage,
+                client,
+                get: getPersistedPrivateTextId,
+                save: (message) =>
+                  savePrivateTextMessage(
                     saveMessage,
                     req,
                     {
@@ -3091,22 +3056,15 @@ async function continueRequest({
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    userMessage,
+                    message,
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
                     ),
-                  );
-                  if (!savedUserMessage) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  /** A custom client's bare save leaves the same gap as the retries below. */
-                  await recoverMessageReference(
-                    savedUserMessage,
-                    'api/server/controllers/agents/request.js - recovered paused user reference',
-                  );
-                }
-              }
+                  ),
+                recover: recoverMessageReference,
+                observe: convoSignal.observeMessageWrite,
+              });
               if (!response?.messageId) {
                 throw new Error('Response message was unavailable before HITL pause');
               }

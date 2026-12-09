@@ -72,8 +72,8 @@ jest.mock('@librechat/api', () => ({
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
   authorizeAssistantFailureContent: (...args) =>
     jest.requireActual('@librechat/api').authorizeAssistantFailureContent(...args),
-  verifyEditedPrivateParent: (...args) =>
-    jest.requireActual('@librechat/api').verifyEditedPrivateParent(...args),
+  persistPausedUserMessage: (...args) =>
+    jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
