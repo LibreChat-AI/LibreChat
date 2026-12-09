@@ -28,16 +28,18 @@ it('reads the session through the configured backend with fresh auth and encoded
     1,
     'https://example.test/deployment/api/convos?isArchived=false&cursor=next%26page',
     expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: 'Bearer first' }),
+      headers: expect.any(Headers),
     }),
   );
   expect(fetch).toHaveBeenNthCalledWith(
     2,
     'https://example.test/deployment/api/agents?requiredPermission=1&cursor=next%3Fpage',
     expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: 'Bearer second' }),
+      headers: expect.any(Headers),
     }),
   );
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer first');
+  expect(new Headers(fetch.mock.calls[1][1]?.headers).get('authorization')).toBe('Bearer second');
   expect(fetch).toHaveBeenNthCalledWith(
     3,
     'https://example.test/deployment/api/messages/id%2Fslash',
@@ -80,4 +82,23 @@ it('retries a dropped start acknowledgement with one request identity per send',
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('sets transport-owned headers without duplicating case variants', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ success: true }));
+  const backend = createChatBackend({
+    baseUrl: 'https://example.test',
+    headers: () => ({
+      'content-type': 'text/plain',
+      'x-librechat-generation-protocol': '1',
+      'x-tenant': 'fixture',
+    }),
+  });
+  await backend.abort({ chatId: 'chat', endpoint: EModelEndpoint.agents });
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+  expect(headers.get('content-type')).toBe('application/json');
+  expect(headers.get('x-librechat-generation-protocol')).toBe('2');
+  expect(headers.get('x-tenant')).toBe('fixture');
 });

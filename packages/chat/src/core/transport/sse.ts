@@ -93,6 +93,11 @@ export function createSSETransport({
   token?: string;
   headers?: () => Record<string, string>;
 }): ChatTransport {
+  const hostHeaders = (owned: Record<string, string>): Record<string, string> => {
+    const fields = new Headers(headers?.());
+    for (const [name, value] of Object.entries(owned)) fields.set(name, value);
+    return Object.fromEntries(fields);
+  };
   return {
     send({ server, payload }, { signal, onEvent }) {
       if (signal.aborted) {
@@ -101,7 +106,7 @@ export function createSSETransport({
 
       const sse = new SSE(server, {
         payload: JSON.stringify(payload),
-        headers: { ...jsonHeaders(token), ...headers?.() },
+        headers: headers ? hostHeaders({ 'Content-Type': 'application/json' }) : jsonHeaders(token),
       });
 
       sse.addEventListener('open', () => {
@@ -178,11 +183,9 @@ export function createSSETransport({
       }
 
       const sse = new SSE(url, {
-        headers: {
-          ...(token && { Authorization: `Bearer ${token}` }),
-          ...headers?.(),
-          ...protocol,
-        },
+        headers: headers
+          ? hostHeaders(protocol ?? {})
+          : { ...(token && { Authorization: `Bearer ${token}` }), ...protocol },
         method: 'GET',
       });
 

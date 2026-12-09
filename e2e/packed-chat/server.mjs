@@ -47,6 +47,8 @@ async function handle(req, res, next) {
   )
     return json(res, 401, {});
   if (req.headers['x-librechat-generation-protocol'] !== '2') return json(res, 400, {});
+  if (req.method === 'POST' && req.headers['content-type'] !== 'application/json')
+    return json(res, 415, {});
   if (req.method === 'GET' && url.pathname === `${api}/convos`) {
     return json(res, 200, { conversations: [{ conversationId: id }], nextCursor: null });
   }

@@ -8,7 +8,12 @@ const endpoint = EModelEndpoint.agents;
 export async function cycle(): Promise<Pick<TMessage, 'messageId' | 'conversationId' | 'content'>> {
   const transport = createChatBackend({
     baseUrl: `${window.location.origin}/deployment/`,
-    headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
+    headers: () => ({
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'content-type': 'text/plain',
+      'x-librechat-generation-protocol': '1',
+    }),
   });
   const [history, agents, messages, models] = await Promise.all([
     transport.listConversations(),

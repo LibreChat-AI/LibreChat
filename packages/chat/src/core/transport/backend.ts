@@ -38,13 +38,14 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
         code: 'ERR_NETWORK',
       });
     };
+    const fields = new Headers(headers());
+    for (const [name, value] of Object.entries(generationProtocolHeaders())) {
+      fields.set(name, value);
+    }
+    if (payload) fields.set('Content-Type', 'application/json');
     const response = await fetch(url, {
       method: payload ? 'POST' : 'GET',
-      headers: {
-        ...headers(),
-        ...generationProtocolHeaders(),
-        ...(payload && { 'Content-Type': 'application/json' }),
-      },
+      headers: fields,
       body: payload && JSON.stringify(payload),
       signal,
     }).catch(normalize);
