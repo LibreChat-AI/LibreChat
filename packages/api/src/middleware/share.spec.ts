@@ -448,7 +448,11 @@ describe('listing share policy', () => {
       createRole({
         [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
         [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: false },
-        [PermissionTypes.SKILLS]: { [Permissions.SHARE]: false, [Permissions.SHARE_PUBLIC]: true },
+        [PermissionTypes.SKILLS]: {
+          [Permissions.SHARE]: true,
+          [Permissions.SHARE_GROUPS]: false,
+          [Permissions.SHARE_PUBLIC]: true,
+        },
       }),
     );
     hasCapability = jest.fn().mockResolvedValue(false);
@@ -488,7 +492,7 @@ describe('listing share policy', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('shares with people on the marketplace PUBLISH permission, not the kind SHARE', async () => {
+  it('shares with people on the marketplace PUBLISH permission, and the kind scopes', async () => {
     getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
     const { checkShareAccess } = createSharePolicyMiddleware({
       getRoleByName,
@@ -496,11 +500,35 @@ describe('listing share policy', () => {
       getListing,
     });
     await checkShareAccess(
-      listingRequest({ updated: [{ type: PrincipalType.GROUP }] }),
+      listingRequest({ updated: [{ type: PrincipalType.USER }] }),
       createResponse(),
       next,
     );
     expect(next).toHaveBeenCalled();
+  });
+
+  it("holds grants to the sharing scopes of the listing's kind", async () => {
+    getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    const denied = createResponse();
+    await checkShareAccess(
+      listingRequest({ updated: [{ type: PrincipalType.GROUP }] }),
+      denied,
+      next,
+    );
+    expect(denied.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+
+    await checkShareAccess(
+      listingRequest({ updated: [], removed: [{ type: PrincipalType.GROUP }] }),
+      createResponse(),
+      next,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   it("sharing with everyone in the tenant needs the listing kind's SHARE_PUBLIC", async () => {
