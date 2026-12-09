@@ -1,32 +1,25 @@
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { MemoryScope } from 'librechat-data-provider';
-import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from '../promptCache';
 import type { TurnContextMessage } from './anchor';
 import type { AgentRunContext } from '../context';
+import type { TurnContextPin } from './resume';
 import type { TurnPlan } from './ledger';
-import { applyTurnContext, applyTurnMemoryToAgent, readEntries } from './anchor';
-import { assertModelBoundContent } from '../../middleware/modelBoundContent';
+import { applyTurnContext, applyTurnMemoryToAgent } from './anchor';
 import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
-import { planTurnContext, renderAnchor } from './ledger';
+import { planTurnContext } from './ledger';
 import { findSummarySegment } from '../contextUpdates';
 import { isStableContextEnabled } from '../promptCache';
 import { createSendSnapshot } from './registry';
 
-type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
-
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
   user?: { id?: string } | null;
-  config?: SnapshotRequest['config'] &
-    PromptCacheConfig & {
-      filters?: FilterConfig['filters'];
-      messageFilter?: { pii?: FilterConfig['legacyPii'] };
-    };
-  /** The conversation as the ingress read it, with its anchor when the lever is on. */
+  config?: SnapshotRequest['config'] & PromptCacheConfig;
+  /** The conversation as the ingress read it, with its anchor when `stableContext` is on. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
   /** Set here for the user message this turn sends, stored with it by the save. */
   turnContextUpdates?: TurnContextUpdates;
@@ -41,15 +34,6 @@ export interface PendingContextAnchor {
   anchor: ContextEntry[];
 }
 
-/** What a HITL pause keeps of the turn context, so the resumed run renders the same system prompt. */
-export interface TurnContextPin {
-  /** The message whose summary the segment starts after; null for the conversation. */
-  messageId: string | null;
-  /** The anchor itself while this turn's segment may not be stored yet. */
-  anchor?: ContextEntry[];
-  withheld: string[];
-}
-
 type MemoryContext = { withKeys?: string; withoutKeys?: string } | null | undefined;
 type RunAgent = TurnContextAgent & { memory_scope?: MemoryScope };
 
@@ -59,10 +43,6 @@ export interface TurnContextDb {
     user: string,
     conversationId: string,
   ) => Promise<readonly ContextEntry[] | null | undefined>;
-  getMessages?: (
-    filter: { conversationId: string; user: string; messageId: string },
-    select: string,
-  ) => Promise<Pick<TurnContextMessage, 'contextAnchor'>[] | null | undefined>;
   setConvoContextAnchor: (input: {
     user: string;
     conversationId: string;
@@ -164,7 +144,7 @@ interface TurnContextParams {
  * repeats and writes nothing. With `deferCurrent` the sent message's update waits for the
  * retrieved context (`createHistoryPrompt().complete`).
  *
- * Returns undefined synchronously, leaving the prompt and its timing as without the lever, when
+ * Returns undefined synchronously, leaving the prompt and its timing as without the setting, when
  * `promptCache.stableContext` is off or the run continues a warm event actor checkpoint; the
  * promise resolves to undefined when the anchor cannot be read.
  */
@@ -209,7 +189,7 @@ async function planTurn({
     regenerates && reusedUserMessage?.id === current?.messageId
       ? reusedUserMessage?.contextUpdates
       : undefined;
-  /** A row stored without updates (a warm actor turn, or sent before the lever) is planned
+  /** A row stored without updates (a warm actor turn, or sent before `stableContext`) is planned
    *  like a sent message, so its retrieved context and queued files are not lost; only a send
    *  stores the updates. */
   const plansCurrent =
@@ -310,96 +290,6 @@ export function applyTurnContextToAgents(
       applyTurnMemoryToAgent(agent as RunAgent, plan);
     }
   }
-}
-
-/** The pinned context of a paused turn, read back for its resumed run. */
-export interface ResumedTurnContext {
-  agent: RunAgent;
-  block: string;
-  memoryTexts: string[];
-  pending?: PendingContextAnchor;
-}
-
-/**
- * Reads the anchor a paused turn rendered its system prompt from, as the pause pinned it on the
- * job: from the pin itself when the turn opened the segment, else from the conversation the
- * resume already read or the summary message (at most one read). Memory switched off at the pause
- * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone.
- */
-export async function prepareResumedTurnContext({
-  req,
-  agent,
-  conversationId,
-  pin,
-  db,
-}: {
-  req: TurnContextRequest;
-  agent: RunAgent | null | undefined;
-  conversationId?: string;
-  pin?: TurnContextPin | null;
-  db: Pick<TurnContextDb, 'getConvoContextAnchor' | 'getMessages'>;
-}): Promise<ResumedTurnContext | undefined> {
-  const userId = req.user?.id;
-  if (agent == null || pin == null || !userId || !isStableContextEnabled(req.config)) {
-    return undefined;
-  }
-  try {
-    let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
-    if (anchor == null && pin.messageId == null) {
-      anchor = await readConversationAnchor({ req, conversationId, db });
-    } else if (anchor == null && conversationId && typeof db.getMessages === 'function') {
-      const rows = await db.getMessages(
-        { conversationId, user: userId, messageId: pin.messageId as string },
-        'messageId contextAnchor',
-      );
-      anchor = rows?.[0]?.contextAnchor;
-    }
-    if (anchor == null) {
-      logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
-      return undefined;
-    }
-    const entries = readEntries(anchor);
-    const { block, memoryTexts } = renderAnchor(entries, new Set(pin.withheld), agent);
-    return {
-      agent,
-      block,
-      memoryTexts,
-      pending:
-        pin.anchor != null && conversationId
-          ? { messageId: pin.messageId, conversationId, anchor: entries }
-          : undefined,
-    };
-  } catch (error) {
-    logger.warn(
-      '[turnContext] Failed to read the paused turn context; the prompt stays live',
-      error,
-    );
-    return undefined;
-  }
-}
-
-/**
- * Renders the resumed run's primary agent from the paused turn's anchor and inspects the memory
- * it carries.
- * @returns the anchor still to store, if the paused turn opened its segment
- */
-export function applyResumedTurnContext(
-  resumed: ResumedTurnContext | undefined,
-  req: TurnContextRequest,
-  onTraversalFailure?: LocatorTraversalReporter,
-): PendingContextAnchor | undefined {
-  if (resumed == null) {
-    return undefined;
-  }
-  applyTurnContext(resumed.agent, resumed);
-  assertModelBoundContent({
-    onTraversalFailure,
-    filters: req.config?.filters,
-    legacyPii: req.config?.messageFilter?.pii,
-    agents: [resumed.agent],
-    memories: resumed.memoryTexts,
-  });
-  return resumed.pending;
 }
 
 /**

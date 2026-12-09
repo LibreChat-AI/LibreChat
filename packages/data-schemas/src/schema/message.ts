@@ -1,15 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
 import { agentFadingContextDefinition } from './fading';
-
-/** A context source state; shared with the conversation's anchor. */
-export const contextEntrySchema: Schema = new Schema(
-  {
-    key: { type: String, required: true },
-    value: { type: String, default: null },
-  },
-  { _id: false },
-);
+import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {

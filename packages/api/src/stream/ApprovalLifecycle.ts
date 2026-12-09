@@ -41,7 +41,7 @@ export interface ApprovalPauseOptions {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** The turn's context anchor; the resumed run renders its system prompt from it. */
-  turnContextAnchor?: TurnContextPin;
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state at the pause; seeds the resumed run's pruner. */
   contextMeta?: IAgentEventActorContextMeta;
   /** Generation identity observed by the interrupted run. */
@@ -172,9 +172,7 @@ export class ApprovalLifecycle {
             : {}),
           ...(activityPhaseSnapshot != null ? { activityPhaseSnapshot } : {}),
           ...(compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
-          ...(options.turnContextAnchor != null
-            ? { turnContextAnchor: options.turnContextAnchor }
-            : {}),
+          ...(options.turnContextPin != null ? { turnContextPin: options.turnContextPin } : {}),
           ...(contextMeta != null ? { contextMeta } : {}),
           ...(options.agentEventSuspension != null
             ? { agentEventSuspension: options.agentEventSuspension }

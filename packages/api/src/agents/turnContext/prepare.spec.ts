@@ -6,10 +6,9 @@ import {
   readConversationAnchor,
   withContextAnchorSelect,
   withContextAnchorRead,
-  applyResumedTurnContext,
   storePendingContextAnchor,
-  prepareResumedTurnContext,
 } from './prepare';
+import { applyResumedTurnContext, prepareResumedTurnContext } from './resume';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];

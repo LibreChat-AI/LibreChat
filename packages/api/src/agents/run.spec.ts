@@ -546,6 +546,26 @@ describe('createRun instructions with prompt caching', () => {
     },
   );
 
+  const memoryOnly = () => {
+    const agent = { dynamicToolContextMap: {} };
+    contributeContext(agent, ContextPartKeys.memory, MEMORY);
+    return agent;
+  };
+
+  it.each([
+    ['no context', () => ({ dynamicToolContextMap: {} })],
+    ['only per-turn context', memoryOnly],
+  ])('passes an empty conversation block with %s, so a summary stays in place', async (_, make) => {
+    expect((await agentInput(Providers.ANTHROPIC, true, make())).conversation_instructions).toBe(
+      '',
+    );
+  });
+
+  it('passes no conversation block without stableContext', async () => {
+    const input = await agentInput(Providers.ANTHROPIC, true, { dynamicToolContextMap: {} }, false);
+    expect(input.conversation_instructions).toBeUndefined();
+  });
+
   it.each([
     [Providers.ANTHROPIC, false],
     [Providers.OPENROUTER, false],

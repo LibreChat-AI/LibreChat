@@ -1435,11 +1435,13 @@ class BaseClient {
       this.fetchedConvo = true;
     }
     /** The anchor this turn opened a segment with stays pending until its conversation exists. */
-    this.pendingContextAnchor = await storePendingContextAnchor({
-      pending: this.pendingContextAnchor,
-      userId: this.options?.req?.user?.id ?? user,
-      db,
-    });
+    if (this.pendingContextAnchor != null) {
+      this.pendingContextAnchor = await storePendingContextAnchor({
+        pending: this.pendingContextAnchor,
+        userId: this.options?.req?.user?.id ?? user,
+        db,
+      });
+    }
 
     return { message: savedMessage, conversation };
   }

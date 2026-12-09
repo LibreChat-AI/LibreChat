@@ -2964,6 +2964,7 @@ export async function createRun({
      * With `stableContext` and a provider that caches the conversation block, only the per-turn
      * parts (memory, RAG, this turn's queued files) stay dynamic; the rest of the conversation's
      * context is a cached block right after the instructions, followed by a compaction summary.
+     * The block is passed even when empty: the SDK keeps the summary there only when it is set.
      * Subagent runs are isolated and keep the split.
      */
     const conversationBlock =
@@ -3130,7 +3131,9 @@ export async function createRun({
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
-      conversation_instructions: conversationInstructions || undefined,
+      conversation_instructions: conversationBlock
+        ? conversationInstructions
+        : conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,

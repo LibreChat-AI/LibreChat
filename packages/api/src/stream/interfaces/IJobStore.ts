@@ -249,7 +249,7 @@ export interface SerializableJobData {
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** The paused turn's context anchor, captured atomically with a HITL pause. */
-  turnContextAnchor?: TurnContextPin;
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /** Partial output from this generation is display-only. */
@@ -597,7 +597,7 @@ export type JobMetadataPatch = Partial<
     | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
-    | 'turnContextAnchor'
+    | 'turnContextPin'
     | 'contextMeta'
     | 'assistantBatch'
     | 'preemptCapable'

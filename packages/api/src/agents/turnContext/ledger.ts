@@ -1,16 +1,15 @@
-import type { ContextEntry, ContextSource, SendSnapshot, TurnContextAgent } from './registry';
+import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
+import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
-import type { TurnContextMessage } from './anchor';
 import {
-  ContextSourceKeys,
   getWithheldKeys,
-  renderAnchorText,
   findContextSource,
   compareContextKeys,
   collectLiveContext,
 } from './registry';
-import { createAnchor, reanchor, readEntries } from './anchor';
+import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { findSummarySegment } from '../contextUpdates';
+import { ContextPartKeys } from '../systemParts';
 
 export interface TurnPlan {
   /** What the model knows from the system prompt in this segment, in system order. */
@@ -37,42 +36,6 @@ export interface TurnPlan {
   currentEntries?: ContextEntry[];
 }
 
-/** The system prompt text of a segment's anchor. */
-export interface RenderedAnchor {
-  block: string;
-  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
-  memoryBlock: string;
-  /** The anchored memory, for content inspection. */
-  memoryTexts: string[];
-}
-
-/** Renders an anchor for the system prompt, leaving out the withheld keys. */
-export function renderAnchor(
-  anchor: readonly ContextEntry[],
-  withheld: ReadonlySet<string>,
-  agent: TurnContextAgent,
-): RenderedAnchor {
-  const blocks: string[] = [];
-  let memory: string | undefined;
-  for (const { key, value } of anchor) {
-    if (value == null || withheld.has(key)) {
-      continue;
-    }
-    if (key === ContextSourceKeys.memory) {
-      memory = value;
-    }
-    const text = renderAnchorText(key, value, agent);
-    if (text !== '') {
-      blocks.push(text);
-    }
-  }
-  return {
-    block: blocks.join('\n\n'),
-    memoryBlock: memory != null ? renderAnchorText(ContextSourceKeys.memory, memory, agent) : '',
-    memoryTexts: memory != null ? [memory] : [],
-  };
-}
-
 function diffLive(
   known: ReadonlyMap<string, string>,
   live: ReadonlyMap<string, string>,
@@ -91,7 +54,7 @@ function diffLive(
       }
       continue;
     }
-    if (withheld.has(key) || (value == null && source.whenOff === 'silent')) {
+    if (withheld.has(key)) {
       continue;
     }
     const previous = known.get(key) ?? null;
@@ -132,7 +95,7 @@ function renderEntry(
     if (value == null) {
       return undefined;
     }
-    if (key === ContextSourceKeys.rag) {
+    if (key === ContextPartKeys.rag) {
       fold.ragTexts.push(value);
     }
     return source.renderUpdate(key, value, null, fold.snapshot.agent);
@@ -151,11 +114,11 @@ function renderEntry(
   } else {
     fold.known.set(key, state);
   }
-  if (fold.withheld.has(key) || (value == null && source.whenOff === 'silent')) {
+  if (fold.withheld.has(key)) {
     return undefined;
   }
   const line = source.renderUpdate(key, value, previous, fold.snapshot.agent);
-  if (key === ContextSourceKeys.memory && value != null) {
+  if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
   }
   return line;
@@ -235,16 +198,21 @@ export function planTurnContext({
     setRetrievedContext: (rag) => {
       const text = rag?.trim();
       if (text) {
-        live.set(ContextSourceKeys.rag, text);
+        live.set(ContextPartKeys.rag, text);
       } else {
-        live.delete(ContextSourceKeys.rag);
+        live.delete(ContextPartKeys.rag);
       }
     },
     lines: (message, i) => {
-      const entries =
-        i === currentIndex
-          ? (plan.currentEntries = diffLive(known, live, withheld))
-          : readEntries(message.contextUpdates).sort((a, b) => compareContextKeys(a.key, b.key));
+      let entries: ContextEntry[];
+      if (i === currentIndex) {
+        entries = diffLive(known, live, withheld);
+        plan.currentEntries = entries;
+      } else {
+        entries = readEntries(message.contextUpdates).sort((a, b) =>
+          compareContextKeys(a.key, b.key),
+        );
+      }
       const lines: string[] = [];
       for (const entry of entries) {
         const line = renderEntry(

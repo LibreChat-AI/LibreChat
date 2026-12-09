@@ -12159,7 +12159,7 @@ describe('AgentClient - resumeCompletion content protection', () => {
   describe('turn context', () => {
     const api = () => jest.requireActual('@librechat/api');
     const models = () => require('~/models');
-    const resumeWith = async (turnContextAnchor) => {
+    const resumeWith = async (turnContextPin) => {
       mockGetAgentCheckpointer.mockResolvedValue({
         getTuple: jest.fn().mockResolvedValue({ checkpoint: { channel_values: { messages: [] } } }),
       });
@@ -12176,7 +12176,7 @@ describe('AgentClient - resumeCompletion content protection', () => {
       api().contributeContext(context.options.agent, 'artifacts', 'Live artifacts.');
       await AgentClient.prototype.resumeCompletion.call(context, {
         resumeValue: {},
-        turnContextAnchor,
+        turnContextPin,
       });
       expect(mockCreateRun).toHaveBeenCalledTimes(1);
       return { context, primary: mockCreateRun.mock.calls[0][0].agents[0] };

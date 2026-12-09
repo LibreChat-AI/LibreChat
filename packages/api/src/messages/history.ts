@@ -1,5 +1,6 @@
 import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { PromptCacheConfig } from '../agents/promptCache';
@@ -80,22 +81,20 @@ export interface HistoryFilter {
   messageId?: { $in: string[] };
 }
 
-type StoredContextEntry = { key: string; value: string | null };
-
 type StoredRow = {
   parentMessageId?: string | null;
   messageId?: string;
   id?: string;
   isCreatedByUser?: boolean;
   createdAt?: Date | string | null;
-  contextUpdates?: readonly StoredContextEntry[] | null;
+  contextUpdates?: readonly IContextEntry[] | null;
 };
 
 export interface ReusedUserMessage {
   id: string;
   createdAt?: Date | string;
   /** The changes the turn context announced with the stored message. */
-  contextUpdates?: readonly StoredContextEntry[];
+  contextUpdates?: readonly IContextEntry[];
 }
 
 /** Reuse the index needed by the history walk rather than searching the rows again. */

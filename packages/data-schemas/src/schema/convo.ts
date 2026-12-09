@@ -15,7 +15,7 @@ import {
 } from '~/types/convo';
 import { agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
-import { contextEntrySchema } from './message';
+import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(

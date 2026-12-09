@@ -57,7 +57,7 @@ function buildAgent(state: State): TurnContextAgent {
 }
 
 function snapshotOf(state: State): SendSnapshot {
-  return { agent: buildAgent(state), memory: state.memory, rag: state.rag };
+  return { agent: buildAgent(state), memory: state.memory };
 }
 
 /** What the history pass prepends to each message: one call per visible user message, in order. */
@@ -116,6 +116,7 @@ class Conversation {
       snapshot: snapshotOf(state),
       currentIndex: messages.length - 1,
     });
+    plan.setRetrievedContext(state.rag);
     const texts = renderUpdates(plan, messages);
     this.store(plan, user);
     const reply: Row = {
