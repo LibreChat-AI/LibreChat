@@ -158,13 +158,23 @@ export function isAccessTokenJwt(
   return claims.scp != null || claims.scope != null;
 }
 
-/** Every audience the OpenID bearer verifier accepts: the client id plus each `OPENID_AUDIENCE` entry. */
-export function getOpenIDBearerAudiences(clientId?: string, audience?: string): string[] {
-  const configured = (audience ?? '')
+/** The entries of a comma-separated `OPENID_AUDIENCE` value, trimmed, without empty ones. */
+function parseOpenIDAudiences(audience?: string): string[] {
+  return (audience ?? '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+}
+
+/** Every audience the OpenID bearer verifier accepts: the client id plus each `OPENID_AUDIENCE` entry. */
+export function getOpenIDBearerAudiences(clientId?: string, audience?: string): string[] {
+  const configured = parseOpenIDAudiences(audience);
   return [...new Set([clientId, ...configured].filter((value): value is string => Boolean(value)))];
+}
+
+/** The `audience` an OpenID authorization request asks for: the first `OPENID_AUDIENCE` entry. */
+export function getOpenIDAuthorizationAudience(audience?: string): string | undefined {
+  return parseOpenIDAudiences(audience)[0];
 }
 
 function decodeJwtClaims(token: string): jwt.JwtPayload | undefined {
