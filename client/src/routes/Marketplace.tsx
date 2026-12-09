@@ -13,7 +13,7 @@ import store from '~/store';
  * reach into `~/store`. Keeping this here is what lets the marketplace move to its own
  * workspace without carrying the app's conversation store with it.
  */
-export default function MarketplaceRoute() {
+export function MarketplaceHostProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const clearAllConversations = store.useClearConvoState();
   const host = useMemo<MarketplaceHost>(
@@ -28,9 +28,13 @@ export default function MarketplaceRoute() {
     [clearAllConversations, queryClient],
   );
 
+  return <MarketplaceProvider host={host}>{children}</MarketplaceProvider>;
+}
+
+export default function MarketplaceRoute() {
   return (
-    <MarketplaceProvider host={host}>
+    <MarketplaceHostProvider>
       <AgentMarketplace />
-    </MarketplaceProvider>
+    </MarketplaceHostProvider>
   );
 }
