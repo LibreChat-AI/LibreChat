@@ -5,45 +5,24 @@ import { openPanel } from './panels';
 
 test.use({ viewport: { width: 1280, height: 720 }, hasTouch: false, isMobile: false });
 
-/** A memories list long enough to scroll in the side panel. */
-async function longMemories(page: Page) {
-  await page.route('**/api/roles/*', async (route) => {
-    if (route.request().method() !== 'GET') {
-      await route.continue();
-      return;
-    }
-    const response = await route.fetch();
-    const data = (await response.json()) as Record<string, unknown>;
-    const permissions = (data.permissions as Record<string, unknown> | undefined) ?? {};
-    await route.fulfill({
-      response,
-      json: {
-        ...data,
-        permissions: {
-          ...permissions,
-          MEMORIES: { USE: true, CREATE: true, UPDATE: true, READ: true, OPT_OUT: true },
-        },
-      },
-    });
-  });
-  await page.route('**/api/memories', async (route) => {
+/** A bookmarks list long enough to scroll in the side panel. */
+async function longBookmarks(page: Page) {
+  await page.route('**/api/tags', async (route) => {
     if (route.request().method() !== 'GET') {
       await route.continue();
       return;
     }
     await route.fulfill({
-      json: {
-        memories: Array.from({ length: 30 }, (_, index) => ({
-          _id: `memory-${index}`,
-          key: `note_${index}`,
-          value: `Remembered detail number ${index}`,
-          updated_at: '2026-12-04T00:00:00.000Z',
-          tokenCount: 10,
-        })),
-        totalTokens: 300,
-        tokenLimit: 10000,
-        usagePercentage: 3,
-      },
+      json: Array.from({ length: 30 }, (_, index) => ({
+        _id: `fade-fixture-${index}`,
+        user: 'fade-fixture-user',
+        tag: `note_${index}`,
+        description: '',
+        count: 0,
+        position: index,
+        createdAt: '2026-12-04T00:00:00.000Z',
+        updatedAt: '2026-12-04T00:00:00.000Z',
+      })),
     });
   });
 }
@@ -51,9 +30,9 @@ async function longMemories(page: Page) {
 test('the edge fades of a panel cover only its padding at rest, and it never scrolls sideways @scenario:scroll-edge-fades', async ({
   page,
 }) => {
-  await longMemories(page);
+  await longBookmarks(page);
   await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-  await openPanel(page, 'memories', 'Memories');
+  await openPanel(page, 'bookmarks', 'Bookmarks');
   const first = page.getByText('note_0', { exact: true });
   await expect(first).toBeVisible({ timeout: 10_000 });
 
@@ -71,13 +50,14 @@ test('the edge fades of a panel cover only its padding at rest, and it never scr
       const rect = fades[at].getBoundingClientRect();
       return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
     }, index);
-  /** Where the rows start and end on screen: each row is its card, padding and background
-   *  included, not only its label. */
+  /** Where the rows start and end on screen: each row whole, padding and background included,
+   *  not only its label. */
   const rows = () =>
     scroller.evaluate((node) => {
-      const cards = [...node.querySelectorAll('.rounded-lg')].map((card) =>
-        card.getBoundingClientRect(),
-      );
+      /* A row's list item can be `display: contents`, so the row is its box inside it. */
+      const cards = [...node.querySelectorAll('[role="listitem"] > *')]
+        .map((card) => card.getBoundingClientRect())
+        .filter((rect) => rect.height > 0);
       return {
         top: Math.min(...cards.map((rect) => rect.top)),
         bottom: Math.max(...cards.map((rect) => rect.bottom)),
