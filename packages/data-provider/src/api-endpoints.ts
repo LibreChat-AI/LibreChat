@@ -359,6 +359,8 @@ export const incompleteListingJobs = (cursor?: string) =>
   `${BASE_URL}/api/marketplace/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
 export const listingJobs = (id: string) => listingAction(id, 'jobs');
 export const retryListingJob = (id: string) => listingAction(id, 'jobs/retry');
+export const listingInstall = (id: string) => listingAction(id, 'install');
+export const updateListingInstall = (id: string) => listingAction(id, 'install/update');
 
 export const projectsRoot = `${BASE_URL}/api/projects`;
 

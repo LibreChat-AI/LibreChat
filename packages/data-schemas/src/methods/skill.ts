@@ -25,6 +25,7 @@ import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { untrackInstalls } from './installs';
 import logger from '~/config/winston';
 
 /** ---------- Validation helpers (pure) ---------- */
@@ -1803,6 +1804,7 @@ export function createSkillMethods(
         type: ResourceType.SKILL,
         id: objectId,
       });
+      await untrackInstalls(mongoose, ResourceType.SKILL, [objectId]);
     } catch (error) {
       failedCleanupSteps.push('marketplace_listing');
       logger.error(`[finalizeSkillDeletion] Could not detach marketplace listing for ${id}`, error);

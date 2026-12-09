@@ -7,6 +7,7 @@ import { createModels, createMethods, runAsSystem, tenantStorage } from '@librec
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from '../http';
 import { createDistributedLock } from '~/cache/lock';
+import { createInstallerRegistry } from '../install';
 import { createMarketplaceRouter } from '../router';
 import { createListingJobRunner } from './jobs';
 import { createKindRegistry } from '../kinds';
@@ -47,6 +48,7 @@ function app() {
       hasCapability: async () => moderator,
       db: methods,
       kinds: createKindRegistry([]),
+      installers: createInstallerRegistry([]),
       /** The author holds EDIT on their listing; nobody else does. */
       checkPermission: async ({ userId }) => userId === AUTHOR.toString(),
       grantPermission: async () => undefined,
