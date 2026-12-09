@@ -1,5 +1,6 @@
-import { ResourceType } from 'librechat-data-provider';
+import { ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 
 /** Finds a resource's ACL id from the id a route names it by, for types that differ. */
 export type ResourceIdResolver = (id: string) => Promise<unknown>;
@@ -74,25 +75,30 @@ export interface PermissionUpdateStep {
  * write left. Other types keep `afterWrite` as it is and have nothing to settle.
  */
 export function createPermissionUpdateHook(deps: {
-  syncListingVisibility: (id: string) => Promise<unknown>;
-}): (resourceType: string, resourceId: string) => PermissionUpdateStep {
-  return (resourceType, resourceId) => {
+  syncListingVisibility: (id: string, attempts?: number) => Promise<unknown>;
+}): (
+  resourceType: string,
+  resourceId: string,
+  marketplace?: TMarketplaceConfigInput,
+) => PermissionUpdateStep {
+  return (resourceType, resourceId, marketplace) => {
     if (resourceType !== ResourceType.LISTING) {
       return { wrap: (afterWrite) => afterWrite, settle: async () => undefined };
     }
+    const attempts = getMarketplaceConfig(marketplace).visibilitySyncAttempts;
     let synced = false;
     return {
       wrap: (afterWrite) => async () => {
         try {
           await afterWrite?.();
         } finally {
-          await deps.syncListingVisibility(resourceId);
+          await deps.syncListingVisibility(resourceId, attempts);
           synced = true;
         }
       },
       settle: async () => {
         if (!synced) {
-          await deps.syncListingVisibility(resourceId);
+          await deps.syncListingVisibility(resourceId, attempts);
         }
       },
     };
