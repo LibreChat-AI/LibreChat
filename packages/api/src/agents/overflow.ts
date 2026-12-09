@@ -54,6 +54,9 @@ export function resolveCompactionPolicy(policy?: CompactionPolicy): ResolvedComp
 export interface ContextPressure {
   /** Latest prompt size as a share of the budget, or `undefined` before anything is known. */
   ratio(): number | undefined;
+  /** Share of the budget the instructions and tool schemas alone take, which compaction
+   * cannot reduce, or `undefined` before the SDK has measured a model call. */
+  overhead(): number | undefined;
   /** Updates the ratio from a context-usage snapshot of this agent's model call. */
   observe(event: ContextUsageEvent): void;
 }
@@ -77,8 +80,10 @@ export function createContextPressure({
   const scale = isPositive(calibrationRatio) ? calibrationRatio : 1;
   let latest =
     isPositive(budget) && isPositive(initialTokens) ? (initialTokens * scale) / budget : undefined;
+  let fixed: number | undefined;
   return {
     ratio: () => latest,
+    overhead: () => fixed,
     observe(event) {
       if (event.agentId != null && event.agentId !== agentId) {
         return;
@@ -88,6 +93,7 @@ export function createContextPressure({
       if (!isPositive(limit) || tokens == null || !Number.isFinite(tokens)) {
         return;
       }
+      fixed = (event.effectiveInstructionTokens ?? 0) / limit;
       latest = (tokens + (event.effectiveInstructionTokens ?? 0)) / limit;
     },
   };
@@ -110,7 +116,9 @@ export function sumTokenCounts(map?: Record<string, number>): number | undefined
 /**
  * Claims a compaction at a model boundary once the context crosses the threshold, after giving a
  * compaction the user queued the first chance. The SDK honors one claim per run, so a crossing
- * compacts at most once and the pruner covers the rest of the run.
+ * compacts at most once and the pruner covers the rest of the run. When the instructions and
+ * tool schemas alone reach the threshold, summarizing history cannot bring the prompt below it,
+ * so no claim is made; otherwise every turn would pay for a compaction that changes nothing.
  */
 export function createThresholdClaim({
   pressure,
@@ -130,6 +138,14 @@ export function createThresholdClaim({
     }
     const ratio = pressure.ratio();
     if (ratio == null || ratio < threshold) {
+      return false;
+    }
+    const overhead = pressure.overhead();
+    if (overhead != null && overhead >= threshold) {
+      logger.debug('[compaction] Skipping: instructions and tools alone fill the threshold', {
+        overhead: Number(overhead.toFixed(3)),
+        threshold,
+      });
       return false;
     }
     logger.info('[compaction] Compacting before the model call: context crossed the threshold', {
