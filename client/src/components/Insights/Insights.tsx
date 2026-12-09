@@ -260,7 +260,6 @@ export default function Insights() {
       <PanelContent
         isLoading={access.isLoading || (scopes.length > 0 && insights.isLoading)}
         skeleton={<Loading panel={panel} />}
-        className="scrollbar-none"
       >
         {renderContent()}
       </PanelContent>
