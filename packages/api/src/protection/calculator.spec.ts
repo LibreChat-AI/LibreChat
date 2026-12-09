@@ -34,16 +34,16 @@ import { getPiiRegexProgramSize } from './programSize';
 import { createRun } from '~/agents/run';
 
 jest.mock('librechat-data-provider', () => {
-  const actual = jest.requireActual<typeof import('librechat-data-provider')>(
-    'librechat-data-provider',
-  );
+  const actual =
+    jest.requireActual<typeof import('librechat-data-provider')>('librechat-data-provider');
   return { ...actual, decideDestinationWrite: jest.fn(actual.decideDestinationWrite) };
 });
 
 const decide = jest.mocked(decideDestinationWrite);
-const actual = jest.requireActual<typeof import('librechat-data-provider')>(
-  'librechat-data-provider',
-).decideDestinationWrite;
+const actual =
+  jest.requireActual<typeof import('librechat-data-provider')>(
+    'librechat-data-provider',
+  ).decideDestinationWrite;
 
 const canary = 'synthetic private marker';
 const toolText = {
@@ -265,7 +265,9 @@ it.each(['missing', 'audit_only', 'wrong_run', 'stale_write'] as const)(
     expect(fresh.modelStream).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(fresh.contentParts)).toContain('"output":"42"');
     expect(decide).toHaveBeenCalledTimes(2);
-    expect(decide.mock.calls[1][0].binding.writeId).not.toBe(decide.mock.calls[0][0].binding.writeId);
+    expect(decide.mock.calls[1][0].binding.writeId).not.toBe(
+      decide.mock.calls[0][0].binding.writeId,
+    );
   },
 );
 
