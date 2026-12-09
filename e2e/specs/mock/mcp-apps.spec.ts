@@ -807,7 +807,10 @@ test.describe('MCP Apps full integration', () => {
     ).toEqual([]);
 
     // A delivered pagehide signal tears down the inner frame.
-    await app.getByTestId('detach-view').click();
+    await app.getByTestId('detach-view').evaluate((button) => {
+      // The fixture click detaches its own frame. Do not await a browser input action in it.
+      window.setTimeout(() => (button as HTMLButtonElement).click(), 0);
+    });
     const navigatedFrame = page
       .locator('iframe[title="MCP App: show_app"]')
       .first()
@@ -833,7 +836,9 @@ test.describe('MCP Apps full integration', () => {
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expectConnectedApp(page, label);
-    await app.getByTestId('detach-view').click();
+    await app
+      .getByTestId('detach-view')
+      .evaluate((button) => (button as HTMLButtonElement).click());
     await expect
       .poll(() =>
         outerFrame
