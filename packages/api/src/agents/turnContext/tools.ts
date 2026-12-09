@@ -6,7 +6,7 @@ import {
   normalizeServerName,
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry, ToolDispatchOptions } from '@librechat/agents';
-import type { ContextEntry, ContextSource, TurnContextAgent } from './registry';
+import type { IContextEntry } from '@librechat/data-schemas';
 import { builtinCapability, builtinRank, isUndispatchable, schemaProfile } from './builtins';
 import { getToolDefinition } from '~/tools/registry/definitions';
 import { formatMCPServerInstructions } from '~/mcp/utils';
@@ -303,11 +303,11 @@ function renderGroupChange(label: string, previous: ToolGroupValue, current: Too
  * to call it through the dispatcher, since its schemas are not in `tools`; or what changed
  * in a group it already knows.
  */
-function renderToolGroupUpdate(
+export function renderToolGroupUpdate(
   key: string,
   value: string | null,
   previous: string | null,
-  _agent: TurnContextAgent,
+  _agent: ToolPlanAgent,
   wasKnown = false,
   lastSeen: string | null = null,
 ): string {
@@ -337,23 +337,6 @@ function renderToolGroupUpdate(
   (group?.tools ?? []).forEach((tool) => lines.push(...describeSchema(tool)));
   return lines.join('\n');
 }
-
-/**
- * Tool groups as a ledger source. The anchor binds a group's tools from its
- * stored schemas; a group added later is announced and reached through the
- * dispatcher, and one switched off stays bound but refuses calls. A schema that
- * changes server-side is announced with the new schema when the user next sends
- * a message; `tools` itself changes only with the next anchor.
- */
-export const toolGroupSource: ContextSource = {
-  key: TOOL_GROUP_PREFIX,
-  kind: 'state',
-  keepOrder: true,
-  collect: ({ toolGroups }) =>
-    [...(toolGroups?.groups ?? [])].map(([key, { value }]): [string, string] => [key, value]),
-  renderAnchor: () => '',
-  renderUpdate: renderToolGroupUpdate,
-};
 
 const byToolName = (groups: ReadonlyMap<string, LiveToolGroup>) =>
   new Map(
@@ -389,7 +372,7 @@ export function planTools({
   dispatch,
 }: {
   agent: ToolPlanAgent;
-  anchor: readonly ContextEntry[];
+  anchor: readonly IContextEntry[];
   toolGroups?: LiveToolGroups;
   dispatch: boolean;
 }): ToolPlan {
@@ -515,7 +498,7 @@ export function applyToolPlan(agent: ToolPlanAgent, plan: ToolPlan): void {
  * leave the prompt. A loaded group with a hidden name is a user-sourced server: it stays.
  */
 export function findToolResets(
-  anchor: readonly ContextEntry[],
+  anchor: readonly IContextEntry[],
   toolGroups: LiveToolGroups,
 ): string[] {
   const reasons = new Set<string>();
