@@ -71,13 +71,32 @@ describe('createResourcePermissionAccess', () => {
 describe('createPermissionUpdateHook', () => {
   it('recomputes listing visibility inside the write step, even when the audit step fails', async () => {
     const syncListingVisibility = jest.fn().mockResolvedValue('tenant');
-    const hook = createPermissionUpdateHook({ syncListingVisibility });
+    const step = createPermissionUpdateHook({ syncListingVisibility })(ResourceType.LISTING, 'l-1');
     const audit = jest.fn().mockRejectedValue(new Error('audit down'));
 
-    const afterWrite = hook(ResourceType.LISTING, 'listing-1', audit);
-    await expect(afterWrite?.()).rejects.toThrow('audit down');
-    expect(syncListingVisibility).toHaveBeenCalledWith('listing-1');
+    await expect(step.wrap(audit)?.()).rejects.toThrow('audit down');
+    await step.settle();
+    expect(syncListingVisibility).toHaveBeenCalledTimes(1);
+  });
 
-    expect(hook(ResourceType.SKILL, 'skill-1', audit)).toBe(audit);
+  it('retries a failed recompute after the write and fails the request when it fails again', async () => {
+    const syncListingVisibility = jest.fn().mockRejectedValue(new Error('db down'));
+    const step = createPermissionUpdateHook({ syncListingVisibility })(ResourceType.LISTING, 'l-1');
+
+    /** The update logs an afterWrite failure and carries on, as bulkUpdateResourcePermissions does. */
+    await step
+      .wrap()?.()
+      .catch(() => undefined);
+    await expect(step.settle()).rejects.toThrow('db down');
+    expect(syncListingVisibility).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves other resource types untouched', async () => {
+    const audit = jest.fn();
+    const step = createPermissionUpdateHook({ syncListingVisibility: jest.fn() })(
+      ResourceType.SKILL,
+      's-1',
+    );
+    expect(step.wrap(audit)).toBe(audit);
   });
 });
