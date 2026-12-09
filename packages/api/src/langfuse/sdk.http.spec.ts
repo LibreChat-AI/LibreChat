@@ -2,33 +2,9 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { FileSources } from 'librechat-data-provider';
-import { Run, Providers, FakeChatModel } from '@librechat/agents';
-import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
-import { buildLangfuseConfig } from './config';
 
 const mediaHash = (marker: string) => createHash('sha256').update(marker).digest('base64');
-const llmConfig = { provider: Providers.OPENAI, model: 'gpt-4o-mini', apiKey: 'fixture' };
-
-async function execute(config: AppConfig, marker: string) {
-  const run = await Run.create({
-    runId: marker,
-    graphConfig: { type: 'standard', llmConfig },
-    langfuse: buildLangfuseConfig({ appConfig: config, runId: marker }),
-  });
-  if (!run.Graph) throw new Error('The fixture did not initialize its graph');
-  run.Graph.overrideModel = new FakeChatModel({ responses: [`response-${marker}`] });
-  await run.processStream(
-    {
-      messages: [
-        new HumanMessage(
-          `${marker} data:image/png;base64,${Buffer.from(marker).toString('base64')}`,
-        ),
-      ],
-    },
-    { configurable: { thread_id: marker, user_id: 'fixture-user' }, version: 'v2' },
-  );
-}
 
 it('withholds protected traces and media while ordinary uploads recover from transient failures', async () => {
   const requests: Array<{ path: string; method?: string; body: string }> = [];
@@ -78,13 +54,41 @@ it('withholds protected traces and media while ordinary uploads recover from tra
     if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
     url = `http://127.0.0.1:${address.port}`;
     process.env = {
-      ...Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('LANGFUSE_'))),
+      ...Object.fromEntries(
+        Object.entries(env).filter(
+          ([key]) => !key.startsWith('LANGFUSE_') && !key.startsWith('OTEL_'),
+        ),
+      ),
       LANGFUSE_BASE_URL: url,
+      LANGFUSE_PROJECT_ID: 'fixture-project',
       LANGFUSE_PUBLIC_KEY: 'fixture-public',
       LANGFUSE_SECRET_KEY: 'fixture-secret',
       LANGFUSE_FLUSH_INTERVAL: '0.05',
       LANGFUSE_OTEL_COMPRESSION: 'none',
       TENANT_ISOLATION_STRICT: 'false',
+    };
+    const { Run, Providers, FakeChatModel } = await import('@librechat/agents');
+    const { HumanMessage } = await import('@librechat/agents/langchain/messages');
+    const { buildLangfuseConfig } = await import('./config');
+    const llmConfig = { provider: Providers.OPENAI, model: 'gpt-4o-mini', apiKey: 'fixture' };
+    const execute = async (config: AppConfig, marker: string) => {
+      const run = await Run.create({
+        runId: marker,
+        graphConfig: { type: 'standard', llmConfig },
+        langfuse: buildLangfuseConfig({ appConfig: config, runId: marker }),
+      });
+      if (!run.Graph) throw new Error('The fixture did not initialize its graph');
+      run.Graph.overrideModel = new FakeChatModel({ responses: [`response-${marker}`] });
+      await run.processStream(
+        {
+          messages: [
+            new HumanMessage(
+              `${marker} data:image/png;base64,${Buffer.from(marker).toString('base64')}`,
+            ),
+          ],
+        },
+        { configurable: { thread_id: marker, user_id: 'fixture-user' }, version: 'v2' },
+      );
     };
     const ordinary: AppConfig = {
       config: {},
