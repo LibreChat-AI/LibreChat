@@ -4,7 +4,7 @@ The chat state, transport and message components LibreChat's own app renders, as
 React app can render too. It draws with [`@librechat/client`](../client/src/theme/README.md), which
 supplies the primitives, the theme and the color roles.
 
-The package is at `0.1.0` and not yet published. What it leaves to the app is listed
+The package is prepared for the `next` prerelease channel. What it leaves to the app is listed
 [at the end](#what-the-app-supplies).
 
 ## Entries
@@ -470,3 +470,20 @@ What the parts host is when a member is left out:
 
 `ToolCallChrome.renderAttachments` is optional as well: without it a tool, subagent or background
 task card draws its files with the package's `AttachmentGroup`.
+
+## RELEASING
+
+A maintainer publishes the first version from their npm account. From the approved commit:
+
+```sh
+npm ci
+npm run build:data-provider
+npm run build:client-package
+cd packages/chat
+npm pack
+npm publish ./librechat-chat-0.1.0-next.0.tgz --access public --tag next
+```
+
+After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
+repository `LibreChat-AI/LibreChat`, workflow `chat.yml`, environment `publish`. Subsequent
+prereleases publish through OIDC from `main`. Use `next`, not `latest`, until the stable release.
