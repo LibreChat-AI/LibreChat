@@ -192,6 +192,31 @@ describe('Insights side panel', () => {
     expect(screen.getByRole('region', { name: 'com_insights_messages' })).toBeInTheDocument();
     expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
   });
+
+  it('counts the models past the ranking limit as Other rather than leaving them out', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: {
+        ...insights,
+        summary: { ...insights.summary, totalCost: 10 },
+        models: [
+          {
+            model: 'gpt-4.1',
+            messages: 3,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cost: 6,
+          },
+        ],
+      },
+    }));
+    renderPanel();
+
+    const card = screen.getByRole('region', { name: 'com_insights_spend_by_model' });
+    expect(card).toHaveTextContent('com_insights_other_share');
+    expect(card).toHaveTextContent('60%');
+  });
 });
 
 describe('Latest conversations', () => {

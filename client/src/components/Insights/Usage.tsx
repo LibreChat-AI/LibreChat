@@ -1,6 +1,6 @@
 import { BarList, Donut, MeterSwatch, SegmentedMeter } from '@librechat/client';
 import type { TInsightsResponse } from 'librechat-data-provider';
-import { compact, currency, exact, percent } from './format';
+import { currency, exact, percent } from './format';
 import { agentAvatar } from './avatar';
 import { useLocalize } from '~/hooks';
 import Card, { Quiet } from './Card';
@@ -16,16 +16,24 @@ const endpointSlots: Record<string, number> = {
   assistants: 7,
 };
 
-/** Where the period's spend went, by the model that ran; tokens when no spend is recorded. */
+/**
+ * Where the period's spend went, by the model that ran; responses when no spend is recorded.
+ * The list is trimmed to the ranking limit, so the whole comes from the period's own totals and
+ * Other holds everything the named models do not.
+ */
 export function Models({ data, locale }: { data: TInsightsResponse; locale: string }) {
   const localize = useLocalize();
   const priced = data.models.some((row) => row.cost != null);
   const measure = (row: TInsightsResponse['models'][number]) =>
-    priced ? (row.cost ?? 0) : row.totalTokens;
+    priced ? (row.cost ?? 0) : row.messages;
   const shown = data.models.slice(0, 4);
-  const rest = data.models.slice(4).reduce((sum, row) => sum + measure(row), 0);
-  const total = data.models.reduce((sum, row) => sum + measure(row), 0);
-  const display = (value: number) => (priced ? currency(value, locale) : compact(value, locale));
+  const listed = data.models.reduce((sum, row) => sum + measure(row), 0);
+  const total = Math.max(
+    listed,
+    (priced ? data.summary.totalCost : data.quality.responses) ?? listed,
+  );
+  const rest = total - shown.reduce((sum, row) => sum + measure(row), 0);
+  const display = (value: number) => (priced ? currency(value, locale) : exact(value, locale));
   const slices = shown.map((row, index) => ({
     id: row.model || 'unknown',
     label: row.model || localize('com_insights_unknown'),
@@ -45,11 +53,11 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
 
   return (
     <Card
-      title={localize(priced ? 'com_insights_spend_by_model' : 'com_insights_tokens_by_model')}
+      title={localize(priced ? 'com_insights_spend_by_model' : 'com_insights_responses_by_model')}
       description={localize(
         priced
           ? 'com_insights_spend_by_model_definition'
-          : 'com_insights_tokens_by_model_definition',
+          : 'com_insights_responses_by_model_definition',
       )}
     >
       {total === 0 ? (
@@ -59,7 +67,9 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
           slices={slices}
           total={display(total)}
           totalLabel={localize('com_insights_total')}
-          label={localize(priced ? 'com_insights_spend_by_model' : 'com_insights_tokens_by_model')}
+          label={localize(
+            priced ? 'com_insights_spend_by_model' : 'com_insights_responses_by_model',
+          )}
           percent={(share) => percent(share, locale)}
         />
       )}
@@ -107,7 +117,11 @@ export function Agents({
 /** How the deployment's conversations split across endpoints. */
 export function Endpoints({ data, locale }: { data: TInsightsResponse; locale: string }) {
   const localize = useLocalize();
-  const total = data.endpoints.reduce((sum, row) => sum + row.conversations, 0);
+  /** The list is trimmed to the ranking limit, so the whole is every conversation started. */
+  const total = Math.max(
+    data.summary.totalConversations,
+    data.endpoints.reduce((sum, row) => sum + row.conversations, 0),
+  );
   const named = data.endpoints.slice(0, 5);
   const other = total - named.reduce((sum, row) => sum + row.conversations, 0);
   /** A custom endpoint takes the first hue no known endpoint on screen holds. */
