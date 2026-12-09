@@ -12,6 +12,7 @@ import {
   protectChatReplayTelemetry,
   protectChatTelemetry,
 } from '../protection/telemetry';
+import { protectDetachedDispatchTelemetry, runWithDetachedTelemetry } from '../protection/detached';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { createFixedStreamHandler, FIXED_STREAM_HEADER } from '../schedules/stream';
 import { RedisEventTransport } from '../stream/implementations/RedisEventTransport';
@@ -19,7 +20,6 @@ import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { createFixedPauseReferences } from '../schedules/reference';
-import { runWithDetachedTelemetry } from '../protection/detached';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -44,11 +44,18 @@ const audit: AppConfig = {
   filters: { messages: { pii: { action: 'audit' } } },
 };
 
-function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () => Promise<void>) {
+function chat(
+  tenantId: string,
+  config: AppConfig | Error | undefined,
+  emit: () => Promise<void>,
+  authenticated?: { _isAgentTrigger: boolean },
+) {
   const req = Object.assign({} as Request & { config?: AppConfig }, {
     method: 'POST',
     user: { tenantId },
+    headers: { 'x-lc-agent-trigger': '1' },
     body: { route: 'do-not-modify', control: 'do-not-modify-either' },
+    ...authenticated,
   });
   const middleware = protectChatTelemetry(async (_req, _res, next) => {
     await Promise.resolve();
@@ -63,18 +70,21 @@ function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () 
     { tenantId },
     () =>
       new Promise<void>((resolve, reject) => {
-        void middleware(req, {} as Response, async (error?: unknown) => {
-          try {
-            expect(req.body).toEqual({ route: 'do-not-modify', control: 'do-not-modify-either' });
-            if (error) {
-              logger.error('config error', { error, tenantId: 'tenant-b', proof: 'allowlisted' });
+        const res = {} as Response;
+        const dispatch = () =>
+          middleware(req, res, async (error?: unknown) => {
+            try {
+              expect(req.body).toEqual({ route: 'do-not-modify', control: 'do-not-modify-either' });
+              if (error) {
+                logger.error('config error', { error, tenantId: 'tenant-b', proof: 'allowlisted' });
+              }
+              await emit();
+              resolve();
+            } catch (failure) {
+              reject(failure);
             }
-            await emit();
-            resolve();
-          } catch (failure) {
-            reject(failure);
-          }
-        });
+          });
+        protectDetachedDispatchTelemetry(req, res, dispatch);
       }),
   );
 }
@@ -390,6 +400,9 @@ describe('OTLP/gRPC export', () => {
           runWithDetachedTelemetry(async () => emitCanary('detached-b')),
         ),
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
+        chat('tenant-a', ordinary, async () => emitCanary('detached-trigger-receiver'), {
+          _isAgentTrigger: true,
+        }),
       ]);
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
@@ -462,6 +475,7 @@ describe('OTLP/gRPC export', () => {
     for (const canary of [
       'detached-a',
       'detached-b',
+      'detached-trigger-receiver',
       'protected-audit',
       'protected-missing-config',
       'protected-config-failure',

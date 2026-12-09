@@ -10,3 +10,5 @@ export {
   protectChatReplayTelemetry,
   protectChatTelemetry,
 } from '../protection/telemetry';
+
+export { protectDetachedDispatchTelemetry } from '../protection/detached';

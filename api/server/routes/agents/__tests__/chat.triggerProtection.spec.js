@@ -1,7 +1,7 @@
 const express = require('express');
 const passport = require('passport');
 const request = require('supertest');
-const { logger } = require('@librechat/data-schemas');
+const { logger, getProtectedTelemetryScope } = require('@librechat/data-schemas');
 const { ErrorTypes, outputProtectionSchema } = require('librechat-data-provider');
 const {
   AgentTriggerExecutionError,
@@ -194,11 +194,17 @@ describe.each(['fire', 'continue'])('non-schedule %s output protection', (mode) 
     }
   });
 
-  it('reaches the ordinary controller with output protection off', async () => {
+  it('reaches the controller with telemetry withheld even when output protection is off', async () => {
+    const controllerScope = jest.fn(() => getProtectedTelemetryScope());
+    controller.mockImplementation((req, res) => {
+      controllerScope();
+      res.json({ status: 'started', streamId: conversationId, conversationId });
+    });
     const { dispatch } = delivery(mode);
     await expect(dispatch()).resolves.toMatchObject({ mode, status: 'started', conversationId });
     expect(buildEndpointOption).toHaveBeenCalledTimes(1);
     expect(controller).toHaveBeenCalledTimes(1);
+    expect(controllerScope.mock.results[0].value).toBeDefined();
     const [req] = controller.mock.calls[0];
     expect(req._isAgentTrigger).toBe(true);
     expect(req._isScheduledFire).toBe(false);

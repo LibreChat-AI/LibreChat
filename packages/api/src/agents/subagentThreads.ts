@@ -1267,12 +1267,15 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     ) {
       return;
     }
-    const timer = setTimeout(() => {
-      this.controlPersistenceRetryTimers.delete(key);
-      void this.flushControlReceipts(scopeId, taskId).catch((error) => {
-        logger.warn('[subagentThreads] Failed to retry child control receipts', error);
-      });
-    }, this.controlReceiptRetryMs);
+    const timer = setTimeout(
+      withDetachedTelemetry(() => {
+        this.controlPersistenceRetryTimers.delete(key);
+        void this.flushControlReceipts(scopeId, taskId).catch((error) => {
+          logger.warn('[subagentThreads] Failed to retry child control receipts', error);
+        });
+      }),
+      this.controlReceiptRetryMs,
+    );
     this.controlPersistenceRetryTimers.set(key, timer);
   }
 

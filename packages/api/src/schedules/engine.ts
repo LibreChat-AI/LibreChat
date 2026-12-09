@@ -56,7 +56,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * `interrupted`; runs resumed elsewhere become `success` when the job store
    * still shows completion. Long-running generations are left alone.
    */
-  async function reconcile() {
+  const reconcile = withDetachedTelemetry(async (): Promise<void> => {
     try {
       await runAsSystem(async () => deps.reconcileRetainedJobs?.()).catch((error) =>
         logger.warn('[schedules] retained job recovery deferred:', error),
@@ -474,7 +474,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
-  }
+  });
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system
@@ -663,7 +663,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
 
   let activePass: Promise<void> | null = null;
 
-  async function tick() {
+  const tick = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) {
       return;
     }
@@ -683,7 +683,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     activePass = pass;
     await pass;
     scheduleNext();
-  }
+  });
 
   void reconcile();
   scheduleNext();

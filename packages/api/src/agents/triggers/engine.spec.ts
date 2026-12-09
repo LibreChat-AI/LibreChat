@@ -1,3 +1,4 @@
+import { isTracingSuppressed } from '@opentelemetry/core';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
 import { getProtectedTelemetryScope } from '@librechat/data-schemas';
 import type {
@@ -280,9 +281,15 @@ describe('createAgentTriggerDeliveryEngine', () => {
     }
   });
 
-  it('runs each claim pass under the root trace context', async () => {
+  it('runs each claim pass under the protected log scope and a suppressed trace context', async () => {
     const withContext = jest.spyOn(context, 'with');
-    const store = storeWith({ claimNext: jest.fn(async () => null) });
+    const scopes: boolean[] = [];
+    const store = storeWith({
+      claimNext: jest.fn(async () => {
+        scopes.push(getProtectedTelemetryScope() != null);
+        return null;
+      }),
+    });
     const engine = createAgentTriggerDeliveryEngine(
       { store, dispatch: jest.fn(async () => successResult()), now: () => START },
       { concurrency: 1 },
@@ -290,8 +297,9 @@ describe('createAgentTriggerDeliveryEngine', () => {
 
     try {
       await engine.runTick();
-      expect(withContext).toHaveBeenCalledWith(ROOT_CONTEXT, expect.any(Function));
-      expect(store.claimNext).toHaveBeenCalled();
+      expect(scopes).toEqual([true]);
+      expect(withContext.mock.calls.some(([scope]) => isTracingSuppressed(scope))).toBe(true);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
       withContext.mockRestore();
     }
