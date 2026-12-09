@@ -62,12 +62,13 @@ async function handle(req, res, next) {
   if (req.method === 'POST' && req.headers['content-type'] !== 'application/json')
     return json(res, 415, {});
   if (req.method === 'GET' && url.pathname === `${api}/convos`) {
+    const cursor = url.searchParams.get('cursor');
+    if (cursor && cursor !== 'fixture+next') return json(res, 400, {});
     return json(res, 200, {
-      conversations: [
-        { conversationId: id },
-        { conversationId: parityId, title: 'Fixture history' },
-      ],
-      nextCursor: null,
+      conversations: cursor
+        ? [{ conversationId: parityId, title: 'Fixture history' }]
+        : [{ conversationId: id, title: 'First conversation' }],
+      nextCursor: cursor ? null : 'fixture+next',
     });
   }
   if (

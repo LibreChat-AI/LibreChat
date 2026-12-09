@@ -137,14 +137,38 @@ for (const [theme, color] of [
   });
 }
 
+test('recovers conversation history after a failed first request', async ({ page }) => {
+  const path = '/deployment/api/convos';
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => route.fulfill({ status: 503 }),
+    {
+      times: 1,
+    },
+  );
+  const failure = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === path && response.status() === 503,
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await failure;
+  const history = page.getByRole('region', { name: 'Conversations' });
+  await expect(history.getByRole('button', { name: 'First conversation' })).toBeVisible();
+});
+
 test('sends from the packed composer and reloads tool and MCP cards from history', async ({
   page,
 }) => {
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fixture history' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
   await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
   await page.getByTestId('send-button').click();
@@ -164,6 +188,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();
   await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
