@@ -22,7 +22,10 @@ export default function InsightsRedirect() {
     /** An old link's filters carry over: one agent opens on that agent, several on every agent
      *  the viewer reads, since the picker chooses one at a time. */
     const agentIds = [...new Set(params.getAll('agentIds').filter(Boolean))];
-    if (agentIds.length === 1) {
+    /** The old page ignored agents when the whole deployment was asked for. */
+    if (params.get('scope') === 'all') {
+      setFilters((current) => ({ ...current, scope: 'all' }));
+    } else if (agentIds.length === 1) {
       setFilters((current) => ({ ...current, scope: `agent:${agentIds[0]}` }));
     } else if (agentIds.length > 1 || params.get('scope') === 'agents') {
       setFilters((current) => ({ ...current, scope: 'agents' }));

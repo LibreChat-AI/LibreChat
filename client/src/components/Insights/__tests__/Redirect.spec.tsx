@@ -16,21 +16,28 @@ function Page() {
   return <p>{filters.scope}</p>;
 }
 
-describe('InsightsRedirect', () => {
-  it('opens an old agent link on that agent', async () => {
-    render(
-      <RecoilRoot>
-        <Provider>
-          <MemoryRouter initialEntries={['/insights?scope=agents&agentIds=agent-a']}>
-            <Routes>
-              <Route path="/insights" element={<InsightsRedirect />} />
-              <Route path="/workspace/insights" element={<Page />} />
-            </Routes>
-          </MemoryRouter>
-        </Provider>
-      </RecoilRoot>,
-    );
+const open = (entry: string) =>
+  render(
+    <RecoilRoot>
+      <Provider>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="/insights" element={<InsightsRedirect />} />
+            <Route path="/workspace/insights" element={<Page />} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>
+    </RecoilRoot>,
+  );
 
+describe('InsightsRedirect', () => {
+  it('opens a whole-deployment link on the deployment even when it names an agent', async () => {
+    open('/insights?scope=all&agentIds=agent-a');
+    expect(await screen.findByText('all')).toBeInTheDocument();
+  });
+
+  it('opens an old agent link on that agent', async () => {
+    open('/insights?scope=agents&agentIds=agent-a');
     expect(await screen.findByText('agent:agent-a')).toBeInTheDocument();
   });
 });
