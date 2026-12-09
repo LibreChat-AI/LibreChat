@@ -1,4 +1,5 @@
 export * from './format';
+export * from './wavespeed';
 export * from './discovery';
 export * from './protection';
 export * from './registry';
