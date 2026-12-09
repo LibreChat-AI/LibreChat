@@ -691,9 +691,13 @@ interface StreamState {
   clientToolCalls: Set<string>;
 }
 
-/** One streamed argument fragment, as the agents SDK forwards LangChain tool call chunks. */
+/**
+ * One streamed fragment, as the agents SDK forwards LangChain tool call chunks. The chunk that
+ * opens a call carries its `id` and `name`; the ones that continue it carry only arguments.
+ */
 interface ToolCallChunk {
   id?: string;
+  name?: string;
   index?: number;
   args?: string;
 }
@@ -963,6 +967,34 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     }
   };
 
+  /**
+   * Opens the `function_call` item for a call the model has announced.
+   *
+   * A run step announces a call, and so does the delta that opens one: once a
+   * caller-executed call is marked as invoked, the SDK starts a new step for the
+   * rest of the turn and every later call arrives as a delta alone.
+   */
+  const announceToolCall = (callId: string, name: string, agentId: string | undefined): void => {
+    const isClientTool = config.clientToolNames?.has(name) === true;
+    if (resolveMcpServerName && !isClientTool && name) {
+      const serverName = resolveMcpServerName(name, agentId);
+      if (serverName) {
+        config.tracker.mcpServerNames?.set(callId, serverName);
+      }
+    }
+
+    if (!state.activeToolCalls.has(callId)) {
+      state.activeToolCalls.add(callId);
+      /* Recorded at announcement, while the name is in hand: the
+         terminating events are emitted much later, from finalization,
+         where only the call id is available. */
+      if (isClientTool) {
+        state.clientToolCalls.add(callId);
+      }
+      emitFunctionCallItemAdded(config, callId, name);
+    }
+  };
+
   const handlers = {
     /**
      * Handle text message deltas
@@ -1024,31 +1056,13 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
           const stepCallIds: string[] = [];
           for (const tc of stepDetails.tool_calls) {
             const callId = tc.id ?? '';
-            const name = tc.name ?? '';
 
             if (!callId) {
               continue;
             }
 
-            const isClientTool = config.clientToolNames?.has(name) === true;
-            if (resolveMcpServerName && !isClientTool && name) {
-              const serverName = resolveMcpServerName(name, agentId);
-              if (serverName) {
-                config.tracker.mcpServerNames?.set(callId, serverName);
-              }
-            }
-
             stepCallIds.push(callId);
-            if (!state.activeToolCalls.has(callId)) {
-              state.activeToolCalls.add(callId);
-              /* Recorded at announcement, while the name is in hand: the
-                 terminating events are emitted much later, from finalization,
-                 where only the call id is available. */
-              if (isClientTool) {
-                state.clientToolCalls.add(callId);
-              }
-              emitFunctionCallItemAdded(config, callId, name);
-            }
+            announceToolCall(callId, tc.name ?? '', agentId);
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1059,7 +1073,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
      * Handle run step delta (tool call argument streaming)
      */
     on_run_step_delta: {
-      handle: (_event: string, data: unknown): void => {
+      handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const deltaData = data as {
           id?: string;
           delta?: { type: string; tool_calls?: ToolCallChunk[] };
@@ -1068,6 +1082,15 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
         if (delta?.type === 'tool_calls' && delta.tool_calls) {
           for (const tc of delta.tool_calls) {
+            /* A call after the first of a streamed batch can be opened by this chunk alone. */
+            if (tc.id && tc.name && !state.activeToolCalls.has(tc.id)) {
+              closeOpenStreams();
+              announceToolCall(
+                tc.id,
+                tc.name,
+                resolveMcpServerName ? resolveStepAgentId(metadata) : undefined,
+              );
+            }
             // Resolved before the empty-args check so an id-bearing opening chunk is recorded.
             const callId = chunkResolver.resolve(deltaData?.id ?? '', tc);
             const args = typeof tc.args === 'string' ? tc.args : '';
@@ -1402,6 +1425,28 @@ export function createAggregatorEventHandlers(
     return options?.defaultAgentId;
   };
 
+  /** Records a call the model has announced, from a run step or from the delta that opens it. */
+  const announceToolCall = (
+    callId: string,
+    name: string,
+    agentId: string | undefined,
+    args?: unknown,
+  ): void => {
+    if (resolveMcpServerName && options?.clientToolNames?.has(name) !== true && name) {
+      const serverName = resolveMcpServerName(name, agentId);
+      if (serverName) {
+        aggregator.mcpServerNames?.set(callId, serverName);
+      }
+    }
+
+    if (!activeToolCalls.has(callId)) {
+      activeToolCalls.add(callId);
+      // A provider that does not stream its arguments delivers them here instead.
+      const seeded = typeof args === 'string' ? args : '';
+      aggregator.toolCalls.set(callId, { id: callId, name, arguments: seeded });
+    }
+  };
+
   return {
     on_message_delta: {
       handle: (_event: string, data: unknown): void => {
@@ -1452,26 +1497,13 @@ export function createAggregatorEventHandlers(
           const stepCallIds: string[] = [];
           for (const tc of stepDetails.tool_calls) {
             const callId = tc.id ?? '';
-            const name = tc.name ?? '';
 
             if (!callId) {
               continue;
             }
 
-            if (resolveMcpServerName && options?.clientToolNames?.has(name) !== true && name) {
-              const serverName = resolveMcpServerName(name, agentId);
-              if (serverName) {
-                aggregator.mcpServerNames?.set(callId, serverName);
-              }
-            }
-
             stepCallIds.push(callId);
-            if (!activeToolCalls.has(callId)) {
-              activeToolCalls.add(callId);
-              // A provider that does not stream its arguments delivers them here instead.
-              const seeded = typeof tc.args === 'string' ? tc.args : '';
-              aggregator.toolCalls.set(callId, { id: callId, name, arguments: seeded });
-            }
+            announceToolCall(callId, tc.name ?? '', agentId, tc.args);
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1479,7 +1511,7 @@ export function createAggregatorEventHandlers(
     },
 
     on_run_step_delta: {
-      handle: (_event: string, data: unknown): void => {
+      handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const deltaData = data as {
           id?: string;
           delta?: { type: string; tool_calls?: ToolCallChunk[] };
@@ -1488,6 +1520,14 @@ export function createAggregatorEventHandlers(
 
         if (delta?.type === 'tool_calls' && delta.tool_calls) {
           for (const tc of delta.tool_calls) {
+            /* A call after the first of a streamed batch can be opened by this chunk alone. */
+            if (tc.id && tc.name && !activeToolCalls.has(tc.id)) {
+              announceToolCall(
+                tc.id,
+                tc.name,
+                resolveMcpServerName ? resolveStepAgentId(metadata) : undefined,
+              );
+            }
             // Resolved before the empty-args check so an id-bearing opening chunk is recorded.
             const callId = chunkResolver.resolve(deltaData?.id ?? '', tc);
             const args = typeof tc.args === 'string' ? tc.args : '';
@@ -1541,7 +1581,9 @@ export function createAggregatorEventHandlers(
 
         for (const { id, args } of completedToolCallArguments(data)) {
           const existing = aggregator.toolCalls.get(id);
-          if (existing && existing.arguments === '') {
+          /* Continuation chunks can be lost when a mark moves them onto a new step, so the
+             completed message supplies whatever the stream did not. */
+          if (existing && args.startsWith(existing.arguments)) {
             existing.arguments = args;
           }
         }

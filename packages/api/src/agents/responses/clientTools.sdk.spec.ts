@@ -64,7 +64,10 @@ function setup() {
   const registry = new HandlerRegistry();
   graph.handlerRegistry = registry;
   registry.register('on_run_step', handoff.wrapRunStep(stream.handlers.on_run_step));
-  registry.register('on_run_step_delta', stream.handlers.on_run_step_delta);
+  registry.register(
+    'on_run_step_delta',
+    handoff.wrapRunStepDelta(stream.handlers.on_run_step_delta),
+  );
   const metadata = {
     run_id: 'sdk',
     thread_id: 'sdk_thread',
@@ -96,6 +99,58 @@ describe('caller tool handoff through the pinned SDK', () => {
       ['call_a', '{"sql":"SELECT 1"}'],
       ['call_b', '{"sql":"SELECT 2"}'],
     ]);
+  });
+
+  it('hands off every call of a parallel batch that streams in pieces', async () => {
+    const { events, graph, metadata, stream } = setup();
+    const sdk = new ChatModelStreamHandler();
+    const calls = ['call_a', 'call_b', 'call_c'].map((id, index) => ({
+      id,
+      name: 'submit_sql',
+      args: { sql: `SELECT ${index}` },
+    }));
+
+    for (const [index, call] of calls.entries()) {
+      /* The first mark moves the rest of the turn onto a new SDK step, so only the first call
+         is announced by a run step; the others arrive as deltas. */
+      for (const part of [
+        { id: call.id, name: call.name, args: '' },
+        { args: JSON.stringify(call.args) },
+      ]) {
+        await sdk.handle(
+          'on_chat_model_stream',
+          {
+            chunk: new AIMessageChunk({
+              content: '',
+              tool_call_chunks: [{ ...part, index, type: 'tool_call_chunk' }],
+            }),
+          },
+          metadata,
+          graph,
+        );
+      }
+    }
+    stream.handlers.on_chat_model_end.handle('on_chat_model_end', {
+      output: { tool_calls: calls },
+    });
+    stream.finalizeStream();
+
+    expect(
+      toolsCondition(
+        { messages: [{ tool_calls: calls }] } as unknown as Parameters<typeof toolsCondition>[0],
+        'tools',
+        graph.invokedToolIds,
+      ),
+    ).not.toBe('tools');
+    expect(completed(events)).toEqual(
+      calls.map((call) =>
+        expect.objectContaining({
+          type: 'function_call',
+          call_id: call.id,
+          arguments: JSON.stringify(call.args),
+        }),
+      ),
+    );
   });
 
   it('emits a deferral result for a client-first mixed batch instead of handing it off', async () => {
