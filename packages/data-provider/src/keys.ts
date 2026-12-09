@@ -46,6 +46,7 @@ export enum QueryKeys {
   startupConfig = 'startupConfig',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
+  insightsConversations = 'insightsConversations',
   agents = 'agents',
   agent = 'agent',
   agentChannels = 'agentChannels',
