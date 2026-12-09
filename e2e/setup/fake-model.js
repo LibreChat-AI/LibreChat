@@ -4104,13 +4104,17 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         ],
       };
     }
-    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    const parallel = text.includes(':parallel');
+    const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
-        args: { key: id },
+        /* A parallel batch streams the way a provider sends it: the arguments are long enough
+           to continue past each call's opening chunk, so every later call opens on its own. */
+        args: parallel ? { key: id, note: 'x'.repeat(100) } : { key: id },
+        streamArgs: parallel,
       })),
     };
   }
