@@ -1,0 +1,108 @@
+import { z } from 'zod';
+import { channelSnowflakeSchema } from 'librechat-data-provider';
+import type { ApiChannelRegistration } from '../registry';
+import type { DiscordAskInput } from './ask';
+import { parseDiscordAskOptions } from './ask';
+
+/** Where a member acted. */
+export interface DiscordScope {
+  applicationId: string;
+  guildId: string;
+  channelId: string;
+  actorId: string;
+}
+
+/** A command as the ingress runtime admits it, before the gateway's reply token is attached. */
+export interface DiscordCommand extends DiscordScope {
+  eventId: string;
+  command: 'link' | 'status' | 'confirm' | 'ask';
+  ask?: DiscordAskInput;
+  attachmentLimit?: number;
+  reference?: string;
+  commandId?: string;
+}
+
+export type DiscordNormalized =
+  | { kind: 'command'; value: DiscordCommand }
+  | { kind: 'refused'; reason: 'unsupported_interaction' | 'invalid_options' };
+
+/**
+ * The Discord Channels capability the API registers. The normalizer sees only a verified payload
+ * with the reply token removed; it never receives credentials or the execution host.
+ */
+export interface DiscordChannels {
+  normalize(payload: unknown, applicationId: string): DiscordNormalized;
+}
+
+/** The API's Discord registration on the shared provider descriptor. */
+export type DiscordRegistration = ApiChannelRegistration<'discord', DiscordChannels>;
+
+/** Types the registration `DiscordControl.js` composes, so its shape is checked at build time. */
+export function createDiscordRegistration(channels: DiscordChannels): DiscordRegistration {
+  return { name: 'discord', channels };
+}
+
+const interaction = z.object({
+  application_id: channelSnowflakeSchema,
+  type: z.number().int(),
+  id: channelSnowflakeSchema,
+  attachment_size_limit: z.number().int().nonnegative().optional(),
+  guild_id: channelSnowflakeSchema,
+  channel_id: channelSnowflakeSchema,
+  member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
+  data: z.object({
+    id: z.union([channelSnowflakeSchema, z.number().int().nonnegative()]).optional(),
+    type: z.number().optional(),
+    name: z.enum(['link', 'status', 'ask']).optional(),
+    options: z
+      .array(
+        z.object({
+          name: z.string(),
+          type: z.number().int(),
+          value: z.union([z.string(), z.boolean()]),
+        }),
+      )
+      .max(2)
+      .optional(),
+    component_type: z.number().optional(),
+    custom_id: z.string().max(100).optional(),
+  }),
+});
+
+/** Maps a verified guild interaction to the command the ingress runtime admits. */
+export function normalizeDiscordInteraction(
+  payload: unknown,
+  applicationId: string,
+): DiscordNormalized {
+  const parsed = interaction.safeParse(payload);
+  if (!parsed.success || parsed.data.application_id !== applicationId)
+    return { kind: 'refused', reason: 'unsupported_interaction' };
+  const value = parsed.data;
+  const commandId =
+    value.type === 2 && typeof value.data.id === 'string' ? value.data.id : undefined;
+  let command: DiscordCommand['command'] | undefined;
+  if (value.data.type === 1 && commandId) command = value.data.name;
+  if (
+    value.type === 3 &&
+    value.data.component_type === 2 &&
+    /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
+  )
+    command = 'confirm';
+  if (!command) return { kind: 'refused', reason: 'unsupported_interaction' };
+  const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
+  if (command === 'ask' && !ask) return { kind: 'refused', reason: 'invalid_options' };
+  return {
+    kind: 'command',
+    value: {
+      applicationId,
+      eventId: value.id,
+      guildId: value.guild_id,
+      channelId: value.channel_id,
+      actorId: value.member.user.id,
+      command,
+      ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
+      ...(commandId ? { commandId } : {}),
+      ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
+    },
+  };
+}

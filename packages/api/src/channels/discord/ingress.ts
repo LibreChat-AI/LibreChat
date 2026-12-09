@@ -6,11 +6,14 @@ import type {
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
+import type { DiscordChannels } from './normalize';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
 
 export function createDiscordIngressRuntime(deps: {
+  /** The API's Discord Channels registration; its normalizer maps verified payloads. */
+  channels: Pick<DiscordChannels, 'normalize'>;
   readSettings: () => Promise<DiscordChannelConfig>;
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
@@ -22,15 +25,16 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
-  askOwner?: (
+  sender?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
-  ) => Promise<AdmittedInteraction['askOwner'] | null>;
+  ) => Promise<AdmittedInteraction['sender'] | null>;
   now?: () => number;
 }): ReturnType<typeof createDiscordControl> {
   const clock = deps.now ?? Date.now;
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
   return createDiscordControl({
+    channels: deps.channels,
     now: deps.now,
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
@@ -67,7 +71,7 @@ export function createDiscordIngressRuntime(deps: {
           );
         }
         const captured = { ...event, applicationRevision: security.revision, ...admission };
-        let askOwner: AdmittedInteraction['askOwner'] | null;
+        let sender: AdmittedInteraction['sender'] | null;
         if (
           event.ask?.public &&
           clock() < publicCheckDeadline &&
@@ -77,8 +81,8 @@ export function createDiscordIngressRuntime(deps: {
         ) {
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            askOwner = await Promise.race([
-              deps.askOwner?.(captured, {
+            sender = await Promise.race([
+              deps.sender?.(captured, {
                 agentId: admission.askAgentId,
                 destination: {
                   applicationId: event.applicationId,
@@ -97,7 +101,7 @@ export function createDiscordIngressRuntime(deps: {
               }),
             ]);
           } catch {
-            askOwner = null;
+            sender = null;
           } finally {
             clearTimeout(timer);
           }
@@ -112,13 +116,14 @@ export function createDiscordIngressRuntime(deps: {
             bodyHash,
             confirmation: event.command === 'confirm' || event.command === 'ask',
             awaitFlush: true,
-            publicReply: Boolean(askOwner && event.ask?.public),
+            publicReply: Boolean(sender && event.ask?.public),
             expiresAt,
             encryptedPayload: await encryptCredential(
               JSON.stringify({
                 ...captured,
-                ...(event.ask && { ask: { ...event.ask, public: Boolean(askOwner) } }),
-                ...(askOwner ? { askOwner } : {}),
+                ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
+                // Stored under the name every release reads; see the worker's payload schema.
+                ...(sender ? { askOwner: sender } : {}),
               }),
             ),
           },
