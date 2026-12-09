@@ -249,12 +249,12 @@ export function createDiscordPersonalLinks(deps: {
   const links: ChannelLinkAdapter = {
     provider: 'discord',
     async summary(principal, limit, cap) {
-      return summarize(
-        'discord',
-        await deps.consent.tally(principal.userId, limit, cap, (agentId) =>
-          deps.canUse(principal.userId, agentId),
-        ),
-      );
+      // A disabled deployment shows every live link as unavailable, so none of them is usable.
+      const { enabled } = await deps.readSettings();
+      const usable = enabled
+        ? (agentId: string) => deps.canUse(principal.userId, agentId)
+        : async () => false;
+      return summarize('discord', await deps.consent.tally(principal.userId, limit, cap, usable));
     },
     async page(principal, cursor, limit) {
       if (cursor !== undefined && !linkCursor.test(cursor))
