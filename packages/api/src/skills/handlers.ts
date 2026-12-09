@@ -4,6 +4,7 @@ import {
   AccessRoleIds,
   PrincipalType,
   PermissionBits,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   TSkill,
@@ -561,7 +562,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         }
       ).resourceAccess?.resourceInfo;
       const current = resolved ?? (await getSkillById(id));
-      if (current && (current.source ?? 'inline') !== 'inline') {
+      if (current && !isUserEditableSkillSource(current.source)) {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
 
