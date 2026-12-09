@@ -911,6 +911,34 @@ describe('createAdminRolesHandlers', () => {
       expect(json).toHaveBeenCalledWith({ role: updatedRole });
     });
 
+    it('puts a lookup back and answers 409 when a concurrent write left a scope without it', async () => {
+      const role = mockRole({
+        name: 'editor',
+        permissions: { AGENTS: { SHARE: false }, PEOPLE_PICKER: { VIEW_USERS: false } },
+      } as Partial<IRole>);
+      const raced = mockRole({
+        name: 'editor',
+        permissions: { AGENTS: { SHARE: true }, PEOPLE_PICKER: { VIEW_USERS: false } },
+      } as Partial<IRole>);
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValueOnce(role).mockResolvedValue(raced),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status } = createReqRes({
+        params: { name: 'editor' },
+        body: { permissions: { MEMORIES: { USE: true } } },
+      });
+
+      await handlers.updateRolePermissions(req, res);
+
+      expect(deps.updateAccessPermissions).toHaveBeenLastCalledWith(
+        'editor',
+        { PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true } },
+        raced,
+      );
+      expect(status).toHaveBeenCalledWith(409);
+    });
+
     it('returns 400 when permissions is missing', async () => {
       const deps = createDeps();
       const handlers = createAdminRolesHandlers(deps);

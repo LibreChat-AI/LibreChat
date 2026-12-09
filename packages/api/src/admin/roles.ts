@@ -1,13 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  SystemRoles,
-  PrincipalType,
-  PermissionTypes,
-  resolveSharingUpdate,
-  partialWithoutDefaults,
-  getSharingPreconditions,
-} from 'librechat-data-provider';
-import {
   logger,
   RoleConflictError,
   ConfigMoveRefusedError,
@@ -16,6 +8,16 @@ import {
   isValidObjectIdString,
   BASE_CONFIG_PRINCIPAL_ID,
 } from '@librechat/data-schemas';
+import {
+  SystemRoles,
+  PrincipalType,
+  PermissionTypes,
+  SHARE_SCOPE_TYPES,
+  getSharingConflicts,
+  resolveSharingUpdate,
+  partialWithoutDefaults,
+  getSharingPreconditions,
+} from 'librechat-data-provider';
 import type {
   IRole,
   SystemCapability,
@@ -30,6 +32,7 @@ import type {
   RoleRenameJournal,
   ConfigMoveOptions,
 } from '@librechat/data-schemas';
+import type { SharingConflict } from 'librechat-data-provider';
 import type { QueryFilter, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { z } from 'zod';
@@ -959,18 +962,43 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      const resolved = resolveSharingUpdate(
-        existing.permissions as Record<string, Record<string, boolean>> | undefined,
-        permissions,
-      );
+      const before = sharingView(existing);
+      const resolved = resolveSharingUpdate(before, permissions);
       if (!resolved.ok) {
         return res.status(409).json({ error: resolved.error.message, ...resolved.error });
       }
 
       await updateAccessPermissions(name, resolved.value, existing);
-      const updated = await getRoleByName(name);
+      let updated = await getRoleByName(name);
       if (!updated) {
         return res.status(404).json({ error: 'Role not found' });
+      }
+      /**
+       * This write replaces the permissions it read, so a concurrent sharing change can leave a
+       * scope on without its lookup. Put the lookup back on (a scope never silently does nothing)
+       * and report the race instead of the save.
+       */
+      const known = new Set(getSharingConflicts(before).map(conflictKey));
+      const raced = getSharingConflicts(sharingView(updated)).filter(
+        (conflict) => !known.has(conflictKey(conflict)),
+      );
+      if (raced.length > 0) {
+        const lookups = Object.fromEntries(raced.map(({ lookup }) => [lookup, true]));
+        await updateAccessPermissions(name, { [PermissionTypes.PEOPLE_PICKER]: lookups }, updated);
+        updated = (await getRoleByName(name)) ?? updated;
+        const changes = diffRolePermissions(existing.permissions, updated.permissions);
+        if (changes.length > 0) {
+          await emitAudit(req, {
+            action: 'role.permissions_updated',
+            severity: 'warning',
+            target: roleTarget(name),
+            metadata: { changes: changes.join(', '), changeCount: changes.length },
+          });
+        }
+        return res.status(409).json({
+          error: 'The role changed while saving; reload it and try again',
+          code: 'ROLE_PERMISSIONS_CHANGED',
+        });
       }
       const changes = diffRolePermissions(existing.permissions, updated.permissions);
       if (changes.length > 0) {
@@ -1573,6 +1601,25 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   };
 }
 
+const conflictKey = ({ permissionType, scope, lookup }: SharingConflict) =>
+  `${permissionType}:${scope}:${lookup}`;
+
+/**
+ * The permissions a sharing check reads: each type from `permissions`, or from the legacy top
+ * level where an old role still stores it there.
+ */
+function sharingView(role: IRole): Record<string, Record<string, boolean>> {
+  const legacy = role as unknown as Record<string, Record<string, boolean> | undefined>;
+  const view = { ...(role.permissions ?? {}) } as Record<string, Record<string, boolean>>;
+  for (const type of [...SHARE_SCOPE_TYPES, PermissionTypes.PEOPLE_PICKER]) {
+    const stored = view[type] ?? legacy[type];
+    if (stored) {
+      view[type] = stored;
+    }
+  }
+  return view;
+}
+
 /** The boolean flags of a permission object; `undefined` when there are none. */
 function booleanFlags(
   permissions: Record<string, boolean | undefined> | undefined,
@@ -1652,10 +1699,8 @@ export function createRolePermissionsUpdateHandler(
       ] as Record<string, boolean | undefined> | undefined;
       const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
       const flags = booleanFlags(parsedUpdates) ?? {};
-      const resolved = resolveSharingUpdate(
-        { ...permissions, [config.permissionType]: currentPermissions },
-        { [config.permissionType]: flags },
-      );
+      const view = { ...sharingView(role), [config.permissionType]: currentPermissions };
+      const resolved = resolveSharingUpdate(view, { [config.permissionType]: flags });
       if (!resolved.ok) {
         return res.status(409).send({ ...resolved.error });
       }
@@ -1679,10 +1724,7 @@ export function createRolePermissionsUpdateHandler(
       /** A type still stored only at the legacy top level seeds `permissions` with its flags. */
       const seed = permissions[config.permissionType] ? undefined : booleanFlags(legacyPermissions);
       const written = resolved.value[config.permissionType] ?? flags;
-      const expected = getSharingPreconditions(
-        { ...permissions, [config.permissionType]: currentPermissions },
-        resolved.value,
-      );
+      const expected = getSharingPreconditions(view, resolved.value);
       const guarded = Object.keys(expected).length > 0;
       const updatedRole = await setRolePermissions(roleName, config.permissionType, written, {
         ...roleIdentity(role),
