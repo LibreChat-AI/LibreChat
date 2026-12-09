@@ -1,10 +1,24 @@
 import { logger } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { AssistantConfig, AssistantReplayFrame } from '~/protection/assistant';
 import type { GenerationJob, SubscribeWithResumeResult } from '~/types/stream';
-import type { AssistantReplayFrame } from '~/protection/assistant';
 import type { SseStreamTelemetry } from '~/telemetry/stream';
 import type { ServerRequest } from '~/types';
-import { createAssistantReplayGuard, projectAssistantReplayEvent } from '~/protection/assistant';
+import {
+  createAssistantReplayGuard,
+  projectAssistantReplayEvent,
+  protectsAssistantReplay,
+} from '~/protection/assistant';
+import { toClientPendingAction } from '~/agents/hitl/policy';
+
+/** Assistant protection supports no tool approval payloads. */
+export function projectAssistantPendingAction(
+  config: AssistantConfig | undefined,
+  job: GenerationJob,
+): ReturnType<typeof toClientPendingAction> {
+  if (protectsAssistantReplay(config, job)) return;
+  return toClientPendingAction(job.metadata.pendingAction);
+}
 
 type Write = (
   event: AssistantReplayFrame,

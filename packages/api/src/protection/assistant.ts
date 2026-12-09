@@ -34,10 +34,7 @@ import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { FinalEvent, FinalMessageFields, ServerSentEvent } from '~/types/events';
 import type { GenerationJob, ResumeState } from '~/types/stream';
-import type { loadStrictAppConfig } from '~/app/strict';
 import { createPatternContentInspector } from './detectors/pattern';
-import { toClientPendingAction } from '~/agents/hitl/policy';
-import { resolveStrictAppConfig } from '~/app/service';
 
 /** Frames passed to the SSE writer, including its attachment-level envelopes. */
 export type AssistantReplayFrame = (
@@ -668,18 +665,6 @@ function requiresReplay(job: ReplayJob): boolean {
   return job.metadata.assistantProtected === true || job.metadata.assistantBatch === true;
 }
 
-export async function loadAssistantReplayPolicy(
-  req: Parameters<typeof loadStrictAppConfig>[0],
-  read: Parameters<typeof loadStrictAppConfig>[1],
-): Promise<void> {
-  const config = await resolveStrictAppConfig(
-    (options) => read({ ...options, skipRuntimeAugmentation: true }),
-    req.user,
-  );
-  if (!config) throw new ProviderTextProtectionError('unavailable');
-  req.config = config;
-}
-
 function permitsIncrementalReplay(config: AssistantConfig | undefined, job: ReplayJob): boolean {
   const policy = config?.config?.outputProtection?.assistantText;
   return (
@@ -743,13 +728,11 @@ export function authorizeAssistantResume(
   }
 }
 
-/** Assistant protection supports no tool approval payloads. */
-export function projectAssistantPendingAction(
+export function protectsAssistantReplay(
   config: AssistantConfig | undefined,
   job: ReplayJob,
-): ReturnType<typeof toClientPendingAction> {
-  if (requiresReplay(job) || config?.config?.outputProtection?.assistantText != null) return;
-  return toClientPendingAction(job.metadata.pendingAction);
+): boolean {
+  return requiresReplay(job) || config?.config?.outputProtection?.assistantText != null;
 }
 
 function projectFinalMessage(
@@ -820,8 +803,7 @@ export function projectAssistantReplayEvent(
   job: ReplayJob,
   event: AssistantReplayFrame,
 ): AssistantReplayFrame | null {
-  if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
-    return event;
+  if (!protectsAssistantReplay(req.config, job)) return event;
   if ('final' in event && event.final === true) return projectAssistantFinal(event);
   if ('error' in event && !('event' in event) && !('final' in event)) {
     return {
@@ -848,7 +830,7 @@ export function createAssistantReplayGuard(
   req: { config?: AssistantConfig; user?: Owner },
   job: ReplayJob,
 ): (event: AssistantReplayFrame) => boolean {
-  if (!requiresReplay(job) && req.config?.config?.outputProtection?.assistantText == null) {
+  if (!protectsAssistantReplay(req.config, job)) {
     return () => true;
   }
   const config = req.config?.config?.outputProtection?.assistantText;

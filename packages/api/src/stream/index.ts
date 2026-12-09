@@ -116,4 +116,4 @@ export { buildGenerationStartedResponse, partialAssistantFields } from './metada
 
 export { createChatFinalization } from './chatFinalization';
 
-export { activateReplay, createReplayWriter } from './replay';
+export { activateReplay, createReplayWriter, projectAssistantPendingAction } from './replay';

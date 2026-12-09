@@ -32,7 +32,6 @@ const {
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
   rejectProtectedAssistantSteer,
-  loadAssistantReplayPolicy,
   authorizeAssistantResume,
   createReplayWriter,
   activateReplay,
@@ -54,6 +53,7 @@ const {
   strictConfigMiddleware,
   messageUserLimiter,
   loadStreamKeepaliveMs,
+  loadReplayConfig,
 } = require('~/server/middleware');
 const SteerController = require('~/server/controllers/agents/steer');
 const {
@@ -70,7 +70,6 @@ const {
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
 const { getFiles } = require('~/models');
-const { getAppConfig } = require('~/server/services/Config');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const {
@@ -297,7 +296,7 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     logger.warn(`[AgentStream] Refusing stream with invalid generation identity: ${streamId}`);
     return sendGenerationJson(res, 403, { error: 'Unauthorized' }, requestProtocolVersion);
   }
-  await loadAssistantReplayPolicy(req, getAppConfig);
+  await loadReplayConfig(req);
   if (attachmentAbortController.signal.aborted) return;
   const streamTelemetry = createSseStreamTelemetry({
     req,

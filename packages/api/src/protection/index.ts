@@ -26,10 +26,8 @@ export {
   settleAssistantPrefix,
   assistantFailureNotice,
   processAssistantStream,
-  loadAssistantReplayPolicy,
   authorizeAssistantResume,
   authorizeAssistantFailureContent,
   createAssistantReplayGuard,
   projectAssistantReplayEvent,
-  projectAssistantPendingAction,
 } from './assistant';

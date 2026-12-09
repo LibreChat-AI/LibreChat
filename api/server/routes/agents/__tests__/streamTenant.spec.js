@@ -21,11 +21,6 @@ const mockDeleteAgentCheckpoint = jest.fn();
 const mockSaveMessage = jest.fn();
 const mockLoadPlainAppConfig = jest.fn().mockResolvedValue({});
 
-jest.mock('~/server/services/Config', () => ({
-  ...jest.requireActual('~/server/services/Config'),
-  getAppConfig: (...args) => mockLoadPlainAppConfig(...args),
-}));
-
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: {
@@ -73,6 +68,8 @@ jest.mock('~/server/middleware', () => {
       next();
     },
     requireTermsAcceptance: (req, res, next) => next(),
+    loadReplayConfig: (req) =>
+      jest.requireActual('@librechat/api').createReplayConfigLoader(mockLoadPlainAppConfig)(req),
     loadStreamKeepaliveMs: (req) =>
       jest
         .requireActual('@librechat/api')
