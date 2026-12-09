@@ -925,8 +925,11 @@ export function createConversationMethods(
   async function generationFilter(user: string, conversationId: string) {
     const fence = getGenerationWrites();
     if (!fence || fence.user !== user || fence.conversationId !== conversationId) return {};
-    const id = await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch);
-    return id ? { _id: id, generationWriteEpoch: fence.epoch } : null;
+    const target = await createGenerationFenceStorage(mongoose).reserveConversation(
+      fence,
+      fence.epoch,
+    );
+    return target ? { _id: target.id, generationWriteEpoch: fence.epoch } : null;
   }
 
   function getMessageMethods() {
@@ -2587,10 +2590,11 @@ export function createConversationMethods(
     const claim = fixedScheduleClaim(deps);
     const fence = getGenerationWrites();
     const fenced = fence?.user === userId && fence.conversationId === conversationId;
-    const target = fenced
+    const reserved = fenced
       ? await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch)
       : undefined;
-    if (target === null) return null;
+    if (reserved === null) return null;
+    const target = reserved?.id;
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
       metadata?.noUpsert !== true
@@ -2934,14 +2938,25 @@ export function createConversationMethods(
             }),
           }) as unknown as Promise<ConversationUpdateResult>;
         if (!target) return write(filter, operation, upsert);
-        if (!upsert) return write({ ...filter, conversationId, user: userId }, operation, false);
+        const stored = { ...filter, conversationId, user: userId };
+        // A row this generation already stored is no longer a placeholder.
+        if (!upsert || reserved?.fresh === false) return write(stored, operation, false);
         return (async () => {
           const { $setOnInsert, $set, ...rest } = operation;
+          const unset = rest.$unset;
           const fresh = await write(
             { ...filter, conversationId: `generation-reservation:${target}` },
             {
               ...rest,
-              $set: { createdAt: new Date(), ...($setOnInsert as object), ...($set as object) },
+              $set: {
+                createdAt: new Date(),
+                // The placeholder's own expiry must not outlive it into the conversation.
+                ...(!(unset && typeof unset === 'object' && 'expiredAt' in unset) && {
+                  expiredAt: null,
+                }),
+                ...($setOnInsert as object),
+                ...($set as object),
+              },
             },
             false,
             true,
@@ -2950,7 +2965,7 @@ export function createConversationMethods(
             fresh.lastErrorObject = { ...fresh.lastErrorObject, updatedExisting: false };
             return fresh;
           }
-          return write({ ...filter, conversationId, user: userId }, operation, false);
+          return write(stored, operation, false);
         })();
       };
 
@@ -3049,6 +3064,7 @@ export function createConversationMethods(
         logger.debug('[saveConvo] Conversation not found, skipping update');
         return null;
       }
+      if (reserved) reserved.fresh = false;
 
       if (forcedTemporary) {
         const deadline = await stampForcedRetention(

@@ -2273,7 +2273,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(300_000)
         .default(DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS),
-      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. Set false to opt out of new leases. */
+      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. A Redis outage does not stop a running owner: only a successor that replaced it does, and the successor's write epoch fences the owner's saves first. Set false to opt out of new leases. */
       redisGenerationLease: z
         .union([
           z.literal(false),

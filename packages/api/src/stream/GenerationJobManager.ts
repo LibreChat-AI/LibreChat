@@ -9494,6 +9494,11 @@ class GenerationJobManagerClass {
             ...lease,
             startedAt: sentAt,
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
+            unreachable: (error) =>
+              logger.warn(
+                '[GenerationJobManager] Provider lease renewal failed; generation continues behind the write fence',
+                getSafeErrorMetadata(error),
+              ),
             lost: () => {
               if (
                 this.openProviderExecutions.get(key) === entry &&
