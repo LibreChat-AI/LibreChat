@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { PrincipalType, SystemRoles, partialWithoutDefaults } from 'librechat-data-provider';
+import {
+  SystemRoles,
+  PrincipalType,
+  PermissionTypes,
+  resolveSharingUpdate,
+  partialWithoutDefaults,
+} from 'librechat-data-provider';
 import {
   logger,
   RoleConflictError,
@@ -952,7 +958,15 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      await updateAccessPermissions(name, permissions, existing);
+      const resolved = resolveSharingUpdate(
+        existing.permissions as Record<string, Record<string, boolean>> | undefined,
+        permissions,
+      );
+      if (!resolved.ok) {
+        return res.status(409).json({ error: resolved.error.message, ...resolved.error });
+      }
+
+      await updateAccessPermissions(name, resolved.value, existing);
       const updated = await getRoleByName(name);
       if (!updated) {
         return res.status(404).json({ error: 'Role not found' });
@@ -1588,7 +1602,7 @@ export interface RolePermissionsUpdateDeps {
 
 export interface RolePermissionsUpdateConfig {
   /** Zod object schema for one permission type; parsed as a partial update without its defaults. */
-  schema: z.ZodObject<Record<string, z.ZodType<boolean, boolean | undefined>>>;
+  schema: z.ZodObject<Record<string, z.ZodType<boolean | undefined, boolean | undefined>>>;
   permissionType: string;
   errorMessage: string;
 }
@@ -1633,21 +1647,52 @@ export function createRolePermissionsUpdateHandler(
       ] as Record<string, boolean | undefined> | undefined;
       const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
       const nextPermissions = { ...currentPermissions, ...parsedUpdates };
+      const flags = booleanFlags(parsedUpdates) ?? {};
+      const resolved = resolveSharingUpdate(
+        { ...permissions, [config.permissionType]: currentPermissions },
+        { [config.permissionType]: flags },
+      );
+      if (!resolved.ok) {
+        return res.status(409).send({ ...resolved.error });
+      }
+      /** A scope turned on brings its people picker lookups, written first so no scope is ever on without them. */
+      const lookups =
+        config.permissionType === PermissionTypes.PEOPLE_PICKER
+          ? undefined
+          : resolved.value[PermissionTypes.PEOPLE_PICKER];
+      const currentLookups = permissions[PermissionTypes.PEOPLE_PICKER] ?? {};
+      if (lookups) {
+        const withLookups = await setRolePermissions(
+          roleName,
+          PermissionTypes.PEOPLE_PICKER,
+          lookups,
+          roleIdentity(role),
+        );
+        if (!withLookups) {
+          return res.status(404).send({ message: 'Role not found' });
+        }
+      }
       /** A type still stored only at the legacy top level seeds `permissions` with its flags. */
       const seed = permissions[config.permissionType] ? undefined : booleanFlags(legacyPermissions);
-      const updatedRole = await setRolePermissions(
-        roleName,
-        config.permissionType,
-        booleanFlags(parsedUpdates) ?? {},
-        { ...roleIdentity(role), ...(seed ? { seed } : {}) },
-      );
+      const updatedRole = await setRolePermissions(roleName, config.permissionType, flags, {
+        ...roleIdentity(role),
+        ...(seed ? { seed } : {}),
+      });
       if (!updatedRole) {
         return res.status(404).send({ message: 'Role not found' });
       }
 
       const changes = diffRolePermissions(
-        { [config.permissionType]: currentPermissions },
-        { [config.permissionType]: nextPermissions },
+        {
+          [config.permissionType]: currentPermissions,
+          ...(lookups ? { [PermissionTypes.PEOPLE_PICKER]: currentLookups } : {}),
+        },
+        {
+          [config.permissionType]: nextPermissions,
+          ...(lookups
+            ? { [PermissionTypes.PEOPLE_PICKER]: { ...currentLookups, ...lookups } }
+            : {}),
+        },
       );
       if (changes.length > 0) {
         await emitAudit(req, {

@@ -1,7 +1,9 @@
 import {
   CacheKeys,
+  Permissions,
   PrincipalType,
   SystemRoles,
+  isShareScopeType,
   roleDefaults,
   permissionsSchema,
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
@@ -254,6 +256,14 @@ export function createRoleMethods(
               continue;
             }
             const mergedBlock: Record<string, unknown> = { ...existingBlock };
+            /** Sharing with groups split off SHARE: a role stored before it inherits SHARE. */
+            if (
+              isShareScopeType(permType) &&
+              mergedBlock[Permissions.SHARE_GROUPS] == null &&
+              mergedBlock[Permissions.SHARE] != null
+            ) {
+              mergedBlock[Permissions.SHARE_GROUPS] = mergedBlock[Permissions.SHARE];
+            }
             for (const field of Object.keys(defaultBlock)) {
               if (mergedBlock[field] == null) {
                 mergedBlock[field] = defaultBlock[field];
