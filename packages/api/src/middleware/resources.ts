@@ -54,29 +54,46 @@ export function createResourcePermissionAccess(deps: {
   };
 }
 
+/** One grant update's post-write work, see `createPermissionUpdateHook`. */
+export interface PermissionUpdateStep {
+  /** The `afterWrite` to hand to the grant update; it runs while the resource lease is held. */
+  wrap: (afterWrite?: () => Promise<void>) => (() => Promise<void>) | undefined;
+  /**
+   * Call after the update returns. `afterWrite` failures are only logged by the update, so a
+   * recompute that failed under the lease is retried here, and a second failure throws: the
+   * request then fails instead of answering 200 over a stale visibility.
+   */
+  settle: () => Promise<void>;
+}
+
 /**
- * The `afterWrite` step the permission routes hand to a grant update, which runs while the
- * resource's lease is still held. A listing's `visibility` is derived from its ACL rows, so it is
- * recomputed there: concurrent updates of one listing are serialized by that lease, and each
- * recompute reads the rows its own write left. Other types keep `afterWrite` as it is.
+ * Post-write work of the permission routes. A listing's `visibility` is derived from its ACL rows,
+ * so it is recomputed inside the update's `afterWrite` step, which runs while the resource lease is
+ * held: concurrent updates of one listing are serialized and each recompute reads the rows its own
+ * write left. Other types keep `afterWrite` as it is and have nothing to settle.
  */
 export function createPermissionUpdateHook(deps: {
   syncListingVisibility: (id: string) => Promise<unknown>;
-}): (
-  resourceType: string,
-  resourceId: string,
-  afterWrite?: () => Promise<void>,
-) => (() => Promise<void>) | undefined {
-  return (resourceType, resourceId, afterWrite) => {
+}): (resourceType: string, resourceId: string) => PermissionUpdateStep {
+  return (resourceType, resourceId) => {
     if (resourceType !== ResourceType.LISTING) {
-      return afterWrite;
+      return { wrap: (afterWrite) => afterWrite, settle: async () => undefined };
     }
-    return async () => {
-      try {
-        await afterWrite?.();
-      } finally {
-        await deps.syncListingVisibility(resourceId);
-      }
+    let synced = false;
+    return {
+      wrap: (afterWrite) => async () => {
+        try {
+          await afterWrite?.();
+        } finally {
+          await deps.syncListingVisibility(resourceId);
+          synced = true;
+        }
+      },
+      settle: async () => {
+        if (!synced) {
+          await deps.syncListingVisibility(resourceId);
+        }
+      },
     };
   };
 }
