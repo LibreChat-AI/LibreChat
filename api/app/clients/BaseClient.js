@@ -10,7 +10,6 @@ const {
   extractFileContext,
   getReferencedQuotes,
   applyTurnDelivery,
-  sendTurnCompletion,
   encodeAndFormatAudios,
   encodeAndFormatVideos,
   getTransactionsConfig,
@@ -1030,7 +1029,7 @@ class BaseClient {
         await balanceReservations.track(balanceAdmission);
       }
 
-      completionResult = await sendTurnCompletion(this, payload, opts);
+      completionResult = await this.sendCompletion(payload, opts);
     } catch (error) {
       rejectPrivateTextAdmission(this.options.req);
       if (userMessagePersistence?.isPending()) {
