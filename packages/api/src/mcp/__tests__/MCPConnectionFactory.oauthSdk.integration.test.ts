@@ -1,7 +1,14 @@
 import { Keyv } from 'keyv';
 import { inspect } from 'util';
 import { logger } from '@librechat/data-schemas';
-import type { TokenMethods, IUser } from '@librechat/data-schemas';
+import {
+  AgentCapabilities,
+  Constants,
+  FileSources,
+  Permissions,
+  PermissionTypes,
+} from 'librechat-data-provider';
+import type { TokenMethods, IUser, IRole } from '@librechat/data-schemas';
 import type {
   OAuthClientInformation,
   OAuthStoredClientMetadata,
@@ -22,6 +29,7 @@ import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createOAuthCallback, getMCPOAuthLeaseId } from '~/mcp/oauth';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPTokenStorage, MCPOAuthHandler } from '~/mcp/oauth';
+import { createScheduleMCPPreflight } from '~/schedules/mcp';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -1273,6 +1281,125 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
     const authorizationUrl = new URL(oauthStart.mock.calls[0][0]);
     expect(authorizationUrl.searchParams.get('resource')).toBe(server.resourceUrl);
     expect(authorizationUrl.searchParams.get('scope')).toBe('write');
+  });
+
+  describe('scheduled readiness with stored direct OAuth', () => {
+    it.each([
+      { grant: 'fresh', status: 'ready', refreshes: 0 },
+      { grant: 'expired', status: 'ready', refreshes: 1 },
+      { grant: 'absent', status: 'mcp_reauth_required', refreshes: 0 },
+      { grant: 'revoked', status: 'mcp_reauth_required', refreshes: 1 },
+      { grant: 'no refresh token', status: 'mcp_reauth_required', refreshes: 0 },
+      { grant: 'provider unavailable', status: 'mcp_unavailable', refreshes: 1 },
+      { grant: 'store unavailable', status: 'mcp_unavailable', refreshes: 0 },
+    ])('reports $status when the grant is $grant', async ({ grant, status, refreshes }) => {
+      const detail = 'sentinel provider or store detail';
+      server = await createOAuthMCPServer({
+        issueRefreshTokens: grant !== 'no refresh token',
+        rotateRefreshTokens: true,
+        requireResourceParameter: true,
+        refreshFailure: () => {
+          if (grant === 'revoked') return { status: 400, body: '{"error":"invalid_grant"}' };
+          if (grant === 'provider unavailable') {
+            return {
+              status: 503,
+              body: JSON.stringify({ error: 'temporarily_unavailable', error_description: detail }),
+            };
+          }
+        },
+      });
+      if (grant !== 'absent') {
+        const tokens = await issueTokens(server);
+        await storeTokens(tokenStore, server, {
+          ...tokens,
+          expires_at: grant === 'fresh' ? tokens.expires_at : Date.now() - 1000,
+        });
+      }
+      const config: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: server.url,
+        requiresOAuth: true,
+      };
+      jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+        isAppServerConfig: async () => false,
+        isHiddenFromPrincipal: async () => false,
+        resolveAllowlists: async () => ({
+          allowedDomains: [new URL(server.url).host],
+          allowedAddresses: [new URL(server.url).host],
+          useSSRFProtection: true,
+        }),
+      } as unknown as MCPServersRegistry);
+      const findToken: TokenMethods['findToken'] = async (...args) => {
+        if (grant === 'store unavailable') throw new Error(detail);
+        return tokenStore.findToken(...args);
+      };
+      const check = () => {
+        const manager = new MCPManager();
+        const flowManager = createFlowManager();
+        const user = { id: USER_ID, role: 'USER' };
+        const preflight = createScheduleMCPPreflight({
+          resolveAgentGraphAccess: async () => {
+            throw new Error('Unexpected agent graph lookup');
+          },
+          getAgentGraphNodes: async () => [
+            {
+              id: 'agent',
+              provider: 'openAI',
+              model: 'gpt-test',
+              tools: [`echo${Constants.mcp_delimiter}${SERVER_NAME}`],
+            },
+          ],
+          getModelsConfig: async () => ({ openAI: ['gpt-test'] }),
+          getRoleByName: async () =>
+            ({
+              permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+            }) as IRole,
+          getUser: async () => ({ ...user }) as IUser,
+          getAppConfig: async () => ({
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: { agents: { capabilities: [AgentCapabilities.tools] } },
+          }),
+          ensureConfigServers: async () => ({}),
+          getServerConfigs: async () => ({ [SERVER_NAME]: config }),
+          findPluginAuthsByKeys: async () => [],
+          connect: (options) =>
+            manager.getConnection({
+              ...options,
+              flowManager,
+              tokenMethods: {
+                findToken,
+                createToken: tokenStore.createToken,
+                replaceTokenIfCurrent: async () => {
+                  throw new Error('Unexpected conditional token replacement');
+                },
+                updateToken: tokenStore.updateToken,
+                deleteTokens: tokenStore.deleteTokens,
+              },
+            }),
+        });
+        return preflight('agent', user, { concurrency: 1, scheduleId: 'schedule' });
+      };
+
+      const outcomes = [{ server: SERVER_NAME, status }];
+      if (status === 'ready') {
+        await expect(check()).resolves.toEqual(outcomes);
+        await expect(check()).resolves.toEqual(outcomes);
+      } else {
+        await expect(check()).rejects.toMatchObject({
+          code: status,
+          outcomes,
+          message: `${status}: ${JSON.stringify(outcomes)}`,
+        });
+      }
+      expect(
+        server.tokenRequests.filter((request) => request.grantType === 'refresh_token'),
+      ).toHaveLength(refreshes);
+      expect(
+        server.tokenRequests.filter((request) => request.grantType === 'authorization_code'),
+      ).toHaveLength(grant === 'absent' ? 0 : 1);
+    });
   });
 
   describe('a caller nobody can sign in for', () => {
