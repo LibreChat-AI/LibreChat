@@ -20,8 +20,11 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     command?: { name: 'link' | 'status'; id?: string; version: number },
   ): Promise<{
     installationId: string;
+    installationOwner: string;
+    applicationOwner: string;
     installationRevision: string;
     bindingRevision: string | null;
+    registrationGeneration: string | null;
   } | null> => {
     const tenantId = tenant();
     if (tenantId !== app.tenantId) return null;
@@ -43,14 +46,19 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
       : {};
     const [current, guild] = await Promise.all([
       applications
-        .exists({
+        .findOne({
           ...appScope,
           ...manifest,
+          registrationChange: { $exists: false },
           _id: event.applicationId,
           revision: app.revision,
           pendingUntil: { $exists: false },
         })
-        .read('primary'),
+        .select(
+          'registration.generation registration.token registration.revision registration.status.state',
+        )
+        .read('primary')
+        .lean(),
       guilds
         .findOne({
           ...scope,
@@ -77,9 +85,16 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     ]);
     if (!appOwner || !guildOwner) return null;
     const result = {
+      installationOwner: guild.createdBy,
+      applicationOwner: guild.applicationOwner,
       installationId: guild._id,
       installationRevision: guild.revision,
       bindingRevision: null,
+      registrationGeneration:
+        current.registration?.revision === app.revision &&
+        current.registration.status.state === 'registered'
+          ? (current.registration.generation ?? current.registration.token)
+          : null,
     };
     if (
       !grant?.current ||
