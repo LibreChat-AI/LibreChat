@@ -243,9 +243,20 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
     moveFocus(step());
   };
 
-  const nextDisabled = max != null && addMonths(visible, months) > startOfDay(max);
-  /** No month before the first one shown holds a day on or after `min`. */
-  const previousDisabled = min != null && visible <= startOfDay(min);
+  /** The month buttons only bring in a month that holds a day that can be picked, so the grid
+   *  always keeps a day to Tab to: past `min` or `max`, or beyond the reach of a range being
+   *  chosen, the button stops. */
+  const pickable = (month: Date) => {
+    const end = addMonths(month, 1);
+    for (let day = month; day < end; day = addDays(day, 1)) {
+      if (!disabled(day)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const previousDisabled = !pickable(addMonths(visible, -1));
+  const nextDisabled = !pickable(addMonths(visible, months));
 
   return (
     <div className={cn('relative select-none', className)}>

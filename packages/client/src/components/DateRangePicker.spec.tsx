@@ -108,4 +108,23 @@ describe('DateRangePicker', () => {
     expect(screen.getByRole('button', { name: 'Previous month' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Next month' })).toBeDisabled();
   });
+
+  it('stops the month buttons where no day is left to pick for the range end', () => {
+    render(
+      <DateRangePicker
+        onApply={jest.fn()}
+        locale="en-US"
+        labels={labels}
+        max={today}
+        maxDays={7}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+    fireEvent.click(day(new Date(2026, 11, 2)));
+
+    /** November and December are showing; October holds no day within a week of the start. */
+    expect(screen.getByRole('button', { name: 'Previous month' })).toBeDisabled();
+    fireEvent.click(day(new Date(2026, 11, 5)));
+    expect(screen.getByRole('button', { name: 'Previous month' })).toBeEnabled();
+  });
 });
