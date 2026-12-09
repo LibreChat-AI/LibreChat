@@ -1055,6 +1055,9 @@ export function createSkillMethods(
 ): {
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
+  listSkillLearningTargets: (
+    name: string,
+  ) => Promise<Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1304,6 +1307,22 @@ export function createSkillMethods(
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const doc = await Skill.findOne({ _id: id, deletingAt: { $exists: false } }).lean();
     return (doc as unknown as (ISkill & { _id: Types.ObjectId }) | null) ?? null;
+  }
+
+  /**
+   * Every live skill with this name in the current tenant, projected to what the learning gate
+   * reads. Names are unique per author only, so more than one row can match; the caller filters
+   * by permission. Uses the `{ name, author, tenantId }` index prefix.
+   */
+  async function listSkillLearningTargets(
+    name: string,
+  ): Promise<Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>> {
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      { name, deletingAt: { $exists: false } },
+      { _id: 1, learning: 1, source: 1 },
+    ).lean();
+    return docs as unknown as Array<Pick<ISkill, 'learning' | 'source'> & { _id: Types.ObjectId }>;
   }
 
   async function getSkillByName(
@@ -2216,6 +2235,7 @@ export function createSkillMethods(
     createSkill,
     getSkillById,
     getSkillByName,
+    listSkillLearningTargets,
     getAuthorSkillByName,
     listSkillsByAccess,
     listAlwaysApplySkills,

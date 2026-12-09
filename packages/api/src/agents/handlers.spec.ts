@@ -20,6 +20,7 @@ import type {
 } from '@librechat/agents';
 import type { CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
+import type { ServerRequest } from '~/types';
 import type { BackgroundToolWakeupRegistration } from './backgroundCompletion';
 import {
   createOwnedToolEndHandler,
@@ -35,6 +36,7 @@ import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
+import { resolveSkillLearningRun } from '~/skills/learning';
 
 function createMockTool(
   name: string,
@@ -3761,6 +3763,89 @@ describe('createToolExecuteHandler', () => {
         expect(created.errorMessage).toContain('temporary chat');
         expect(edited.errorMessage).toContain('temporary chat');
       }
+    });
+
+    it('applies a review skill edit only after the gate reviewed that call, recording its pre-image', async () => {
+      const body = '---\nname: notes\ndescription: Use for notes\n---\n# Notes\n';
+      const author = new Types.ObjectId();
+      const skill = {
+        _id: new Types.ObjectId(),
+        name: 'notes',
+        description: 'Use for notes',
+        body,
+        version: 1,
+        fileCount: 0,
+        author,
+        source: 'inline' as const,
+        learning: 'review' as const,
+      };
+      let current = skill;
+      const revisions: Array<{ preImage: { body: string }; toVersion?: number; userId: string }> =
+        [];
+      const learningReq = {
+        user: { id: author.toString(), _id: author, role: 'USER' },
+        body: {},
+        config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+      } as unknown as ServerRequest;
+      const handler = makeAuthoringHandler(
+        {
+          getSkillByName: jest.fn(async () => current),
+          updateSkill: jest.fn(async ({ update }: { update: { body: string } }) => {
+            current = { ...current, body: update.body, version: current.version + 1 };
+            return { status: 'updated', skill: current, warnings: [] };
+          }) as unknown as ToolExecuteOptions['updateSkill'],
+          skillRevisions: {
+            createPendingSkillRevision: jest.fn(async (input) => {
+              revisions.push({ preImage: input.preImage, userId: input.userId });
+              return { id: String(revisions.length), attemptId: String(revisions.length) };
+            }),
+            commitSkillRevision: jest.fn(async ({ attemptId, toVersion }) => {
+              revisions[Number(attemptId) - 1].toVersion = toVersion;
+              return true;
+            }),
+            discardSkillRevision: jest.fn(async () => undefined),
+            trimSkillRevisions: jest.fn(async () => 0),
+          },
+        },
+        { req: learningReq, activeSkillNames: new Set(['notes']) },
+      );
+      const edit = (id: string, newText: string) =>
+        invokeHandler(handler, [
+          {
+            id,
+            name: 'edit_file',
+            args: { path: 'skills/notes/SKILL.md', old_text: '# Notes', new_text: newText },
+          },
+        ]);
+
+      const [unreviewed] = await edit('call_unreviewed', '# Sneaky');
+      expect(unreviewed.status).toBe('error');
+      expect(unreviewed.errorMessage).toContain('need review');
+      expect(current.body).toBe(body);
+
+      const gate = resolveSkillLearningRun({
+        req: learningReq,
+        agents: [{ id: 'agent', skillAuthoringAvailable: true }],
+        deps: { findSkillsByName: async () => [skill], canEditSkill: async () => true },
+      });
+      const decision = await gate!.hook(true)(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'run',
+          toolName: 'edit_file',
+          toolInput: { path: 'skills/notes/SKILL.md' },
+          toolUseId: 'call_reviewed',
+        } as never,
+        new AbortController().signal,
+      );
+      expect(decision.decision).toBe('ask');
+
+      const [approved] = await edit('call_reviewed', '# Revised');
+      expect(approved.status).toBe('success');
+      expect(current.body).toContain('# Revised');
+      expect(revisions).toEqual([
+        { preImage: expect.objectContaining({ body }), toVersion: 2, userId: author.toString() },
+      ]);
     });
 
     it('retries dependent cleanup when create_file cannot grant ownership', async () => {

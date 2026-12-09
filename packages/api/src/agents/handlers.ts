@@ -29,11 +29,16 @@ import type {
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
 import type {
+  CodeEnvRef,
+  PtcToolCallEvent,
+  SkillLearningMode,
+  CodeWorkspaceOperation,
+} from 'librechat-data-provider';
+import type {
   BackgroundToolResultClaim,
   DeleteSkillResult,
   ValidationIssue,
 } from '@librechat/data-schemas';
-import type { CodeEnvRef, CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
 import type {
@@ -59,6 +64,7 @@ import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
+import type { SkillRevisionDeps } from '~/skills/revisions';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
 import type { WorkspaceEditMatching } from '~/code/edits';
@@ -172,6 +178,8 @@ import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { authorizeSkillWrite } from '~/skills/learning';
+import { withSkillRevision } from '~/skills/revisions';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
 import { HostEditError } from './files/matching';
@@ -444,6 +452,11 @@ export interface ToolExecuteOptions {
     source?: 'inline' | 'github' | 'notion' | 'deployment';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
+    /** Owner-set learning mode; read by the write gate, never derived from content. */
+    learning?: SkillLearningMode | null;
+    author?: Types.ObjectId;
+    tenantId?: string;
+    alwaysApply?: boolean;
     /**
      * Set when the skill author opted out of model invocation. The handler
      * rejects the call and returns an instructive error so the model knows
@@ -499,6 +512,8 @@ export interface ToolExecuteOptions {
     warnings: ValidationIssue[];
   }>;
   /** Updates a skill body and derived metadata from a tool-authored SKILL.md body. */
+  /** Revision store for reviewed agent writes (`withSkillRevision`). */
+  skillRevisions?: SkillRevisionDeps;
   updateSkill?: (params: {
     id: string;
     expectedVersion: number;
@@ -3650,6 +3665,10 @@ async function writeSkillMd({
   }
 
   if (!skill) {
+    const created = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill: null });
+    if (!created.ok) {
+      return errorResult(tc, created.error);
+    }
     const createDenied = await ensureCanCreateSkill(tc, options, req);
     if (createDenied) {
       return createDenied;
@@ -3739,8 +3758,19 @@ async function writeSkillMd({
   if (skill.source != null && skill.source !== 'inline') {
     return errorResult(tc, 'Externally managed skills are read-only.');
   }
-  if (!options.updateSkill) {
+  const { updateSkill } = options;
+  if (!updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
+  }
+  const gate = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill });
+  if (!gate.ok) {
+    return errorResult(tc, gate.error);
+  }
+  const reviewed = gate.reviewed ? gate : undefined;
+  const revisions = options.skillRevisions;
+  const userId = req?.user?.id;
+  if (reviewed && (!revisions || !userId)) {
+    return errorResult(tc, 'Skill history is not configured.');
   }
   let diff = createUnifiedDiff(`${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`, skill.body, content);
   if (
@@ -3756,20 +3786,43 @@ async function writeSkillMd({
     diff = '';
   }
   signal?.throwIfAborted();
-  const result = await options.updateSkill({
-    id: skill._id.toString(),
-    expectedVersion: skill.version,
-    update: {
-      body: content,
-      description: parsedContent.description,
-      ...(parsedContent.frontmatter !== undefined
-        ? { frontmatter: parsedContent.frontmatter }
-        : {}),
-      ...(parsedContent.alwaysApply !== undefined
-        ? { alwaysApply: parsedContent.alwaysApply }
-        : {}),
-    },
-  });
+  const write = () =>
+    updateSkill({
+      id: skill._id.toString(),
+      expectedVersion: skill.version,
+      update: {
+        body: content,
+        description: parsedContent.description,
+        ...(parsedContent.frontmatter !== undefined
+          ? { frontmatter: parsedContent.frontmatter }
+          : {}),
+        ...(parsedContent.alwaysApply !== undefined
+          ? { alwaysApply: parsedContent.alwaysApply }
+          : {}),
+      },
+    });
+  const result =
+    reviewed && revisions && userId
+      ? await withSkillRevision(
+          revisions,
+          {
+            skill: {
+              _id: skill._id.toString(),
+              author: skill.author?.toString() ?? userId,
+              tenantId: skill.tenantId,
+              version: skill.version,
+              name: skill.name,
+              description: skill.description ?? '',
+              body: skill.body,
+              frontmatter: skill.frontmatter,
+              alwaysApply: skill.alwaysApply,
+            },
+            context: { actor: 'agent', userId, mode: reviewed.mode, ...reviewed.origin },
+            revisions: reviewed.revisions,
+          },
+          write,
+        )
+      : await write();
   if (result.status === 'conflict') {
     return errorResult(
       tc,
@@ -3831,6 +3884,10 @@ async function writeBundledSkillFile({
   }
   if (skill.source != null && skill.source !== 'inline') {
     return errorResult(tc, 'Externally managed skill files are read-only.');
+  }
+  const gate = authorizeSkillWrite({ req, toolCallId: tc.id, name: skill.name, skill });
+  if (!gate.ok) {
+    return errorResult(tc, gate.error);
   }
   if (!created && !fileId) {
     return errorResult(

@@ -75,6 +75,7 @@ const {
   findAgentEventAppliedAction,
   createAgentEventActionRecorder,
   isHITLEnabled,
+  canSkillLearningPause,
   agentRequestsAskUserQuestion,
   resolveAgentTurnExecutionPlan,
   logAgentMemorySnapshot,
@@ -2398,7 +2399,8 @@ async function continueRequest({
     ].filter(Boolean);
     const eventActorMayPause =
       isHITLEnabled(agentsConfig?.toolApproval) ||
-      eventActorAgents.some(agentRequestsAskUserQuestion);
+      eventActorAgents.some(agentRequestsAskUserQuestion) ||
+      canSkillLearningPause(req, eventActorAgents);
     const turnExecutionPlan = resolveAgentTurnExecutionPlan({
       conversationId,
       parentMessageId,
