@@ -174,7 +174,7 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
 
     await expect(page.getByRole('combobox', { name: 'Scope' })).toContainText('1 agent');
     await expect(page.getByRole('combobox', { name: 'Scope' })).not.toContainText('All 1 agents');
-    await expect(page.getByText('—').filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByText('\u2014').filter({ visible: true }).first()).toBeVisible();
     await expect(page.getByText(/in [23]d/).filter({ visible: true })).toBeVisible();
 
     const chart = page.getByRole('slider', { name: /Messages, this period/ });
