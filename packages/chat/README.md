@@ -54,7 +54,10 @@ packages' stylesheets. Two things keep it out of the rest of the page:
 Theme defaults are scoped to `.librechat`. Pass that element as the `target` of
 `ThemeProvider` from `@librechat/chat/host` to keep theme updates off the document root.
 
-### An app with Tailwind 4
+### LibreChat workspace build with Tailwind 4
+
+This is for the LibreChat workspace build only. External React hosts, including hosts using
+Tailwind, should import `standalone.css` for the complete packaged styles and math fonts.
 
 Follow the client package's [Tailwind setup](../client/src/theme/README.md): its preset, its
 `theme.css`, its `style.css` and class-based dark mode. Then add this package's build to the

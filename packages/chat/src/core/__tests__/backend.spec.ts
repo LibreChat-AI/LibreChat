@@ -1,3 +1,4 @@
+import { EModelEndpoint } from 'librechat-data-provider';
 import { createChatBackend } from '../transport';
 
 it('classifies a failed network request without masking HTTP errors', async () => {
@@ -42,4 +43,41 @@ it('reads the session through the configured backend with fresh auth and encoded
     'https://example.test/deployment/api/messages/id%2Fslash',
     expect.objectContaining({ signal }),
   );
+});
+
+it('retries a dropped start acknowledgement with one request identity per send', async () => {
+  jest.useFakeTimers();
+  try {
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    const interrupted = new Response();
+    jest.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
+    fetch.mockResolvedValueOnce(interrupted);
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    const backend = createChatBackend({ baseUrl: 'https://example.test', headers: () => ({}) });
+    const send = () =>
+      backend.sendMessages({
+        chatId: 'new',
+        trigger: 'submit-message',
+        payload: {
+          endpoint: EModelEndpoint.agents,
+          conversationId: 'new',
+          text: 'Hello',
+          isContinued: false,
+          isTemporary: false,
+        },
+      });
+    const first = expect(send()).rejects.toMatchObject({ response: { status: 403 } });
+    await jest.runAllTimersAsync();
+    await first;
+    await expect(send()).rejects.toMatchObject({ response: { status: 403 } });
+    const [initial, retry, next] = fetch.mock.calls.map(
+      ([, init]) => JSON.parse(String(init?.body)).clientRequestId,
+    );
+    expect(initial).toEqual(expect.any(String));
+    expect(retry).toBe(initial);
+    expect(next).not.toBe(initial);
+  } finally {
+    jest.useRealTimers();
+  }
 });

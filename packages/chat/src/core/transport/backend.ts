@@ -1,3 +1,4 @@
+import { v4 } from 'uuid';
 import { PermissionBits } from 'librechat-data-provider';
 import type {
   AgentListResponse,
@@ -30,6 +31,13 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
   const base = baseUrl.replace(/\/+$/, '');
   const path = `${base}/api/agents/chat`;
   async function request<T>(url: string, payload?: object, signal?: AbortSignal): Promise<T> {
+    const normalize = (error: unknown): never => {
+      if (signal?.aborted || !(error instanceof TypeError)) throw error;
+      throw Object.assign(new Error('Chat network request failed'), {
+        cause: error,
+        code: 'ERR_NETWORK',
+      });
+    };
     const response = await fetch(url, {
       method: payload ? 'POST' : 'GET',
       headers: {
@@ -39,20 +47,14 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
       },
       body: payload && JSON.stringify(payload),
       signal,
-    }).catch((error: unknown) => {
-      if (signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw Object.assign(new Error('Chat network request failed'), {
-        cause: error,
-        code: 'ERR_NETWORK',
-      });
-    });
+    }).catch(normalize);
     if (!response.ok) {
       const data: unknown = await response.json().catch(() => undefined);
       throw Object.assign(new Error(`Chat request failed (${response.status})`), {
         response: { status: response.status, data, headers: Object.fromEntries(response.headers) },
       });
     }
-    return response.json();
+    return response.json().catch(normalize);
   }
   const transport = createGenerationTransport({
     baseUrl: base,
@@ -69,6 +71,14 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
   });
   return {
     ...transport,
+    sendMessages(request) {
+      const { payload } = request;
+      return transport.sendMessages(
+        payload.clientRequestId
+          ? request
+          : { ...request, payload: { ...payload, clientRequestId: v4() } },
+      );
+    },
     listConversations(cursor, signal) {
       const query = new URLSearchParams({ isArchived: 'false' });
       if (cursor) query.set('cursor', cursor);
