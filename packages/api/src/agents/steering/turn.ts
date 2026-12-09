@@ -21,6 +21,7 @@ type Completion = {
 export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'publicGlobalPricing'> & {
   transport: NonNullable<Delivery[3]['transport']>;
   limits: NonNullable<Delivery[2]['limits']>;
+  decisionMs?: Delivery[2]['decisionMs'];
   decide: (input: {
     context: 'fresh_text';
     answer: string;
@@ -108,7 +109,7 @@ export function prepareBoundedSteerTurn(
     unsupported();
   }
   const { id: userId, tenantId } = user;
-  const { limits, decide, db, publicGlobalPricing, transport } = host;
+  const { limits, decisionMs, decide, db, publicGlobalPricing, transport } = host;
   return (proof, jobs) => {
     const { executionId, executionOwnerId } = proof;
     if (!executionId || !executionOwnerId) unsupported();
@@ -127,12 +128,15 @@ export function prepareBoundedSteerTurn(
         const result = await withLiveSteerDelivery(
           req,
           execution,
-          { text, limits },
+          { text, limits, decisionMs },
           { jobs, db, publicGlobalPricing, transport },
           async ({ initial, approve, deliver }): Promise<Completion> => {
             const answer = await initial();
             const completion: TMessageContentParts[] = [{ type: ContentTypes.TEXT, text: answer }];
-            const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(30_000)]);
+            const signal = AbortSignal.any([
+              execution.signal,
+              AbortSignal.timeout(decisionMs ?? 30_000),
+            ]);
             let remove = () => {};
             const ended = new Promise<undefined>((resolve) => {
               const abort = () => resolve(undefined);

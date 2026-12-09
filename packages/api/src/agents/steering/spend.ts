@@ -115,6 +115,7 @@ export function createSteerRunSpend(
     attest: (execution: Readonly<LiveSteerExecution>) => Attestation | undefined;
     initialMessages?: readonly SteerMessage[];
     send: (request: Request) => Promise<Response>;
+    sendInitial?: (request: Request) => Promise<Response>;
   },
 ): {
   initial: Configuration;
@@ -231,7 +232,7 @@ export function createSteerRunSpend(
         checkRoute(request.signal);
         if (approval == null) {
           if (!ledger.reserveInitial(bound)) deny('SPEND_LIMIT');
-          const response = await send(request);
+          const response = await (deps.sendInitial ?? send)(request);
           // A successful status is necessary, not evidence of a live continuation boundary.
           if (response.ok) ledger.confirmInitial();
           return response;
