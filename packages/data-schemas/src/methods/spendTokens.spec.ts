@@ -692,7 +692,18 @@ describe('spendTokens', () => {
 
       const [doc] = await Transaction.find({ user: userId, tokenType: 'prompt' }).lean();
       expect(doc.writeTokens).toBe(-3000);
+      expect(doc.write1hTokens).toBe(-2000);
       expect(doc.tokenValue).toBeCloseTo(expected);
+    });
+
+    it('keeps the completion row of a call that produced no output, like a plain call', async () => {
+      const promptTokens = { input: 100, write: 0, read: 500 };
+      await spendStructuredTokens(txData(), { promptTokens, completionTokens: 0 });
+
+      const docs = await Transaction.find({ user: userId }).lean();
+      expect(docs.map((doc) => doc.tokenType).sort()).toEqual(['completion', 'prompt']);
+      expect(docs.find((doc) => doc.tokenType === 'completion')?.rawAmount).toBe(0);
+      expect(docs.find((doc) => doc.tokenType === 'prompt')?.readTokens).toBe(-500);
     });
 
     it('keeps 5-minute pricing when no 1-hour writes are reported', async () => {
