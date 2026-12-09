@@ -164,6 +164,28 @@ describe('an error with the host members', () => {
 });
 
 describe('error text', () => {
+  it('shows a content-filter block with its rule label, not as a provider failure', () => {
+    /* The body `contentFilterBlockResponse` answers a filtered chat start with. */
+    const block = getStreamStartFailureText({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      source: 'messages',
+      field: 'text',
+    });
+    draw(<ErrorText text={block} message={row} />);
+
+    expect(
+      screen.getByText('This message was blocked by a content filter, so it was not sent.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/could not complete this request/)).not.toBeInTheDocument();
+    expect(screen.queryByText('content_filter_block')).not.toBeInTheDocument();
+  });
+
   it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
     /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
     const refusal = getStreamStartFailureText({

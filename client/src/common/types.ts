@@ -38,13 +38,6 @@ export enum TTSEndpoints {
   external = 'external',
 }
 
-export type AssistantListItem = {
-  id: string;
-  name: string;
-  metadata: t.Assistant['metadata'];
-  model: string;
-};
-
 export type GenericSetter<T> = (value: T | ((currentValue: T) => T)) => void;
 
 export type LastSelectedModels = Record<t.EModelEndpoint, string>;
@@ -104,24 +97,6 @@ export type ActionAuthForm = {
   client_url: string;
   scope: string;
   token_exchange_method: t.TokenExchangeMethodEnum;
-};
-
-export type ActionWithNullableMetadata = Omit<t.Action, 'metadata'> & {
-  metadata: t.ActionMetadata | null;
-};
-
-export type AssistantPanelProps = {
-  index?: number;
-  action?: ActionWithNullableMetadata;
-  actions?: t.Action[];
-  assistant_id?: string;
-  activePanel?: string;
-  endpoint: t.AssistantsEndpoint;
-  version: number | string;
-  documentsMap: Map<string, t.AssistantDocument> | null;
-  setAction: React.Dispatch<React.SetStateAction<t.Action | undefined>>;
-  setCurrentAssistantId: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setActivePanel: React.Dispatch<React.SetStateAction<Panel>>;
 };
 
 export type AgentPanelProps = {
@@ -414,6 +389,10 @@ declare global {
       /** The deployment's enforced `interface.sidebarLabels`, so the rail width
        *  matches the configured layout before `/api/config` answers. */
       sidebarLabels?: boolean;
+      /** The deployment's `interface.logo.url` and `darkUrl`, so a cold-loaded
+       *  sign-in page paints the configured logo, not the bundled one. */
+      logoUrl?: string;
+      logoDarkUrl?: string;
     };
   }
 }

@@ -58,11 +58,14 @@ describe('AgentMarketplaceButton', () => {
   it('routes to the marketplace', () => {
     renderButton();
 
-    expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute('href', '/agents');
+    expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute(
+      'href',
+      '/workspace/marketplace',
+    );
   });
 
   /** The drawer is the only sidebar surface on small screens, so this row is the
-   *  one route to `/agents` there. */
+   *  one route to `/workspace/marketplace` there. */
   it('shows its own label as a row, and leans on the tooltip as an icon', () => {
     renderButton('row');
     expect(screen.getByText('com_agents_marketplace')).toBeInTheDocument();

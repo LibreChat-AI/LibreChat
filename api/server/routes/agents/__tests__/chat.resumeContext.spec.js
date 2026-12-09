@@ -5,6 +5,8 @@ const mockFollowingMiddleware = jest.fn((_req, _res, next) => next());
 const mockResume = jest.fn(async (req, res) => res.json(req.body));
 const mockPass = (_req, _res, next) => next();
 jest.mock('@librechat/api', () => ({
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,
   admitAssistantRequest: (...args) =>
     jest.requireActual('@librechat/api').admitAssistantRequest(...args),
   createChatResumeContext: (...args) =>

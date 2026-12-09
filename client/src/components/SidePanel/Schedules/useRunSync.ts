@@ -1,10 +1,12 @@
 import { useRef, useEffect } from 'react';
+import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import type { TSchedule } from 'librechat-data-provider';
 import { trackScheduledRun, releaseScheduledRun } from '~/data-provider/Schedules/admission';
 import { invalidateConversationLists } from '~/utils';
 
 type Occurrences = Pick<TSchedule, 'inFlight' | 'lastRun'>;
+type FixedRuns = { live: string[]; last?: TSchedule['lastRun'] };
 
 const inFlightChats = (schedule: Pick<TSchedule, 'inFlight'>): string[] =>
   (schedule.inFlight ?? []).map((run) => run.conversationId);
@@ -57,6 +59,7 @@ export default function useRunSync(schedules?: TSchedule[], observedAt?: number)
   const queryClient = useQueryClient();
   const states = useRef<Map<string, string> | null>(null);
   const announced = useRef<Set<string>>(new Set());
+  const fixed = useRef(new Map<string, FixedRuns>());
 
   useEffect(
     () => () => {
@@ -75,12 +78,42 @@ export default function useRunSync(schedules?: TSchedule[], observedAt?: number)
     const previous = states.current;
     const current = new Map<string, string>();
     const live = new Set<string>();
+    const destinations = new Set<string>();
+    const observed = new Map<string, FixedRuns>();
     for (const schedule of schedules) {
+      if (schedule.target === 'fixed') {
+        // Fixed runs update existing history, never foreground admission.
+        const { lastRun: last } = schedule;
+        const live = inFlightChats(schedule);
+        observed.set(schedule.id, { live, last });
+        const before = fixed.current.get(schedule.id)?.last;
+        if (
+          last?.conversationId &&
+          last.status !== 'started' &&
+          (last.firedAt !== before?.firedAt ||
+            last.status !== before.status ||
+            last.conversationId !== before.conversationId)
+        ) {
+          destinations.add(last.conversationId);
+        }
+        continue;
+      }
       current.set(schedule.id, runState(schedule));
       for (const conversationId of inFlightChats(schedule)) {
         live.add(conversationId);
         void trackScheduledRun(queryClient, conversationId, { retain: true });
       }
+    }
+    for (const [id, { live }] of fixed.current) {
+      const remaining = observed.get(id)?.live;
+      for (const conversationId of live) {
+        if (!remaining?.includes(conversationId)) destinations.add(conversationId);
+      }
+    }
+    fixed.current = observed;
+    for (const id of destinations) {
+      void queryClient.invalidateQueries([QueryKeys.messages, id]);
+      void queryClient.invalidateQueries([QueryKeys.conversation, id]);
     }
     for (const conversationId of announced.current) {
       if (!live.has(conversationId)) {
@@ -94,7 +127,7 @@ export default function useRunSync(schedules?: TSchedule[], observedAt?: number)
         ? [...current.values()].some((state) => state !== IDLE_STATE)
         : [...previous].some(([id, state]) => current.get(id) !== state) ||
           [...current].some(([id, state]) => !previous.has(id) && state !== IDLE_STATE);
-    if (moved) {
+    if (moved || destinations.size > 0) {
       invalidateConversationLists(queryClient);
     }
   }, [schedules, observedAt, queryClient]);

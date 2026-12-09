@@ -1,8 +1,7 @@
 import type { FiltersConfig } from 'librechat-data-provider';
 import {
   extractAgentContent,
-  extractAssistantActionContent,
-  extractAssistantContent,
+  extractActionContent,
   extractConversationImportContent,
   extractConversationTitleContent,
   extractFeedbackContent,
@@ -243,83 +242,10 @@ describe('submitted content adapters', () => {
     ]);
   });
 
-  it('registers assistant function definitions and action specifications', () => {
+  it('registers action specifications', () => {
     expect(
       fieldValues(
-        extractAssistantContent({
-          name: 'assistant name',
-          instructions: 'assistant instructions',
-          conversation_starters: ['assistant starter'],
-          tools: [
-            'file_search',
-            {
-              type: 'function',
-              function: {
-                name: 'lookup_customer',
-                description: 'Look up a customer',
-                parameters: {
-                  type: 'object',
-                  properties: { email: { type: 'string', description: 'Customer email' } },
-                },
-              },
-            },
-          ],
-          response_format: {
-            json_schema: { description: 'Assistant response schema' },
-          },
-          metadata: { label: 'Assistant metadata' },
-        }),
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          source: 'agent_instruction',
-          field: 'name',
-          text: 'assistant name',
-          path: '/name',
-        }),
-        expect.objectContaining({
-          source: 'conversation_starter',
-          field: 'text',
-          text: 'assistant starter',
-          path: '/conversation_starters/0',
-        }),
-        expect.objectContaining({
-          source: 'agent_instruction',
-          field: 'name',
-          text: 'lookup_customer',
-          path: '/tools/1/function/name',
-        }),
-        expect.objectContaining({
-          source: 'agent_instruction',
-          field: 'description',
-          text: 'Look up a customer',
-          path: '/tools/1/function/description',
-        }),
-        expect.objectContaining({
-          source: 'tool_argument',
-          field: 'arguments',
-          text: expect.stringContaining('Customer email'),
-          path: '/tools/1/function/parameters',
-        }),
-        expect.objectContaining({
-          source: 'model_parameter',
-          field: 'response_format',
-          text: 'Assistant response schema',
-          path: '/response_format/json_schema/description',
-        }),
-        expect.objectContaining({
-          source: 'model_parameter',
-          field: 'metadata',
-          text: 'Assistant metadata',
-          path: '/metadata/label',
-        }),
-      ]),
-    );
-
-    expect(
-      fieldValues(
-        extractAssistantActionContent({
+        extractActionContent({
           functions: [
             {
               name: 'direct_function',
@@ -373,7 +299,7 @@ describe('submitted content adapters', () => {
   it('registers every submitted action metadata and nested authorization field', () => {
     expect(
       fieldValues(
-        extractAssistantActionContent({
+        extractActionContent({
           metadata: {
             raw_spec: 'submitted spec',
             domain: 'https://api.example.test',
@@ -480,7 +406,7 @@ describe('submitted content adapters', () => {
   it('serializes structured action specs for source-specific inspection', () => {
     expect(
       fieldValues(
-        extractAssistantActionContent({
+        extractActionContent({
           metadata: {
             raw_spec: {
               openapi: '3.0.0',
@@ -525,41 +451,8 @@ describe('submitted content adapters', () => {
       throw new Error('Expected bounded traversal to fail closed');
     };
 
-    const parameterError = captureTraversalError(() =>
-      extractAssistantContent({
-        name: 'visible assistant name',
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'visible_function',
-              parameters: createDeepValue('ORG-VISIBLE-PARAMETER'),
-            },
-          },
-        ],
-      }),
-    );
-    expect(getContentTraversalScopes(parameterError)).toEqual([
-      { source: 'tool_argument', fields: ['arguments'], legacyPii: false },
-    ]);
-    expect(getContentTraversalFragments(parameterError)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          source: 'agent_instruction',
-          field: 'name',
-          text: 'visible assistant name',
-        }),
-        expect.objectContaining({
-          source: 'tool_argument',
-          field: 'arguments',
-          text: 'ORG-VISIBLE-PARAMETER',
-          path: '/tools/0/function/parameters/visible',
-        }),
-      ]),
-    );
-
     const actionError = captureTraversalError(() =>
-      extractAssistantActionContent({
+      extractActionContent({
         metadata: { raw_spec: createDeepValue('ORG-VISIBLE-SPEC') },
       }),
     );

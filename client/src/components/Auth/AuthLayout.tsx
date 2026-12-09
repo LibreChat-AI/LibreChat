@@ -6,8 +6,9 @@ import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
 import SocialLoginRender from './SocialLoginRender';
 import { BlinkAnimation } from './BlinkAnimation';
+import { withBasePath } from '~/utils/redirect';
+import Logo from '~/components/Brand/Logo';
 import LegalConsent from './LegalConsent';
-import { useAuthImage } from './image';
 import { Banner } from '../Banners';
 import Footer from './Footer';
 import { cn } from '~/utils';
@@ -36,7 +37,6 @@ function AuthLayout({
   startupConfigError,
   pathname,
   error,
-  logoSrc = 'assets/logo.svg',
 }: {
   children: React.ReactNode;
   header: React.ReactNode;
@@ -45,17 +45,8 @@ function AuthLayout({
   startupConfigError: unknown | null | undefined;
   pathname: string;
   error: TranslationKeys | null;
-  logoSrc?: string;
 }) {
   const localize = useLocalize();
-  const brandTitle = startupConfig?.appTitle?.trim() || 'LibreChat';
-  const logoAlt = localize('com_ui_logo', { 0: brandTitle });
-  const {
-    src: resolvedLogoSrc,
-    showImage: showLogoImage,
-    onError: handleLogoError,
-  } = useAuthImage(logoSrc);
-
   const hasStartupConfigError = startupConfigError !== null && startupConfigError !== undefined;
   const isInitialLoading = isFetching && startupConfig == null;
   const isRegister = pathname.includes('register');
@@ -90,7 +81,10 @@ function AuthLayout({
       return (
         <ErrorMessage className="mt-4">
           {localize('com_auth_error_invalid_reset_token')}{' '}
-          <a className="text-accent-primary font-semibold hover:underline" href="/forgot-password">
+          <a
+            className="text-accent-primary font-semibold hover:underline"
+            href={withBasePath('/forgot-password')}
+          >
             {localize('com_auth_click_here')}
           </a>{' '}
           {localize('com_auth_to_try_again')}
@@ -107,23 +101,7 @@ function AuthLayout({
       <Banner />
       <BlinkAnimation active={isInitialLoading}>
         <div className="mt-6 flex h-10 w-full items-center justify-center bg-cover px-4">
-          {showLogoImage && resolvedLogoSrc != null ? (
-            <img
-              key={resolvedLogoSrc}
-              src={resolvedLogoSrc}
-              className="h-full w-full object-contain"
-              alt={logoAlt}
-              onError={handleLogoError}
-            />
-          ) : (
-            <span
-              role="img"
-              aria-label={logoAlt}
-              className="text-text-primary max-w-full truncate text-lg font-semibold tracking-tight select-none"
-            >
-              {brandTitle}
-            </span>
-          )}
+          <Logo className="h-full w-full" titleFallback />
         </div>
       </BlinkAnimation>
       <div className="absolute inset-s-0 bottom-0 md:m-4">

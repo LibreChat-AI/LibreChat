@@ -352,7 +352,7 @@ export default function usePaletteEntries({
     if (toolsEnabled && canUseFileSearch && fileSearchEnabled) {
       pushTool(
         'file_search',
-        localize('com_assistants_file_search'),
+        localize('com_ui_tool_name_file_search'),
         <FolderSearch className="icon-md" aria-hidden="true" />,
         fileSearch.toggleState === true,
         fileSearch.isPinned === true,

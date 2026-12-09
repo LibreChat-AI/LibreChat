@@ -63,7 +63,8 @@ export function readScheduleFireContext(
     source.id.trim().length === 0 ||
     typeof event.occurredAt !== 'number' ||
     !Number.isSafeInteger(event.occurredAt) ||
-    event.occurredAt < 0
+    event.occurredAt < 0 ||
+    event.occurredAt > 8_640_000_000_000_000
   ) {
     return undefined;
   }

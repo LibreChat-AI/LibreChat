@@ -166,6 +166,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.scheduledFor) {
     patch.scheduledFor = metadata.scheduledFor;
   }
+  if (metadata.fixedScheduleToken && metadata.scheduleId && metadata.scheduledFor) {
+    patch.fixedScheduleToken = metadata.fixedScheduleToken;
+  }
   if (metadata.scheduleConfigRevision !== undefined) {
     patch.scheduleConfigRevision = metadata.scheduleConfigRevision;
   }

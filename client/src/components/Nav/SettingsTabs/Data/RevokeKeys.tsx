@@ -86,7 +86,9 @@ export const RevokeKeys = ({
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="revoke-info-label">{localize('com_ui_revoke_info')}</Label>
+      <Label variant="row" id="revoke-info-label">
+        {localize('com_ui_revoke_info')}
+      </Label>
 
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>

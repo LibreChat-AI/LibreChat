@@ -4,14 +4,17 @@ import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   getAccessToken,
+  mockReply,
   requestJson,
+  sendMessage,
   selectMockEndpoint,
 } from '../helpers';
 
 /**
- * A composer chip's X unpins it, and the palette is the way back: every built-in tool row carries
- * a pin toggle, and the MCP header carries one for the MCP Servers chip. Both write the pin the
- * X clears, so `interface.defaultPinnedTools` stays a seed for users who never chose.
+ * A pinned tool sits on the composer bar as a toggle chip: a click turns the tool on for the next
+ * message, another turns it off. Pinning lives in the palette: every built-in tool row carries a
+ * pin toggle, and the MCP header carries one for the MCP Servers chip. The stored pin is the
+ * user's, so `interface.defaultPinnedTools` stays a seed for users who never chose.
  */
 
 const PALETTE_NAME = 'Attach and tools';
@@ -21,8 +24,6 @@ const MCP_PIN = 'Pin MCP Servers';
 const MCP_CHIP_TEST_ID = 'composer-mcp-servers';
 const FAVORITES_PATH = '/api/user/settings/favorites/tools';
 const SERVERS_PATH = '/api/mcp/servers';
-/** Where Run Code's pin is stored (`LocalStorageKeys.LAST_CODE_TOGGLE_` plus `pinned`). */
-const CODE_PIN_KEY = 'LAST_CODE_TOGGLE_pinned';
 
 interface Favorite {
   itemType: string;
@@ -117,27 +118,21 @@ async function removeServerFavorites(page: Page, token: string) {
 }
 
 test.describe('composer pins', () => {
-  test('a tool chip unpinned by its X comes back from the palette pin @scenario:palette-pin-restores-tool-chip', async ({
+  test('a pinned chip turns its tool on for the next message, and the palette pin keeps or drops it @scenario:pinned-chip-toggles-tool', async ({
     page,
   }) => {
-    test.setTimeout(90000);
-    await withDefaultPinnedTools(page, ['execute_code']);
-    await openMockChat(page);
-    /* The harness's saved sign-in carries the pin value the app writes on its first load, and
-       any stored value is a choice the seed leaves alone. Without it this is a first visit. */
-    await page.evaluate((key) => localStorage.removeItem(key), CODE_PIN_KEY);
+    test.setTimeout(120000);
+    await withDefaultPinnedTools(page, undefined);
     await openMockChat(page);
 
-    const chip = toolChip(page, 'Run Code');
-    await expect(chip).toBeVisible({ timeout: 20000 });
-    await chip.getByRole('button', { name: 'Unpin', exact: true }).click();
+    const chip = toolChip(page, 'Memory');
+    const toggle = chip.getByRole('button', { name: 'Memory', exact: true });
     await expect(chip).toHaveCount(0);
 
     await openPalette(page);
-    await paletteSearch(page).fill('Run Code');
-    const row = palette(page).getByRole('button', { name: 'Run Code', exact: true });
-    const pin = palette(page).getByRole('button', { name: 'Pin Run Code', exact: true });
-    await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    await paletteSearch(page).fill('Memory');
+    const row = palette(page).getByRole('button', { name: 'Memory', exact: true });
+    const pin = palette(page).getByRole('button', { name: 'Pin Memory', exact: true });
     await row.hover();
     await pin.click();
     await expect(pin).toHaveAttribute('aria-pressed', 'true');
@@ -145,58 +140,93 @@ test.describe('composer pins', () => {
     await expect(row).toHaveAttribute('aria-pressed', 'false');
     await closePalette(page);
 
+    /* The pin is stored: a reload keeps the chip, still off. */
+    await openMockChat(page);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false', { timeout: 20000 });
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    const chat = page.waitForRequest(
+      (request) => request.url().includes('/api/agents/chat') && request.method() === 'POST',
+    );
+    const response = await sendMessage(page, 'pinned tools reach the next message');
+    expect(response.ok()).toBeTruthy();
+    const body = (await chat).postDataJSON() as { ephemeralAgent?: { memory?: boolean } };
+    expect(body.ephemeralAgent?.memory).toBe(true);
+    /* The new chat takes its id once the reply lands; its tool state moves to that id then. */
+    await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
+    await expect(page).toHaveURL(/\/c\/(?!new)/, { timeout: 15000 });
+
+    /* Off again, the chip stays as a pinned shortcut. */
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await expect(chip).toBeVisible();
-    await expect(chip.getByRole('button', { name: 'Select Run Code', exact: true })).toBeVisible();
 
-    /* The stored pin is the user's now: a config that no longer seeds it keeps the chip. */
-    await reseed(page, undefined);
-    await openMockChat(page);
-    await expect(chip).toBeVisible({ timeout: 20000 });
-  });
-
-  test('the palette pin adds and removes a tool chip from the keyboard alone @scenario:palette-pin-toggles-from-keyboard', async ({
-    page,
-  }) => {
-    test.setTimeout(90000);
-    await withDefaultPinnedTools(page, undefined);
-    await openMockChat(page);
-
-    const chip = toolChip(page, 'File Search');
-    await expect(chip).toHaveCount(0);
-
-    const messageInput = page.getByRole('textbox', { name: 'Message input' });
-    await messageInput.focus();
-    await page.keyboard.press('Tab');
-    await expect(page.getByRole('button', { name: PALETTE_NAME, exact: true })).toBeFocused();
-    await page.keyboard.press('Enter');
-    await expect(paletteSearch(page)).toBeFocused();
-    await settleCatalog(page);
-    await expect(paletteSearch(page)).toBeFocused();
-    await page.keyboard.type('File Search');
-    await expect(
-      palette(page).getByRole('button', { name: 'File Search', exact: true }),
-    ).toBeVisible();
-    await settleRows(page);
-
-    /* The row's own actions follow the search field in the tab order, the pin first. */
-    const pin = palette(page).getByRole('button', { name: 'Pin File Search', exact: true });
-    await page.keyboard.press('Tab');
-    await expect(pin).toBeFocused();
-    await expect(pin).toHaveAttribute('aria-pressed', 'false');
-    await page.keyboard.press('Space');
+    await openPalette(page);
+    await paletteSearch(page).fill('Memory');
     await expect(pin).toHaveAttribute('aria-pressed', 'true');
-    await expect(chip).toBeVisible();
-    await expect(chip.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible();
-
-    await page.keyboard.press('Space');
+    await pin.click();
     await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    await closePalette(page);
     await expect(chip).toHaveCount(0);
 
-    await closePalette(page);
-    await expect(messageInput).toBeFocused();
+    await openMockChat(page);
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    await expect(chip).toHaveCount(0);
   });
 
-  test('the MCP Servers chip unpinned by its X comes back from the MCP header pin @scenario:palette-pin-restores-mcp-chip', async ({
+  test.describe('from a desktop keyboard', () => {
+    /* A touch layout adds a clear button to the search field, ahead of the row actions in the
+       tab order; this journey is the hardware keyboard's. */
+    test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+    test('the palette pin adds and removes a tool chip from the keyboard alone @scenario:palette-pin-toggles-from-keyboard', async ({
+      page,
+    }) => {
+      test.setTimeout(90000);
+      await withDefaultPinnedTools(page, undefined);
+      await openMockChat(page);
+
+      const chip = toolChip(page, 'File Search');
+      await expect(chip).toHaveCount(0);
+
+      const messageInput = page.getByRole('textbox', { name: 'Message input' });
+      await messageInput.focus();
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('button', { name: PALETTE_NAME, exact: true })).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(paletteSearch(page)).toBeFocused();
+      await settleCatalog(page);
+      await expect(paletteSearch(page)).toBeFocused();
+      await page.keyboard.type('File Search');
+      await expect(
+        palette(page).getByRole('button', { name: 'File Search', exact: true }),
+      ).toBeVisible();
+      await settleRows(page);
+
+      /* The row's own actions follow the search field in the tab order, the pin first. */
+      const pin = palette(page).getByRole('button', { name: 'Pin File Search', exact: true });
+      await page.keyboard.press('Tab');
+      await expect(pin).toBeFocused();
+      await expect(pin).toHaveAttribute('aria-pressed', 'false');
+      await page.keyboard.press('Space');
+      await expect(pin).toHaveAttribute('aria-pressed', 'true');
+      await expect(chip).toBeVisible();
+      await expect(chip.getByRole('button', { name: 'File Search', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      await page.keyboard.press('Space');
+      await expect(pin).toHaveAttribute('aria-pressed', 'false');
+      await expect(chip).toHaveCount(0);
+
+      await closePalette(page);
+      await expect(messageInput).toBeFocused();
+    });
+  });
+
+  test('the MCP header pin removes and restores the MCP Servers chip @scenario:palette-pin-restores-mcp-chip', async ({
     page,
   }) => {
     test.setTimeout(60000);
@@ -205,14 +235,14 @@ test.describe('composer pins', () => {
 
     const chip = page.getByTestId(MCP_CHIP_TEST_ID);
     await expect(chip).toBeVisible({ timeout: 20000 });
-    await chip.getByRole('button', { name: 'Unpin', exact: true }).click();
-    await expect(chip).toHaveCount(0);
 
     await openPalette(page);
     await settleCatalog(page);
     const pin = palette(page).getByRole('button', { name: MCP_PIN, exact: true });
-    await expect(pin).toBeVisible();
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await pin.click();
     await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    await expect(chip).toHaveCount(0);
     await pin.click();
     await expect(pin).toHaveAttribute('aria-pressed', 'true');
     await closePalette(page);

@@ -155,11 +155,37 @@ const revoked: ScheduleMCPOutcome = {
 const refusal = 'MCP unattended authorization unavailable';
 
 /** What mongoose adds to every update of this collection: a column no read returns. */
-const hidden = { projection: { checkpointNamespace: 0 } };
-const after = { ...hidden, returnDocument: 'after', returnOriginal: false };
+const hidden = {
+  projection: {
+    fixedScheduleTarget: 0,
+    fixedJob: 0,
+    fixedScheduleAdmission: 0,
+    fixedScheduleCreator: 0,
+    fixedScheduleCancelledTarget: 0,
+    fixedResumeAttempt: 0,
+    fixedDrainExecution: 0,
+    fixedPausedDrainExecution: 0,
+    checkpointNamespace: 0,
+  },
+};
+const after = {
+  projection: {
+    fixedJob: 0,
+    fixedScheduleAdmission: 0,
+    fixedScheduleCreator: 0,
+    fixedScheduleCancelledTarget: 0,
+    fixedResumeAttempt: 0,
+    fixedDrainExecution: 0,
+    fixedPausedDrainExecution: 0,
+    checkpointNamespace: 0,
+  },
+  returnDocument: 'after',
+  returnOriginal: false,
+};
 const prior = { ...hidden, returnDocument: 'before', returnOriginal: true };
 const key = { scheduleId: 'sched_a', scheduledFor: at };
-const live = { ...key, status: { $in: ['started', 'requires_action'] } };
+const active = { ...key, status: { $in: ['started', 'requires_action'] } };
+const live = { ...active, fixedJob: null };
 const refusals = [
   { 'mcp.detail': 'unattended_auth_required' },
   {
@@ -172,6 +198,12 @@ const refusals = [
     },
   },
 ];
+const fixedHoldPending = [
+  { fixedScheduleAdmission: 'acquiring' },
+  { fixedScheduleTarget: { $exists: true }, fixedScheduleCancelledTarget: { $exists: true } },
+];
+const finish = { $and: [{ $nor: fixedHoldPending }] };
+const pause = [...refusals, ...fixedHoldPending];
 const unclaimed = (cutoff: Date) => ({
   $or: [{ resumeClaimedAt: { $exists: false } }, { resumeClaimedAt: { $lt: cutoff } }],
 });
@@ -336,7 +368,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending(
               {
                 status: 'success',
@@ -375,7 +407,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending({ status: 'interrupted', bookkept: false, settledAt: now }),
             after,
           ],
@@ -394,7 +426,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text({
         method: 'findOneAndUpdate',
         args: [
-          { ...live, $nor: refusals },
+          { ...finish, ...live, $nor: refusals },
           ending({
             status: 'error',
             bookkept: false,
@@ -422,7 +454,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text({
         method: 'findOneAndUpdate',
         args: [
-          { ...live, $nor: refusals },
+          { ...finish, ...live, $nor: refusals },
           ending(
             { status: 'interrupted', bookkept: false, settledAt: now },
             { unset: { conversationId: 1 } },
@@ -451,12 +483,16 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, ending({ status: 'success', ...set }), after],
+          args: [
+            { ...finish, ...live, $nor: refusals },
+            ending({ status: 'success', ...set }),
+            after,
+          ],
         },
         {
           method: 'findOneAndUpdate',
           args: [
-            { $and: [live, { $or: refusals }] },
+            { $and: [{ ...live, ...finish }, { $or: refusals }] },
             ending({
               status: 'error',
               bookkept: false,
@@ -486,8 +522,14 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
     });
     expect(text(commands())).toBe(
       text([
-        { method: 'findOneAndUpdate', args: [{ ...live, $nor: refusals }, failed, after] },
-        { method: 'findOneAndUpdate', args: [{ $and: [live, { $or: refusals }] }, failed, after] },
+        {
+          method: 'findOneAndUpdate',
+          args: [{ ...finish, ...live, $nor: refusals }, failed, after],
+        },
+        {
+          method: 'findOneAndUpdate',
+          args: [{ $and: [{ ...live, ...finish }, { $or: refusals }] }, failed, after],
+        },
         mark,
       ]),
     );
@@ -514,7 +556,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            live,
+            { ...finish, ...live },
             ending({ status: 'skipped_overlap', bookkept: false, settledAt: now }),
             after,
           ],
@@ -561,7 +603,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...unclaimed(minutes(5)), ...live, $nor: refusals },
+            { ...finish, ...unclaimed(minutes(5)), ...live, $nor: refusals },
             ending({ status: 'success', bookkept: false, settledAt: now }),
             after,
           ],
@@ -569,7 +611,12 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { $and: [{ ...live, ...unclaimed(minutes(5)) }, { $or: refusals }] },
+            {
+              $and: [
+                { ...active, ...unclaimed(minutes(5)), fixedJob: null, ...finish },
+                { $or: refusals },
+              ],
+            },
             ending({ status: 'error', bookkept: false, settledAt: now, error: refusal }),
             after,
           ],
@@ -610,7 +657,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...live, $nor: pause },
             pausing({ conversationId: 'conversation-b', checkpointNamespace: 'ns-1' }),
             prior,
           ],
@@ -635,7 +682,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing({ checkpointNamespace: '' }), prior],
+          args: [{ ...live, $nor: pause }, pausing({ checkpointNamespace: '' }), prior],
         },
       ]),
     );
@@ -650,7 +697,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...live, $nor: pause }, pausing(), prior],
         },
       ]),
     );
@@ -672,12 +719,12 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...live, $nor: pause }, pausing(), prior],
         },
         {
           method: 'findOneAndUpdate',
           args: [
-            { ...live, $nor: refusals },
+            { ...finish, ...live, $nor: refusals },
             ending({ status: 'success', bookkept: false, settledAt: now }),
             after,
           ],
@@ -741,7 +788,7 @@ describe.each(paths)('the commands sent to the run collection by %s', (_name, bu
       text([
         {
           method: 'findOneAndUpdate',
-          args: [{ ...unclaimed(minutes(5)), ...live, $nor: refusals }, pausing(), prior],
+          args: [{ ...unclaimed(minutes(5)), ...live, $nor: pause }, pausing(), prior],
         },
       ]),
     );
@@ -1356,7 +1403,13 @@ describe("a schedule's own step, between the row write and the mark", () => {
     await replay(outcome);
 
     expect(text(commands()[0])).toBe(
-      text({ method: 'findOne', args: [key, { projection: { configRevision: 1, firedAt: 1 } }] }),
+      text({
+        method: 'findOne',
+        args: [
+          { ...key, kind: null },
+          { projection: { configRevision: 1, firedAt: 1, fixedScheduleTarget: 1 } },
+        ],
+      }),
     );
     expect(text(commands().pop())).toBe(text(mark));
     expect(await card()).toMatchObject(expected);

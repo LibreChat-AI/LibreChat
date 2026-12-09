@@ -28,3 +28,4 @@ export * from './migrations';
 export * from './persistence';
 
 export * from './postgres';
+export * from './logo';

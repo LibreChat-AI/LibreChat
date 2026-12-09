@@ -17,7 +17,6 @@ export type IconProps = Pick<TMessage, 'isCreatedByUser' | 'model'> &
     endpoint?: EModelEndpoint | string | null;
     endpointType?: EModelEndpoint | null;
     endpointsConfig?: TEndpointsConfig | null;
-    assistantName?: string;
     agentName?: string;
     error?: boolean;
   };

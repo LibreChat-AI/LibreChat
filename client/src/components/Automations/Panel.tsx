@@ -32,6 +32,7 @@ import { NoMatches, PanelContent, PanelFooter, PanelHeader } from '~/components/
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
+import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -341,7 +342,7 @@ function AvailableAutomations({
       setRowError(null);
       if (item.kind === 'schedule') {
         if (workspace) {
-          askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
+          askBeforeLeaving(() => navigate(activityHref(`schedule=${encodeURIComponent(item.id)}`)));
           return;
         }
         pendingFocusRef.current = { kind: 'schedule', id: item.id };
@@ -350,7 +351,7 @@ function AvailableAutomations({
       }
       if (workspace) {
         askBeforeLeaving(() =>
-          navigate(`/automations?subscription=${encodeURIComponent(item.id)}`),
+          navigate(activityHref(`subscription=${encodeURIComponent(item.id)}`)),
         );
         return;
       }
@@ -369,7 +370,7 @@ function AvailableAutomations({
           if (agentFilter) {
             query.set('agent', agentFilter);
           }
-          askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
+          askBeforeLeaving(() => navigate(activityHref(query.toString())));
           return;
         }
         pendingFocusRef.current = { kind: 'schedule', id: 'new' };
@@ -381,7 +382,7 @@ function AvailableAutomations({
         if (agentFilter) {
           query.set('agent', agentFilter);
         }
-        askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
+        askBeforeLeaving(() => navigate(activityHref(query.toString())));
         return;
       }
       pendingFocusRef.current = { kind: 'event', id: 'new' };
@@ -435,7 +436,7 @@ function AvailableAutomations({
       {workspace && (
         <>
           <Button asChild variant="ghost" size="sm">
-            <GuardedLink to="/automations">
+            <GuardedLink to={ACTIVITY_PATH}>
               <History className="size-4" aria-hidden="true" />
               {localize('com_ui_events_activity')}
             </GuardedLink>
@@ -900,7 +901,7 @@ function AvailableAutomations({
         <PanelFooter>
           <div className="flex w-full items-center justify-between gap-2">
             <Button asChild variant="ghost" size="sm">
-              <GuardedLink to="/automations">
+              <GuardedLink to={ACTIVITY_PATH}>
                 <History className="size-4" aria-hidden="true" />
                 {localize('com_ui_events_activity')}
               </GuardedLink>

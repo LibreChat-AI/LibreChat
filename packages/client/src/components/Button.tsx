@@ -10,6 +10,7 @@ type ButtonVariantOptions =
       variant?:
         | 'default'
         | 'link'
+        | 'alert-action'
         | 'link-accent'
         | 'hyperlink'
         | 'submit'
@@ -42,6 +43,7 @@ type ButtonVariantOptions =
         | 'panel-back'
         | 'inline-edit'
         | 'card'
+        | 'meter'
         | 'activity-card'
         | 'fold-header'
         | 'disclosure'
@@ -56,6 +58,7 @@ type ButtonVariantOptions =
         | 'pill-toggle'
         | 'composer-pill'
         | 'composer-trigger'
+        | 'composer-tool'
         | 'hit-area'
         | 'field-import'
         | null
@@ -83,6 +86,7 @@ type ButtonVariantOptions =
         | 'row'
         | 'nav-row'
         | 'tile'
+        | 'stack'
         | null
         | undefined;
       shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | 'nested' | null | undefined;
@@ -207,6 +211,9 @@ const buttonVariantRecipe = cva(
         'row-action-reveal':
           'shrink-0 rounded-md text-text-secondary transition-opacity hover:bg-surface-hover-alt hover:text-text-primary data-[open]:bg-surface-active data-[open]:text-text-primary data-[open]:opacity-100 no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-focus-within:opacity-100 no-touch:group-hover:opacity-100',
         link: 'text-text-primary underline-offset-4 hover:underline',
+        /** Underlined recovery action inside an alert, using its current text color. */
+        'alert-action':
+          'rounded-sm align-baseline font-medium text-current underline underline-offset-2 hover:bg-transparent hover:opacity-80 focus-visible:ring-offset-0',
         /** A link-weight action in the accent color, such as the alternate way to confirm a sign-in. */
         'link-accent':
           'text-accent-primary underline-offset-4 hover:text-accent-primary-hover hover:underline',
@@ -309,6 +316,9 @@ const buttonVariantRecipe = cva(
           'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-[opacity,color,background-color,border-color] motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
         'activity-card': '',
         'fold-header': '',
+        /** A soft filled card that is itself the button, with no hover fill: such as the sidebar's usage meter. */
+        meter:
+          'justify-start whitespace-normal rounded-2xl bg-surface-secondary text-start font-normal text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         card: 'justify-start whitespace-normal rounded-2xl text-start font-normal hover:bg-surface-hover focus-visible:ring-inset focus-visible:ring-offset-0',
         /** A small text action in the secondary ink beside a status line, such as a failed
          *  steer's Retry or a pending one's Cancel; it rises to the primary ink under the pointer. */
@@ -336,6 +346,13 @@ const buttonVariantRecipe = cva(
          *  rests in the secondary ink and takes the primary one while hovered or expanded. */
         'composer-trigger':
           'gap-1.5 rounded-xl text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary',
+        /** A tool on the composer bar that turns on and off for the next message. Off, it is an
+         *  outline with secondary ink, a shortcut waiting to be used; on (`aria-pressed`), it fills
+         *  with the accent, the same pressed language as `pill-toggle`. Without `aria-pressed` it
+         *  is a launcher that opens something, and keeps the outline. `data-split` squares its end
+         *  where a second control, such as a mode menu, continues the same pill. */
+        'composer-tool':
+          'gap-1.5 rounded-theme-control data-[split]:rounded-e-none border border-border-medium bg-transparent text-sm font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary aria-pressed:border-transparent aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary aria-pressed:hover:bg-accent-primary/25 aria-pressed:hover:text-accent-primary',
         /** An invisible target laid over a custom-drawn control, such as a stop on a slider rail:
          *  it draws only its focus ring, inside its own box. */
         'hit-area':
@@ -396,6 +413,8 @@ const buttonVariantRecipe = cva(
           'h-auto min-h-theme-button justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
         /** The padding of a tile that reserves a corner for an overflow menu. */
         tile: 'h-auto gap-0 p-4 pe-12',
+        /** Content stacked in rows inside the button, as a card's figure, bar and caption. */
+        stack: 'h-auto flex-col items-stretch gap-2 px-3 py-2.5',
       },
       shape: {
         default: 'rounded-lg',
@@ -483,6 +502,7 @@ const buttonVariantRecipe = cva(
         class: 'rounded-theme-control',
       },
       /* These carry their own box, which the default size's height and padding would otherwise win. */
+      { variant: 'alert-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'text-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'hint', size: 'default', class: 'h-auto p-0' },
       { variant: 'row-content', size: 'default', class: 'h-auto px-2 py-0' },
@@ -490,6 +510,7 @@ const buttonVariantRecipe = cva(
       { variant: 'pill-toggle', size: 'default', class: 'h-auto px-2 py-0.5' },
       { variant: 'composer-pill', size: 'default', class: 'h-theme-button-compact px-2.5 py-0' },
       { variant: 'composer-trigger', size: 'default', class: 'h-theme-button-compact px-2 py-0' },
+      { variant: 'composer-tool', size: 'default', class: 'h-theme-button-compact px-2.5 py-0' },
       { variant: 'hit-area', size: 'default', class: 'h-auto p-0' },
       { variant: 'disclosure-line', size: 'default', class: 'h-auto p-0' },
       { variant: 'disclosure-panel', size: 'default', class: 'h-auto px-3' },

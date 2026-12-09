@@ -221,6 +221,18 @@ export type FollowedChat = {
    */
   isFollowing: boolean;
   /**
+   * Whether the chat has stopped streaming but is not yet free for the next turn: a turn sent
+   * from here is still being concluded (its stop answered, its rows completed or read back), or
+   * the stored messages are being read back after a run. Until it is over, `canSend` says no.
+   */
+  isSettling: boolean;
+  /**
+   * Whether a generation is in hand that a stop can still end: a turn sent from here until its
+   * stream ends, or a followed one until its stream is over, including while it is looked for
+   * again. False while the chat only settles a run that is over, when `stop` does nothing.
+   */
+  isRunning: boolean;
+  /**
    * Whether the last attachment left nothing to follow: no generation was running, or its stream
    * dropped and could not be attached again. With `live` set, the run is out of this chat's reach.
    * False until an attachment has been tried, so a caller does not read "not yet" as "never".
@@ -408,6 +420,8 @@ export function useFollowChat({
     isError: false,
   });
   const [following, setFollowing] = useState(false);
+  const [settling, setSettling] = useState(false);
+  const [over, setOver] = useState(false);
   const [unattached, setUnattached] = useState(false);
   const wasLive = useRef(false);
 
@@ -421,6 +435,11 @@ export function useFollowChat({
     let attaching = false;
     /** Whether the attachment in progress is past its stream, reading the stored rows. */
     let reading = false;
+    /**
+     * Whether those rows are read for a generation whose end nothing has confirmed: its stream is
+     * gone, and only the server's status, asked after the read, says whether it still runs.
+     */
+    let unconfirmed = false;
     /** A live signal that arrived during that read, when it could only be for a newer run. */
     let owed = false;
     let attachment: Attachment | undefined;
@@ -433,6 +452,33 @@ export function useFollowChat({
     let driving = false;
     /** Reads of the stored rows in flight, each of which replaces the list when it lands. */
     let reads = 0;
+    /** Turns sent from here whose end is still being concluded. */
+    let concluding = 0;
+    /** Of those, the ones whose stream dropped, whose generation runs on to be attached to again. */
+    const reattaching = new Set<Attachment>();
+    /**
+     * Whether what is being settled is a run that is over: a turn sent from here is being
+     * concluded, or the stored rows are being read back. Not an attachment that is not reading,
+     * or that reads for a generation whose end is unconfirmed, nor a turn whose stream dropped:
+     * each has a generation it may still reach.
+     */
+    const isOver = (): boolean => {
+      if (attaching) {
+        return reads > 0 && !unconfirmed;
+      }
+      return reattaching.size === 0 && (concluding > 0 || (loaded && reads > 0));
+    };
+    /**
+     * Says whether the chat is settling, as `canSend` would refuse a turn for it, and whether what
+     * it settles is over. A read before the first load is the load itself, which `isLoading`
+     * already says.
+     */
+    const publishSettling = (): void => {
+      if (!stale) {
+        setSettling(concluding > 0 || (loaded && reads > 0));
+        setOver(isOver());
+      }
+    };
     let serverRows: TMessage[] = [];
     /** The reader's stop in flight, which the turn it ends waits for instead of reattaching. */
     let stopping: Promise<void> | undefined;
@@ -828,6 +874,7 @@ export function useFollowChat({
      */
     const read = async (): Promise<void> => {
       reads += 1;
+      publishSettling();
       try {
         const page = toPage(await host.current.loadMessages());
         if (stale) {
@@ -849,6 +896,7 @@ export function useFollowChat({
         settled();
       } finally {
         reads -= 1;
+        publishSettling();
       }
     };
 
@@ -998,6 +1046,7 @@ export function useFollowChat({
         return;
       }
       attaching = true;
+      publishSettling();
       setFollowing(true);
       setUnattached(false);
       /** Whether a generation was reached and not lost for good. */
@@ -1042,12 +1091,14 @@ export function useFollowChat({
           reached = settles && !kept && generation == null;
         } else {
           reading = true;
-          await read();
           const gone = last?.finished?.isSettled === true && last.terminal == null;
+          /** Kept from an earlier look, and still nothing to follow. */
+          const absent = last?.finished == null && generation != null;
+          unconfirmed = settles === true && (gone || absent);
+          await read();
           if (settles && gone) {
             kept = await settleLost('gone', last);
-          } else if (settles && last?.finished == null && generation != null) {
-            /** Kept from an earlier look, and still nothing to follow. */
+          } else if (settles && absent) {
             kept = await settleLost('gone');
           } else {
             if (last != null && unsettled(last)) {
@@ -1064,6 +1115,8 @@ export function useFollowChat({
       } finally {
         attaching = false;
         reading = false;
+        unconfirmed = false;
+        publishSettling();
         /**
          * Lost, or never read back: nothing is addressed as running any more. Unless it is kept
          * to be looked for again, when it is still the one a stop or a steer addresses.
@@ -1169,6 +1222,10 @@ export function useFollowChat({
         sent = undefined;
       }
       const dropped = finished?.isDisconnect === true && stopped == null;
+      if (dropped) {
+        reattaching.add(current);
+        publishSettling();
+      }
       /** Whether the list is this turn's to complete: it ran, as itself, to an end of its own. */
       let own =
         current.foreign !== true && finished?.isDisconnect !== true && finished?.isSettled !== true;
@@ -1264,8 +1321,15 @@ export function useFollowChat({
      * A stop the chat could not address is a turn the server has not answered: it may be running
      * with nothing naming it yet. The server finds it by its conversation, and if it only
      * appears afterwards, by the generation the status route then names.
+     *
+     * A run that is over is not stopped: its end is being settled, and a stop then would mark
+     * the generation it named as one the reader stopped. A stop already asked for is the one
+     * the caller waits on.
      */
     const stop = (): Promise<void> => {
+      if (chat.status !== 'submitted' && chat.status !== 'streaming' && isOver()) {
+        return stopping ?? Promise.resolve();
+      }
       if (generation != null) {
         halted = true;
         host.current.onStopped?.(generation);
@@ -1320,12 +1384,18 @@ export function useFollowChat({
         return false;
       }
       driving = true;
+      concluding += 1;
+      publishSettling();
       sent = turn;
       attachment = current;
-      void sending.then(
-        () => conclude(turn, current),
-        () => conclude(turn, current),
-      );
+      /** The pane reads as busy until the turn is fully over, not only until its stream ends. */
+      const concluded = (): Promise<void> =>
+        conclude(turn, current).finally(() => {
+          concluding -= 1;
+          reattaching.delete(current);
+          publishSettling();
+        });
+      void sending.then(concluded, concluded);
       return true;
     };
 
@@ -1333,6 +1403,8 @@ export function useFollowChat({
     setHistory({ id, hasEarlier: false, isLoading: false, isError: false });
     setLoad({ id, attempt, state: 'loading' });
     setFollowing(false);
+    setSettling(false);
+    setOver(false);
     setUnattached(false);
     void open();
 
@@ -1402,6 +1474,10 @@ export function useFollowChat({
     error,
     isLoading: state === 'loading',
     isFollowing: following && current != null,
+    isSettling: settling && current != null,
+    isRunning:
+      current != null &&
+      (status === 'submitted' || status === 'streaming' || (!over && (following || settling))),
     isUnattached: unattached && current != null,
     isLoadError: state === 'error',
     retry,

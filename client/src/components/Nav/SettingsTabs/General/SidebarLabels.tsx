@@ -16,7 +16,7 @@ export default function SidebarLabels() {
   return (
     <div className="flex w-full items-center justify-between gap-4">
       <div className="flex items-center gap-2">
-        <Label id={`${id}-label`} htmlFor={id}>
+        <Label variant="row" id={`${id}-label`} htmlFor={id}>
           {localize('com_nav_sidebar_labels')}
         </Label>
         {enforced && (

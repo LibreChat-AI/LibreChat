@@ -91,7 +91,7 @@ const updateUserPluginAuth = async (userId, authField, pluginKey, value, writeFo
  * @param {string} userId
  * @param {string | null} authField - The specific authField to delete, or null if `all` is true.
  * @param {boolean} [all=false] - Whether to delete all auths for the user (or for a specific pluginKey if provided).
- * @param {string} [pluginKey] - Optional. If `all` is true and `pluginKey` is provided, delete all auths for this user and pluginKey.
+ * @param {string} [pluginKey] - Optional. With `all`, deletes every auth for this user and pluginKey; without it, limits the `authField` delete to this pluginKey.
  * @returns {Promise<import('mongoose').DeleteResult>}
  * @throws {Error}
  */

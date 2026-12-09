@@ -60,6 +60,7 @@ function makeMethods(schedule: FireableSchedule) {
     scheduleExists: jest.fn(async () => true),
     deleteScheduleRun: jest.fn(async () => undefined),
     getRunsForReconciliation: jest.fn(async () => []),
+    cancelFixedScheduleRun: jest.fn(async () => false),
     markRunsReconciled: jest.fn(async () => undefined),
     getUnbookkeptRuns: jest.fn(async () => []),
     getDeletingSchedules: jest.fn(async () => []),
@@ -750,6 +751,31 @@ describe('reconciliation preserves the intended outcome', () => {
     conversationId: 'c1',
     firedAt: new Date(Date.now() - 60 * 60_000),
   });
+  it.each([false, true])(
+    'requires fixed cancellation proof (%s) before jobless settlement',
+    async (proof) => {
+      const methods = makeMethods(makeClaimedSchedule());
+      methods.cancelFixedScheduleRun.mockResolvedValue(proof);
+      const run = {
+        ...unsettledRun(),
+        fixedScheduleTarget: 'c1',
+        deliveryKey: 'delivery',
+        tenantId: 't1',
+      };
+      (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([run]);
+      await tickOnce(makeDeps(methods));
+      expect(methods.cancelFixedScheduleRun).toHaveBeenCalledWith({
+        scheduleId: run.scheduleId,
+        scheduledFor: run.scheduledFor,
+        userId: run.user,
+        tenantId: run.tenantId,
+        conversationId: run.fixedScheduleTarget,
+        deliveryKey: run.deliveryKey,
+      });
+      expect(methods.recordRunOutcome).toHaveBeenCalledTimes(Number(proof));
+    },
+  );
+
   const retainedComplete =
     (extra: Partial<import('./types').JobState> = {}) =>
     async () => ({

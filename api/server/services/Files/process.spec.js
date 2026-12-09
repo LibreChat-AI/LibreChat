@@ -181,17 +181,6 @@ jest.mock('@librechat/api', () => {
       },
     withStoredUploadCleanup,
     recordAgentUpload,
-    resolveStoredUploadTarget: ({ isAssistantUpload, stored, convertedImage, storageMetadata }) => {
-      if (!isAssistantUpload) {
-        return { source: stored.source, stored: { ...stored, ...storageMetadata } };
-      }
-      return convertedImage == null
-        ? undefined
-        : {
-            source: convertedImage.source,
-            stored: { ...convertedImage, ...storageMetadata },
-          };
-    },
     getAgentFileRetentionExpiry: jest.fn(({ req, messageAttachment, toolResource }) => {
       const interfaceConfig = req?.config?.interfaceConfig;
       if (
@@ -214,15 +203,6 @@ jest.mock('~/server/services/Files/images', () => ({
   convertImage: jest.fn(),
   resizeAndConvert: jest.fn(),
   resizeImageBuffer: jest.fn(),
-}));
-
-jest.mock('~/server/controllers/assistants/v2', () => ({
-  addResourceFileId: jest.fn(),
-  deleteResourceFileId: jest.fn(),
-}));
-
-jest.mock('~/server/controllers/assistants/helpers', () => ({
-  getOpenAIClient: jest.fn(),
 }));
 
 jest.mock('~/server/services/Tools/credentials', () => ({
@@ -312,10 +292,8 @@ const {
   processAgentFileUpload,
   processImageFile,
   processDeleteRequest,
-  processFileUpload,
   processFileURL,
   uploadImageBuffer,
-  retrieveAndProcessFile,
   sweepExpiredFiles,
   startExpiredFileSweep,
   filterFile,
@@ -363,7 +341,7 @@ const makeReq = ({
 } = {}) => ({
   user: { id: 'user-123', tenantId: 'tenant-a' },
   file: {
-    path: '/tmp/upload.bin',
+    path: require('path').join(require('os').tmpdir(), 'upload.bin'),
     originalname: 'upload.bin',
     filename: 'upload-uuid.bin',
     mimetype,
@@ -422,42 +400,7 @@ describe('upload retention scheduling', () => {
     mockRes.json.mockReturnValue({});
   });
 
-  it.each([false, true])(
-    'resolves assistant file retention only for new records (existing=%s)',
-    async (existing) => {
-      const req = makeReq({ body: { endpoint: 'assistants' } });
-      let resolveProvider;
-      const retrieve = jest.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveProvider = resolve;
-          }),
-      );
-      const openai = { req, baseURL: 'https://example.com', files: { retrieve } };
-      const pending = retrieveAndProcessFile({
-        openai,
-        client: { req, attachedFileIds: new Set(existing ? ['file-1'] : []) },
-        file_id: 'file-1',
-        basename: 'output.txt',
-      });
-      expect(retrieve).toHaveBeenCalledTimes(1);
-      if (existing) {
-        expect(getRetentionExpiry).not.toHaveBeenCalled();
-      } else {
-        expect(getRetentionExpiry).toHaveBeenCalled();
-      }
-      resolveProvider({ filename: 'output.txt' });
-      await pending;
-      if (existing) {
-        expect(getRetentionExpiry).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each([
-    ['image', processImageFile, 'handleImageUpload'],
-    ['file', processFileUpload, 'handleFileUpload'],
-  ])(
+  it.each([['image', processImageFile, 'handleImageUpload']])(
     'overlaps the retention lookup with %s storage',
     async (_label, processUpload, strategyKey) => {
       let resolveRetention;
@@ -3573,7 +3516,9 @@ describe('permanent unified uploads and unknown tool sets', () => {
     /* The code-env branch streams the upload from disk after this assertion resolves, and
      * an unhandled stream error would take down the worker. Left in place rather than
      * cleaned up, since the read happens later than the test body. */
-    jest.requireActual('fs').writeFileSync('/tmp/upload.bin', 'zip');
+    jest
+      .requireActual('fs')
+      .writeFileSync(require('path').join(require('os').tmpdir(), 'upload.bin'), 'zip');
 
     await processAgentFileUpload({
       req: zipReq(),
@@ -4111,23 +4056,6 @@ describe('stored upload cleanup across storage-before-record paths', () => {
     expect(db.findFileById).not.toHaveBeenCalled();
     expectStoredObjectDeleted(req, { file_id: 'avatar-id' });
     db.findFileById.mockReset();
-  });
-
-  it('deletes the object when processFileUpload stored it but the record fails', async () => {
-    const handleFileUpload = jest.fn().mockResolvedValue(storedFile);
-    getStrategyFunctions.mockReturnValue({ handleFileUpload, deleteFile });
-    const req = makeReq();
-    req.config.fileStrategy = FileSources.s3;
-
-    await expect(
-      processFileUpload({
-        req,
-        res: mockRes,
-        metadata: { file_id: 'plain-file', endpoint: EModelEndpoint.agents },
-      }),
-    ).rejects.toThrow('db down');
-
-    expectStoredObjectDeleted(req, { file_id: 'plain-file' });
   });
 
   it('deletes the object when processAgentFileUpload stored it but the record fails', async () => {

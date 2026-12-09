@@ -17,3 +17,4 @@ export type { IndexBuildOptions } from './retry';
 export { SERVER_AUTHORED_MESSAGE_FILTER, isServerAuthoredMessage } from './authored';
 
 export * from './lease';
+export * from './subagentThreadId';

@@ -34,7 +34,7 @@ export default function NavToggle({
   let actionKey;
 
   if (side === 'left') {
-    sidebarLabel = localize('com_ui_chat_history');
+    sidebarLabel = localize('com_ui_chats');
   } else {
     sidebarLabel = localize('com_nav_control_panel');
   }

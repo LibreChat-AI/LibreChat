@@ -234,7 +234,7 @@ export async function loadPrimaryAgent(
   deps: LoadAgentDeps,
 ): Promise<Agent | null> {
   const { req, agent_id, endpoint } = params;
-  const agent = takeAuthorizedPrimaryAgent(req, agent_id);
+  const agent = takeAuthorizedPrimaryAgent(req, agent_id, true);
   if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
     return agent;
   }

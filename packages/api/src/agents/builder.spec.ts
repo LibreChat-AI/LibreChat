@@ -1014,7 +1014,7 @@ describe('getAgentProviders', () => {
     Ollama: { order: 5 },
   } as TEndpointsConfig;
 
-  it('lists the panel endpoints without assistants and agents', () => {
+  it('lists the panel endpoints without retired endpoints and agents', () => {
     expect(getAgentProviders(endpoints)).toEqual(['openAI', 'google', 'Ollama']);
   });
 
