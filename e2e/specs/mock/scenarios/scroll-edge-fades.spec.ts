@@ -5,6 +5,8 @@ import { openPanel } from './panels';
 
 test.use({ viewport: { width: 1280, height: 720 }, hasTouch: false, isMobile: false });
 
+const bookmarkCount = 30;
+
 /** A bookmarks list long enough to scroll in the side panel. */
 async function longBookmarks(page: Page) {
   await page.route('**/api/tags', async (route) => {
@@ -13,7 +15,7 @@ async function longBookmarks(page: Page) {
       return;
     }
     await route.fulfill({
-      json: Array.from({ length: 30 }, (_, index) => ({
+      json: Array.from({ length: bookmarkCount }, (_, index) => ({
         _id: `fade-fixture-${index}`,
         user: 'fade-fixture-user',
         tag: `note_${index}`,
@@ -41,45 +43,50 @@ test('the edge fades of a panel cover only its padding at rest, and it never scr
   const scroller = await first.evaluateHandle(
     (node) => node.closest('.overflow-y-auto') as HTMLElement,
   );
-  /** The fades are the scroller's decorative siblings: top, then bottom. */
-  const fade = (index: number) =>
-    scroller.evaluate((node, at) => {
-      const fades = [...node.parentElement!.children].filter(
-        (child) => child !== node && child.getAttribute('aria-hidden') === 'true',
-      );
-      const rect = fades[at].getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
-    }, index);
-  /** Where the rows start and end on screen: each row whole, padding and background included,
-   *  not only its label. */
-  const rows = () =>
-    scroller.evaluate((node) => {
-      /* A row's list item can be `display: contents`, so the row is its box inside it. */
-      const cards = [...node.querySelectorAll('[role="listitem"] > *')]
-        .map((card) => card.getBoundingClientRect())
-        .filter((rect) => rect.height > 0);
-      return {
-        top: Math.min(...cards.map((rect) => rect.top)),
-        bottom: Math.max(...cards.map((rect) => rect.bottom)),
-      };
-    });
+  const edge = (side: 'top' | 'bottom') =>
+    scroller.evaluate(
+      (node, { side, bookmarkCount }) => {
+        if (side === 'bottom') node.scrollTo({ top: node.scrollHeight });
+        const fades = [...node.parentElement!.children].filter(
+          (child) => child !== node && child.getAttribute('aria-hidden') === 'true',
+        );
+        const fade = fades[side === 'top' ? 0 : 1]?.getBoundingClientRect();
+        const position = side === 'top' ? 1 : bookmarkCount;
+        // The listitem is display: contents; measure its card, not the label or overscan rows.
+        const card = node
+          .querySelector(`[role="listitem"][aria-posinset="${position}"] > *`)
+          ?.getBoundingClientRect();
+        if (!fade || fade.height === 0 || !card || card.height === 0) return null;
+        return {
+          clearance: side === 'top' ? card.top - fade.bottom : fade.top - card.bottom,
+          remaining:
+            side === 'top'
+              ? node.scrollTop
+              : node.scrollHeight - node.scrollTop - node.clientHeight,
+          x: fade.left + fade.width / 2,
+          bottom: fade.bottom,
+        };
+      },
+      { side, bookmarkCount },
+    );
 
   /** At rest the first row starts below the top fade, so nothing reads as faded. */
-  const top = await fade(0);
-  expect((await rows()).top).toBeGreaterThanOrEqual(top.bottom);
+  const top = await edge('top');
+  expect(top).not.toBeNull();
+  expect(top!.remaining).toBe(0);
+  expect(top!.clearance).toBeGreaterThanOrEqual(0);
 
-  /** Scrolled to the end, the last row ends above the bottom fade. The list is virtualized, so
-   *  its height settles as rows are measured on the way down. */
+  /** Scrolling mounts and measures the final virtual rows. Re-check the live scroll extent and
+   *  last card together: reaching the bottom of the estimated list is not readiness. */
   await expect(async () => {
-    await scroller.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
-    expect(
-      await scroller.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
-    ).toBeLessThanOrEqual(1);
+    const bottom = await edge('bottom');
+    expect(bottom, 'the last bookmark and bottom fade have layout boxes').not.toBeNull();
+    expect(bottom!.remaining).toBeLessThanOrEqual(1);
+    expect(bottom!.clearance).toBeGreaterThanOrEqual(0);
   }).toPass({ timeout: 10_000 });
-  expect((await rows()).bottom).toBeLessThanOrEqual((await fade(1)).top);
 
   /** A sideways trackpad scroll leaves the column where it is. */
-  await page.mouse.move(top.left + top.width / 2, top.bottom + 120);
+  await page.mouse.move(top!.x, top!.bottom + 120);
   await page.mouse.wheel(200, 0);
   await expect.poll(() => scroller.evaluate((node) => node.scrollLeft)).toBe(0);
 });
