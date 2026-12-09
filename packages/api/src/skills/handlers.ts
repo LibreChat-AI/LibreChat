@@ -798,7 +798,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         body: preImage.body,
         frontmatter: preImage.frontmatter ?? {},
       };
-      if (preImage.alwaysApply !== undefined) update.alwaysApply = preImage.alwaysApply;
+      update.alwaysApply = preImage.alwaysApply ?? false;
       if (
         blockFilteredSkillContent(req, res, {
           name: preImage.name,
