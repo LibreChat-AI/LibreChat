@@ -572,7 +572,7 @@ async function handleSteerRequestInternal(
   /** AFTER the job checks: a steer racing run completion must get 404 (the
    *  client sends immediately) — a 501 here would queue it client-side with
    *  no remaining run-end signal to ever drain it. */
-  if (!isSteeringSupported()) {
+  if (job.metadata.assistantProtected || job.metadata.assistantBatch || !isSteeringSupported()) {
     return { status: 501, body: { code: 'STEER_UNSUPPORTED' } };
   }
   if (deps.requireIdempotentDelivery === true && protocol.value !== 2) {
@@ -1105,6 +1105,10 @@ async function handleSteerArmInternal(
   }
   if (expectedGeneration.value != null && job.createdAt !== expectedGeneration.value) {
     return { status: 409, body: { code: 'RUN_REPLACED' } };
+  }
+
+  if (job.metadata.assistantProtected || job.metadata.assistantBatch) {
+    return { status: 501, body: { code: 'STEER_UNSUPPORTED' } };
   }
 
   /**

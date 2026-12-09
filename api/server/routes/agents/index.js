@@ -31,7 +31,7 @@ const {
   startSseKeepalive,
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   loadAssistantReplayPolicy,
   authorizeAssistantResume,
   createAssistantReplayGuard,
@@ -820,7 +820,7 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
 router.post(
   '/chat/compact',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   requireTermsAcceptance,
   ...steerLimiters,
   (req, res) =>
@@ -835,7 +835,7 @@ router.post(
 router.post(
   '/chat/steer',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -857,7 +857,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -891,7 +891,7 @@ router.post(
 router.post(
   '/chat/steer/arm',
   chatConfigMiddleware,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   ...steerLimiters,
   SteerController.SteerArmController,
 );

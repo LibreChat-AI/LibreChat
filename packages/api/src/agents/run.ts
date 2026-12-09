@@ -2798,7 +2798,7 @@ export async function createRun({
     output?.assistantText == null ? undefined : createAssistantProtection(output.assistantText);
   if (assistant != null) {
     hitlCapable = false;
-    if (assistant.batching != null) steering = undefined;
+    steering = undefined;
     if (messages != null) inspectAssistantHistory(assistant, messages, signal);
   }
   const protection = assistant == null ? undefined : gateAssistantRelease(assistant);

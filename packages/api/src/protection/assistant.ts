@@ -268,12 +268,9 @@ export function assistantBatchJob(config?: AssistantConfig | null): {
     : { assistantProtected: true };
 }
 
-export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
+export const rejectProtectedAssistantSteer: RequestHandler = (req, res, next) => {
   const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (
-    config?.config?.outputProtection?.toolText == null &&
-    assistantBatchJob(config).assistantBatch !== true
-  ) {
+  if (!requiresAssistantProtection(config)) {
     return next();
   }
   res.status(501).json({ code: 'STEER_UNSUPPORTED' });

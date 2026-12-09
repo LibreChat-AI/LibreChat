@@ -22,7 +22,7 @@ import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import {
   admitAssistantRequest,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   isInteractiveAssistantRequest,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
@@ -352,7 +352,7 @@ it('only marks requests admitted by the authenticated interactive router', () =>
   );
 });
 
-it('refuses steering only for effective batching, using the client queue code', () => {
+it('refuses steering for all protected profiles, using the client queue code', () => {
   const policy = config.outputProtection.assistantText;
   const batching = { batchBytes: 128, flushMs: 25 };
   const profiles = [
@@ -370,14 +370,19 @@ it('refuses steering only for effective batching, using the client queue code', 
       path: '/chat/steer',
       config: { config: { outputProtection: { version: 1, assistantText } } },
     };
-    rejectBatchedAssistantSteer(
-      request as unknown as Parameters<typeof rejectBatchedAssistantSteer>[0],
-      response as unknown as Parameters<typeof rejectBatchedAssistantSteer>[1],
+    rejectProtectedAssistantSteer(
+      request as unknown as Parameters<typeof rejectProtectedAssistantSteer>[0],
+      response as unknown as Parameters<typeof rejectProtectedAssistantSteer>[1],
       next,
     );
   }
-  expect(next).toHaveBeenCalledTimes(3);
-  expect(response.status).toHaveBeenCalledTimes(1);
+  rejectProtectedAssistantSteer(
+    {} as Parameters<typeof rejectProtectedAssistantSteer>[0],
+    response as unknown as Parameters<typeof rejectProtectedAssistantSteer>[1],
+    next,
+  );
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(response.status).toHaveBeenCalledTimes(profiles.length);
   expect(response.status).toHaveBeenCalledWith(501);
   expect(json).toHaveBeenCalledWith({ code: 'STEER_UNSUPPORTED' });
 });

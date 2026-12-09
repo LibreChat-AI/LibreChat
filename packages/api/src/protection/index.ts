@@ -18,7 +18,7 @@ export {
   requiresAssistantProtection,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   assistantBatchJob,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
