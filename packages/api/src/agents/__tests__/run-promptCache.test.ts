@@ -11,6 +11,7 @@ jest.mock('winston', () => ({
     warn: jest.fn(),
     error: jest.fn(),
     info: jest.fn(),
+    write: jest.fn(),
   })),
   format: Object.assign(
     jest.fn((fn) => () => ({ transform: fn })),
