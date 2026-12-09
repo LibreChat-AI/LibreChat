@@ -107,9 +107,12 @@ describe('Assistants message retention', () => {
           ui_resources: [{ uri: 'ui://app', mimeType: 'text/html;profile=mcp-app' }],
         },
       ];
+      /** The gap sync saves an assistant row of its own, so the reply is found by its id rather
+       *  than by whichever assistant row the query happens to return first. */
+      const replyId = v4();
       await saveAssistantMessage(req, {
         ...params,
-        messageId: v4(),
+        messageId: replyId,
         parentMessageId: userMessage.messageId,
         content: [],
         attachments,
@@ -142,7 +145,7 @@ describe('Assistants message retention', () => {
         expect(row.isTemporary).toBe(isTemporary);
         expect(row.expiredAt).toEqual(userMessage.expiredAt);
       }
-      expect(rows.find((row) => row.isCreatedByUser === false)?.attachments).toEqual(attachments);
+      expect(rows.find((row) => row.messageId === replyId)?.attachments).toEqual(attachments);
       expect(convo.lastResponseAt != null).toBe(!isTemporary);
     },
   );
