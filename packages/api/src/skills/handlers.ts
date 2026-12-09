@@ -366,7 +366,7 @@ function blockFilteredSkillContent(
  * A skill's learning mode is its author's call. EDIT access and `canManageSkills` do not stand
  * in for it, so the author must match in the same tenant.
  */
-export function isSkillAuthor(skill: ISkill, user: ServerRequest['user']): boolean {
+function isSkillAuthor(skill: ISkill, user: ServerRequest['user']): boolean {
   return (
     user?.id != null &&
     skill.author.toString() === user.id &&
