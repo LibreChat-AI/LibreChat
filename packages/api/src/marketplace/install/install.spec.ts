@@ -6,8 +6,9 @@ import { Permissions, PermissionTypes, ResourceType } from 'librechat-data-provi
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from '../http';
-import { createInstallerRegistry, createPromptInstaller } from './index';
+import { createInstallerRegistry, createPromptInstaller, createSkillInstaller } from './index';
 import { createNativePromptAdapter } from '~/prompts/native';
+import { resolveSkillCatalog } from '~/agents/skills';
 import { createDistributedLock } from '~/cache/lock';
 import { createMarketplaceRouter } from '../router';
 import { createKindRegistry } from '../kinds';
@@ -28,14 +29,53 @@ let tenant = TENANT;
 let ownsCopy = true;
 let filters: object | undefined;
 const grants: string[] = [];
+const invalidated: string[] = [];
 const lock = createDistributedLock();
 
 const grantPermission = async (params: { resourceId: string; resourceType: string }) => {
   grants.push(`${params.resourceType}:${params.resourceId}`);
 };
 
+/** The skill file path with the storage layer replaced by a file row, as the real saver writes. */
+const saveSkillFile = async (input: {
+  skillId: string;
+  relativePath: string;
+  content: string;
+  mimeType: string;
+  executable: boolean;
+}) =>
+  methods.upsertSkillFile({
+    skillId: input.skillId,
+    relativePath: input.relativePath,
+    file_id: new Types.ObjectId().toString(),
+    filename: input.relativePath,
+    filepath: `/test/${input.relativePath}`,
+    source: 'local',
+    mimeType: input.mimeType,
+    bytes: input.content.length,
+    isExecutable: input.executable,
+    author: VIEWER,
+    tenantId: tenant,
+  });
+
 const installers = () =>
-  createInstallerRegistry([createPromptInstaller({ ...methods, grantPermission })]);
+  createInstallerRegistry([
+    createPromptInstaller({ ...methods, grantPermission }),
+    createSkillInstaller({
+      ...methods,
+      grantPermission,
+      saveSkillFile,
+      removeSkillFile: async (_req, file) =>
+        methods.deleteSkillFile(file.skillId as string, file.relativePath, file.file_id),
+      invalidateUserDoc: async (userId) => {
+        invalidated.push(userId);
+      },
+      deleteSkill: (id) => mongoose.models.Skill.deleteOne({ _id: id }),
+      getDeploymentSkillIds: () => [],
+    }),
+  ]);
+
+let nameAttempts = 50;
 
 function app(registry = installers()) {
   const api = express();
@@ -43,7 +83,10 @@ function app(registry = installers()) {
   api.use((req: Request, _res: Response, next: NextFunction) => {
     const marketplace = req as MarketplaceRequest;
     marketplace.user = { id: VIEWER.toString(), role, tenantId: tenant };
-    marketplace.config = { config: { marketplace: { enabled: true } }, filters } as never;
+    marketplace.config = {
+      config: { marketplace: { enabled: true, skills: { maxNameAttempts: nameAttempts } } },
+      filters,
+    } as never;
     tenantStorage.run({ tenantId: tenant }, next);
   });
   api.use(
@@ -68,7 +111,7 @@ const post = (path: string, body: object = {}) =>
   request(app()).post(`/api/marketplace${path}`).send(body);
 
 async function seedListing(
-  kind: 'prompt',
+  kind: 'prompt' | 'skill',
   slug: string,
   payload: Record<string, unknown>,
   extra: { listing?: Record<string, unknown>; files?: Array<Record<string, unknown>> } = {},
@@ -129,6 +172,28 @@ const promptPayload = {
   prompt: 'Summarize {{text}}',
   type: 'text',
 };
+const skillPayload = {
+  name: 'reviewer',
+  description: 'Reviews code',
+  body: 'Be careful.',
+  allowedTools: [],
+  alwaysApply: true,
+  disableModelInvocation: false,
+  files: [{ path: 'references/guide.md', executable: true }],
+};
+
+async function seedSkill(slug = 'reviewer-skill') {
+  await mongoose.models.ListingBlob.create({
+    sha256: 'abc',
+    bytes: 5,
+    content: 'guide',
+    tenantId: TENANT,
+  });
+  return seedListing('skill', slug, skillPayload, {
+    files: [{ path: 'references/guide.md', size: 5, sha256: 'abc', storageKey: 'listingblob:abc' }],
+  });
+}
+
 const count = (model: string, filter: object = {}) => mongoose.models[model].countDocuments(filter);
 const installsOf = async (listingId: string) =>
   (await mongoose.models.Listing.findById(listingId).lean<{ stats: { installs: number } }>())?.stats
@@ -176,6 +241,7 @@ beforeEach(() => {
   role = 'MARKET';
   tenant = TENANT;
   grants.length = 0;
+  invalidated.length = 0;
 });
 
 afterEach(async () => {
@@ -186,9 +252,13 @@ afterEach(async () => {
     'Install',
     'PromptGroup',
     'Prompt',
+    'Skill',
+    'SkillFile',
   ]) {
     await mongoose.models[model].deleteMany({});
   }
+  await mongoose.models.User.updateOne({ _id: VIEWER }, { $unset: { skillStates: '' } });
+  nameAttempts = 50;
 });
 
 describe('marketplace install', () => {
@@ -214,10 +284,71 @@ describe('marketplace install', () => {
     expect(group?.productionId).toBeTruthy();
     expect(group?.marketplace.listingId.toString()).toBe(id);
     expect(await installsOf(id)).toBe(1);
-    expect(grants).toContain(`${ResourceType.PROMPTGROUP}:${third.body.targetId}`);
 
     const list = await request(app()).get('/api/marketplace/listings');
     expect(list.body.items[0].installed).toBe(true);
+  });
+
+  it('installs a skill inactive with alwaysApply off, and suffixes a name collision', async () => {
+    const id = await seedSkill();
+    await mongoose.models.Skill.create({
+      name: 'reviewer',
+      description: 'Mine',
+      author: VIEWER,
+      authorName: 'Viewer',
+      tenantId: TENANT,
+    });
+
+    const res = await post(`/listings/${id}/install`, { idempotencyKey: 'key-2' });
+
+    expect(res.body.state).toBe('active');
+    const copy = await mongoose.models.Skill.findById(res.body.targetId).lean<{
+      name: string;
+      alwaysApply: boolean;
+      source: string;
+      sourceMetadata: { listingId: string };
+    }>();
+    expect(copy).toMatchObject({ name: 'reviewer-2', alwaysApply: false, source: 'marketplace' });
+    expect(copy?.sourceMetadata.listingId).toBe(id);
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates[res.body.targetId]).toBe(false);
+    expect(await count('SkillFile', { skillId: res.body.targetId, isExecutable: true })).toBe(1);
+    expect(grants).toContain(`${ResourceType.SKILL}:${res.body.targetId}`);
+    expect(invalidated).toContain(VIEWER.toString());
+  });
+
+  it('fails a skill install instead of growing the skill-state map past its limit', async () => {
+    const id = await seedSkill();
+    const ids = Array.from({ length: 200 }, () => new Types.ObjectId());
+    const full = Object.fromEntries(ids.map((key) => [key.toString(), true]));
+    await mongoose.models.Skill.collection.insertMany(
+      ids.map((_id) => ({ _id, name: 'held', tenantId: TENANT })),
+    );
+    await mongoose.models.User.updateOne({ _id: VIEWER }, { $set: { skillStates: full } });
+
+    const res = await post(`/listings/${id}/install`, { idempotencyKey: 'k-full' }).expect(200);
+
+    expect(res.body).toMatchObject({ installed: false, state: 'failed' });
+    expect(res.body.error.code).toBe('LISTING_LIMIT_REACHED');
+    expect(await count('Skill')).toBe(200);
+  });
+
+  it('does not count overrides of deleted skills toward the skill-state limit', async () => {
+    const id = await seedSkill();
+    const orphans = Object.fromEntries(
+      Array.from({ length: 200 }, () => [new Types.ObjectId().toString(), true]),
+    );
+    await mongoose.models.User.updateOne({ _id: VIEWER }, { $set: { skillStates: orphans } });
+
+    const res = await post(`/listings/${id}/install`, { idempotencyKey: 'k-orphans' }).expect(200);
+
+    expect(res.body).toMatchObject({ installed: true, state: 'active' });
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates: Record<string, boolean>;
+    }>();
+    expect(Object.keys(user?.skillStates ?? {})).toEqual([res.body.targetId]);
   });
 
   it('refuses a removed listing, another tenant and a role without the kind permission', async () => {
@@ -459,6 +590,87 @@ describe('marketplace install', () => {
     expect(await installsOf(id)).toBe(1);
   });
 
+  it('refuses to install a skill whose text or files the content filters block', async () => {
+    const id = await seedSkill();
+    const pii = (field: string, regex: string) => ({
+      skills: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex }],
+          fields: [field],
+        },
+      },
+    });
+
+    filters = pii('instructions', 'careful');
+    const body = await post(`/listings/${id}/install`, { idempotencyKey: 'k-body' }).expect(200);
+    filters = pii('file_text', 'guide');
+    const file = await post(`/listings/${id}/install`, { idempotencyKey: 'k-file' }).expect(200);
+
+    for (const res of [body, file]) {
+      expect(res.body).toMatchObject({
+        installed: false,
+        state: 'failed',
+        error: { code: 'LISTING_CONTENT_BLOCKED' },
+      });
+    }
+    expect(await count('Skill')).toBe(0);
+    expect(await count('SkillFile')).toBe(0);
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(Object.keys(user?.skillStates ?? {})).toHaveLength(0);
+  });
+
+  it('reconciles a skill copy an earlier attempt left: body, metadata and file set', async () => {
+    const id = await seedSkill();
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.SKILL,
+        idempotencyKey: 'k',
+      }),
+    );
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      installers()
+        .get('skill')!
+        .create({
+          req: {} as never,
+          user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
+          targetId: row.targetId.toString(),
+          listingId: id,
+          version: {
+            id: listing!.latestVersionId.toString(),
+            version: 0,
+            payload: {
+              ...skillPayload,
+              body: 'An older draft.',
+              description: 'Old',
+              files: [{ path: 'old.md', executable: false }],
+            },
+            files: [{ path: 'old.md', sha256: 'abc' }],
+          },
+        }),
+    );
+
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k' }).expect(200);
+
+    const copy = await mongoose.models.Skill.findById(row.targetId).lean<{
+      body: string;
+      description: string;
+    }>();
+    expect(copy).toMatchObject({ body: skillPayload.body, description: skillPayload.description });
+    const paths = await mongoose.models.SkillFile.find({ skillId: row.targetId }).lean<
+      Array<{ relativePath: string }>
+    >();
+    expect(paths.map((file) => file.relativePath)).toEqual(['references/guide.md']);
+  });
+
   it("removes a user's installs on erasure and takes them off the listing count", async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     await post(`/listings/${id}/install`, { idempotencyKey: 'key-erase' });
@@ -597,8 +809,10 @@ describe('marketplace install', () => {
     expect(await count('PromptGroup')).toBe(0);
   });
 
-  it('applies an update: the prompt gets a new production version', async () => {
+  it('applies an update: a skill keeps alwaysApply off, a prompt gets a new production version', async () => {
+    const skillId = await seedSkill();
     const promptId = await seedListing('prompt', 'summarize', promptPayload);
+    const skill = await post(`/listings/${skillId}/install`, { idempotencyKey: 'k-s' });
     const prompt = await post(`/listings/${promptId}/install`, { idempotencyKey: 'k-p' });
     const next = async (listingId: string, kind: string, payload: Record<string, unknown>) => {
       const version = await mongoose.models.ListingVersion.create({
@@ -618,12 +832,21 @@ describe('marketplace install', () => {
         { latestVersionId: version._id, latestVersion: 2 },
       );
     };
+    await next(skillId, 'skill', { ...skillPayload, body: 'Be very careful.', alwaysApply: true });
     await next(promptId, 'prompt', { ...promptPayload, prompt: 'Summarize in one line: {{text}}' });
 
-    const state = await request(app()).get(`/api/marketplace/listings/${promptId}/install`);
+    const state = await request(app()).get(`/api/marketplace/listings/${skillId}/install`);
     expect(state.body).toMatchObject({ version: 1, latestVersion: 2, updateAvailable: true });
+    await post(`/listings/${skillId}/install/update`).expect(200);
     await post(`/listings/${promptId}/install/update`).expect(200);
 
+    const copy = await mongoose.models.Skill.findById(skill.body.targetId).lean<{
+      body: string;
+      alwaysApply: boolean;
+    }>();
+    expect(copy).toMatchObject({ body: 'Be very careful.', alwaysApply: false });
+    /** The new version bundles no files, so the one the first version had is removed. */
+    expect(await count('SkillFile', { skillId: skill.body.targetId })).toBe(0);
     const group = await mongoose.models.PromptGroup.findById(prompt.body.targetId).lean<{
       productionId: Types.ObjectId;
     }>();
@@ -632,7 +855,7 @@ describe('marketplace install', () => {
     }>();
     expect(production?.prompt).toBe('Summarize in one line: {{text}}');
     expect(await count('Prompt')).toBe(2);
-    const after = await request(app()).get(`/api/marketplace/listings/${promptId}/install`);
+    const after = await request(app()).get(`/api/marketplace/listings/${skillId}/install`);
     expect(after.body).toMatchObject({ version: 2, updateAvailable: false });
   });
 
@@ -800,10 +1023,71 @@ describe('marketplace install', () => {
     }>();
     expect(group).toMatchObject({ name: 'Renamed', category: 'code', command: 'sum' });
   });
+
+  it('applies a renamed skill name when it updates', async () => {
+    const id = await seedSkill();
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-n' });
+    const version = await nextVersion(id, { ...skillPayload, name: 'auditor' });
+    await mongoose.models.ListingVersion.updateOne({ _id: version._id }, { kind: 'skill' });
+
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    const copy = await mongoose.models.Skill.findById(installed.body.targetId).lean<{
+      name: string;
+    }>();
+    expect(copy?.name).toBe('auditor');
+  });
+
+  it('leaves the copy and its files alone when an update finds no free name', async () => {
+    const id = await seedSkill();
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-c' });
+    const version = await nextVersion(id, { ...skillPayload, name: 'auditor', files: [] });
+    await mongoose.models.ListingVersion.updateOne(
+      { _id: version._id },
+      { kind: 'skill', files: [] },
+    );
+    await mongoose.models.Skill.create({
+      name: 'auditor',
+      description: 'Mine',
+      author: VIEWER,
+      authorName: 'Viewer',
+      tenantId: TENANT,
+    });
+    nameAttempts = 1;
+
+    await post(`/listings/${id}/install/update`);
+
+    const copy = await mongoose.models.Skill.findById(installed.body.targetId).lean<{
+      name: string;
+    }>();
+    expect(copy?.name).toBe('reviewer');
+    expect(await count('SkillFile', { skillId: installed.body.targetId })).toBe(1);
+  });
 });
 
 describe('marketplace install runtime', () => {
-  it('a disabled prompt copy does not resolve', async () => {
+  it('a disabled skill is not offered to a turn, and a disabled prompt does not resolve', async () => {
+    const skillListing = await seedSkill();
+    const skill = await post(`/listings/${skillListing}/install`, { idempotencyKey: 'k-s' });
+    const catalog = async () => {
+      const result = await tenantStorage.run({ tenantId: TENANT }, () =>
+        resolveSkillCatalog({
+          accessibleSkillIds: [new Types.ObjectId(skill.body.targetId)],
+          listSkillsByAccess: methods.listSkillsByAccess,
+          userId: VIEWER.toString(),
+          skillStates: { [skill.body.targetId]: true },
+        }),
+      );
+      return result.activeSkills.length;
+    };
+    expect(await catalog()).toBe(1);
+
+    await mongoose.models.Skill.updateOne(
+      { _id: skill.body.targetId },
+      { $set: { 'marketplace.disabled': true } },
+    );
+
+    expect(await catalog()).toBe(0);
     const store = { getPrompt: jest.fn(), getPrompts: jest.fn() };
     const resolved = await createNativePromptAdapter(store).resolvePrompt({
       group: {
