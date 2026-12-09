@@ -1,0 +1,62 @@
+import { z } from 'zod';
+import type { ChannelProviderLink, ChannelLinkView } from 'librechat-data-provider';
+import type { createChannelIdentityService } from '../identity';
+import type { ChannelLinkAdapter } from './types';
+import { linkCursor, summarize } from './types';
+
+const token = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[\w-]+$/);
+
+function item(view: ChannelLinkView & { teamName?: string }): ChannelProviderLink {
+  const base = {
+    linkId: view.linkId,
+    revision: view.revision,
+    scopeType: 'agent' as const,
+    agentId: view.identity.agentId,
+    actorHandle: view.identity.externalUserId,
+    expiresAtMs: view.expiresAtMs,
+    ...(view.teamName && { workspaceName: view.teamName }),
+  };
+  if (view.state === 'accepted')
+    return { ...base, state: 'pending', reason: 'awaiting_confirmation' };
+  if (view.state === 'unavailable') return { ...base, state: 'unavailable', reason: 'unknown' };
+  return { ...base, state: view.state };
+}
+
+/** Slack rows are agent-scoped identity links owned by the signed-in user. */
+export function createSlackLinkAdapter(
+  identity: ReturnType<typeof createChannelIdentityService>,
+): ChannelLinkAdapter {
+  return {
+    provider: 'slack',
+    async summary(principal) {
+      return summarize('slack', await identity.tally(principal));
+    },
+    async page(principal, cursor, limit) {
+      if (cursor !== undefined && !linkCursor.test(cursor))
+        return { ok: false, error: { code: 'invalid_input' } };
+      const { views, next } = await identity.page(principal, cursor, limit);
+      return { ok: true, value: { provider: 'slack', items: views.map(item), nextCursor: next } };
+    },
+    async revoke(principal, linkId, revision) {
+      if (!token.safeParse(linkId).success || !token.safeParse(revision).success)
+        return { ok: false, error: { code: 'invalid_input' } };
+      const result = await identity.revoke(principal, linkId, revision);
+      if (!result.ok) return { ok: false, error: { code: 'changed' } };
+      return {
+        ok: true,
+        value: { provider: 'slack', linkId, state: 'revoked', revision: result.value.revision },
+      };
+    },
+    async revokeAll(principal, expectedActiveCount, limit) {
+      const result = await identity.revokeAll(principal, expectedActiveCount, limit);
+      if (!result.ok && 'cap' in result) return { ok: false, error: { code: 'unavailable' } };
+      if (!result.ok)
+        return { ok: false, error: { code: 'changed', activeCount: result.activeCount } };
+      return { ok: true, value: { provider: 'slack', revokedCount: result.revoked } };
+    },
+  };
+}

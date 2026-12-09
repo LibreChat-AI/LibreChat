@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { linkSnapshotCap } from '@librechat/data-schemas';
 import {
   isSlackReplyURL,
   SLACK_REPLY_LIFETIME_MS,
@@ -363,6 +364,77 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     async list(principal: ChannelLinkPrincipal): Promise<ChannelLinkView[]> {
       const records = await deps.storage.listChannelLinks(principal.tenantId, principal.userId);
       return Promise.all(records.map(currentView));
+    },
+    /** Current views for one keyset page, with the Slack team name when its workspace is active. */
+    async page(
+      principal: ChannelLinkPrincipal,
+      after: string | undefined,
+      limit: number,
+    ): Promise<{ views: Array<ChannelLinkView & { teamName?: string }>; next: string | null }> {
+      const page = await deps.storage.pageChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        after,
+        limit,
+      );
+      const [views, names] = await Promise.all([
+        Promise.all(page.records.map(currentView)),
+        deps.storage.readSlackTeamNames(
+          principal.tenantId,
+          page.records.map((record) => record.identity.teamId),
+        ),
+      ]);
+      return {
+        views: views.map((item) => {
+          const teamName = names.get(item.identity.teamId);
+          return teamName ? { ...item, teamName } : item;
+        }),
+        next: page.next,
+      };
+    },
+    /** Stored states only: count queries over every row, no channel or permission reads. */
+    async tally(
+      principal: ChannelLinkPrincipal,
+    ): Promise<{ total: number; active: number; attention: number }> {
+      return deps.storage.countChannelLinks(principal.tenantId, principal.userId, now());
+    },
+    /**
+     * Reads the whole unexpired active snapshot first in pages of `limit`, confirms its size, then
+     * revokes exactly those (row, revision) pairs, one transaction per channel. Nothing is read after the first write, so rows created or
+     * renewed meanwhile are never matched.
+     */
+    async revokeAll(
+      principal: ChannelLinkPrincipal,
+      expectedActiveCount: number,
+      limit: number,
+    ): Promise<
+      { ok: true; revoked: number } | { ok: false; activeCount: number } | { ok: false; cap: true }
+    > {
+      const records: ChannelIdentityRecord[] = [];
+      let after: string | undefined;
+      do {
+        const page = await deps.storage.pageChannelLinks(
+          principal.tenantId,
+          principal.userId,
+          after,
+          limit,
+          now(),
+        );
+        records.push(...page.records);
+        if (records.length > linkSnapshotCap) return { ok: false, cap: true };
+        after = page.next ?? undefined;
+      } while (after);
+      if (records.length !== expectedActiveCount) return { ok: false, activeCount: records.length };
+      const revoked = await deps.storage.revokeChannelLinks(
+        { tenantId: principal.tenantId, userId: principal.userId },
+        records.map((record) => ({
+          linkId: record.linkId,
+          revision: record.revision,
+          channelId: record.identity.channelId,
+        })),
+        nonce(),
+      );
+      return { ok: true, revoked };
     },
     async revoke(
       principal: ChannelLinkPrincipal,

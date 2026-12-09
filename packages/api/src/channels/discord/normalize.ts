@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
-import type { ApiChannelRegistration } from '../registry';
+import type { ApiChannelRegistration, ApiChannels } from '../registry';
 import type { DiscordAskInput } from './ask';
 import { parseDiscordAskOptions } from './ask';
 
@@ -35,7 +35,7 @@ export type DiscordNormalized =
  * The Discord Channels capability the API registers. The normalizer sees only a verified payload
  * with the reply token removed; it never receives credentials or the execution host.
  */
-export interface DiscordChannels {
+export interface DiscordChannels extends ApiChannels {
   normalize(payload: unknown, applicationId: string): DiscordNormalized;
 }
 

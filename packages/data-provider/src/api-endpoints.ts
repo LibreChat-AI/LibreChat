@@ -43,6 +43,10 @@ export const discordBinding = (agentId: string): string =>
 
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
 
+export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
+export const channelProviderLinks = (provider: string, linkId?: string): string =>
+  `${apiBaseUrl()}/api/channels/links/${encodeURIComponent(provider)}${linkId ? '/' + encodeURIComponent(linkId) : ''}`;
+
 export const slackWorkspaces = (workspaceId?: string): string =>
   `${apiBaseUrl()}/api/channels/workspaces${workspaceId ? `/${encodeURIComponent(workspaceId)}` : ''}`;
 

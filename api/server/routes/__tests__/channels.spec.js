@@ -62,6 +62,13 @@ jest.mock('~/server/services/Channels', () => {
       ),
     ),
     feedbackHandlers: { reaction: handler('reaction') },
+    linkHandlers: {
+      ...Object.fromEntries(
+        ['summary', 'page', 'revoke', 'revokeAll'].map((name) => [name, handler(`links.${name}`)]),
+      ),
+      known: (req, _res, next) =>
+        ['slack', 'discord'].includes(req.params.provider) ? next() : next('route'),
+    },
   };
 });
 const mockLimited = [];
@@ -172,8 +179,23 @@ it.each([
   ['/channels/discord/apps', 'discord.applications', []],
   ['/channels/discord/guilds', 'discord.guilds', []],
   ['/channels/links', 'identity.list', ['reads']],
+  ['/channels/links/summary', 'links.summary', ['reads']],
+  ['/channels/links/discord', 'links.page', ['page']],
 ])('GET %s runs %s behind the Discord read limiters %j', async (path, handler, limiters) => {
   mockLimited.length = 0;
   await request(app).get(path).set('x-test-owner', 'yes').expect(200, { handler });
   expect(mockLimited).toEqual(limiters);
+});
+
+it.each([
+  ['/channels/links/discord/link', 'links.revoke'],
+  ['/channels/links/slack', 'links.revokeAll'],
+])('DELETE %s runs %s behind the Discord write limiter', async (path, handler) => {
+  mockLimited.length = 0;
+  await request(app)
+    .delete(path)
+    .set('x-test-owner', 'yes')
+    .set('Origin', 'https://fixture.example')
+    .expect(200, { handler });
+  expect(mockLimited).toEqual(['writes']);
 });

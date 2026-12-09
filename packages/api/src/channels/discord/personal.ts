@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getTenantId } from '@librechat/data-schemas';
+import { getTenantId, linkSnapshotCap } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationStorage,
   createDiscordBindingStorage,
@@ -8,30 +8,83 @@ import type {
 } from '@librechat/data-schemas';
 import type {
   DiscordPersonalLink,
+  ChannelLinkReason,
+  ChannelProviderLink,
   ChannelIdentityResult,
   ChannelLinkRevocation,
 } from 'librechat-data-provider';
 import type { DiscordHttpConfig, createDiscordManagementSettingsReader } from './runtime';
+import type { ChannelLinkAdapter } from '../links/types';
 import type { DiscordProviderClient } from './client';
 import type { DiscordKeyring } from './keys';
+import { linkCursor, summarize } from '../links/types';
 import { mapWithConcurrency } from '~/utils/promise';
 import { discordCredentialScope } from './keys';
 
 type Consent = ReturnType<typeof createDiscordConsentStorage>;
 type Row = Awaited<ReturnType<Consent['personal']>>[number];
 
+type Projection = {
+  state: 'accepted' | 'active' | 'unavailable' | 'revoked' | 'expired';
+  reason?: ChannelLinkReason;
+  destination?: { guild: string; channel: string };
+};
+
+function stored(row: Row, reason: ChannelLinkReason = 'unknown'): Projection {
+  if (row.state === 'revoked') return { state: 'revoked' };
+  if (row.expiresAt.getTime() <= Date.now()) return { state: 'expired' };
+  return { state: 'unavailable', reason };
+}
+
+function legacy(row: Row, projection: Projection): DiscordPersonalLink {
+  return {
+    provider: 'discord',
+    linkId: 'discord.' + row.linkId,
+    revision: row.revision,
+    state: projection.state,
+    ...(projection.destination && { destination: projection.destination }),
+  };
+}
+
+function item(row: Row, projection: Projection): ChannelProviderLink {
+  const base = {
+    linkId: row.linkId,
+    revision: row.revision,
+    scopeType: 'channel' as const,
+    expiresAtMs: row.expiresAt.getTime(),
+    ...(projection.destination && {
+      workspaceName: projection.destination.guild,
+      channelName: projection.destination.channel,
+    }),
+  };
+  if (projection.state === 'revoked' || projection.state === 'expired')
+    return { ...base, state: projection.state };
+  if (projection.state === 'accepted')
+    return { ...base, state: 'pending', reason: 'awaiting_confirmation' };
+  if (projection.state === 'active') return { ...base, state: 'active' };
+  return { ...base, state: 'unavailable', reason: projection.reason ?? 'unknown' };
+}
+
 export function createDiscordPersonalLinks(deps: {
-  consent: Pick<Consent, 'personal' | 'revoke'>;
+  consent: Pick<Consent, 'personal' | 'page' | 'tally' | 'revocable' | 'revoke' | 'revokeMany'>;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
   guilds: Pick<ReturnType<typeof createDiscordGuildStorage>, 'read'>;
-  applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
+  applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials'>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
   keys: Pick<DiscordKeyring, 'open'>;
   provider: (config: DiscordHttpConfig) => Pick<DiscordProviderClient, 'inspectChannel'>;
-}) {
-  async function grant(userId: string, row: Row) {
-    const current = await deps.bindings.read(
+}): {
+  links: ChannelLinkAdapter;
+  list(userId: string): Promise<DiscordPersonalLink[]>;
+  revoke(
+    userId: string,
+    linkId: string,
+    revision: string,
+  ): Promise<ChannelIdentityResult<ChannelLinkRevocation>>;
+} {
+  const read = (row: Row) =>
+    deps.bindings.read(
       {
         applicationId: row.applicationId,
         installationId: row.installationId,
@@ -40,13 +93,38 @@ export function createDiscordPersonalLinks(deps: {
       },
       row.bindingRevision,
     );
-    return current && (await deps.canUse(userId, current.agentId));
-  }
-  function summary(row: Row): DiscordPersonalLink {
-    let state: DiscordPersonalLink['state'] = 'unavailable';
-    if (row.state === 'revoked') state = 'revoked';
-    else if (row.expiresAt.getTime() <= Date.now()) state = 'expired';
-    return { provider: 'discord', linkId: 'discord.' + row.linkId, revision: row.revision, state };
+  /** Reads shared by every row of one Settings request, each made at most once. */
+  function page(userId: string) {
+    const once = <T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>) => {
+      let pending = map.get(key);
+      if (!pending) {
+        pending = load();
+        map.set(key, pending);
+      }
+      return pending;
+    };
+    const bindings = new Map<string, ReturnType<typeof read>>();
+    const guilds = new Map<string, ReturnType<typeof deps.guilds.read>>();
+    const access = new Map<string, Promise<boolean>>();
+    return {
+      binding: (row: Row) =>
+        once(
+          bindings,
+          JSON.stringify([
+            row.applicationId,
+            row.installationId,
+            row.guildId,
+            row.channelId,
+            row.bindingRevision,
+          ]),
+          () => read(row),
+        ),
+      guild: (row: Row) =>
+        once(guilds, row.applicationId + '/' + row.guildId, () =>
+          deps.guilds.read(row.applicationId, row.guildId),
+        ),
+      access: (agentId: string) => once(access, agentId, () => deps.canUse(userId, agentId)),
+    };
   }
   async function credentials(applicationId: string) {
     const app = await deps.applications.credentials(applicationId);
@@ -74,14 +152,19 @@ export function createDiscordPersonalLinks(deps: {
     };
   }
   async function project(
-    userId: string,
     row: Row,
     provider: Pick<DiscordProviderClient, 'inspectChannel'>,
     load: typeof credentials,
-  ): Promise<DiscordPersonalLink> {
-    const link = summary(row);
+    reads: ReturnType<typeof page>,
+  ): Promise<Projection> {
+    const link = stored(row);
     if (link.state !== 'unavailable') return link;
-    if (!(await grant(userId, row))) return link;
+    const [binding, guild] = await Promise.all([reads.binding(row), reads.guild(row)]);
+    // A disconnected server is reported before a moved binding or lost access.
+    if (guild?.installationId !== row.installationId || guild.state !== 'active')
+      return { ...link, reason: 'server_disconnected' };
+    if (!binding) return { ...link, reason: 'binding_changed' };
+    if (!(await reads.access(binding.agentId))) return { ...link, reason: 'access_revoked' };
     const app = await load(row.applicationId);
     if (!app) return link;
     const verified = await provider.inspectChannel({
@@ -92,60 +175,114 @@ export function createDiscordPersonalLinks(deps: {
       botToken: app.botToken,
     });
     if (!verified.ok || !verified.value.name) return link;
-    const [guild, current, allowed, settings] = await Promise.all([
-      deps.guilds.read(row.applicationId, row.guildId),
-      deps.applications.read(row.applicationId),
-      grant(userId, row),
-      deps.readSettings(),
-    ]);
-    if (
-      !settings.enabled ||
-      !allowed ||
-      current?.revision !== app.revision ||
-      guild?.installationId !== row.installationId ||
-      guild.state !== 'active'
-    )
-      return link;
     return {
-      ...link,
       state: row.state === 'active' ? 'active' : 'accepted',
       destination: { guild: guild.name, channel: verified.value.name },
     };
   }
+  /** Resolves names only for `rows`, then keeps a projection only if the row is unchanged on reread. */
+  async function resolve(
+    userId: string,
+    rows: Row[],
+    reread: () => Promise<Row[]>,
+  ): Promise<Array<{ row: Row; projection: Projection }>> {
+    if (!rows.length) return [];
+    const config = await deps.readSettings();
+    if (!config.enabled)
+      return rows.map((row) => ({ row, projection: stored(row, 'provider_disabled') }));
+    const provider = deps.provider(config);
+    const reads = page(userId);
+    const links = new Map<string, { row: Row; projection: Projection }>();
+    const applications = new Map<string, ReturnType<typeof credentials>>();
+    const load = (id: string) => {
+      let pending = applications.get(id);
+      if (!pending) {
+        pending = credentials(id);
+        applications.set(id, pending);
+      }
+      return pending;
+    };
+    // Bound provider fan-out per Settings request. Credentials are shared only within this read.
+    await mapWithConcurrency(rows, config.personalLookupConcurrency, async (row) => {
+      links.set(row.linkId, { row, projection: await project(row, provider, load, reads) });
+    });
+    // Erasure or self-revocation may complete while Discord is answering permission checks. Only
+    // rows of the first read are shown: one a deletion pulled forward belongs to the next page.
+    const current = await reread();
+    return current.flatMap((row) => {
+      const previous = links.get(row.linkId);
+      if (!previous) return [];
+      return previous.row.revision === row.revision &&
+        previous.row.state === row.state &&
+        row.expiresAt.getTime() > Date.now()
+        ? [{ row, projection: previous.projection }]
+        : [{ row, projection: stored(row) }];
+    });
+  }
+  const links: ChannelLinkAdapter = {
+    provider: 'discord',
+    async summary(principal, limit) {
+      return summarize('discord', await deps.consent.tally(principal.userId, limit));
+    },
+    async page(principal, cursor, limit) {
+      if (cursor !== undefined && !linkCursor.test(cursor))
+        return { ok: false, error: { code: 'invalid_input' } };
+      const first = await deps.consent.page(principal.userId, { after: cursor, limit });
+      const rows = await resolve(
+        principal.userId,
+        first.rows,
+        async () => (await deps.consent.page(principal.userId, { after: cursor, limit })).rows,
+      );
+      return {
+        ok: true,
+        value: {
+          provider: 'discord',
+          items: rows.map(({ row, projection }) => item(row, projection)),
+          nextCursor: first.next,
+        },
+      };
+    },
+    async revoke(principal, linkId, revision) {
+      if (!z.uuid().safeParse(linkId).success || !z.uuid().safeParse(revision).success)
+        return { ok: false, error: { code: 'invalid_input' } };
+      const next = await deps.consent.revoke(principal.userId, linkId, revision);
+      if (!next) return { ok: false, error: { code: 'changed' } };
+      return { ok: true, value: { provider: 'discord', linkId, state: 'revoked', revision: next } };
+    },
+    /**
+     * Reads the whole revocable snapshot first, confirms its size, then revokes exactly those
+     * (id, revision) pairs in batches of `limit`. Nothing is read after the first write, so rows
+     * created or renewed meanwhile are never matched.
+     */
+    async revokeAll(principal, expectedActiveCount, limit) {
+      const rows: Array<{ id: string; revision: string }> = [];
+      for (;;) {
+        const batch = await deps.consent.revocable(
+          principal.userId,
+          limit,
+          rows[rows.length - 1]?.id,
+        );
+        rows.push(...batch);
+        if (rows.length > linkSnapshotCap) return { ok: false, error: { code: 'unavailable' } };
+        if (batch.length < limit) break;
+      }
+      if (rows.length !== expectedActiveCount)
+        return { ok: false, error: { code: 'changed', activeCount: rows.length } };
+      let revokedCount = 0;
+      for (let start = 0; start < rows.length; start += limit)
+        revokedCount += await deps.consent.revokeMany(
+          principal.userId,
+          rows.slice(start, start + limit),
+        );
+      return { ok: true, value: { provider: 'discord', revokedCount } };
+    },
+  };
   return {
+    links,
     async list(userId: string): Promise<DiscordPersonalLink[]> {
       const rows = await deps.consent.personal(userId);
-      if (!rows.length) return [];
-      const config = await deps.readSettings();
-      if (!config.enabled) return rows.map(summary);
-      const provider = deps.provider(config);
-      const links = new Map<string, { state: Row['state']; view: DiscordPersonalLink }>();
-      const applications = new Map<string, ReturnType<typeof credentials>>();
-      const load = (id: string) => {
-        let pending = applications.get(id);
-        if (!pending) {
-          pending = credentials(id);
-          applications.set(id, pending);
-        }
-        return pending;
-      };
-      // Bound provider fan-out per Settings request. Credentials are shared only within this read.
-      await mapWithConcurrency(rows, config.personalLookupConcurrency, async (row) => {
-        links.set(row.linkId, {
-          state: row.state,
-          view: await project(userId, row, provider, load),
-        });
-      });
-      // Erasure or self-revocation may complete while Discord is answering permission checks.
-      const current = await deps.consent.personal(userId);
-      return current.map((row) => {
-        const previous = links.get(row.linkId);
-        return previous?.view.revision === row.revision &&
-          previous.state === row.state &&
-          row.expiresAt.getTime() > Date.now()
-          ? previous.view
-          : summary(row);
-      });
+      const resolved = await resolve(userId, rows, () => deps.consent.personal(userId));
+      return resolved.map(({ row, projection }) => legacy(row, projection));
     },
     async revoke(
       userId: string,

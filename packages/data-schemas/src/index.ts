@@ -373,7 +373,7 @@ export type { HandoffForkFact, HandoffIntent, HandoffScope, HandoffStore } from 
 export { createDiscordAdmissionLookup } from './methods/discord/admission';
 export type { DiscordApplicationAuthority } from './methods/discord/admission';
 
-export { createDiscordConsentStorage } from './methods/discord/consent';
+export { createDiscordConsentStorage, linkSnapshotCap } from './methods/discord/consent';
 export type { DiscordConsentDestination } from './methods/discord/consent';
 
 export { createDiscordAckMarker } from './methods/discord/inbox';
