@@ -452,21 +452,35 @@ describe('getMultiplier', () => {
   });
 
   it('should return the correct multiplier for gpt-5.6 tiers', () => {
-    for (const model of ['gpt-5.6', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
+    for (const model of ['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       expect(getValueKey(model)).toBe(model);
       expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(tokenValues[model].prompt);
       expect(getMultiplier({ model, tokenType: 'completion' })).toBe(tokenValues[model].completion);
       expect(getCacheMultiplier({ model, cacheType: 'write' })).toBe(cacheTokenValues[model].write);
       expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(cacheTokenValues[model].read);
     }
-    expect(getValueKey('gpt-5.6-sol')).toBe('gpt-5.6');
+    expect(getValueKey('openai/gpt-5.6-sol')).toBe('gpt-5.6-sol');
     expect(getMultiplier({ model: 'openai/gpt-5.6-terra', tokenType: 'completion' })).toBe(
       tokenValues['gpt-5.6-terra'].completion,
     );
   });
 
+  it('bills the explicit GPT-5.6 Sol model at published standard and long-context rates', () => {
+    const model = 'openai/gpt-5.6-sol';
+    for (const [inputTokenCount, prompt, completion, read, write] of [
+      [272_000, 5, 30, 0.5, 6.25],
+      [272_001, 10, 45, 1, 12.5],
+    ]) {
+      const scope = { model, inputTokenCount };
+      expect(getMultiplier({ ...scope, tokenType: 'prompt' })).toBe(prompt);
+      expect(getMultiplier({ ...scope, tokenType: 'completion' })).toBe(completion);
+      expect(getCacheMultiplier({ ...scope, cacheType: 'read' })).toBe(read);
+      expect(getCacheMultiplier({ ...scope, cacheType: 'write' })).toBe(write);
+    }
+  });
+
   it('should bill gpt-5.6 cache writes at the documented 1.25x input surcharge', () => {
-    for (const model of ['gpt-5.6', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
+    for (const model of ['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       expect(cacheTokenValues[model].write).toBeCloseTo(tokenValues[model].prompt * 1.25);
     }
   });
@@ -3078,7 +3092,7 @@ describe('Premium Token Pricing', () => {
 });
 
 describe('GPT-5.6 Long-Context Premium Pricing', () => {
-  const tiers = ['gpt-5.6', 'gpt-5.6-terra', 'gpt-5.6-luna'];
+  const tiers = ['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'];
 
   it('should define a premium entry above standard rates for every tier', () => {
     for (const model of tiers) {
