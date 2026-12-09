@@ -304,6 +304,7 @@ describe('getListingDetail', () => {
           listingId: listing,
           version,
           kind: 'prompt',
+          card: { name: 'Listing', summary: '', category: '', tags: [] },
           payload: { text: `v${version}` },
           payloadHash: `h${version}`,
           capabilities: [],

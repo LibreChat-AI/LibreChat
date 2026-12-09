@@ -146,6 +146,7 @@ describe('marketplace read router', () => {
       listingId: open._id,
       version: 1,
       kind: 'prompt',
+      card: { name: 'open-one', summary: '', category: '', tags: [] },
       payload: { text: 'hello' },
       payloadHash: 'h',
       review: { state: 'approved', selfApproved: false },
