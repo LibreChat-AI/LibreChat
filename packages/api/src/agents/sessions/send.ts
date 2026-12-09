@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
 import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import { EModelEndpoint, MAX_AGENT_QUEUED_TURN_TEXT_LENGTH } from 'librechat-data-provider';
+import {
+  AgentCapabilities,
+  defaultAgentCapabilities,
+  EModelEndpoint,
+  MAX_AGENT_QUEUED_TURN_TEXT_LENGTH,
+} from 'librechat-data-provider';
 import type { AllMethods, SessionReaderScope } from '@librechat/data-schemas';
 import type { GenericTool, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
@@ -15,6 +20,7 @@ import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { toToolParameters } from '~/tools/schema';
 import { SEND_MESSAGE } from './contract';
 // Keep the title and full escaped text within the approval card’s description budget.
 const previewLimit = 1_024;
@@ -22,6 +28,27 @@ const schema = z.object({
   conversation_id: z.uuid(),
   text: z.string().min(1).max(MAX_AGENT_QUEUED_TURN_TEXT_LENGTH),
 });
+export function getSessionSendCatalogTools(
+  included: readonly string[],
+  filtered: readonly string[],
+): Array<{
+  type: 'function';
+  function: { name: string; description: string; parameters?: object };
+}> {
+  if (included.length > 0 ? !included.includes(SEND_MESSAGE) : filtered.includes(SEND_MESSAGE))
+    return [];
+  return [
+    {
+      type: 'function',
+      function: {
+        name: SEND_MESSAGE,
+        description: 'Send text to another of your agent chats after one-time approval.',
+        parameters: toToolParameters(schema),
+      },
+    },
+  ];
+}
+
 const reviewed = schema.extend({
   title: z.string(),
   agent: z.string(),
@@ -98,6 +125,9 @@ function policyAllows(
   return (
     config != null &&
     config.endpoints?.agents?.sessionSend !== false &&
+    (config.endpoints?.agents?.capabilities ?? defaultAgentCapabilities).includes(
+      AgentCapabilities.tools,
+    ) &&
     (config.includedTools?.length
       ? config.includedTools.includes(SEND_MESSAGE)
       : !config.filteredTools?.includes(SEND_MESSAGE)) &&
@@ -223,7 +253,7 @@ export function createSessionSend(
       return;
     return {
       ...input,
-      title: allowed.title,
+      title: record.title ?? '',
       agent: allowed.agentId,
       document: String(record._id),
       revision: record.messageHistoryRevision ?? null,

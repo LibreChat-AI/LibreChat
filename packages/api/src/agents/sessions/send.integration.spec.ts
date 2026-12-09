@@ -142,7 +142,7 @@ integration('session messages across two Redis replicas', () => {
     await mongo?.stop();
   });
 
-  async function chat(fields: { tenantId?: string; user?: string } = {}) {
+  async function chat(fields: { tenantId?: string; user?: string; title?: string } = {}) {
     const conversationId = randomUUID();
     await mongoose.models.Conversation.collection.insertOne({
       conversationId,
@@ -178,13 +178,19 @@ integration('session messages across two Redis replicas', () => {
     });
   }
 
-  async function proposal(target: string, sourceId = randomUUID(), sourceCreatedAt?: number) {
+  async function proposal(
+    target: string,
+    sourceId = randomUUID(),
+    sourceCreatedAt?: number,
+    title = 'Project notes',
+  ) {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
       config: {},
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
+    let currentConfig = appConfig;
     const send = createSessionSend(
       {
         user: mongoose.model<IUser>('User').hydrate(user),
@@ -196,7 +202,7 @@ integration('session messages across two Redis replicas', () => {
       {
         db,
         jobs: ingress,
-        getConfig: async () => appConfig,
+        getConfig: async () => currentConfig,
         queue: { methods: db, lifecycle: queue },
       },
     );
@@ -251,13 +257,16 @@ integration('session messages across two Redis replicas', () => {
     const interrupt = (await built.getState(config)).tasks[0]?.interrupts[0];
     return {
       interrupt,
+      disableTools() {
+        currentConfig = { ...appConfig, endpoints: { agents: { capabilities: [] } } };
+      },
       result,
       text,
       async approve() {
         if (!interrupt?.id) throw new Error('Expected an approval');
         const payload = approvalPayload.parse(interrupt.value);
         expect(payload.action_requests[0]).toMatchObject({
-          arguments: { title: 'Project notes', text },
+          arguments: { title, text },
         });
         expect(payload.action_requests[0].description).toContain(JSON.stringify(text));
         expect(payload.review_configs[0].allowed_decisions).toEqual(['approve', 'reject']);
@@ -318,6 +327,28 @@ integration('session messages across two Redis replicas', () => {
         expect(request.interrupt).toBeUndefined();
         expect(last(request.result.messages)?.content).toContain('not delivered:');
       }
+    }));
+
+  it('binds approval to the entire persisted title, not a clipped preview', () =>
+    within(async () => {
+      const title = `${'a'.repeat(220)} reviewed suffix`;
+      const id = await chat({ title });
+      const request = await proposal(id, undefined, undefined, title);
+      await mongoose.models.Conversation.collection.updateOne(
+        { conversationId: id },
+        { $set: { title: `${title} changed` } },
+      );
+      expect(last((await request.approve()).messages)?.content).toContain('not delivered:');
+      expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
+    }));
+
+  it('rechecks the tools capability before delivering an already reviewed message', () =>
+    within(async () => {
+      const id = await chat();
+      const request = await proposal(id);
+      request.disableTools();
+      expect(last((await request.approve()).messages)?.content).toContain('not delivered:');
+      expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
     }));
 
   it('refuses a stale idle approval when a new generation starts', () =>
