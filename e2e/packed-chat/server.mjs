@@ -1,0 +1,321 @@
+import { preview } from 'vite';
+
+const id = 'fixture-chat';
+const generation = { streamId: id, generationCreatedAt: 3000, generationProtocolVersion: 2 };
+const api = '/deployment/api';
+const base = `${api}/agents/chat`;
+let active = false;
+let resumed;
+let statusRead = false;
+let streamed = false;
+
+const parityId = 'fixture-parity';
+const parityGeneration = { ...generation, streamId: parityId };
+const initial = {
+  conversationId: parityId,
+  messageId: 'prior',
+  parentMessageId: '00000000-0000-0000-0000-000000000000',
+  isCreatedByUser: false,
+  content: [{ type: 'text', text: 'Stored reply' }],
+};
+let parityRows = [initial];
+let finishParity;
+
+const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
+function json(res, code, body) {
+  res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+}
+async function body(req) {
+  let data = '';
+  for await (const chunk of req) data += chunk;
+  return JSON.parse(data);
+}
+
+async function handle(req, res, next) {
+  const url = new URL(req.url, 'http://localhost');
+  if (
+    req.method === 'GET' &&
+    (url.pathname === `${api}/config` || url.pathname === '/deployment/inline/api/config')
+  ) {
+    if (
+      req.headers.authorization !== 'Bearer fixture-token' ||
+      req.headers['x-tenant'] !== 'fixture-tenant'
+    )
+      return json(res, 401, {});
+    const theme =
+      url.pathname === `${api}/config`
+        ? 'clickhouse'
+        : {
+            version: 1,
+            name: 'inline',
+            modes: { light: { colors: { 'rgb-surface-primary': '24 35 46' } } },
+          };
+    return json(res, 200, { interface: { theme } });
+  }
+  if (!url.pathname.startsWith(`${api}/`)) return next();
+  if (
+    req.headers.authorization !== 'Bearer fixture-token' ||
+    req.headers['x-tenant'] !== 'fixture-tenant'
+  )
+    return json(res, 401, {});
+  if (req.headers['x-librechat-generation-protocol'] !== '2') return json(res, 400, {});
+  if (req.method === 'POST' && req.headers['content-type'] !== 'application/json')
+    return json(res, 415, {});
+  if (req.method === 'GET' && url.pathname === `${api}/convos`) {
+    return json(res, 200, {
+      conversations: [
+        { conversationId: id },
+        { conversationId: parityId, title: 'Fixture history' },
+      ],
+      nextCursor: null,
+    });
+  }
+  if (
+    req.method === 'GET' &&
+    url.pathname === `${api}/agents` &&
+    url.searchParams.get('requiredPermission') === '1'
+  ) {
+    return json(res, 200, {
+      data: [
+        { id: 'fixture-agent', name: 'Fixture agent' },
+        { id: 'fixture-second', name: 'Second agent' },
+      ],
+      has_more: false,
+    });
+  }
+  if (req.method === 'GET' && url.pathname === `${api}/messages/${id}`) {
+    return json(res, 200, [{ messageId: 'prior-message', text: 'Prior reply' }]);
+  }
+  if (
+    req.method === 'GET' &&
+    url.pathname === `${api}/models` &&
+    url.searchParams.get('endpoint') === 'agents'
+  ) {
+    return json(res, 200, { agents: ['fixture-model'] });
+  }
+  if (req.method === 'POST' && url.pathname === `${api}/fixture/finish`) {
+    if (!finishParity) return json(res, 409, {});
+    finishParity();
+    return json(res, 200, { success: true });
+  }
+  if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
+    return json(res, 200, parityRows);
+  if (
+    req.method === 'GET' &&
+    url.pathname === `${base}/stream/${parityId}` &&
+    url.searchParams.get('generationCreatedAt') === '3000' &&
+    parityRows.length === 2
+  ) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    const prompt = parityRows[1];
+    const runId = 'parity-reply';
+    send(res, {
+      created: true,
+      message: { ...prompt, responseMessageId: runId },
+      turn: { responseMessageId: runId },
+    });
+    send(res, {
+      event: 'on_run_step',
+      data: {
+        id: 'text-step',
+        runId,
+        index: 0,
+        type: 'message_creation',
+        stepDetails: { type: 'message_creation', message_creation: { message_id: 'text-step' } },
+        usage: null,
+      },
+    });
+    send(res, {
+      event: 'on_message_delta',
+      data: {
+        id: 'text-step',
+        delta: { content: [{ type: 'text', text: 'Streaming fixture reply' }] },
+      },
+    });
+    const tool = { id: 'fixture-lookup', name: 'lookup_records', args: '{}', type: 'tool_call' };
+    send(res, {
+      event: 'on_run_step',
+      data: {
+        id: 'lookup-step',
+        runId,
+        index: 1,
+        type: 'tool_calls',
+        stepDetails: { type: 'tool_calls', tool_calls: [tool] },
+        usage: null,
+      },
+    });
+    send(res, {
+      event: 'on_run_step_completed',
+      data: {
+        result: {
+          id: 'lookup-step',
+          index: 1,
+          tool_call: { ...tool, output: 'Records found' },
+        },
+      },
+    });
+    const finish = () => {
+      const reply = {
+        conversationId: parityId,
+        messageId: 'parity-reply',
+        parentMessageId: 'parity-prompt',
+        isCreatedByUser: false,
+        content: [
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'fixture-lookup',
+              name: 'lookup_records',
+              args: '{}',
+              output: 'Records found',
+              runStepStatus: 'completed',
+            },
+          },
+          { type: 'text', phase: 'commentary', text: 'Summary follows' },
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'fixture-card',
+              name: 'fixture_summary',
+              args: '{}',
+              output: 'Custom summary',
+              runStepStatus: 'completed',
+            },
+          },
+          { type: 'text', text: 'Reloaded final reply' },
+        ],
+        attachments: [
+          {
+            type: 'ui_resources',
+            toolCallId: 'fixture-card',
+            messageId: 'parity-reply',
+            conversationId: parityId,
+            ui_resources: [
+              {
+                resourceId: 'fixture-resource',
+                uri: 'ui://fixture/summary',
+                mimeType: 'text/html;profile=mcp-app',
+                toolName: 'fixture_summary',
+                serverName: 'fixture',
+                name: 'Summary resource',
+              },
+            ],
+          },
+        ],
+      };
+      parityRows.push(reply);
+      send(res, {
+        final: true,
+        terminalStatus: 'complete',
+        requestMessage: prompt,
+        responseMessage: reply,
+        conversation: { conversationId: parityId },
+      });
+      res.end();
+    };
+    finishParity = finish;
+    res.once('close', () => {
+      if (finishParity === finish) finishParity = undefined;
+    });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === `${base}/agents`) {
+    const payload = await body(req);
+    if (payload.conversationId === parityId) {
+      if (
+        payload.agent_id !== 'fixture-second' ||
+        payload.text !== 'Send parity' ||
+        payload.parentMessageId !== initial.messageId ||
+        payload.fixtureContext !== 'external'
+      )
+        return json(res, 400, {});
+      parityRows = [
+        initial,
+        {
+          ...initial,
+          messageId: 'parity-prompt',
+          parentMessageId: payload.parentMessageId,
+          isCreatedByUser: true,
+          text: payload.text,
+          content: [{ type: 'text', text: payload.text }],
+        },
+      ];
+      return json(res, 200, { ...parityGeneration, conversationId: parityId });
+    }
+    if (payload.text !== 'Hello' || payload.conversationId !== id || 'context' in payload) {
+      return json(res, 400, {});
+    }
+    active = true;
+    statusRead = false;
+    streamed = false;
+    resumed = undefined;
+    return json(res, 200, { ...generation, conversationId: id });
+  }
+  if (req.method === 'GET' && url.pathname === `${base}/status/${id}`) {
+    statusRead = streamed;
+    return json(res, 200, { ...generation, active, createdAt: generation.generationCreatedAt });
+  }
+  if (req.method === 'POST' && url.pathname === `${base}/abort`) {
+    const payload = await body(req);
+    if (!resumed || !active || payload.streamId !== id || payload.generationCreatedAt !== 3000) {
+      return json(res, 400, {});
+    }
+    active = false;
+    send(resumed, {
+      final: true,
+      terminalStatus: 'aborted',
+      responseMessage: {
+        messageId: 'fixture-reply',
+        conversationId: id,
+        isCreatedByUser: false,
+        content: [
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'lookup-1',
+              name: 'lookup_records',
+              args: '{}',
+              output: 'Found 3 records',
+              runStepStatus: 'completed',
+            },
+          },
+          { type: 'text', text: '**Backend reply**' },
+        ],
+      },
+    });
+    resumed.end();
+    return json(res, 200, { success: true });
+  }
+  if (
+    req.method !== 'GET' ||
+    url.pathname !== `${base}/stream/${id}` ||
+    !active ||
+    url.searchParams.get('generationCreatedAt') !== '3000'
+  ) {
+    return json(res, 400, {});
+  }
+  const replay = url.searchParams.get('resume') === 'true';
+  if (replay && !statusRead) return json(res, 409, {});
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+  if (replay) {
+    resumed = res;
+    return send(res, { sync: true, conversationId: id });
+  }
+  streamed = true;
+  return send(res, { message: true, text: 'Hello' });
+}
+
+await preview({
+  configFile: false,
+  preview: { host: '127.0.0.1', port: 4178, strictPort: true },
+  plugins: [
+    {
+      name: 'fixture-generation',
+      configurePreviewServer(server) {
+        server.middlewares.use((req, res, next) => {
+          void handle(req, res, next).catch(next);
+        });
+      },
+    },
+  ],
+});

@@ -104,7 +104,6 @@ function AgentSelect({
       const isGlobal = fullAgent.isPublic ?? false;
       const update = {
         ...fullAgent,
-        provider: createProviderOption(fullAgent.provider),
         label: fullAgent.name ?? '',
         value: fullAgent.id || '',
         icon: isGlobal ? <EarthIcon className="icon-lg text-status-success" /> : null,
@@ -136,6 +135,15 @@ function AgentSelect({
         ...capabilities,
         agent: update,
         model: update.model,
+        provider: createProviderOption(fullAgent.provider),
+        model_parameters: fullAgent.model_parameters,
+        agent_ids: fullAgent.agent_ids,
+        edges: fullAgent.edges,
+        skills: fullAgent.skills,
+        skills_enabled: fullAgent.skills_enabled,
+        subagents: fullAgent.subagents,
+        tool_options: fullAgent.tool_options,
+        artifacts: fullAgent.artifacts,
         tools: agentTools,
         // Ensure the category is properly set for the form
         category: fullAgent.category || 'general',
@@ -158,55 +166,12 @@ function AgentSelect({
       };
 
       Object.entries(fullAgent).forEach(([name, value]) => {
-        if (name === 'model_parameters') {
-          formValues[name] = value;
-          return;
-        }
-
         if (capabilities[name] !== undefined) {
           formValues[name] = value;
           return;
         }
 
-        if (
-          name === 'agent_ids' &&
-          Array.isArray(value) &&
-          value.every((item) => typeof item === 'string')
-        ) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (
-          name === 'skills' &&
-          Array.isArray(value) &&
-          value.every((item) => typeof item === 'string')
-        ) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'skills_enabled' && typeof value === 'boolean') {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'edges' && Array.isArray(value)) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'subagents' && typeof value === 'object' && value !== null) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'tool_options' && typeof value === 'object' && value !== null) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (!keys.has(name)) {
+        if (name === 'provider' || !keys.has(name)) {
           return;
         }
 

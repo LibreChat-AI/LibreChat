@@ -44,6 +44,7 @@ export enum QueryKeys {
   presets = 'presets',
   searchResults = 'searchResults',
   startupConfig = 'startupConfig',
+  chatDeploymentTheme = 'chatDeploymentTheme',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
   insightsConversations = 'insightsConversations',

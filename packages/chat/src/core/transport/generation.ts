@@ -40,6 +40,7 @@ import {
 
 /** What the generation routes need from the app that calls them. */
 export type GenerationTransportInit = {
+  baseUrl?: string;
   /**
    * The wire that opens a stream, bound to the signed-in user. Read on every attachment, so a
    * refreshed token is the one the next attachment sends.
@@ -82,6 +83,7 @@ const isTerminal = (event: ChatEvent): boolean =>
  */
 function openStream(
   wire: WireTransport,
+  baseUrl: string,
   target: {
     streamId: string;
     generationCreatedAt?: number;
@@ -177,7 +179,7 @@ function openStream(
     };
     const connection = wire.reconnectToStream(
       {
-        url: generationStreamUrl(apiBaseUrl(), {
+        url: generationStreamUrl(baseUrl, {
           streamId: target.streamId,
           resume: target.resume,
           generationCreatedAt: target.generationCreatedAt,
@@ -256,6 +258,7 @@ const unopened = (target: {
 async function startTurn(
   start: NonNullable<GenerationTransportInit['start']>,
   wire: () => WireTransport,
+  baseUrl: string,
   request: ChatSendRequest,
 ): Promise<ChatSendResult> {
   const { payload, abortSignal } = request;
@@ -322,7 +325,9 @@ async function startTurn(
    * reported as one, a running turn would be shown as failed, and put back in a queue it was
    * sent from to be sent twice.
    */
-  const stream = await openStream(wire(), { ...target, signal: abortSignal }).catch(() => null);
+  const stream = await openStream(wire(), baseUrl, { ...target, signal: abortSignal }).catch(
+    () => null,
+  );
   return { status: 'stream', stream: stream ?? unopened(target) };
 }
 
@@ -332,6 +337,7 @@ async function startTurn(
  * that joins late holds what one that watched from the first frame holds.
  */
 export function createGenerationTransport(init: GenerationTransportInit): ChatTransport {
+  const baseUrl = init.baseUrl ?? apiBaseUrl();
   return {
     sendMessages(request) {
       if (init.sendMessages != null) {
@@ -342,7 +348,7 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
           transportError('This transport only follows running generations', 'ERR_VIEW_ONLY'),
         );
       }
-      return startTurn(init.start, init.wire, request);
+      return startTurn(init.start, init.wire, baseUrl, request);
     },
     async reconnectToStream(request: ChatReconnectRequest) {
       const status = await init.getStatus(request.chatId);
@@ -363,7 +369,11 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
         generationProtocolVersion: status.generationProtocolVersion,
       };
       request.onGeneration?.(target);
-      return openStream(init.wire(), { ...target, signal: request.abortSignal, resume: true });
+      return openStream(init.wire(), baseUrl, {
+        ...target,
+        signal: request.abortSignal,
+        resume: true,
+      });
     },
     abort(request) {
       if (init.abort == null) {

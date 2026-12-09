@@ -716,7 +716,8 @@ jobs:
         run: |
           if [[ -f "packages/chat/package.json" ]]; then
             cd packages/chat
-            UNUSED=$(depcheck --json | jq -r '.dependencies | join("\n")' || echo "")
+            # Imported by the published bundle through the inlined companion packages.
+            UNUSED=$(depcheck --ignores=use-sync-external-store,zod --json | jq -r '.dependencies | join("\n")' || echo "")
             # Exclude dependencies the package's own scripts invoke
             UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(jq -r '.scripts // {} | .[]' package.json | tr ' ' '\n' | sort -u) || echo "")
             echo "CHAT_UNUSED<<EOF" >> $GITHUB_ENV

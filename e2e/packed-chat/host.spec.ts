@@ -1,0 +1,170 @@
+import { expect, test } from '@playwright/test';
+
+test('packed renderer leaves the surrounding page unchanged', async ({ page }) => {
+  const errors: string[] = [];
+  const fonts: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+    console.error(error);
+  });
+  page.on('response', (response) => {
+    if (response.request().resourceType() === 'font' && response.ok()) fonts.push(response.url());
+  });
+  await page.goto('/');
+  const outside = page.getByTestId('outside-utility');
+  const scope = page.locator('.librechat');
+  const hostState = () =>
+    outside.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const html = document.documentElement;
+      return {
+        html: html.outerHTML.split('>')[0],
+        body: document.body.getAttribute('style'),
+        counter: getComputedStyle(document.body).counterReset,
+        storage: localStorage.getItem('color-theme'),
+        display: style.display,
+        color: style.color,
+        font: style.fontFamily,
+        token: style.getPropertyValue('--surface-primary'),
+      };
+    });
+  await expect(outside).toBeVisible({ timeout: 5000 });
+  expect(errors).toEqual([]);
+  const before = await hostState();
+  expect(before).toMatchObject({
+    color: 'rgb(123, 45, 67)',
+    storage: 'host',
+    token: '',
+    font: 'Georgia, serif',
+  });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(scope.locator('strong')).toHaveText('Plain assistant reply');
+  await expect(page.locator('#store')).toHaveText('false');
+  await page.getByRole('button', { name: 'Toggle host atom' }).click();
+  await expect(page.locator('#store')).toHaveText('true');
+  await expect(page.getByTestId('locale')).toHaveText('Copier le code');
+  await expect(page.getByTestId('inside-utility')).toBeHidden();
+  await expect(scope).toHaveClass(/\blight\b/);
+  await expect(scope).toHaveCSS('font-family', /Inter/);
+  await expect.poll(() => fonts.some((url) => url.includes('Inter-'))).toBe(true);
+  await expect(page.locator('#lazy')).toHaveText('0');
+  expect(await hostState()).toEqual(before);
+  const light = await scope.evaluate((node) => getComputedStyle(node).backgroundColor);
+  await page.getByRole('button', { name: 'Toggle theme' }).click();
+  await expect(scope).toHaveClass(/\bdark\b/);
+  await expect(scope).not.toHaveCSS('background-color', light);
+  expect(await hostState()).toEqual(before);
+
+  await page.getByRole('button', { name: 'Portal menu' }).click();
+  await expect(scope.getByRole('menuitem', { name: 'Portal item' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Add code' }).click();
+  await expect(scope.locator('.hljs-keyword')).toHaveText('const');
+  await expect(page.locator('#lazy')).toHaveText('1');
+  await page.getByRole('button', { name: 'Add math' }).click();
+  await expect(scope.locator('.katex-html')).toBeVisible();
+  await expect(page.locator('#lazy')).toHaveText('2');
+  await expect.poll(() => fonts.some((url) => url.includes('KaTeX_'))).toBe(true);
+  expect(await hostState()).toEqual(before);
+  await page.getByRole('button', { name: 'Unmount chat' }).click();
+  await expect(scope).toHaveCount(0);
+  expect(await hostState()).toEqual(before);
+  expect(errors).toEqual([]);
+});
+
+test('packed transport starts, streams, replays, and aborts with authentication', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Run protocol' }).click();
+  await expect(page.locator('#protocol')).toHaveText('started, streamed, resumed, aborted');
+  await expect(page.getByText('Backend reply')).toBeVisible();
+  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+});
+
+test('uses a bundled deployment theme and its packaged font', async ({ page }) => {
+  const fonts: string[] = [];
+  page.on('response', (response) => {
+    if (response.request().resourceType() === 'font' && response.ok()) fonts.push(response.url());
+  });
+  const config = page.waitForResponse(
+    (response) => new URL(response.url()).pathname.endsWith('/api/config'),
+    { timeout: 8000 },
+  );
+  await page.goto('/?theme=bundled');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const scope = page.locator('.librechat');
+  const response = await config;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({ interface: { theme: 'clickhouse' } });
+  await expect(scope).toHaveAttribute('data-theme', 'clickhouse');
+  await expect(page.getByTestId('theme-font')).toHaveCSS('font-family', /Inconsolata/);
+  await expect.poll(() => fonts.some((url) => /inconsolata/i.test(url))).toBe(true);
+  await page.getByRole('button', { name: 'Toggle theme' }).click();
+  await expect(scope).toHaveCSS('background-color', 'rgb(31, 31, 28)');
+  await expect(page.getByTestId('host')).toHaveCSS('color', 'rgb(123, 45, 67)');
+  await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'clickhouse');
+});
+
+test('retries startup config and applies the deployment theme without remounting', async ({
+  page,
+}) => {
+  await page.goto('/?theme=bundled');
+  const config = '**/deployment/api/config';
+  const statuses: number[] = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname === '/deployment/api/config') {
+      statuses.push(response.status());
+    }
+  });
+  await page.route(config, (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  expect(statuses).toEqual([503, 200]);
+});
+
+for (const [theme, color] of [
+  ['inline', 'rgb(24, 35, 46)'],
+  ['override', 'rgb(47, 58, 69)'],
+]) {
+  test(`applies the ${theme} definition without host CSS`, async ({ page }) => {
+    await page.goto(`/?theme=${theme}`);
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await expect(page.locator('.librechat')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('.librechat')).toHaveCSS('background-color', color);
+    await expect(page.getByTestId('host')).toHaveCSS('color', 'rgb(123, 45, 67)');
+  });
+}
+
+test('sends from the packed composer and reloads tool and MCP cards from history', async ({
+  page,
+}) => {
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Stored reply')).toBeVisible();
+  await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+  const finish = await page.request.post('/deployment/api/fixture/finish', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByTestId('custom-result')).toHaveText('Custom summary');
+  await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
+  await page.reload();
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
+});

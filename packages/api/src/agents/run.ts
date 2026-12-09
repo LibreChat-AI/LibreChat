@@ -429,7 +429,7 @@ export function cloneSubagentToolSurface(
   return { toolRegistry, toolDefinitions };
 }
 
-const customProviders = new Set([
+const customProviders = new Set<string>([
   Providers.XAI,
   Providers.DEEPSEEK,
   Providers.MOONSHOT,
