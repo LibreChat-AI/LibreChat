@@ -285,7 +285,7 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const [{ req: fileRequest, files: deleted }] = mockProcessDeleteRequest.mock.calls[0];
     expect(deleted).toBe(files);
-    expect(fileRequest.body).toBeUndefined();
+    expect(fileRequest.body).toEqual({});
     expect(fileRequest.user).toBe(req.user);
   });
 
