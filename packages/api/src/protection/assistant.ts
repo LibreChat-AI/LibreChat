@@ -732,7 +732,7 @@ export function authorizeAssistantResume(
   }
 }
 
-/** Do not release partial text under whole-reply policy. Keep the attachment open for FINAL. */
+/** Uncertified streams can deliver control frames and a checked FINAL, not producer events. */
 export function projectAssistantReplayEvent(
   req: { config?: AssistantConfig; user?: Owner },
   job: GenerationJob,
@@ -741,7 +741,7 @@ export function projectAssistantReplayEvent(
   if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
     return event;
   if (permitsIncrementalReplay(req.config, job)) return event;
-  if ('event' in event && event.event === 'on_message_delta') return null;
+  if ('event' in event) return null;
   if ('sync' in event && event.sync === true) {
     const state = 'resumeState' in event ? (event.resumeState as ResumeState | null) : null;
     return { ...event, resumeState: authorizeAssistantResume(req, job, state), pendingEvents: [] };
@@ -826,7 +826,10 @@ export function createAssistantReplayGuard(
       retain();
       return allowed;
     }
-    return !('event' in event) || event.event !== 'on_reasoning_delta';
+    return (
+      !('event' in event) ||
+      (permitsIncrementalReplay(req.config, job) && event.event !== 'on_reasoning_delta')
+    );
   };
   return (event) => {
     if (denied) return false;

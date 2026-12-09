@@ -528,33 +528,57 @@ describe('SSE stream tenant isolation', () => {
       expect(mockGenerationJobManager.subscribeWithResume).not.toHaveBeenCalled();
     });
 
-    it('applies current assistant policy to unmarked replay frames', async () => {
-      mockLoadPlainAppConfig.mockResolvedValueOnce({
-        config: {
-          outputProtection: {
-            version: 1,
-            assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+    it.each([false, true])(
+      'withholds unchecked legacy events before and after attaching (resume=%s)',
+      async (resume) => {
+        mockLoadPlainAppConfig.mockResolvedValueOnce({
+          config: {
+            outputProtection: {
+              version: 1,
+              assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+            },
           },
-        },
-      });
-      mockGenerationJobManager.getJob.mockResolvedValue({
-        streamId: 'stream-123',
-        metadata: { userId: 'user-123' },
-        status: 'running',
-        createdAt: 1000,
-      });
-      mockGenerationJobManager.subscribe.mockImplementation((_id, write) => {
-        write({ event: 'on_reasoning_delta', data: { secret: 'synthetic legacy payload' } });
-        return { unsubscribe: jest.fn() };
-      });
-      const res = await request(app).get('/agents/chat/stream/stream-123');
-      expect(res.status).toBe(200);
-      expect(mockGenerationJobManager.subscribe).toHaveBeenCalledTimes(1);
-      expect(res.text).not.toContain('synthetic legacy payload');
-      expect(mockLoadPlainAppConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ failClosed: true }),
-      );
-    });
+        });
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'stream-123',
+          metadata: { userId: 'user-123' },
+          status: 'running',
+          createdAt: 1000,
+        });
+        const buffered = {
+          event: 'on_run_step_delta',
+          data: { delta: { tool_calls: [{ args: 'synthetic buffered secret' }] } },
+        };
+        const live = {
+          event: 'on_run_step_completed',
+          data: { result: { output: 'synthetic live secret' } },
+        };
+        const finish = (write, done) => {
+          write(live);
+          write({ event: 'title', data: { title: 'synthetic title secret' } });
+          done({ final: true, responseMessage: { text: 'Approved complete reply' } });
+        };
+        mockGenerationJobManager.subscribe.mockImplementation((_id, write, done) => {
+          write(buffered);
+          process.nextTick(() => finish(write, done));
+          return { unsubscribe: jest.fn() };
+        });
+        mockGenerationJobManager.subscribeWithResume.mockImplementation((_id, write, done) => ({
+          subscription: { activate: () => finish(write, done), unsubscribe: jest.fn() },
+          resumeState: null,
+          pendingEvents: [buffered],
+        }));
+        const res = await request(app).get(`/agents/chat/stream/stream-123?resume=${resume}`);
+        expect(res.status).toBe(200);
+        expect(res.text).not.toContain('synthetic');
+        expect(res.text).not.toContain('on_run_step');
+        expect(res.text).toContain('Approved complete reply');
+        expect(res.text).toContain('"final":true');
+        expect(mockLoadPlainAppConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ failClosed: true }),
+        );
+      },
+    );
 
     it('detaches a paused resume subscription when the response ends before activation', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue({
