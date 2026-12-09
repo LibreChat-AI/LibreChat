@@ -1,0 +1,216 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  createModels,
+  tenantStorage,
+  decryptV3,
+  createDiscordApplicationLookup,
+  createDiscordApplicationStorage,
+  createDiscordGuildStorage,
+  createDiscordInboxStorage,
+  createDiscordAdmissionLookup,
+  createDiscordBindingStorage,
+} from '@librechat/data-schemas';
+import { createDiscordIngressRuntime } from './ingress';
+import { acceptsChannelServiceToken } from '../service';
+
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY ??= 'ab'.repeat(32);
+  return jest.requireActual('@librechat/data-schemas');
+});
+
+describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (topology) => {
+  const db = new mongoose.Mongoose();
+  const app = express();
+  const applicationId = '123';
+  const tenantId = 'signed';
+  const actor = new mongoose.Types.ObjectId();
+  const slack = 's'.repeat(40);
+  const discord = 'd'.repeat(40);
+  const key = generateKeyPairSync('ed25519');
+  const publicKey = key.publicKey
+    .export({ format: 'der', type: 'spki' })
+    .subarray(-32)
+    .toString('hex');
+  let mongo: MongoMemoryReplSet | MongoMemoryServer;
+  let enabled = true;
+  let delayReads = false;
+  const revision = randomUUID();
+  const event = (type: number, eventTime = Date.now()) => ({
+    application_id: applicationId,
+    type,
+    guild_id: '456',
+    channel_id: '678',
+    member: { user: { id: '765' } },
+    id: ((BigInt(eventTime) - BigInt(1420070400000)) << BigInt(22)).toString(),
+    token: 'synthetic-interaction-token',
+    data: { id: '431', name: 'link', type: 1 },
+  });
+  const envelope = (value: object, timestamp = String(Math.floor(Date.now() / 1000))) => {
+    const bytes = Buffer.from(JSON.stringify(value));
+    return {
+      body: bytes.toString('base64'),
+      timestamp,
+      signature: sign(
+        null,
+        Buffer.concat([Buffer.from(timestamp), bytes]),
+        key.privateKey,
+      ).toString('hex'),
+    };
+  };
+  const submit = (body: ReturnType<typeof envelope>, service = discord, id = applicationId) =>
+    request(app)
+      .post('/control/' + id + '/interaction')
+      .set('Authorization', 'Bearer ' + service)
+      .send(body);
+  beforeAll(async () => {
+    mongo =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    await db.connect(mongo.getUri(), { autoIndex: false });
+    db.plugin((schema) => {
+      schema.pre(/^(find|count|distinct|update|save)/, async () => {
+        if (delayReads) await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+    });
+    createModels(db);
+    const applications = createDiscordApplicationStorage(db);
+    const guilds = createDiscordGuildStorage(db);
+    await tenantStorage.run({ tenantId }, async () => {
+      await db.models.User.collection.insertOne({ _id: actor, tenantId });
+      const configured = await applications.configure({
+        actorId: String(actor),
+        applicationId,
+        operationId: revision,
+        claimTtlMs: 60000,
+        credentials: {
+          botUserId: '22',
+          publicKey,
+          encryptedBotToken: 'encrypted',
+          encryptedClientSecret: 'encrypted',
+        },
+      });
+      if (!configured.ok) throw new Error(configured.code);
+      const installed = await guilds.connect({
+        actorId: String(actor),
+        applicationId,
+        applicationRevision: revision,
+        guildId: '456',
+        name: 'Guild',
+        operationId: randomUUID(),
+        claimTtlMs: 60000,
+      });
+      if (!installed.ok) throw new Error(installed.code);
+    });
+    const runtime = createDiscordIngressRuntime({
+      readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
+      serviceToken: () => discord,
+      slackToken: () => slack,
+      security: createDiscordApplicationLookup(db),
+      inbox: createDiscordInboxStorage.bind(null, db),
+      admission: createDiscordAdmissionLookup(db),
+      credentialKey: () => process.env.CREDS_KEY,
+    });
+    app.use(express.json());
+    app.get('/control/bootstrap', runtime.bootstrap);
+    app.post('/control/:applicationId/interaction', runtime.interaction);
+  }, 60000);
+  afterAll(async () => {
+    await db.disconnect();
+    await mongo?.stop();
+  });
+
+  it('authenticates the dedicated provider before signed ping or command admission', async () => {
+    expect(acceptsChannelServiceToken('Bearer ' + discord, slack)).toBe(false);
+    const ping = envelope({ application_id: applicationId, type: 1 });
+    await submit(ping, slack).expect(401);
+    await submit(ping).expect(200, { type: 1 });
+    await submit(ping, discord, '999').expect(401);
+    await submit(envelope({ type: 1, application_id: '999' })).expect(400);
+    await submit({ ...ping, body: Buffer.from('{}').toString('base64') }).expect(401);
+    await submit(envelope({ type: 1, application_id: applicationId }, '123')).expect(401);
+    enabled = false;
+    try {
+      await submit(ping).expect(404);
+    } finally {
+      enabled = true;
+    }
+  });
+
+  it.each([false, true])(
+    'acknowledges within the warm 200 ms Mongo latency budget (bound: %s)',
+    async (bound) => {
+      const channelId = bound ? '679' : '678';
+      if (bound) {
+        await tenantStorage.run({ tenantId }, async () => {
+          const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+          if (!guild) throw new Error('test installation missing');
+          const result = await createDiscordBindingStorage(db).assign({
+            applicationId,
+            installationId: guild.installationId,
+            guildId: '456',
+            externalChannelId: channelId,
+            agentId: 'agent',
+            actorId: String(actor),
+            operationId: randomUUID(),
+            applicationRevision: revision,
+            installationRevision: guild.revision,
+          });
+          expect(result.ok).toBe(true);
+        });
+      }
+      const send = () => submit(envelope({ ...event(2), channel_id: channelId }));
+      await send().expect(200);
+      delayReads = true;
+      try {
+        const start = Date.now();
+        await send().expect(200);
+        expect(Date.now() - start).toBeLessThan(2200);
+      } finally {
+        delayReads = false;
+        await db.models.DiscordInbox.collection.deleteMany({});
+      }
+    },
+  );
+
+  it('persists only verified guild interactions before an ephemeral acknowledgement and converges on replay', async () => {
+    const command = event(2, Date.now() + 1000);
+    const message = envelope(command);
+    await submit(message)
+      .set('X-Tenant-Id', 'wrong')
+      .expect(200, { type: 5, data: { flags: 64 } });
+    await submit(message).expect(200, { type: 5, data: { flags: 64 } });
+    await submit(envelope({ ...command, data: { ...command.data, name: 'status' } })).expect(409);
+    await submit(envelope({ ...event(2), guild_id: '999' })).expect(409);
+    await submit(envelope({ ...event(2), data: { type: 1, name: 'ask' } })).expect(400);
+    const rows = await db.models.DiscordInbox.collection.find({}).toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].tenantId).toBe(tenantId);
+    expect(JSON.stringify(rows)).not.toContain(command.token);
+    expect(JSON.parse(decryptV3(rows[0].encryptedPayload))).toMatchObject({
+      command: 'link',
+      commandId: '431',
+      token: command.token,
+      bindingRevision: null,
+      applicationRevision: revision,
+    });
+  });
+
+  it('admits a Confirm button click whose data.id is the integer component id Discord sends', async () => {
+    const click = {
+      ...event(3, Date.now() + 2000),
+      data: { component_type: 2, id: 2, custom_id: 'c'.repeat(43) },
+    };
+    await submit(envelope(click)).expect(200, { type: 5, data: { flags: 64 } });
+    const row = await db.models.DiscordInbox.collection.findOne({ eventId: click.id });
+    expect(JSON.parse(decryptV3(row?.encryptedPayload))).toMatchObject({
+      command: 'confirm',
+      reference: click.data.custom_id,
+    });
+  });
+});
