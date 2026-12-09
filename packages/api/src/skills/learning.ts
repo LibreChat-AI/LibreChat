@@ -126,12 +126,16 @@ export function resolveSkillLearningRun({
   req,
   agents,
   deps,
-  origin = {},
+  conversationId,
+  messageId,
 }: {
   req: ServerRequest;
+  /** The run's agents, primary first. */
   agents: ReadonlyArray<LearningAgent | null | undefined>;
   deps: SkillLearningDeps;
-  origin?: SkillWriteOrigin;
+  /** Recorded on revisions of reviewed writes. */
+  conversationId?: string;
+  messageId?: string;
 }): SkillLearningRun | undefined {
   const config = readConfig(req);
   if (!config.enabled) {
@@ -148,6 +152,7 @@ export function resolveSkillLearningRun({
   }
   let state = states.get(req);
   if (!state) {
+    const origin: SkillWriteOrigin = { conversationId, messageId, agentId: agents[0]?.id };
     state = { config, origin, temporary: isTemporaryTurn(req), ledger: new Map() };
     states.set(req, state);
   }

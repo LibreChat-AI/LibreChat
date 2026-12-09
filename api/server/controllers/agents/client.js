@@ -964,20 +964,6 @@ class AgentClient extends BaseClient {
    *
    * @param {string | undefined} streamId
    */
-  /** The request's skill learning gate (`resolveSkillLearningRun`); undefined when off. */
-  resolveSkillLearning(agents) {
-    return resolveSkillLearningRun({
-      req: this.options.req,
-      agents,
-      deps: getSkillLearningDeps(),
-      origin: {
-        conversationId: this.conversationId,
-        messageId: this.responseMessageId,
-        agentId: this.options.agent?.id,
-      },
-    });
-  }
-
   buildSteerWiring(streamId) {
     if (!streamId || !isSteeringSupported()) {
       return undefined;
@@ -4493,7 +4479,13 @@ class AgentClient extends BaseClient {
         agentsEConfig?.toolApproval?.enabled !== false,
       );
       const runGrant = grantExecution(getMCPRequestContext(this.options.req));
-      const skillLearning = this.resolveSkillLearning(topLevelAgents);
+      const skillLearning = resolveSkillLearningRun({
+        req: this.options.req,
+        agents: topLevelAgents,
+        deps: getSkillLearningDeps(),
+        conversationId: this.conversationId,
+        messageId: this.responseMessageId,
+      });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
@@ -5826,7 +5818,13 @@ class AgentClient extends BaseClient {
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
-        skillLearning: this.resolveSkillLearning(graphAgents),
+        skillLearning: resolveSkillLearningRun({
+          req: this.options.req,
+          agents: graphAgents,
+          deps: getSkillLearningDeps(),
+          conversationId: this.conversationId,
+          messageId: this.responseMessageId,
+        }),
         toolApprovalAllows: resolveRunToolApprovalAllows(
           agentsEConfig?.toolApproval,
           this.options.req?.resolvedConversation,
