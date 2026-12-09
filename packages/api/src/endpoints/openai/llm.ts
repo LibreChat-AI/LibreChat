@@ -1379,7 +1379,9 @@ export function getOpenAILLMConfig({
    * `promptCacheKey` on Chat Completions, so a key left in the kwargs is
    * overwritten with `undefined` and never sent.
    */
-  if (firstPartyEndpoint && typeof modelKwargs.prompt_cache_key === 'string') {
+  /** A whole-`modelKwargs` drop discards the raw controls too, so they are not promoted past it. */
+  const kwargsDropped = dropParams?.includes('modelKwargs') === true;
+  if (firstPartyEndpoint && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
     llmConfig.promptCacheKey = modelKwargs.prompt_cache_key;
     delete modelKwargs.prompt_cache_key;
   }
@@ -1407,7 +1409,11 @@ export function getOpenAILLMConfig({
    * undefined and no retention is sent at all, while still counting as a
    * parameter-supplied value that suppresses the endpoint default.
    */
-  if (firstPartyEndpoint && typeof modelKwargs.prompt_cache_retention === 'string') {
+  if (
+    firstPartyEndpoint &&
+    !kwargsDropped &&
+    typeof modelKwargs.prompt_cache_retention === 'string'
+  ) {
     llmConfig.promptCacheRetention =
       modelKwargs.prompt_cache_retention as typeof llmConfig.promptCacheRetention;
     delete modelKwargs.prompt_cache_retention;

@@ -2546,4 +2546,13 @@ describe('getOpenAILLMConfig prompt cache levers', () => {
       }).promptCacheRetention,
     ).toBeUndefined();
   });
+
+  it('does not promote a raw cache control past a whole-modelKwargs drop', () => {
+    const config = build({
+      addParams: { prompt_cache_retention: '24h', prompt_cache_key: 'pinned' },
+      dropParams: ['modelKwargs'],
+    });
+    expect(config.promptCacheRetention).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
 });
