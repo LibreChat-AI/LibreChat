@@ -1,0 +1,567 @@
+import { Types } from 'mongoose';
+import {
+  ResourceType,
+  PermissionBits,
+  ListingErrorCodes,
+  ListingCursorErrorCodes,
+} from 'librechat-data-provider';
+import type { ListingSort, ListingKind, ListingCursorErrorCode } from 'librechat-data-provider';
+import type { Model } from 'mongoose';
+import type { IListing, IUser, IListingVersion } from '~/types';
+import {
+  buildSearchTokenFilter,
+  LISTING_SEARCH_TOKEN_FIELDS,
+  scoreSearchMatch,
+} from '~/utils/search';
+
+/** Listings the caller's ACL grants are read for one walk; beyond this the newest are shown. */
+export const LISTING_SHARED_ID_CAP = 1000;
+/** Candidates a `q` search scores in memory. */
+export const LISTING_SEARCH_CANDIDATES = 500;
+/** Approved versions the detail view lists. */
+export const LISTING_VERSION_LIST_CAP = 50;
+/** Most promoted listings the rail shows. */
+export const LISTING_PROMOTED_CAP = 24;
+/**
+ * How far before a popular cursor's read the walk looks for listings whose install count rose.
+ * It covers clock disagreement and write latency; a listing inside it is at worst served twice,
+ * which the client drops.
+ */
+const RISE_MARGIN_MS = 5_000;
+/** Most listings one popular page serves again because they climbed past its cursor. */
+const CATCH_UP_LIMIT = 200;
+/**
+ * Cursor version. It is part of the ordering identity: bump it whenever an ordering's meaning
+ * changes, and cursors of the old version fail as `cursor_ordering_mismatch`.
+ */
+const CURSOR_VERSION = 1;
+
+/** The listing fields browse reads; never the source, the materialized server or search tokens. */
+const BROWSE_PROJECTION = {
+  kind: 1,
+  slug: 1,
+  ownerId: 1,
+  state: 1,
+  visibility: 1,
+  latestVersion: 1,
+  card: 1,
+  'stats.installs': 1,
+  promoted: 1,
+  promotedRank: 1,
+  publishedAt: 1,
+  createdAt: 1,
+  updatedAt: 1,
+} as const;
+
+export type ListingRow = Pick<
+  IListing,
+  | '_id'
+  | 'kind'
+  | 'slug'
+  | 'ownerId'
+  | 'state'
+  | 'visibility'
+  | 'latestVersion'
+  | 'card'
+  | 'promoted'
+  | 'promotedRank'
+  | 'publishedAt'
+  | 'createdAt'
+  | 'updatedAt'
+> & { stats: { installs: number } };
+
+type Principal = { principalType: string; principalId?: string | Types.ObjectId };
+type Fail = { ok: false; error: { code: ListingCursorErrorCode } };
+
+export interface BrowseListingsParams {
+  viewerId: string;
+  principals: Principal[];
+  sort: ListingSort;
+  limit: number;
+  kind?: ListingKind;
+  category?: string;
+  q?: string;
+  cursor?: string;
+  shared?: boolean;
+  mine?: boolean;
+}
+
+export type BrowseListingsResult =
+  | { ok: true; value: { items: ListingRow[]; nextCursor: string | null; truncated: boolean } }
+  | Fail;
+
+export interface ListingViewer {
+  userId: string;
+  principals: () => Promise<Principal[]>;
+  /** Evaluated only when owner, tenant visibility and ACL do not already decide. */
+  canManage: () => Promise<boolean>;
+}
+
+export type ListingDetailRecord = {
+  listing: ListingRow;
+  version: Pick<
+    IListingVersion,
+    | 'version'
+    | 'createdAt'
+    | 'changelog'
+    | 'payload'
+    | 'capabilities'
+    | 'requires'
+    | 'approvedTools'
+  > | null;
+  versions: Array<Pick<IListingVersion, 'version' | 'createdAt' | 'changelog'>>;
+};
+
+export type ListingDetailResult =
+  | { ok: true; value: ListingDetailRecord }
+  | { ok: false; error: { code: typeof ListingErrorCodes.NOT_FOUND } };
+
+export interface ListingBrowseDeps {
+  findAccessibleResources: (
+    principals: Principal[],
+    resourceType: string,
+    requiredPermBit: number,
+    resourceIds?: Types.ObjectId[],
+  ) => Promise<Types.ObjectId[]>;
+}
+
+/** Where a branch's walk stopped: the sort key and `_id` of the last row it served. */
+interface Position {
+  k: number;
+  id: string;
+}
+
+interface Cursor {
+  v: number;
+  /** The ordering that served the page: `newest`, `popular`, `relevance` or `mine`, plus `:shared`. */
+  o: string;
+  a?: Position | null;
+  b?: Position | null;
+  /** `relevance` only: rows already served. */
+  off?: number;
+  /** `popular` only: when the issuing page started reading, in epoch milliseconds. */
+  at?: number;
+}
+
+const SORT_FIELD = {
+  newest: 'publishedAt',
+  popular: 'stats.installs',
+  mine: 'updatedAt',
+} as const;
+type WalkOrder = keyof typeof SORT_FIELD;
+
+function keyOf(order: WalkOrder, row: ListingRow): number {
+  if (order === 'popular') {
+    return row.stats?.installs ?? 0;
+  }
+  const date = order === 'newest' ? row.publishedAt : row.updatedAt;
+  return date ? new Date(date).getTime() : 0;
+}
+
+/** Descending by key, then by `_id`: ObjectId hex strings of equal length compare bytewise. */
+function compareRows(order: WalkOrder, a: ListingRow, b: ListingRow): number {
+  const diff = keyOf(order, b) - keyOf(order, a);
+  if (diff !== 0) {
+    return diff;
+  }
+  const left = a._id.toString();
+  const right = b._id.toString();
+  if (left === right) {
+    return 0;
+  }
+  return left < right ? 1 : -1;
+}
+
+function afterPosition(order: WalkOrder, pos: Position): Record<string, unknown> {
+  const field = SORT_FIELD[order];
+  const value = order === 'popular' ? pos.k : new Date(pos.k);
+  const id = new Types.ObjectId(pos.id);
+  return { $or: [{ [field]: { $lt: value } }, { [field]: value, _id: { $lt: id } }] };
+}
+
+/** Everything a popular cursor has already walked past, for rows that rose since. */
+function atOrBeforePosition(pos: Position): Record<string, unknown> {
+  return {
+    $or: [
+      { 'stats.installs': { $gt: pos.k } },
+      { 'stats.installs': pos.k, _id: { $lte: new Types.ObjectId(pos.id) } },
+    ],
+  };
+}
+
+function isPosition(value: unknown): value is Position | null | undefined {
+  if (value == null) {
+    return true;
+  }
+  const pos = value as Position;
+  return (
+    typeof pos.k === 'number' &&
+    Number.isFinite(pos.k) &&
+    typeof pos.id === 'string' &&
+    /^[0-9a-f]{24}$/i.test(pos.id)
+  );
+}
+
+function encodeCursor(cursor: Cursor): string {
+  return Buffer.from(JSON.stringify(cursor)).toString('base64url');
+}
+
+type Decoded = { ok: true; cursor: Cursor | null } | Fail;
+
+/** A cursor naming another ordering or version is a mismatch; an unreadable one is invalid. */
+function decodeCursor(raw: string | undefined, ordering: string): Decoded {
+  if (!raw) {
+    return { ok: true, cursor: null };
+  }
+  let parsed: Cursor;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    return { ok: false, error: { code: ListingCursorErrorCodes.INVALID } };
+  }
+  if (
+    parsed == null ||
+    typeof parsed !== 'object' ||
+    typeof parsed.o !== 'string' ||
+    typeof parsed.v !== 'number'
+  ) {
+    return { ok: false, error: { code: ListingCursorErrorCodes.INVALID } };
+  }
+  if (parsed.v !== CURSOR_VERSION || parsed.o !== ordering) {
+    return { ok: false, error: { code: ListingCursorErrorCodes.ORDERING_MISMATCH } };
+  }
+  const offsetOk = parsed.off === undefined || (Number.isInteger(parsed.off) && parsed.off >= 0);
+  const atOk = parsed.at === undefined || Number.isFinite(parsed.at);
+  if (!isPosition(parsed.a) || !isPosition(parsed.b) || !offsetOk || !atOk) {
+    return { ok: false, error: { code: ListingCursorErrorCodes.INVALID } };
+  }
+  return { ok: true, cursor: parsed };
+}
+
+export interface ListingBrowseMethods {
+  browseListings: (params: BrowseListingsParams) => Promise<BrowseListingsResult>;
+  getPromotedListings: () => Promise<ListingRow[]>;
+  getListingDetail: (slug: string, viewer: ListingViewer) => Promise<ListingDetailResult>;
+  getListingAuthors: (
+    ownerIds: ReadonlyArray<string | Types.ObjectId>,
+  ) => Promise<Map<string, { name?: string; username?: string }>>;
+}
+
+type VersionRow = NonNullable<ListingDetailRecord['version']> & { _id: Types.ObjectId };
+
+export function createListingBrowseMethods(
+  mongoose: typeof import('mongoose'),
+  deps: ListingBrowseDeps,
+): ListingBrowseMethods {
+  const Listing = () => mongoose.models.Listing as Model<IListing>;
+
+  const run = (filter: Record<string, unknown>, order: WalkOrder, size: number) =>
+    Listing()
+      .find(filter, BROWSE_PROJECTION)
+      .sort({ [SORT_FIELD[order]]: -1, _id: -1 })
+      .limit(size)
+      .lean<ListingRow[]>();
+
+  /** The caller's viewable listing ids, newest created first, capped. */
+  async function viewableIds(principals: Principal[]) {
+    const found = await deps.findAccessibleResources(
+      principals,
+      ResourceType.LISTING,
+      PermissionBits.VIEW,
+    );
+    const truncated = found.length > LISTING_SHARED_ID_CAP;
+    const ids = truncated
+      ? [...found]
+          .sort((a, b) => (a.toString() < b.toString() ? 1 : -1))
+          .slice(0, LISTING_SHARED_ID_CAP)
+      : found;
+    return { ids, truncated };
+  }
+
+  /**
+   * One page of browse. Branch A walks the tenant-visible published listings on the browse
+   * indexes; Branch B walks the published listings the caller's ACL grants VIEW on. Each fetches
+   * `limit + 1` after its own cursor position, and the two merge by sort key and `_id`. Because
+   * both are cut by the same order, a row in the merged top `limit` that belongs to both
+   * branches is always inside both fetched prefixes, so deduping the page never repeats a row
+   * on the next one.
+   */
+  async function browseListings(params: BrowseListingsParams): Promise<BrowseListingsResult> {
+    const { viewerId, principals, limit, sort } = params;
+    const search = params.q?.trim() ? params.q.trim() : undefined;
+    const tokenFilter = search
+      ? buildSearchTokenFilter(LISTING_SEARCH_TOKEN_FIELDS, search)
+      : undefined;
+    if (search && !tokenFilter) {
+      return { ok: true, value: { items: [], nextCursor: null, truncated: false } };
+    }
+    const filters: Record<string, unknown> = {
+      ...(params.kind && { kind: params.kind }),
+      ...(params.category && { 'card.category': params.category }),
+      ...tokenFilter,
+    };
+    const suffix = params.shared ? ':shared' : '';
+    const ordering = params.mine ? 'mine' : `${search ? 'relevance' : sort}${suffix}`;
+    const decoded = decodeCursor(params.cursor, ordering);
+    if (!decoded.ok) {
+      return decoded;
+    }
+    const cursor = decoded.cursor;
+    const owner = new Types.ObjectId(viewerId);
+
+    if (params.mine) {
+      const rows = await run(
+        {
+          ownerId: owner,
+          ...filters,
+          ...(cursor?.a && afterPosition('mine', cursor.a)),
+        },
+        'mine',
+        limit + 1,
+      );
+      const items = rows.slice(0, limit);
+      const last = items[items.length - 1];
+      const nextCursor =
+        rows.length > limit && last
+          ? encodeCursor({
+              v: CURSOR_VERSION,
+              o: ordering,
+              a: { k: keyOf('mine', last), id: last._id.toString() },
+            })
+          : null;
+      return { ok: true, value: { items, nextCursor, truncated: false } };
+    }
+
+    const published = { state: 'published', ...filters };
+    const order: WalkOrder = sort === 'popular' ? 'popular' : 'newest';
+    const size = search ? LISTING_SEARCH_CANDIDATES : limit + 1;
+    const branchA = (pos?: Position | null) =>
+      params.shared
+        ? Promise.resolve([] as ListingRow[])
+        : run(
+            { ...published, visibility: 'tenant', ...(pos && afterPosition(order, pos)) },
+            order,
+            size,
+          );
+
+    const [rowsA, shared] = await Promise.all([
+      branchA(search ? null : cursor?.a),
+      viewableIds(principals),
+    ]);
+    const rowsB =
+      shared.ids.length === 0
+        ? []
+        : await run(
+            {
+              ...published,
+              _id: { $in: shared.ids },
+              ...(params.shared && { ownerId: { $ne: owner } }),
+              ...(!search && cursor?.b && afterPosition(order, cursor.b)),
+            },
+            order,
+            size,
+          );
+
+    const pool = new Map<string, ListingRow>();
+    const fromA = new Set<string>();
+    const fromB = new Set<string>();
+    for (const [rows, mark] of [
+      [rowsA, fromA],
+      [rowsB, fromB],
+    ] as const) {
+      for (const row of rows) {
+        const id = row._id.toString();
+        mark.add(id);
+        pool.set(id, row);
+      }
+    }
+
+    if (search) {
+      const scored = [...pool.values()]
+        .map((row) => ({
+          row,
+          score: scoreSearchMatch([row.card.name, ...row.card.tags], search),
+        }))
+        .sort((x, y) => y.score - x.score || compareRows(order, x.row, y.row));
+      const offset = cursor?.off ?? 0;
+      const items = scored.slice(offset, offset + limit).map((entry) => entry.row);
+      const more = scored.length > offset + limit;
+      return {
+        ok: true,
+        value: {
+          items,
+          nextCursor: more
+            ? encodeCursor({ v: CURSOR_VERSION, o: ordering, off: offset + limit })
+            : null,
+          truncated: shared.truncated,
+        },
+      };
+    }
+
+    const caughtUp = new Set<string>();
+    const furthest = [cursor?.a, cursor?.b]
+      .filter((pos): pos is Position => pos != null)
+      .sort((x, y) => x.k - y.k || (x.id < y.id ? -1 : 1))[0];
+    if (order === 'popular' && cursor?.at != null && furthest) {
+      const rose = await Listing()
+        .find(
+          {
+            ...published,
+            updatedAt: { $gte: new Date(cursor.at - RISE_MARGIN_MS) },
+            $and: [
+              atOrBeforePosition(furthest),
+              {
+                $or: [
+                  ...(params.shared ? [] : [{ visibility: 'tenant' }]),
+                  { _id: { $in: shared.ids } },
+                ],
+              },
+            ],
+          },
+          BROWSE_PROJECTION,
+        )
+        .sort({ 'stats.installs': -1, _id: -1 })
+        .limit(CATCH_UP_LIMIT)
+        .lean<ListingRow[]>();
+      for (const row of rose) {
+        const id = row._id.toString();
+        if (!pool.has(id)) {
+          pool.set(id, row);
+          caughtUp.add(id);
+        }
+      }
+    }
+
+    /* Rows served again for climbing past the cursor ride on top of the page: they never take a
+       slot from the walk, so every page still advances. */
+    const merged = [...pool.values()]
+      .filter((row) => !caughtUp.has(row._id.toString()))
+      .sort((x, y) => compareRows(order, x, y));
+    const walked = merged.slice(0, limit);
+    const more = merged.length > limit;
+    const items = [...walked, ...[...caughtUp].map((id) => pool.get(id) as ListingRow)].sort(
+      (x, y) => compareRows(order, x, y),
+    );
+    const advance = (set: Set<string>, previous?: Position | null) => {
+      const last = [...walked].reverse().find((row) => set.has(row._id.toString()));
+      return last ? { k: keyOf(order, last), id: last._id.toString() } : (previous ?? null);
+    };
+    const nextCursor = more
+      ? encodeCursor({
+          v: CURSOR_VERSION,
+          o: ordering,
+          a: advance(fromA, cursor?.a),
+          b: advance(fromB, cursor?.b),
+          ...(order === 'popular' && { at: Date.now() }),
+        })
+      : null;
+    return { ok: true, value: { items, nextCursor, truncated: shared.truncated } };
+  }
+
+  /** Published promoted listings visible to the whole tenant, in rank order. */
+  async function getPromotedListings(): Promise<ListingRow[]> {
+    return Listing()
+      .find({ state: 'published', promoted: true, visibility: 'tenant' }, BROWSE_PROJECTION)
+      .sort({ promotedRank: 1, _id: 1 })
+      .limit(LISTING_PROMOTED_CAP)
+      .lean<ListingRow[]>();
+  }
+
+  /**
+   * A listing by slug with its latest approved version and the approved version list. A listing
+   * a caller may not see is `LISTING_NOT_FOUND`, the same as one that does not exist: its owner,
+   * a published tenant-visible listing, an ACL VIEW holder or a moderator may see it. At most
+   * three queries: the listing, then the version list and the access check in parallel.
+   */
+  async function getListingDetail(
+    slug: string,
+    viewer: ListingViewer,
+  ): Promise<ListingDetailResult> {
+    const notFound = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
+    const listing = await Listing()
+      .findOne({ slug }, { ...BROWSE_PROJECTION, latestVersionId: 1 })
+      .lean<ListingRow & { latestVersionId?: Types.ObjectId }>();
+    if (!listing) {
+      return notFound;
+    }
+    const open =
+      listing.ownerId.toString() === viewer.userId ||
+      (listing.state === 'published' && listing.visibility === 'tenant');
+    const Version = mongoose.models.ListingVersion as Model<IListingVersion>;
+    const [versions, allowed] = await Promise.all([
+      Version.find(
+        { listingId: listing._id, 'review.state': 'approved' },
+        {
+          version: 1,
+          createdAt: 1,
+          changelog: 1,
+          payload: 1,
+          capabilities: 1,
+          requires: 1,
+          approvedTools: 1,
+        },
+      )
+        .sort({ version: -1 })
+        .limit(LISTING_VERSION_LIST_CAP)
+        .lean<VersionRow[]>(),
+      open
+        ? true
+        : (async () => {
+            const [granted, manage] = await Promise.all([
+              viewer
+                .principals()
+                .then((principals) =>
+                  deps.findAccessibleResources(
+                    principals,
+                    ResourceType.LISTING,
+                    PermissionBits.VIEW,
+                    [listing._id],
+                  ),
+                ),
+              viewer.canManage(),
+            ]);
+            return granted.length > 0 || manage;
+          })(),
+    ]);
+    if (!allowed) {
+      return notFound;
+    }
+    const { latestVersionId, ...row } = listing;
+    const latest =
+      versions.find((entry) => latestVersionId && entry._id?.equals(latestVersionId)) ??
+      versions[0] ??
+      null;
+    return {
+      ok: true,
+      value: {
+        listing: row,
+        version: latest,
+        versions: versions.map(({ version, createdAt, changelog }) => ({
+          version,
+          createdAt,
+          changelog,
+        })),
+      },
+    };
+  }
+
+  /** One batched read of author names for a page. */
+  async function getListingAuthors(
+    ownerIds: ReadonlyArray<string | Types.ObjectId>,
+  ): Promise<Map<string, { name?: string; username?: string }>> {
+    const unique = [...new Set(ownerIds.map(String))];
+    if (unique.length === 0) {
+      return new Map();
+    }
+    const User = mongoose.models.User as Model<IUser>;
+    const users = await User.find(
+      { _id: { $in: unique.map((id) => new Types.ObjectId(id)) } },
+      { name: 1, username: 1 },
+    ).lean<Array<{ _id: Types.ObjectId; name?: string; username?: string }>>();
+    return new Map(
+      users.map((user) => [user._id.toString(), { name: user.name, username: user.username }]),
+    );
+  }
+
+  return { browseListings, getPromotedListings, getListingDetail, getListingAuthors };
+}
