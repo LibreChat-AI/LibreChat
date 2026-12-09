@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { Constants, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, isAgentsEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
@@ -401,7 +401,7 @@ function runsTarget(
     return conversation.agent_id === agentId;
   }
   const { endpoint } = conversation;
-  return endpoint != null && !isAgentsEndpoint(endpoint) && !isAssistantsEndpoint(endpoint);
+  return endpoint != null && !isAgentsEndpoint(endpoint) && !isRetiredEndpoint(endpoint);
 }
 
 function timestamp(message: IMessage): number {

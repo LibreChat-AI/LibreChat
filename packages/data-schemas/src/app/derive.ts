@@ -3,6 +3,7 @@ import {
   AgentCapabilities,
   BASE_ONLY_CONFIG_PATHS,
   normalizeEndpointName,
+  isRetiredEndpoint,
   materializeModelSpecEndpoints,
 } from 'librechat-data-provider';
 import type {
@@ -14,7 +15,6 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '~/types';
 import { readConfigEntryTombstone, getConfigTombstoneSegments } from './collections';
-import { azureAssistantsDefaults, assistantsConfigSetup } from './assistants';
 import { getAtPath, isPlainRecord, isSegmentPrefix } from './paths';
 import { resolveServedAzureGroups } from './azure';
 import { validateVertexConfig } from './vertex';
@@ -37,9 +37,7 @@ export interface ConfigDerivation {
    */
   expandCustomEndpoint?: (endpoint: TEndpoint) => TEndpoint;
   /**
-   * Whether the merge derives the Azure endpoint (the `groupMap`, model lists and assistant
-   * models a layer's `groups` resolve to), Vertex AI (`endpoints.anthropic.vertexConfig` and the
-   * models it serves) and the Azure Assistants endpoint again from what the layers write
+   * Whether the merge derives the Azure endpoint and Vertex AI model mappings from what the layers write
    * (`CONFIG_REDERIVE_ENDPOINTS`). Without it, those overrides stay inert. Writes are checked
    * either way.
    */
@@ -133,7 +131,7 @@ function isUsableVertex(vertex: unknown): boolean {
 
 /** Whether a model spec's endpoint is one the runtime serves (`processModelSpecs`'s rule). */
 function isKnownSpecEndpoint(endpoint: string, customEndpoints: ReadonlySet<string>): boolean {
-  if (endpoint === EModelEndpoint.custom) {
+  if (endpoint === EModelEndpoint.custom || isRetiredEndpoint(endpoint)) {
     return false;
   }
   return (
@@ -491,34 +489,6 @@ function deriveAgentCapabilities(merged: AppConfig, raw: JsonRecord): AppConfig 
 }
 
 /**
- * The Azure Assistants endpoint derived again, as `loadEndpoints` derives it: its defaults while
- * the merged Azure endpoint turns `assistants` on, the YAML-shaped `endpoints.azureAssistants`
- * over them, and nothing when neither is left. One that does not parse stays as merged.
- */
-function deriveAzureAssistants(merged: AppConfig, raw: JsonRecord, principals: string): AppConfig {
-  const assistantsOn = Boolean(merged.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants);
-  let next: JsonRecord | undefined = assistantsOn ? azureAssistantsDefaults() : undefined;
-  if (getAtPath(raw, [ENDPOINTS, EModelEndpoint.azureAssistants]) !== undefined) {
-    try {
-      next = assistantsConfigSetup(
-        raw as Partial<TCustomConfig>,
-        EModelEndpoint.azureAssistants,
-        next,
-      ) as JsonRecord;
-    } catch {
-      logger.warn(
-        `[mergeConfigOverrides] Keeping endpoints.azureAssistants as merged for ${principals}: it does not parse`,
-      );
-      return merged;
-    }
-  }
-  if (next === undefined && merged.endpoints?.[EModelEndpoint.azureAssistants] === undefined) {
-    return merged;
-  }
-  return setEndpoint(merged, EModelEndpoint.azureAssistants, next);
-}
-
-/**
  * The model specs served without those whose endpoint the YAML-shaped config the layers leave
  * (`raw`) does not configure, by the rule startup leaves out librechat.yaml's
  * ({@link isKnownSpecEndpoint}, after inferring an agent spec's endpoint): a tombstone of
@@ -557,7 +527,7 @@ function deriveServedSpecs(merged: AppConfig, raw: JsonRecord, principals: strin
 /**
  * The derivations that follow a merge, for what its layers touched: custom endpoint parameters
  * (with `expandCustomEndpoint`), the model specs whose endpoint is still configured, the agents
- * endpoint's memory capability, and (with `rederiveEndpoints`) the Azure Assistants endpoint.
+ * endpoint's memory capability.
  * Untouched parts stay as merged.
  */
 export function rederiveMergedConfig(params: {
@@ -581,13 +551,6 @@ export function rederiveMergedConfig(params: {
     touchesConfig(touches, [ENDPOINTS, EModelEndpoint.agents])
   ) {
     merged = deriveAgentCapabilities(merged, raw);
-  }
-  if (
-    derivation.rederiveEndpoints === true &&
-    (touchesConfig(touches, [ENDPOINTS, EModelEndpoint.azureOpenAI]) ||
-      touchesConfig(touches, [ENDPOINTS, EModelEndpoint.azureAssistants]))
-  ) {
-    merged = deriveAzureAssistants(merged, raw, principals);
   }
   return merged;
 }

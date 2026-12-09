@@ -108,7 +108,9 @@ function ImportConversations() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="import-conversation-label">{localize('com_ui_import_conversation_info')}</Label>
+      <Label variant="row" id="import-conversation-label">
+        {localize('com_ui_import_conversation_info')}
+      </Label>
       <Button
         variant="outline"
         onClick={handleImportClick}

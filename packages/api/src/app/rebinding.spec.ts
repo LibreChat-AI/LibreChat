@@ -1449,8 +1449,6 @@ describe('createSecretRebindingGuard', () => {
             groupMap: { east: { ...yamlGroup } },
             modelGroupMap: { 'gpt-4o': { group: 'east' } },
             modelNames: ['gpt-4o'],
-            assistantModels: [],
-            assistantGroups: [],
           },
         },
       } as unknown as AppConfig;

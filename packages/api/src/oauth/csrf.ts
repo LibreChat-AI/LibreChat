@@ -215,8 +215,9 @@ export function setOAuthCsrfCookie(
   flowId: string,
   cookiePath: string,
   maxAge: number = OAUTH_CSRF_MAX_AGE,
+  name: string = OAUTH_CSRF_COOKIE,
 ): void {
-  res.cookie(OAUTH_CSRF_COOKIE, generateOAuthCsrfToken(flowId), {
+  res.cookie(name, generateOAuthCsrfToken(flowId), {
     httpOnly: true,
     secure: shouldUseSecureCookie(),
     sameSite: 'lax',
@@ -234,14 +235,19 @@ export function validateOAuthCsrf(
   res: Response,
   flowId: string,
   cookiePath: string,
+  name: string = OAUTH_CSRF_COOKIE,
 ): boolean {
-  res.clearCookie(OAUTH_CSRF_COOKIE, { path: getOAuthCookiePath(cookiePath) });
-  return matchesOAuthCsrf(req, flowId);
+  res.clearCookie(name, { path: getOAuthCookiePath(cookiePath) });
+  return matchesOAuthCsrf(req, flowId, name);
 }
 
 /** Checks the binding without issuing a cookie mutation. */
-export function matchesOAuthCsrf(req: Request, flowId: string): boolean {
-  const cookie = (req.cookies as Record<string, string> | undefined)?.[OAUTH_CSRF_COOKIE];
+export function matchesOAuthCsrf(
+  req: Request,
+  flowId: string,
+  name: string = OAUTH_CSRF_COOKIE,
+): boolean {
+  const cookie = (req.cookies as Record<string, string> | undefined)?.[name];
   if (typeof cookie !== 'string' || !cookie) {
     return false;
   }

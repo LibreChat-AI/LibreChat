@@ -44,21 +44,23 @@ export function createStorageAtomWithEffect<T>(
 }
 
 /**
- * Create a SyncStorage adapter that reads/writes to localStorage but does NOT
+ * Create a SyncStorage adapter that reads/writes to the chosen browser storage but does NOT
  * subscribe to browser `storage` events. This prevents cross-tab synchronization
  * for atoms where each tab should maintain independent state.
  *
  * Use this for atoms that represent per-tab working state (e.g., favorites toggle,
  * MCP server selections) rather than user preferences.
  */
-export function createTabIsolatedStorage<Value>(): SyncStorage<Value> {
+export function createTabIsolatedStorage<Value>(
+  storage: 'localStorage' | 'sessionStorage' = 'localStorage',
+): SyncStorage<Value> {
   return {
     getItem(key: string, initialValue: Value): Value {
       if (typeof window === 'undefined') {
         return initialValue;
       }
       try {
-        const stored = localStorage.getItem(key);
+        const stored = window[storage].getItem(key);
         if (stored === null) {
           return initialValue;
         }
@@ -72,7 +74,7 @@ export function createTabIsolatedStorage<Value>(): SyncStorage<Value> {
         return;
       }
       try {
-        localStorage.setItem(key, JSON.stringify(newValue));
+        window[storage].setItem(key, JSON.stringify(newValue));
       } catch {
         // quota exceeded or other write error — silently ignore
       }
@@ -82,7 +84,7 @@ export function createTabIsolatedStorage<Value>(): SyncStorage<Value> {
         return;
       }
       try {
-        localStorage.removeItem(key);
+        window[storage].removeItem(key);
       } catch {
         // silently ignore
       }
@@ -92,15 +94,19 @@ export function createTabIsolatedStorage<Value>(): SyncStorage<Value> {
 }
 
 /**
- * Create an atom with localStorage persistence that does NOT sync across tabs.
+ * Create a persisted atom that does NOT sync across tabs.
  * Parallels `createStorageAtom` but uses tab-isolated storage.
  *
- * @param key - localStorage key
+ * @param key - browser storage key
  * @param defaultValue - default value if no saved value exists
- * @returns Jotai atom with localStorage persistence, isolated per tab
+ * @param storage - defaults to localStorage; use sessionStorage to isolate persisted data by tab
  */
-export function createTabIsolatedAtom<T>(key: string, defaultValue: T) {
-  return atomWithStorage<T>(key, defaultValue, createTabIsolatedStorage<T>(), {
+export function createTabIsolatedAtom<T>(
+  key: string,
+  defaultValue: T,
+  storage?: 'localStorage' | 'sessionStorage',
+) {
+  return atomWithStorage<T>(key, defaultValue, createTabIsolatedStorage<T>(storage), {
     getOnInit: true,
   });
 }

@@ -7,7 +7,6 @@ export interface IAction extends Document {
   type: string;
   settings?: unknown;
   agent_id?: string;
-  assistant_id?: string;
   metadata: {
     api_key?: string;
     auth: {
@@ -37,6 +36,5 @@ export interface IAction extends Document {
 export interface ActionQuery {
   actionId?: OneOrMany<string>;
   agentId?: OneOrMany<string>;
-  assistantId?: OneOrMany<string>;
   user?: string;
 }

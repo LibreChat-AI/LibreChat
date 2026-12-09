@@ -28,20 +28,11 @@ const getAvailableTools = async (req, res) => {
       toolDefinitions = appConfig.availableTools;
     }
 
-    /**
-     * `getAvailableTools` serves BOTH tool dialogs — /api/agents/tools and
-     * /api/assistants/tools. Tools flagged `agentsOnly` in the manifest (e.g.
-     * ask_user_question, which pauses an agents run via a LangGraph interrupt)
-     * cannot work on the assistants runtime: it executes tools directly with no
-     * run to pause and no resume surface, so attaching one there guarantees a
-     * permanent tool error. Scope them out of the assistants listing by route.
-     */
     const toolsOutput = listAvailableTools({
       manifest: availableTools,
       toolkits,
       toolDefinitions,
       githubCompare: appConfig?.githubCompare,
-      forAssistants: req.baseUrl?.includes('/assistants') === true,
     });
 
     res.status(200).json(toolsOutput);

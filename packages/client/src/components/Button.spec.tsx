@@ -454,5 +454,11 @@ describe('Button', () => {
     expect(cn(buttonVariants({ size: 'bare' }))).toContain('p-0');
     expect(cn(buttonVariants({ variant: 'link-accent' }))).toContain('text-accent-primary');
     expect(cn(buttonVariants({ variant: 'hyperlink' }))).toContain('text-link');
+    const alertAction = cn(buttonVariants({ variant: 'alert-action' }));
+    expect(alertAction).toContain('text-current');
+    expect(alertAction).toContain('h-auto');
+    expect(alertAction).toContain('p-0');
+    expect(alertAction).not.toContain('h-theme-button');
+    expect(alertAction).not.toContain('py-2');
   });
 });

@@ -67,7 +67,7 @@ const CONFIG_SECRET_FIELDS: readonly ConfigSecretField[] = (
     { path: 'webSearch.keenableApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.jinaApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.cohereApiKey', allowEnvPlaceholder: true, opaque: true },
-    /** No runtime reader yet (`secrets.runtime.spec.ts`), so not known to be read as is. */
+    /** Redact credentials in historical config documents. Neither path has a runtime reader. */
     { path: 'endpoints.assistants.apiKey', allowEnvPlaceholder: true },
     { path: 'endpoints.azureAssistants.apiKey', allowEnvPlaceholder: true },
   ] satisfies ConfigSecretFieldInput[]

@@ -23,7 +23,6 @@ export function createMessagesHost(overrides: Partial<MessagesHost> = {}): Messa
     useAutoScroll: () => false,
     useIsCompactionCovered: () => false,
     useConversationMessages: () => undefined,
-    useAssistant: () => undefined,
     useGetAddedConvo: () => () => null,
     useStreamedAttachments: () => undefined,
     useMessageFeedback: () => () => undefined,

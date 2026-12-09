@@ -1,12 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UIResourceRenderer as LegacyUIResourceRenderer } from '@mcp-ui/client';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
 import UIResourceRenderer from '../Renderer';
 
+/** The SDK renders raw HTML as an inline iframe, so its stand-in may sit inside a paragraph too. */
 jest.mock('@mcp-ui/client', () => ({
   UIResourceRenderer: jest.fn(({ resource, onUIAction }) => (
-    <div
+    <iframe
+      title={resource.uri}
       data-testid="legacy-ui-resource"
       data-mime-type={resource.mimeType}
       onClick={() => onUIAction?.({ type: 'prompt', payload: { prompt: mockPrompt } })}
@@ -51,6 +53,8 @@ describe('UIResourceRenderer', () => {
   it('loads several resources inside a paragraph without invalid markup or announcements', async () => {
     /** The lazy component keeps its module once resolved, so only the first render in this file can see it pending. */
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const nestingWarnings = () =>
+      consoleError.mock.calls.filter(([message]) => String(message).includes('validateDOMNesting'));
     const resources = ['first', 'second', 'third'].map(
       (id): UIResource => ({
         resourceId: id,
@@ -74,14 +78,19 @@ describe('UIResourceRenderer', () => {
     expect(screen.getAllByText('Loading interactive view...')).toHaveLength(3);
     expect(mockLegacyRenderer).not.toHaveBeenCalled();
     /** A paragraph cannot hold a block element, and React says so when a fallback is one. */
-    expect(
-      consoleError.mock.calls.filter(([message]) => String(message).includes('validateDOMNesting')),
-    ).toEqual([]);
+    expect(nestingWarnings()).toEqual([]);
     /** The viewer opened none of these, so a single load must not announce itself once per resource. */
     expect(screen.queryAllByRole('status')).toHaveLength(0);
 
-    expect(await screen.findAllByTestId('legacy-ui-resource')).toHaveLength(3);
+    /**
+     * The mocked SDK chunk settles through promise callbacks alone, so they have all run by the
+     * next task; inside `act`, React then commits the revealed boundaries before it returns.
+     */
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+    expect(screen.getAllByTestId('legacy-ui-resource')).toHaveLength(3);
     expect(screen.queryByText('Loading interactive view...')).not.toBeInTheDocument();
+    expect(nestingWarnings()).toEqual([]);
   });
 
   it.each([

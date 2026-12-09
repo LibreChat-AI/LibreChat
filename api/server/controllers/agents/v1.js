@@ -34,7 +34,7 @@ const {
   stripFileIdsFromToolResources,
   inspectContent,
   inspectContentWithTraversal,
-  extractAssistantActionContent,
+  extractActionContent,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -156,7 +156,7 @@ const blockFilteredActionContent = (req, res, actions) => {
   });
   let traversalError;
   for (const action of filterableActions) {
-    const inspection = inspectContentWithTraversal(() => extractAssistantActionContent(action), {
+    const inspection = inspectContentWithTraversal(() => extractActionContent(action), {
       filters,
     });
     if (inspection.finding != null) {

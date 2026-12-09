@@ -238,6 +238,7 @@ const deepseekModels = {
   'deepseek-v3.2': 163840,
   'deepseek-v3.2-speciale': 131072,
   'deepseek-v4': 1048576,
+  'deepseek-flash': 1048576,
   'deepseek-v4-flash': 1048576,
   'deepseek-v4-pro': 1048576,
 };

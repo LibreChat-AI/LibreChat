@@ -14,7 +14,6 @@ const sidebarFields = [
   'modelLabel',
   'chatGptLabel',
   'agent_id',
-  'assistant_id',
   'spec',
   'iconURL',
   'user',

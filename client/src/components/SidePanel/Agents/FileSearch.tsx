@@ -131,7 +131,7 @@ function FileSearch({
     <div className="w-full">
       {showHeader && (
         <SectionHeader
-          title={localize('com_assistants_file_search')}
+          title={localize('com_ui_tool_name_file_search')}
           info={localize('com_agents_file_search_info')}
         />
       )}

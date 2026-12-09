@@ -259,6 +259,34 @@ test.describe('workspace sections', () => {
     }
   });
 
+  test('hiding the version history pane from the keyboard keeps focus on its toggle when the form turns two columns @scenario:agent-editor-history-toggle-keeps-focus', async ({
+    page,
+  }) => {
+    /** One column with the pane open, two once it is put away: the toggle moves headings. */
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await preferWorkspace(page);
+    await page.goto('/c/new', { timeout: 10000 });
+    const auth = await getAccessToken(page);
+    const name = `History focus ${token6()}`;
+    let id = '';
+    try {
+      id = await createAgent(page, auth, name);
+      await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
+      const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
+      const show = page.getByRole('button', { name: 'Show version history', exact: true });
+
+      await expect(hide).toBeVisible({ timeout: 30000 });
+      await hide.focus();
+      await page.keyboard.press('Enter');
+      await expect(show).toBeFocused();
+
+      await page.keyboard.press('Enter');
+      await expect(hide).toBeFocused();
+    } finally {
+      await deleteAgents(page, id ? [id] : []);
+    }
+  });
+
   test('a bookmark moves later with its button and the order holds after a reload @scenario:bookmark-reorder-persists', async ({
     page,
   }) => {

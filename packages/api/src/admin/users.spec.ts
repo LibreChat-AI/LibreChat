@@ -545,9 +545,12 @@ describe('createAdminUsersHandlers', () => {
     it('runs the shared erasure cascade for the target before removing the user', async () => {
       const checkpointer = { ttl: 60 };
       const erasureDeps = { marker: true };
+      const fileConfig = { retainedFileCleanup: true };
       const deps = createDeps({
         findUsers: jest.fn().mockResolvedValue([mockUser({ role: 'USER', tenantId: 'tenant-1' })]),
-        resolveErasure: jest.fn().mockResolvedValue({ deps: erasureDeps, checkpointer }),
+        resolveErasure: jest
+          .fn()
+          .mockResolvedValue({ deps: erasureDeps, checkpointer, fileConfig, ragEnabled: true }),
       });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status } = createReqRes({ params: { id: validUserId } });
@@ -569,6 +572,8 @@ describe('createAdminUsersHandlers', () => {
           userId: validUserId,
           tenantId: 'tenant-1',
           checkpointer,
+          fileConfig,
+          ragEnabled: true,
           deletionAttemptId: expect.any(String),
         },
         erasureDeps,

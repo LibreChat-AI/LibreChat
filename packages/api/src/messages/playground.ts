@@ -6,7 +6,7 @@ import {
   Permissions,
   PermissionTypes,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveModelCatalogKey,
   playgroundChange,
   isForcedTemporaryRetention,
@@ -174,8 +174,8 @@ export function createPlaygroundAuthor(deps: {
     if (
       !Object.prototype.hasOwnProperty.call(endpoints ?? {}, endpoint) ||
       !config ||
-      isAssistantsEndpoint(endpoint) ||
-      isAssistantsEndpoint(config.type)
+      isRetiredEndpoint(endpoint) ||
+      isRetiredEndpoint(config.type)
     )
       return null;
     const specs = req.config?.modelSpecs;

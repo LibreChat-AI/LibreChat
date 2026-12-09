@@ -223,7 +223,7 @@ describe('ConvoOptions open beside', () => {
     expect(store.get(sideChatAtom)).toBeNull();
   });
 
-  it('refuses a conversation that runs over routes a side chat does not drive', async () => {
+  it('refuses an archived transcript in the interactive side chat', async () => {
     mockGetConversation.mockResolvedValue({ ...record, endpoint: 'assistants' });
     const { store, showToast } = setup();
 

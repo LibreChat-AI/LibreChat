@@ -244,7 +244,6 @@ const messagesHost: MessagesHost = {
   useScreenshotTarget: () => undefined,
   useAutoScroll: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => () => null,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => () => undefined,
@@ -513,7 +512,6 @@ describe('a consumer built on the public entries', () => {
             { type: 'preset', value: 'review', label: 'Review' },
           ]}
           isLoading={false}
-          assistantListMap={{}}
           onSelectMention={onSelectMention}
           onClose={jest.fn()}
         />
@@ -610,7 +608,6 @@ describe('a consumer rendering subagent activity', () => {
   };
   const streamHost: StreamHost = {
     useResumableServices: unused,
-    useLegacyServices: unused,
     useTransport: () => null,
     useQueuedTurnReceipts: unused,
     useActiveJobs: unused,

@@ -51,9 +51,9 @@ describe('isUserProvidedEndpointConfig', () => {
 });
 
 describe('supportsCompaction', () => {
-  it('excludes the Assistants endpoints and an unknown endpoint', () => {
+  it('excludes retired endpoints and an unknown endpoint', () => {
     expect(supportsCompaction('openAI')).toBe(true);
-    expect(supportsCompaction(EModelEndpoint.assistants)).toBe(false);
+    expect(supportsCompaction('assistants')).toBe(false);
     expect(supportsCompaction('')).toBe(false);
     expect(supportsCompaction(undefined)).toBe(false);
   });
@@ -160,14 +160,13 @@ describe('resolveErrorEndpoint', () => {
     ).toBeUndefined();
   });
 
-  it('offers compaction only where the environment does, and never for Assistants', () => {
+  it('offers compaction only where the environment does, and never for a retired endpoint', () => {
     const on = environment({ compactionEnabled: true });
     expect(resolveErrorEndpoint({ endpoint: 'openAI' }, undefined, on).compactionAvailable).toBe(
       true,
     );
     expect(
-      resolveErrorEndpoint({ endpoint: EModelEndpoint.assistants }, undefined, on)
-        .compactionAvailable,
+      resolveErrorEndpoint({ endpoint: 'assistants' }, undefined, on).compactionAvailable,
     ).toBe(false);
   });
 });

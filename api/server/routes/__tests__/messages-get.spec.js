@@ -136,15 +136,17 @@ jest.mock('@librechat/api', () => {
     mergeQuotedTextForCount: jest.fn((text) => text),
     sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
     traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-    CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-    isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+    createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+      .createConversationWriteGuard,
     requireFeedbackEnabled: (req, res, next) => next(),
   };
 });
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
+jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
+  isThreadActiveForOwner: jest.fn().mockReturnValue(false),
+}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -389,12 +391,6 @@ describe('message route conversation ownership filters', () => {
     const expiredAt = new Date('2030-01-01T00:00:00.000Z');
     const db = require('~/models');
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1', isTemporary: true, expiredAt });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async ({ getConvo }, { userId, conversationId }) => {
-        await getConvo(userId, conversationId);
-        return false;
-      },
-    );
     saveMessage.mockImplementation(async (_ctx, message) => message);
 
     const response = await request(app).post('/api/messages/convo-1').send({
@@ -418,9 +414,6 @@ describe('message route conversation ownership filters', () => {
     const db = require('~/models');
     const { saveMessage } = db;
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1' });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async () => false,
-    );
     saveMessage.mockClear();
     saveMessage.mockImplementation(async (_ctx, message) => message);
 

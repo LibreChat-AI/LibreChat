@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, getAccessToken, requestJson } from '../helpers';
+import en from '../../../../client/src/locales/en/translation.json';
 import { cleanupAgent, uniqueAgentName } from '../agents.helpers';
 import { expect, test } from '../fixtures';
 
@@ -18,6 +19,15 @@ const DISCLAIMER = 'Every AI for Everyone.';
 /** The round mark beside the heading, and the badge anchored to it when the birthday icon is on. */
 const HEADING_ICON = '.avatar-stroke';
 const BIRTHDAY_BADGE = "It's my 1st birthday!";
+/** Every time-of-day greeting the welcome screen can show, with or without the visitor's name. */
+const DEFAULT_GREETING = new RegExp(
+  `^(?:${Object.entries(en)
+    .filter(([key]) => key.startsWith('com_ui_greeting_'))
+    .map(([, text]) =>
+      text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\{\\{name\\}\\}', '.+'),
+    )
+    .join('|')})$`,
+);
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -211,5 +221,49 @@ test.describe('welcome screen heading and footer', () => {
 
     await expect(main.getByText('Temporary Chat', { exact: true }).first()).toBeVisible();
     await expect(main.locator(`${HEADING_ICON} svg.lucide-hat-glasses`)).toBeVisible();
+  });
+
+  test('the welcome screen waits for the startup config instead of flashing the default greeting @scenario:landing-waits-for-the-startup-config', async ({
+    page,
+  }) => {
+    test.setTimeout(90000);
+    const welcome = 'Hello once the config answers';
+    let authenticatedRequest!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      authenticatedRequest = resolve;
+    });
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+
+    /** Only the signed-in answer carries `customWelcome`, so only that one is held. */
+    await page.route('**/api/config', async (route) => {
+      if (!route.request().headers()['authorization']) {
+        await route.fallback();
+        return;
+      }
+      authenticatedRequest();
+      const response = await route.fetch();
+      const config = await response.json();
+      await answered;
+      await route.fulfill({
+        response,
+        json: { ...config, interface: { ...config.interface, customWelcome: welcome } },
+      });
+    });
+
+    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+    await requested;
+    /** Two frames on, so a greeting drawn by the first render would be on screen. */
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    const main = page.locator('main');
+    await expect(main.getByText(DEFAULT_GREETING)).toHaveCount(0);
+
+    answer();
+    await expect(main.getByText(welcome)).toBeVisible({ timeout: 30000 });
+    await expect(main.getByText(DEFAULT_GREETING)).toHaveCount(0);
   });
 });

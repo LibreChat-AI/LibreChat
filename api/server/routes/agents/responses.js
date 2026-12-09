@@ -21,7 +21,7 @@
  */
 const express = require('express');
 const { logger } = require('@librechat/data-schemas');
-const { createStoredToolContinuation } = require('@librechat/api');
+const { createStoredToolContinuation, admitResponsesOutputProtection } = require('@librechat/api');
 const db = require('~/models');
 const {
   createResponse,
@@ -98,7 +98,13 @@ router.use(checkRemoteAgentsFeature);
  *   "usage": { ... }
  * }
  */
-router.post('/', checkAgentPermission, continueTools, background.create);
+router.post(
+  '/',
+  admitResponsesOutputProtection,
+  checkAgentPermission,
+  continueTools,
+  background.create,
+);
 router.post('/:id/cancel', background.cancel);
 
 /**

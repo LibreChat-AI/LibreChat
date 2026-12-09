@@ -12,7 +12,7 @@ const noEndpointsConfig = (): TEndpointsConfig | undefined => undefined;
 
 /**
  * Compares only the fields MessageIcon actually renders.
- * `agent.id` / `assistant.id` are intentionally omitted because
+ * `agent.id` is intentionally omitted because
  * this component renders display properties only, not identity-derived content.
  */
 export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): boolean {
@@ -24,8 +24,6 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
     [prev.iconData?.isCreatedByUser, next.iconData?.isCreatedByUser],
     [prev.agent?.name, next.agent?.name],
     [prev.agent?.avatar?.filepath, next.agent?.avatar?.filepath],
-    [prev.assistant?.name, next.assistant?.name],
-    [prev.assistant?.metadata?.avatar, next.assistant?.metadata?.avatar],
   ];
 
   for (const [prevVal, nextVal] of checks) {
@@ -36,21 +34,12 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
   return true;
 }
 
-function MessageIconBody({ iconData, assistant, agent }: MessageIconProps): ReactNode {
+function MessageIconBody({ iconData, agent }: MessageIconProps): ReactNode {
   const { useEndpointsConfig = noEndpointsConfig } = useMessagesHost();
   const endpointsConfig = useEndpointsConfig() ?? undefined;
 
   const agentName = agent?.name ?? '';
   const agentAvatar = agent?.avatar?.filepath ?? '';
-  const assistantName = assistant?.name ?? '';
-  const assistantAvatar = assistant?.metadata?.avatar ?? '';
-  let avatarURL = '';
-  if (assistant) {
-    avatarURL = assistantAvatar;
-  } else if (agent) {
-    avatarURL = agentAvatar;
-  }
-
   const iconURL = iconData?.iconURL;
   const endpoint = useMemo(
     () => getIconEndpoint({ endpointsConfig, iconURL, endpoint: iconData?.endpoint }),
@@ -68,9 +57,7 @@ function MessageIconBody({ iconData, assistant, agent }: MessageIconProps): Reac
         iconURL={iconURL}
         modelLabel={iconData?.modelLabel}
         context="message"
-        assistantAvatar={assistantAvatar}
         agentAvatar={agentAvatar}
-        assistantName={assistantName}
         agentName={agentName}
       />
     );
@@ -80,10 +67,9 @@ function MessageIconBody({ iconData, assistant, agent }: MessageIconProps): Reac
     <Icon
       isCreatedByUser={iconData?.isCreatedByUser ?? false}
       endpoint={endpoint}
-      iconURL={avatarURL || endpointIconURL}
+      iconURL={agentAvatar || endpointIconURL}
       endpointsConfig={endpointsConfig}
       model={iconData?.model}
-      assistantName={assistantName}
       agentName={agentName}
       size={28.8}
     />
@@ -91,7 +77,7 @@ function MessageIconBody({ iconData, assistant, agent }: MessageIconProps): Reac
 }
 
 /**
- * A message author's icon: an image the message names, the agent's or assistant's avatar, the
+ * A message author's icon: an image the message names, the agent's avatar, the
  * endpoint's configured image, the provider's icon, or for a prompt the signed-in user's avatar.
  */
 const MessageIcon: NamedExoticComponent<MessageIconProps> = memo(MessageIconBody, arePropsEqual);

@@ -18,7 +18,10 @@ const db = require('~/models');
 
 const producer = createAgentTriggerProducerBinding();
 const dependencies = {
-  storage: createResponseStorage(mongoose, { getMCPAppMessageBudget: db.getMCPAppMessageBudget }),
+  storage: createResponseStorage(mongoose, {
+    ...db.fixedScheduleWrites,
+    getMCPAppMessageBudget: db.getMCPAppMessageBudget,
+  }),
   jobs: GenerationJobManager,
   getDeploymentConfig: getAppConfig,
   publicBaseURL: process.env.DOMAIN_CLIENT,

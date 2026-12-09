@@ -141,7 +141,7 @@ describe('stopping an item a person asked to stop', () => {
     });
     expect(stopGeneration).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
       expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -183,7 +183,7 @@ describe('stopping an item a person asked to stop', () => {
     );
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
       expect.stringMatching(/^[a-f0-9]{64}$/),

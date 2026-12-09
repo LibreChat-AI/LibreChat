@@ -874,6 +874,42 @@ describe('tool call argument attribution', () => {
     expect(aggregator.toolCalls.get('toolu_submit')?.arguments).toBe('{"sql":"SELECT 1"}');
   });
 
+  it('records a call that only a delta opens and completes its arguments from the finished message', () => {
+    const aggregator = createResponseAggregator();
+    const handlers = createAggregatorEventHandlers(aggregator);
+
+    handlers.on_run_step.handle('on_run_step', {
+      id: 'step_1',
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_a', name: 'submit_sql' }] },
+    });
+    /* A later call of the batch has no run step of its own; its continuation lands on a step the
+       resolver has never seen. */
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step_2',
+      delta: {
+        type: 'tool_calls',
+        tool_calls: [{ id: 'call_b', name: 'submit_sql', index: 1, args: '{"sql": ' }],
+      },
+    });
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step_3',
+      delta: { type: 'tool_calls', tool_calls: [{ index: 1, args: '"SELECT 2"}' }] },
+    });
+    handlers.on_chat_model_end.handle('on_chat_model_end', {
+      output: {
+        tool_calls: [
+          { id: 'call_a', args: { sql: 'SELECT 1' } },
+          { id: 'call_b', args: { sql: 'SELECT 2' } },
+        ],
+      },
+    });
+
+    expect([...aggregator.toolCalls.values()]).toEqual([
+      { id: 'call_a', name: 'submit_sql', arguments: '{"sql":"SELECT 1"}' },
+      { id: 'call_b', name: 'submit_sql', arguments: '{"sql":"SELECT 2"}' },
+    ]);
+  });
+
   it('separates two calls made in one step under provider content-block indexes', () => {
     const aggregator = createResponseAggregator();
     const handlers = createAggregatorEventHandlers(aggregator);
