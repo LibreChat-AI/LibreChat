@@ -174,12 +174,14 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
 
     await expect(page.getByRole('combobox', { name: 'Scope' })).toContainText('1 agent');
     await expect(page.getByRole('combobox', { name: 'Scope' })).not.toContainText('All 1 agents');
-    await expect(page.getByText('—').first()).toBeVisible();
+    await expect(page.getByText('—').filter({ visible: true }).first()).toBeVisible();
     await expect(page.getByText(/in [23]d/).filter({ visible: true })).toBeVisible();
 
     const chart = page.getByRole('slider', { name: /Messages, this period/ });
     await chart.focus();
-    const tooltip = page.getByRole('tooltip');
+    /** The tooltip describes the slider; the plot it floats over is decorative. */
+    await expect(chart).toHaveAttribute('aria-describedby', /.+/);
+    const tooltip = page.locator(`[id="${await chart.getAttribute('aria-describedby')}"]`);
     await expect(tooltip).toContainText('Dec 4');
     await expect(tooltip).toContainText('90');
 
@@ -188,7 +190,7 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
     await expect(tooltip).toContainText('30');
 
     await page.keyboard.press('Escape');
-    await expect(tooltip).toHaveCount(0);
+    await expect(chart).not.toHaveAttribute('aria-describedby', /.+/);
 
     await chart.scrollIntoViewIfNeeded();
     const box = await chart.boundingBox();
@@ -306,8 +308,9 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
     });
 
     const rtlChecks = await page.evaluate(() => {
-      const email = Array.from(document.querySelectorAll('span')).find((el) =>
-        el.textContent?.includes('bartholomew.fitzgerald@northwindindustriesholdings.example.com'),
+      /** The email's own element, not a row that contains it. */
+      const email = Array.from(document.querySelectorAll('span')).find(
+        (el) => el.textContent === 'bartholomew.fitzgerald@northwindindustriesholdings.example.com',
       );
       const input = document.querySelector('input[placeholder*="Search"]') as HTMLElement | null;
       const inputPaddingRight = input ? parseFloat(getComputedStyle(input).paddingRight) : 0;
