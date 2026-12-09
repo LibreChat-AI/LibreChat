@@ -297,6 +297,9 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         storage.attempt(scope, { revision: row.revision, eventId, max: 2 });
       expect(await attempt('93')).toBe('counted');
       expect(await attempt('94')).toBe('last');
+      // A retry of the final attempt, before the ticket was ended, is still final.
+      expect(await attempt('93')).toBe('repeat');
+      expect(await attempt('94')).toBe('last');
       await storage.exhaust(scope, row.revision);
       expect(await createConsentModel(db).findOne({ linkId: input.linkId }).lean()).toMatchObject({
         state: 'revoked',

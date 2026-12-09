@@ -507,7 +507,10 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       if (counted) return (counted.pinEvents?.length ?? 0) >= max ? 'last' : 'counted';
       const row = await model.findOne(key).select('pinEvents').read('primary').lean();
       if (!row) return null;
-      if (row.pinEvents?.includes(eventId)) return 'repeat';
+      // A retried interaction reports what it was counted as, so a final wrong attempt whose
+      // exhaustion did not land is still recognized as final.
+      if (row.pinEvents?.includes(eventId))
+        return row.pinEvents.indexOf(eventId) >= max - 1 ? 'last' : 'repeat';
       await model.updateOne(
         { ...key, ['pinEvents.' + (max - 1)]: { $exists: true } },
         { $set: { state: 'revoked', revision: randomUUID() }, $unset: cleared },
