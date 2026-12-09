@@ -69,7 +69,7 @@ export function createDiscordPersonalLinks(deps: {
   consent: Pick<Consent, 'personal' | 'page' | 'tally' | 'revocable' | 'revoke' | 'revokeMany'>;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
   guilds: Pick<ReturnType<typeof createDiscordGuildStorage>, 'read'>;
-  applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials'>;
+  applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
   keys: Pick<DiscordKeyring, 'open'>;
@@ -106,6 +106,7 @@ export function createDiscordPersonalLinks(deps: {
     const bindings = new Map<string, ReturnType<typeof read>>();
     const guilds = new Map<string, ReturnType<typeof deps.guilds.read>>();
     const access = new Map<string, Promise<boolean>>();
+    const applications = new Map<string, ReturnType<typeof deps.applications.read>>();
     return {
       binding: (row: Row) =>
         once(
@@ -124,6 +125,8 @@ export function createDiscordPersonalLinks(deps: {
           deps.guilds.read(row.applicationId, row.guildId),
         ),
       access: (agentId: string) => once(access, agentId, () => deps.canUse(userId, agentId)),
+      application: (applicationId: string) =>
+        once(applications, applicationId, () => deps.applications.read(applicationId)),
     };
   }
   async function credentials(applicationId: string) {
@@ -206,6 +209,30 @@ export function createDiscordPersonalLinks(deps: {
     await mapWithConcurrency(rows, config.personalLookupConcurrency, async (row) => {
       links.set(row.linkId, { row, projection: await project(row, provider, load, reads) });
     });
+    // Authority can change while Discord answers: named rows are checked again, once per
+    // binding, guild, agent and application of this page.
+    const again = page(userId);
+    const settings = await deps.readSettings();
+    await Promise.all(
+      [...links.values()].map(async (entry) => {
+        if (!entry.projection.destination) return;
+        const { row } = entry;
+        const [binding, guild, application, loaded] = await Promise.all([
+          again.binding(row),
+          again.guild(row),
+          again.application(row.applicationId),
+          load(row.applicationId),
+        ]);
+        let reason: ChannelLinkReason | undefined;
+        if (!settings.enabled) reason = 'provider_disabled';
+        else if (guild?.installationId !== row.installationId || guild.state !== 'active')
+          reason = 'server_disconnected';
+        else if (!binding) reason = 'binding_changed';
+        else if (!(await again.access(binding.agentId))) reason = 'access_revoked';
+        else if (application?.revision !== loaded?.revision) reason = 'unknown';
+        if (reason) entry.projection = stored(row, reason);
+      }),
+    );
     // Erasure or self-revocation may complete while Discord is answering permission checks. Only
     // rows of the first read are shown: one a deletion pulled forward belongs to the next page.
     const current = await reread();

@@ -28,6 +28,7 @@ let app: express.Express;
 let consent: ReturnType<typeof createDiscordConsentStorage>;
 let slackStorage: ReturnType<typeof createChannelIdentityStorage>;
 let inspect: jest.Mock;
+let discordAccess: (userId: string, agentId: string) => Promise<boolean> = async () => true;
 
 const consentRow = (
   channelId: string,
@@ -129,6 +130,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
       }),
     },
     applications: {
+      read: async () => application,
       credentials: async () => ({
         ...application,
         encryptedBotToken: 'sealed',
@@ -136,7 +138,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
       }),
     },
     readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
-    canUse: async () => true,
+    canUse: (userId, agentId) => discordAccess(userId, agentId),
     keys: { open: async () => 'bot-token' },
     provider: () => ({ inspectChannel: inspect }),
   });
@@ -546,6 +548,18 @@ test('bulk revoke refuses a snapshot above the cap instead of revoking part of i
   expect(
     await mongoose.models.ChannelIdentity.collection.countDocuments({ state: 'revoked' }),
   ).toBe(1);
+});
+
+test('a row whose access is revoked while Discord answers is not shown as active', async () => {
+  let calls = 0;
+  discordAccess = async () => ++calls === 1;
+  try {
+    const { body } = await get('/links/discord?limit=1').expect(200);
+    expect(body.items[0]).toMatchObject({ state: 'unavailable', reason: 'access_revoked' });
+    expect(body.items[0]).not.toHaveProperty('channelName');
+  } finally {
+    discordAccess = async () => true;
+  }
 });
 
 test('a page asks storage for at most the configured page size', async () => {
