@@ -515,9 +515,22 @@ export function createRoleMethods(
     const filter: FilterQuery<IRole> = {
       ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
     };
-    /** Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`: absent). */
-    for (const [field, value] of Object.entries(options?.expected ?? {})) {
-      filter[`permissions.${field}`] = value === null ? { $exists: false } : value;
+    /**
+     * Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`:
+     * absent), wherever the role stores the type: under `permissions`, or at the legacy top level.
+     */
+    const guards = Object.entries(options?.expected ?? {}).map(([field, value]) => {
+      const type = field.split('.')[0];
+      const held = value === null ? { $exists: false } : value;
+      return {
+        $or: [
+          { [`permissions.${type}`]: { $exists: true }, [`permissions.${field}`]: held },
+          { [`permissions.${type}`]: { $exists: false }, [field]: held },
+        ],
+      };
+    });
+    if (guards.length) {
+      filter.$and = guards;
     }
     const path = `permissions.${permissionType}`;
     if (options?.seed) {

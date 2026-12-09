@@ -1640,6 +1640,30 @@ describe('updateRoleByName - cache on rename', () => {
 });
 
 describe('setRolePermissions', () => {
+  it('checks expected flags where a legacy role still stores the type at the top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-share',
+      permissions: { [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true } },
+      [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: false },
+    });
+
+    const kept = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: false },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: false } },
+    );
+    const raced = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: true },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: true } },
+    );
+
+    expect(kept?.permissions?.[PermissionTypes.PEOPLE_PICKER]?.VIEW_USERS).toBe(false);
+    expect(raced).toBeNull();
+  });
+
   it('keeps concurrent updates to different permission types of the same role', async () => {
     await createRoleByName({
       name: 'editor',
