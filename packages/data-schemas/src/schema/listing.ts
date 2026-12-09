@@ -56,6 +56,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     promoted: { type: Boolean, default: false },
     promotedRank: { type: Number },
     materializedId: { type: Schema.Types.ObjectId },
+    /** mcpServer only: the version whose config the server runs; behind `latestVersion` after a failed commit. */
+    materializedVersion: { type: Number },
     publishedAt: { type: Date },
     removedAt: { type: Date },
     removedReason: { type: String, maxlength: 1024 },

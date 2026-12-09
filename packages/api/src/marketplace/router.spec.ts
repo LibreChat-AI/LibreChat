@@ -156,7 +156,7 @@ describe('marketplace read router', () => {
     const installer = {
       kind: 'prompt',
       resourceType: ResourceType.PROMPTGROUP,
-      exists: async (targetId: string) => targetId === kept._id.toString(),
+      exists: async ({ targetId }: { targetId: string }) => targetId === kept._id.toString(),
     } as unknown as MarketplaceInstaller;
     for (const [listing, targetId] of [
       [kept, kept._id],

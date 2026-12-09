@@ -20,9 +20,11 @@ import type {
 } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { KindRegistry, MarketplaceKind, Projection } from '../kinds';
+import type { BeforeApprove } from '../approval';
 import type { ServerRequest } from '~/types';
 import { scanListingContent, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
+import { runApprovalCommit, runBeforeApprove } from '../approval';
 import { inspectContent } from '~/protection/runtime';
 import { isReservedSlug, slugify } from './slug';
 import { widensCapabilities } from '../kinds';
@@ -113,6 +115,8 @@ export interface PermissionParams {
 
 export interface PublishDeps {
   kinds: KindRegistry;
+  /** See `MarketplaceModerationDeps.beforeApprove`; auto-approval runs it too. */
+  beforeApprove?: BeforeApprove;
   db: PublishMethods;
   /** Whether the user holds all of `requiredPermission` on the resource. */
   checkPermission: (params: PermissionParams) => Promise<boolean>;
@@ -310,11 +314,20 @@ export function createPublishService(deps: PublishDeps): PublishService {
     /** Another worker decided on this version first; its outcome stands and is reported. */
     let decided: ListingReviewState | undefined;
     let listingState: TPublishListingResponse['listingState'] | undefined;
+    let gate: Awaited<ReturnType<typeof runBeforeApprove>> | null = null;
     /** Approval is bound to the baseline compared here; another approval landing first forces a recheck. */
     for (let attempt = 0; allowed && base && attempt < APPROVE_ATTEMPTS; attempt++) {
       const { id, capabilities } = base;
       if (capabilities && widensCapabilities(prepared.capabilities, capabilities)) {
         break;
+      }
+      gate ??= await runBeforeApprove(deps.beforeApprove, {
+        listingId,
+        versionId: version._id.toString(),
+        kind: kind.kind,
+      });
+      if ('refused' in gate) {
+        return fail(gate.refused as ListingErrorCode);
       }
       const result = await db.approveListingVersion({
         listingId,
@@ -323,6 +336,10 @@ export function createPublishService(deps: PublishDeps): PublishService {
         graceMs: context.config.moderation.landingGraceMs,
       });
       if (result.ok) {
+        const failed = await runApprovalCommit(gate.commit);
+        if (failed) {
+          return fail(failed as ListingErrorCode);
+        }
         auto = true;
         listingState = result.listing.state;
         break;

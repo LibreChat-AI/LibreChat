@@ -851,12 +851,35 @@ export class MCPServersRegistry {
     return result;
   }
 
+  /**
+   * Inspects and stores the server a marketplace listing materializes, with no owner (see
+   * `ServerConfigsDB.addForListing`). The domain allowlists and the inspection are the ones every
+   * user-created server goes through.
+   */
+  public async addListingServer(
+    config: t.MCPOptions,
+    authorId: string,
+    listingId: string,
+    reservedServerNames?: Iterable<string>,
+  ): Promise<t.AddServerResult> {
+    /** Inspection is keyed by name (circuit breakers, cooldowns): one key per listing. */
+    return this.addServer(
+      `listing-${listingId}`,
+      config,
+      'DB',
+      authorId,
+      reservedServerNames,
+      listingId,
+    );
+  }
+
   public async addServer(
     serverName: string,
     config: t.MCPOptions,
     storageLocation: 'CACHE' | 'DB',
     userId?: string,
     reservedServerNames?: Iterable<string>,
+    listingId?: string,
   ): Promise<t.AddServerResult> {
     const configRepo = this.getConfigRepository(storageLocation);
     const source = resolveServerSource(config, storageLocation === 'CACHE' ? 'yaml' : 'user');
@@ -884,15 +907,15 @@ export class MCPServersRegistry {
     };
     let result: t.AddServerResult;
     try {
-      result =
-        storageLocation === 'DB'
-          ? await this.dbConfigsRepo.add(
-              serverName,
-              tagged,
-              userId,
-              await this.getOperatorManagedServerNames(reservedServerNames),
-            )
-          : await configRepo.add(serverName, tagged, userId);
+      if (storageLocation !== 'DB') {
+        result = await configRepo.add(serverName, tagged, userId);
+      } else {
+        const reserved = await this.getOperatorManagedServerNames(reservedServerNames);
+        result =
+          listingId && userId
+            ? await this.dbConfigsRepo.addForListing(tagged, userId, listingId, reserved)
+            : await this.dbConfigsRepo.add(serverName, tagged, userId, reserved);
+      }
     } catch (error) {
       await this.invalidateAfterCommittedFailure(error, serverName, userId, storageLocation);
       throw error;
@@ -1661,6 +1684,14 @@ export class MCPServersRegistry {
    * the per-server cache cannot enumerate tenant-scoped keys, so it clears the
    * namespace, and the aggregate map uses its global path.
    */
+  /**
+   * Drops one user's cached view of a DB server after their access to it changed outside the
+   * registry (a marketplace grant or revoke), so the change shows on the next read.
+   */
+  public async invalidateServerAccess(serverName: string, userId: string): Promise<void> {
+    await this.invalidateServerReadCaches(serverName, userId, 'DB');
+  }
+
   private async invalidateServerReadCaches(
     serverName: string,
     userId?: string,

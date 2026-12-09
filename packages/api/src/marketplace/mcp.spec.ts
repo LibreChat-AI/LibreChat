@@ -1,0 +1,257 @@
+import { Types } from 'mongoose';
+import { ListingErrorCodes } from 'librechat-data-provider';
+import type { ListingMCPDeps, ListingMCPRegistry } from './mcp';
+import { createMCPServerInstaller } from './install/mcpServer';
+import { MCPDomainNotAllowedError } from '~/mcp/errors';
+import { createListingMCP } from './mcp';
+
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
+}));
+
+const listingId = new Types.ObjectId().toString();
+const versionId = new Types.ObjectId().toString();
+const owner = new Types.ObjectId();
+const serverId = new Types.ObjectId();
+const payload = {
+  type: 'streamable-http',
+  url: 'https://mcp.tracker.example.com/mcp',
+  title: 'Tracker',
+};
+
+function setup(
+  materializedId?: Types.ObjectId,
+  latestVersionId = versionId,
+  materializedVersion = 2,
+  uninstallOAuthMCP?: ListingMCPDeps['uninstallOAuthMCP'],
+) {
+  const calls: string[] = [];
+  let materialized = materializedId;
+  let gone = false;
+  const registry: ListingMCPRegistry = {
+    addListingServer: jest.fn(async (config, authorId, id) => {
+      calls.push(`add:${authorId}:${id}`);
+      return {
+        serverName: 'tracker',
+        config: { ...config, dbId: serverId.toString(), tools: 'search, create_issue' },
+      };
+    }),
+    inspectServerUpdate: jest.fn(async (_name, config) => ({ ...config, tools: 'search' })),
+    commitDBServerUpdate: jest.fn(async (name) => calls.push(`update:${name}`)),
+    removeServer: jest.fn(async (name) => {
+      calls.push(`remove:${name}`);
+      gone = true;
+      return true;
+    }),
+    invalidateServerAccess: jest.fn(async () => undefined),
+    resolveAllowlists: jest.fn(async () => ({})),
+  } as unknown as ListingMCPRegistry;
+  const deps = {
+    db: {
+      getListing: async () => ({
+        _id: listingId,
+        kind: 'mcpServer',
+        ownerId: owner,
+        materializedId: materialized,
+        latestVersionId,
+        latestVersion: 2,
+        materializedVersion,
+      }),
+      orphanListingInstalls: async () => {
+        calls.push('orphaned');
+      },
+      getListingVersion: async () => ({ _id: versionId, version: 2, payload }),
+      setListingMaterialized: async (_id: string, server: string) => {
+        materialized = new Types.ObjectId(server);
+        calls.push(`materialized:${server}`);
+      },
+      setListingVersionTools: async (_id: string, tools: string[]) => {
+        calls.push(`tools:${tools.join('|')}`);
+      },
+      setListingMaterializedVersion: async () => undefined,
+      findMCPServerByObjectId: async () =>
+        materialized && !gone ? { _id: materialized, serverName: 'tracker' } : null,
+      getUserPrincipals: async () => [],
+      findMCPServerByListingId: async () => null,
+      findMCPServerViewerEntries: async () => [],
+      findMCPServerViewerUserIds: async () => ['viewer-1', 'viewer-2'],
+      findMCPServerOAuthTokenUserIds: async () => ['viewer-2', 'token-holder'],
+    },
+    getRegistry: () => registry,
+    getMCPManager: () => ({
+      disconnectUserConnection: async (userId: string) => calls.push(`disconnect:${userId}`),
+    }),
+    invalidateCachedTools: async ({ userId }: { userId: string }) => calls.push(`fence:${userId}`),
+    grantPermission: async () => undefined,
+    deleteAclEntries: async () => undefined,
+    uninstallOAuthMCP,
+  } as unknown as ListingMCPDeps;
+  return { mcp: createListingMCP(deps), calls, registry };
+}
+
+describe('listing MCP servers', () => {
+  it('creates one unowned server on first approval and records the tools once approved', async () => {
+    const { mcp, calls } = setup();
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    expect(calls).toEqual([
+      `add:${owner.toString()}:${listingId}`,
+      `materialized:${serverId.toString()}`,
+    ]);
+    await commit?.();
+    expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
+  });
+
+  it('leaves the live server alone until the approval lands, then updates it', async () => {
+    const { mcp, calls } = setup(serverId);
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    expect(calls).toEqual([]);
+    await commit?.();
+    expect(calls[0]).toBe('update:tracker');
+    /** Every installer and token holder is fenced so they reconnect to the new config. */
+    expect(calls).toEqual(
+      expect.arrayContaining(['fence:viewer-1', 'fence:viewer-2', 'fence:token-holder']),
+    );
+    expect(calls[calls.length - 1]).toBe('tools:search');
+  });
+
+  it('does not roll the server back when an older version is approved after a newer one', async () => {
+    const { mcp, calls } = setup(serverId, new Types.ObjectId().toString());
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    await commit?.();
+    expect(calls).toEqual(['tools:search']);
+  });
+
+  it('applies the latest approved config on next use when its commit failed', async () => {
+    const { mcp, calls } = setup(serverId, versionId, 1);
+    expect(await mcp.current(listingId)).toMatchObject({
+      id: serverId.toString(),
+      serverName: 'tracker',
+    });
+    expect(calls[0]).toBe('update:tracker');
+    expect(calls[calls.length - 1]).toBe('tools:search');
+  });
+
+  it('refuses the approval with a stable code when the domain policy rejects the server', async () => {
+    const { mcp, registry } = setup();
+    (registry.addListingServer as jest.Mock).mockRejectedValueOnce(
+      new MCPDomainNotAllowedError('mcp.tracker.example.com'),
+    );
+    await expect(
+      mcp.materialize({ listingId, versionId, kind: 'mcpServer' }),
+    ).rejects.toMatchObject({ code: ListingErrorCodes.HOST_UNRESOLVED });
+  });
+
+  it('a takedown removes the server and drops every viewer and token holder once', async () => {
+    const { mcp, calls } = setup(serverId);
+    await mcp.takedown({ listingId, disableCopies: false, save: async () => true });
+    expect(calls[0]).toBe('remove:tracker');
+    const fenced = calls.filter((call) => call.startsWith('fence:')).sort();
+    expect(fenced).toEqual(['fence:token-holder', 'fence:viewer-1', 'fence:viewer-2']);
+    expect(calls[calls.length - 1]).toBe('orphaned');
+  });
+});
+
+describe('listing MCP takedown retry', () => {
+  it('still fences and clears OAuth credentials after a crash following the server removal', async () => {
+    const uninstall = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('revocation endpoint down'))
+      .mockResolvedValue(undefined);
+    const { mcp, calls, registry } = setup(serverId, versionId, 2, uninstall);
+    let cursor: string | undefined;
+    const save = async (value: string) => {
+      cursor = value;
+      return true;
+    };
+    await expect(mcp.takedown({ listingId, disableCopies: false, save })).rejects.toThrow(
+      'OAuth cleanup failed',
+    );
+    uninstall.mockClear();
+    calls.length = 0;
+    await mcp.takedown({ listingId, disableCopies: false, cursor, save });
+    expect(registry.removeServer).toHaveBeenCalledTimes(1);
+    const users = uninstall.mock.calls.map((call) => call[0]);
+    /** The token holder is fenced, but its tokens are only cleared when the ACL snapshot gave it access. */
+    expect(users).toEqual(expect.arrayContaining(['viewer-1', 'viewer-2', owner.toString()]));
+    expect(calls.filter((call) => call.startsWith('fence:'))).toHaveLength(3);
+    expect(calls[calls.length - 1]).toBe('orphaned');
+  });
+});
+
+describe('MCP installs', () => {
+  it('grants the user VIEW, waits for their credentials, and revokes it on uninstall', async () => {
+    const calls: string[] = [];
+    const installer = createMCPServerInstaller({
+      listingMCP: {
+        serverFor: async () => ({ id: serverId.toString(), serverName: 'tracker' }),
+        /** The materialized server asks for OAuth, so the install waits for the user's sign-in. */
+        current: async () => ({ id: serverId.toString(), serverName: 'tracker', needsAuth: true }),
+        grant: async (_server, _name, userId) => {
+          calls.push(`grant:${userId}`);
+        },
+        revoke: async (_server, _name, userId) => {
+          calls.push(`revoke:${userId}`);
+        },
+        needsAuth: async () => true,
+      },
+      checkPermission: async () => calls.includes('grant:u-1'),
+    });
+    const outcome = await installer.create({
+      listingId,
+      targetId: new Types.ObjectId().toString(),
+      user: { id: 'u-1' },
+      req: {} as never,
+      version: { id: versionId, version: 1, files: [], payload: { ...payload, oauth: {} } },
+    });
+    expect(outcome).toEqual({ ok: true, needsAuth: true });
+    const target = { targetId: 'key', userId: 'u-1', listingId };
+    expect(await installer.exists(target)).toBe(true);
+    await installer.remove(target);
+    expect(calls).toEqual(['grant:u-1', 'revoke:u-1']);
+  });
+
+  it('keeps an update unapplied while the server still runs an older approved config', async () => {
+    const server = { id: serverId.toString(), serverName: 'tracker' };
+    const installer = createMCPServerInstaller({
+      listingMCP: {
+        serverFor: async () => server,
+        current: async () => ({ ...server, behind: true }),
+        grant: async () => undefined,
+        revoke: async () => undefined,
+        needsAuth: async () => false,
+      },
+      checkPermission: async () => true,
+    });
+    const outcome = await installer.update({
+      listingId,
+      targetId: 'key',
+      user: { id: 'u-1' },
+      req: {} as never,
+      version: { id: versionId, version: 2, files: [], payload },
+    });
+    expect(outcome).toEqual({ ok: false, code: ListingErrorCodes.SERVER_UNAVAILABLE });
+  });
+
+  it('asks for credentials when an update introduces them', async () => {
+    const server = { id: serverId.toString(), serverName: 'tracker' };
+    const installer = createMCPServerInstaller({
+      listingMCP: {
+        serverFor: async () => ({ ...server, needsAuth: true }),
+        current: async () => ({ ...server, needsAuth: true }),
+        grant: async () => undefined,
+        revoke: async () => undefined,
+        needsAuth: async () => false,
+      },
+      checkPermission: async () => true,
+    });
+    const outcome = await installer.update({
+      listingId,
+      targetId: 'key',
+      user: { id: 'u-1' },
+      req: {} as never,
+      version: { id: versionId, version: 2, files: [], payload: { ...payload, apiKey: {} } },
+    });
+    expect(outcome).toEqual({ ok: true, needsAuth: true });
+  });
+});

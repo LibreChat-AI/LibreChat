@@ -148,6 +148,8 @@ export interface ListingInstallMethods {
     limit: number;
   }) => Promise<{ last: string; ids: string[] } | null>;
   setInstallsDisabled: (ids: Id[]) => Promise<void>;
+  /** After an MCP takedown: the listing's live installs lose their server and become `orphaned`. */
+  orphanListingInstalls: (listingId: Id) => Promise<void>;
   /** System work: claims the oldest stale pending row that still has attempts left. */
   claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<InstallRow | null>;
   /** Gives back the attempt a claim took, for a row whose repair did not run. */
@@ -509,6 +511,16 @@ export function createListingInstallMethods(
     );
   }
 
+  async function orphanListingInstalls(listingId: Id): Promise<void> {
+    await Install().updateMany(
+      {
+        listingId: new Types.ObjectId(listingId.toString()),
+        state: { $in: ['pending', 'active', 'needs_auth'] },
+      },
+      { $set: { state: 'orphaned' } },
+    );
+  }
+
   async function claimStaleInstall(params: {
     before: Date;
     maxAttempts: number;
@@ -570,6 +582,7 @@ export function createListingInstallMethods(
     listInstallsAfter,
     disableListingCopies,
     setInstallsDisabled,
+    orphanListingInstalls,
     claimStaleInstall,
     releaseInstallAttempt,
     touchInstall,

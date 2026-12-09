@@ -72,6 +72,8 @@ export const SKILL_FILES_CEILING = 4000;
 /** Hard ceilings on the payload limits a tenant may raise, also the bounds of the stored shapes. */
 export const PROMPT_LENGTH_CEILING = 1_000_000;
 export const SKILL_TOOLS_CEILING = 1000;
+/** Hard ceiling on the tool names stored for an approved MCP server version, a storage bound. */
+export const MCP_TOOLS_CEILING = 500;
 export const SKILL_TOOL_LENGTH_CEILING = 1000;
 
 /** Stable failure codes the marketplace returns; the UI maps each to localized copy. */
@@ -103,6 +105,8 @@ export const ListingErrorCodes = {
   LIMIT_REACHED: 'LISTING_LIMIT_REACHED',
   /** The listing names a latest version whose row is missing, so the baseline is unknown. */
   BASELINE_MISSING: 'LISTING_BASELINE_MISSING',
+  /** A version's MCP server could not be inspected or stored, so it was not approved. */
+  SERVER_UNAVAILABLE: 'LISTING_SERVER_UNAVAILABLE',
 } as const;
 export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
 
@@ -186,6 +190,14 @@ export const marketplaceConfigSchema = z
     install: z
       .object({
         /** How long one install or update holds its per-user lock; the holder renews it while it works. */
+        lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
+      })
+      .strict()
+      .prefault({}),
+    /** Marketplace-owned MCP servers. */
+    mcp: z
+      .object({
+        /** How long one listing's server creation or repair holds its lock; renewed while it works. */
         lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
       })
       .strict()

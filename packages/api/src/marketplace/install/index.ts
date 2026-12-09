@@ -1,3 +1,4 @@
+export { createMCPServerInstaller } from './mcpServer';
 export * from './types';
 export { createPromptInstaller } from './prompt';
 export { createPromptCacheHooks } from './hooks';
@@ -10,6 +11,7 @@ export { createInstallRepair, startInstallRepair, createInstallRequestBuilder } 
 export type { PromptInstallDeps } from './prompt';
 export type { SkillInstallDeps } from './skill';
 export type { MarketplaceInstallersDeps } from './installers';
+export type { MCPServerInstallDeps } from './mcpServer';
 export type { InstallRepair, InstallRepairDeps } from './repair';
 export type { MarketplaceInstallRouterDeps } from './router';
 export type { InstallService, InstallServiceDeps, InstallCaller, InstallResult } from './service';
