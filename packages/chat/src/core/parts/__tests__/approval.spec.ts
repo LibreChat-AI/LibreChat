@@ -221,6 +221,13 @@ describe('buildApprovalPreview', () => {
       expect(edit({ old_text: 'a', new_text: 'b\u202ec' }).body).toContain('+b\\u202ec');
     });
 
+    test('keeps the argument preview, with its flag, for an edit that replaces every match', () => {
+      const preview = edit({ old_text: 'one', new_text: 'two', replace_all: true });
+
+      expect(preview.skill).toBeUndefined();
+      expect(preview.body).toContain('"replace_all": true');
+    });
+
     test('keeps the generic preview when no replacement can be read', () => {
       const preview = edit({});
 

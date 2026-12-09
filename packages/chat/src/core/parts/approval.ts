@@ -145,7 +145,7 @@ const hunk = (removed: string, added: string): string =>
   ['@@', ...rows(removed, '-'), ...rows(added, '+')].join('\n');
 
 /** The change a create or an edit proposes, as diff text, or `undefined` when its arguments name
- *  none. An edit reads the way the tool reads it: `edits` (which models may send as JSON text) or
+ *  none or one of its edits replaces every match. An edit reads the way the tool reads it: `edits` (which models may send as JSON text) or
  *  a single `old_text` and `new_text`. */
 function changeDiff(
   kind: ApprovalPreview['kind'],
@@ -165,7 +165,16 @@ function changeDiff(
     if (typeof edit !== 'object' || edit === null) {
       continue;
     }
-    const { old_text: removed, new_text: added } = edit as Record<string, unknown>;
+    const {
+      old_text: removed,
+      new_text: added,
+      replace_all: all,
+    } = edit as Record<string, unknown>;
+    /** A diff of one match would understate an edit that replaces every match, so that edit keeps
+     *  the argument preview, which shows the flag. */
+    if (all === true) {
+      return undefined;
+    }
     if (typeof removed === 'string' && typeof added === 'string' && (removed || added)) {
       hunks.push(hunk(removed, added));
     }
