@@ -275,7 +275,6 @@ const {
   removeNullishValues,
   DEFAULT_MEMORY_MAX_INPUT_TOKENS,
 } = require('librechat-data-provider');
-const { getSkillLearningDeps } = require('~/server/services/Endpoints/agents/skillDeps');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { createContextHandlers } = require('~/app/clients/prompts');
@@ -4482,7 +4481,7 @@ class AgentClient extends BaseClient {
       const skillLearning = resolveSkillLearningRun({
         req: this.options.req,
         agents: topLevelAgents,
-        deps: getSkillLearningDeps(),
+        deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
         conversationId: this.conversationId,
         messageId: this.responseMessageId,
       });
@@ -5821,7 +5820,8 @@ class AgentClient extends BaseClient {
         skillLearning: resolveSkillLearningRun({
           req: this.options.req,
           agents: graphAgents,
-          deps: getSkillLearningDeps(),
+          deps: () =>
+            require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
           conversationId: this.conversationId,
           messageId: this.responseMessageId,
         }),

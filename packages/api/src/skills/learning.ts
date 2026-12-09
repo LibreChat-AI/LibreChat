@@ -141,7 +141,8 @@ export function resolveSkillLearningRun({
   req: ServerRequest;
   /** The run's agents, primary first. */
   agents: ReadonlyArray<LearningAgent | null | undefined>;
-  deps: SkillLearningDeps;
+  /** Called only when the gate is built, so a disabled feature loads nothing. */
+  deps: SkillLearningDeps | (() => SkillLearningDeps);
   /** Recorded on revisions of reviewed writes. */
   conversationId?: string;
   messageId?: string;
@@ -174,7 +175,12 @@ export function resolveSkillLearningRun({
     state = { config, origin, temporary: isTemporaryTurn(req), ledger: new Map() };
     states.set(req, state);
   }
-  const decide = createDecision({ req, state, deps, scopes });
+  const decide = createDecision({
+    req,
+    state,
+    scopes,
+    deps: typeof deps === 'function' ? deps() : deps,
+  });
   const admissionHook: HookCallback<'PreToolUse'> = async () => ({ decision: 'ask' });
   return {
     state,
