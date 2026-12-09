@@ -139,7 +139,11 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
-    const listingStep = afterPermissionUpdate(resourceType, resourceId);
+    const listingStep = afterPermissionUpdate(
+      resourceType,
+      resourceId,
+      req.config?.config?.marketplace,
+    );
     const results = await runAuditedPermissionUpdate({
       req,
       resourceType,

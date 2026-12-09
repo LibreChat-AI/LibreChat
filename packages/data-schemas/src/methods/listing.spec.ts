@@ -103,10 +103,15 @@ describe('syncListingVisibility', () => {
       const AclEntry = mongoose.models.AclEntry;
       const find = AclEntry.find.bind(AclEntry);
       const spy = jest.spyOn(AclEntry, 'find').mockImplementationOnce(((...args: unknown[]) => ({
+        read() {
+          return this;
+        },
         lean: async () => {
-          const stale = await (find as (...a: unknown[]) => { lean: () => Promise<unknown> })(
-            ...args,
-          ).lean();
+          const stale = await (
+            find as (...a: unknown[]) => { read: (p: string) => { lean: () => Promise<unknown> } }
+          )(...args)
+            .read('primary')
+            .lean();
           spy.mockRestore();
           await acl.deleteAclEntries({
             resourceType: ResourceType.LISTING,
