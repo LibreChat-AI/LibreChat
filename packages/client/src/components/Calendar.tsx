@@ -65,8 +65,12 @@ const daysBetween = (a: Date, b: Date) =>
 /** Monday or Sunday, from the locale's week data where the runtime has it. */
 function firstWeekday(locale: string): number {
   try {
-    const info = (new Intl.Locale(locale) as Intl.Locale & { weekInfo?: { firstDay: number } })
-      .weekInfo;
+    /** Newer engines expose `getWeekInfo()`; older ones the `weekInfo` getter. */
+    const resolved = new Intl.Locale(locale) as Intl.Locale & {
+      getWeekInfo?: () => { firstDay: number };
+      weekInfo?: { firstDay: number };
+    };
+    const info = resolved.getWeekInfo?.() ?? resolved.weekInfo;
     if (info?.firstDay != null) {
       return info.firstDay % 7;
     }
