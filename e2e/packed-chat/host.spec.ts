@@ -119,3 +119,26 @@ for (const [theme, color] of [
     await expect(page.getByTestId('host')).toHaveCSS('color', 'rgb(123, 45, 67)');
   });
 }
+
+test('sends from the packed composer and reloads tool and MCP cards from history', async ({
+  page,
+}) => {
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Stored reply')).toBeVisible();
+  await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
+  await page.getByTestId('send-button').click();
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+  await expect(page.getByTestId('custom-result')).toHaveText('Custom summary');
+  await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
+  await page.reload();
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
+});

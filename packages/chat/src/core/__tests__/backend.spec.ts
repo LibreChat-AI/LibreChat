@@ -56,7 +56,12 @@ it('retries a dropped start acknowledgement with one request identity per send',
     fetch.mockResolvedValueOnce(interrupted);
     fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
     fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
-    const backend = createChatBackend({ baseUrl: 'https://example.test', headers: () => ({}) });
+    const extendPayload = jest.fn(() => ({ fixtureContext: 'external', text: 'ignored' }));
+    const backend = createChatBackend({
+      baseUrl: 'https://example.test',
+      headers: () => ({}),
+      extendPayload,
+    });
     const send = () =>
       backend.sendMessages({
         chatId: 'new',
@@ -78,6 +83,13 @@ it('retries a dropped start acknowledgement with one request identity per send',
     const [initial, retry, next] = fetch.mock.calls.map(
       ([, init]) => JSON.parse(String(init?.body)).clientRequestId,
     );
+    expect(extendPayload).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetch.mock.calls) {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        fixtureContext: 'external',
+        text: 'Hello',
+      });
+    }
     expect(initial).toEqual(expect.any(String));
     expect(retry).toBe(initial);
     expect(next).not.toBe(initial);

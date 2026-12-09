@@ -4,6 +4,7 @@ import type {
   AgentListResponse,
   ConversationListResponse,
   TMessage,
+  TPayload,
   TModelsConfig,
   TStartupConfig,
 } from 'librechat-data-provider';
@@ -17,6 +18,8 @@ export type ChatBackendOptions = {
   baseUrl: string;
   /** Read before every request, including each stream attachment. */
   headers: () => Record<string, string>;
+  /** Adds JSON fields to a send. Chat-owned fields take precedence. */
+  extendPayload?: (payload: Readonly<TPayload>) => Record<string, unknown>;
 };
 
 export type ChatBackend = ChatTransport & {
@@ -27,7 +30,11 @@ export type ChatBackend = ChatTransport & {
   loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
 };
 
-export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): ChatBackend {
+export function createChatBackend({
+  baseUrl,
+  headers,
+  extendPayload,
+}: ChatBackendOptions): ChatBackend {
   const base = baseUrl.replace(/\/+$/, '');
   const path = `${base}/api/agents/chat`;
   async function request<T>(url: string, payload?: object, signal?: AbortSignal): Promise<T> {
@@ -74,11 +81,9 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
     ...transport,
     sendMessages(request) {
       const { payload } = request;
-      return transport.sendMessages(
-        payload.clientRequestId
-          ? request
-          : { ...request, payload: { ...payload, clientRequestId: v4() } },
-      );
+      const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };
+      const extended = extendPayload?.({ ...keyed });
+      return transport.sendMessages({ ...request, payload: { ...extended, ...keyed } });
     },
     listConversations(cursor, signal) {
       const query = new URLSearchParams({ isArchived: 'false' });

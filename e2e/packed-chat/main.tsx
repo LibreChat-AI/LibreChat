@@ -12,6 +12,7 @@ import { DropdownPopup, MenuButton, ChatRoot, useLocalize, useTheme } from '@lib
 
 import type { ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
+import { Parity } from './parity';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
 
@@ -98,6 +99,7 @@ const scenario = new URLSearchParams(location.search).get('theme');
 const backend = scenario
   ? createChatBackend({
       baseUrl: `${location.origin}/deployment/${scenario === 'inline' ? 'inline/' : ''}`,
+      extendPayload: scenario === 'parity' ? () => ({ fixtureContext: 'external' }) : undefined,
       headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
     })
   : undefined;
@@ -129,7 +131,7 @@ function App() {
       {mounted && (
         <ChatRoot backend={backend} theme={override}>
           <LazyImportProvider value={lazy}>
-            <Controls />
+            {scenario === 'parity' && backend ? <Parity backend={backend} /> : <Controls />}
           </LazyImportProvider>
         </ChatRoot>
       )}

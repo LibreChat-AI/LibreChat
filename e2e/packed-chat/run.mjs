@@ -31,6 +31,7 @@ try {
   for (const name of [
     'index.html',
     'main.tsx',
+    'parity.tsx',
     'transport.ts',
     'host.spec.ts',
     'server.mjs',
