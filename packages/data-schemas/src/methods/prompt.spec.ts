@@ -787,6 +787,22 @@ describe('Prompt method failure contracts', () => {
     expect(await PromptGroup.findById(groupId)).toBeNull();
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBe(0);
   });
+
+  it('keeps the ACL retry keys when detaching a listing fails, so a retry detaches it', async () => {
+    const { groupId } = await createGroupWithPrompt('detach retry');
+    await grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: testUsers.owner._id,
+      resourceType: ResourceType.PROMPTGROUP,
+      resourceId: groupId,
+      accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
+      grantedBy: testUsers.owner._id,
+    });
+
+    jest.spyOn(mongoose.models.Listing, 'updateMany').mockRejectedValueOnce(dbError);
+    await expect(methods.deleteUserPrompts(String(testUsers.owner._id))).rejects.toBe(dbError);
+    expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
+  });
 });
 
 describe('Prompt group list projections include `command`', () => {

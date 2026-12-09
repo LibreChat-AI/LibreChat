@@ -331,6 +331,8 @@ export const listings = (params: l.TListingListParams = {}) => {
 
 export const listingBySlug = (slug: string) => `${listingsRoot}/${encodeURIComponent(slug)}`;
 
+export const listingVersions = (id: string) => `${listingsRoot}/${encodeURIComponent(id)}/versions`;
+
 export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
 
 export const projectsRoot = `${BASE_URL}/api/projects`;
