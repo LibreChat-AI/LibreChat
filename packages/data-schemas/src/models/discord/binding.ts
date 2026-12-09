@@ -9,13 +9,13 @@ export interface BindingRecord extends DiscordDestination {
   applicationOwner: string;
   revision?: string;
   current?: DiscordBindingGrant;
-  pending?: DiscordBindingGrant;
+  pending?: DiscordBindingGrant & { expiresAt?: Date; leaseId?: string };
 }
 
 export function createBindingModel(db: typeof import('mongoose')): Model<BindingRecord> {
   const existing = db.models.DiscordBinding;
   if (existing) return existing;
-  const grant = new Schema<DiscordBindingGrant>(
+  const grant = new Schema<NonNullable<BindingRecord['pending']>>(
     {
       agentId: { type: String, required: true },
       createdBy: { type: String, required: true },
@@ -34,7 +34,7 @@ export function createBindingModel(db: typeof import('mongoose')): Model<Binding
     externalChannelId: { type: String, required: true, immutable: true },
     revision: String,
     current: grant,
-    pending: grant,
+    pending: grant.clone().add({ expiresAt: Date, leaseId: String }),
   });
   schema.index({ tenantId: 1, installationId: 1, externalChannelId: 1 }, { unique: true });
   schema.index({ tenantId: 1, 'current.createdBy': 1 });

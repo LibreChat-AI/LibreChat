@@ -1,6 +1,7 @@
 export enum QueryKeys {
   slackApps = 'slackApps',
   discordApplications = 'discordApplications',
+  discordBinding = 'discordBinding',
   discordGuilds = 'discordGuilds',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
@@ -183,6 +184,7 @@ export const DynamicQueryKeys = {
 export enum MutationKeys {
   resumeFixedSchedule = 'resumeFixedSchedule',
   stopFixedSchedule = 'stopFixedSchedule',
+  discordBindingChange = 'discordBindingChange',
   discordGuildDisconnect = 'discordGuildDisconnect',
   discordGuildInstall = 'discordGuildInstall',
   trashFile = 'trashFile',

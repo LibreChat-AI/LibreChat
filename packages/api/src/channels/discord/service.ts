@@ -4,15 +4,19 @@ import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
   createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   DiscordInstallStorage,
   DiscordInstallError,
 } from '@librechat/data-schemas';
 import type {
-  ConfigureDiscordApplication,
   DiscordApplicationsPage,
   DiscordGuildsPage,
+  DiscordBindingChange,
+  DiscordBindingTarget,
+  DiscordBindingStatus,
+  ConfigureDiscordApplication,
 } from 'librechat-data-provider';
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -39,6 +43,8 @@ export type DiscordManagementError =
   | 'claim_expired'
   | 'changed'
   | DiscordInstallError
+  | 'outgoing_share_required'
+  | 'binding_changed'
   | 'forbidden'
   | 'not_configured'
   | 'unavailable';
@@ -72,6 +78,8 @@ function validSession(value: string): boolean {
 export function createDiscordManagementService(deps: {
   directory: ReturnType<typeof createDiscordDirectoryStorage>;
   pageSize: number;
+  bindings: ReturnType<typeof createDiscordBindingStorage>;
+  canShare: (principal: DiscordManagementPrincipal, agentId: string) => Promise<boolean | null>;
   applications: Applications;
   guilds: Guilds;
   states: DiscordInstallStorage;
@@ -113,7 +121,125 @@ export function createDiscordManagementService(deps: {
       return failure('unavailable');
     }
   }
+  async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
+    return (await authorized(principal)) && (await deps.canShare(principal, agentId));
+  }
+  async function target(input: DiscordBindingTarget) {
+    const guild = await deps.guilds.identify(input.installationId);
+    if (!guild) return null;
+    return {
+      guild,
+      destination: {
+        applicationId: guild.applicationId,
+        guildId: guild.guildId,
+        installationId: guild.installationId,
+        externalChannelId: input.externalChannelId,
+      },
+    };
+  }
   return {
+    binding(
+      principal: DiscordManagementPrincipal,
+      agentId: string,
+      input: DiscordBindingTarget,
+    ): Promise<DiscordManagementResult<DiscordBindingStatus>> {
+      return protect(async () => {
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        const found = await target(input);
+        if (!found) return failure('installation_changed');
+        const revision = await deps.bindings.revision(found.destination);
+        const grant = revision ? await deps.bindings.read(found.destination, revision) : null;
+        return {
+          ok: true,
+          value: {
+            revision: revision ?? undefined,
+            occupied: Boolean(
+              grant &&
+                (grant.agentId === agentId ||
+                  (await deps.canShare(principal, grant.agentId)) !== null),
+            ),
+            assignedToThisAgent: grant?.agentId === agentId,
+          },
+        };
+      });
+    },
+    changeBinding(
+      principal: DiscordManagementPrincipal,
+      agentId: string,
+      input: DiscordBindingChange,
+      remove: boolean,
+    ): Promise<DiscordManagementResult<{ revision: string }>> {
+      return protect(async () => {
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        const found = await target(input);
+        if (!found || found.guild.revision !== input.installationRevision)
+          return failure('installation_changed');
+        const { guild, destination } = found;
+        const app = await deps.applications.credentials(guild.applicationId);
+        if (!app || app.revision !== input.applicationRevision)
+          return failure('application_changed');
+        if (remove) {
+          if (!input.expectedRevision || !installationId.safeParse(input.expectedRevision).success)
+            return failure('binding_changed');
+          const grant = await deps.bindings.recorded(destination, input.expectedRevision);
+          if (grant?.agentId !== agentId) return failure('binding_changed');
+          if (!(await allowed(principal, agentId))) return failure('forbidden');
+          const result = await deps.bindings.remove({
+            ...destination,
+            expectedRevision: input.expectedRevision,
+            operationId: randomUUID(),
+          });
+          return result.ok
+            ? { ok: true, value: { revision: result.revision } }
+            : failure(result.code);
+        }
+        if (!(await settings()).enabled) return failure('not_configured');
+        if (guild.state !== 'active') return failure('installation_changed');
+        const checked = await deps.provider.inspectChannel({
+          application: { ...app, name: app.name ?? '' },
+          guildId: guild.guildId,
+          channelId: input.externalChannelId,
+          botToken: await deps.decrypt(app.encryptedBotToken),
+        });
+        if (!checked.ok) return failure(checked.error.code);
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        const config = await settings();
+        if (!config.enabled) return failure('not_configured');
+        const observed = await deps.bindings.revision(destination);
+        if (input.expectedRevision && input.expectedRevision !== observed)
+          return failure('binding_changed');
+        if (observed) {
+          const outgoing = await deps.bindings.read(destination, observed);
+          const outgoingShare =
+            outgoing && outgoing.agentId !== agentId
+              ? await deps.canShare(principal, outgoing.agentId)
+              : null;
+          if (outgoingShare === false) return failure('outgoing_share_required');
+          if (
+            outgoing &&
+            (outgoing.agentId === agentId || outgoingShare !== null) &&
+            !input.expectedRevision
+          )
+            return failure('binding_changed');
+        }
+        const assignment = {
+          ...destination,
+          agentId,
+          actorId: principal.id,
+          applicationRevision: app.revision,
+          installationRevision: guild.revision,
+          operationId: randomUUID(),
+        };
+        const result = await deps.bindings.assign({
+          ...assignment,
+          expectedRevision: observed ?? undefined,
+          claimTtlMs: config.applicationClaimTtlMs,
+        });
+        return result.ok
+          ? { ok: true, value: { revision: result.revision } }
+          : failure(result.code);
+      });
+    },
     applications(
       principal: DiscordManagementPrincipal,
       cursor?: string,

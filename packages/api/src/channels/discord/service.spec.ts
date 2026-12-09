@@ -3,6 +3,7 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createDiscordApplicationStorage,
   createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
   createModels,
@@ -75,8 +76,10 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
     });
     const service = createDiscordManagementService({
       applications,
+      bindings: createDiscordBindingStorage(db),
       directory: createDiscordDirectoryStorage(db),
       pageSize: 50,
+      canShare: async () => false,
       states,
       guilds: createDiscordGuildStorage(db),
       provider,
