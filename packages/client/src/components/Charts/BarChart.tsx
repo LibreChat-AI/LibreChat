@@ -43,13 +43,19 @@ export const BarChart: React.FC<BarChartProps> = ({
   className,
 }) => {
   const tooltipId = React.useId();
-  const [active, setActive] = React.useState<number | null>(null);
+  const count = categories.length;
+  /** Indices are held to the columns there are now, so fewer categories never leave the
+   *  tooltip or the slider on one that is gone. */
+  const within = (index: number | null) => (index != null && index < count ? index : null);
+  const [picked, setActive] = React.useState<number | null>(null);
+  const active = within(picked);
   /** The column the tooltip stays on while it fades out after the pointer leaves. */
   const lastRef = React.useRef<number | null>(null);
   if (active != null) {
     lastRef.current = active;
   }
-  const shown = active ?? lastRef.current;
+  const shown = active ?? within(lastRef.current);
+  const latest = Math.max(0, count - 1);
   /** The first appearance lands in place; only moves between columns glide. */
   const wasVisible = React.useRef(false);
   const gliding = active != null && wasVisible.current;
@@ -61,7 +67,6 @@ export const BarChart: React.FC<BarChartProps> = ({
     [series],
   );
   const steps = [maximum, maximum / 2, 0];
-  const count = categories.length;
   /** Six labels at most, counted back from the latest column so it is always labeled. */
   const every = Math.max(1, Math.ceil(count / 6));
   /** The comparison sits first, so the series the chart is about reads last in each group. */
@@ -120,12 +125,12 @@ export const BarChart: React.FC<BarChartProps> = ({
           tabIndex={0}
           aria-label={label}
           aria-valuemin={0}
-          aria-valuemax={Math.max(0, count - 1)}
-          aria-valuenow={active ?? count - 1}
-          aria-valuetext={valueText(active ?? count - 1)}
+          aria-valuemax={latest}
+          aria-valuenow={active ?? latest}
+          aria-valuetext={count > 0 ? valueText(active ?? latest) : label}
           aria-describedby={active != null ? tooltipId : undefined}
           onKeyDown={onKeyDown}
-          onFocus={() => setActive((value) => value ?? count - 1)}
+          onFocus={() => setActive((value) => within(value) ?? latest)}
           onBlur={() => setActive(null)}
           onMouseLeave={() => setActive(null)}
           className="focus-visible:ring-text-primary relative min-w-0 flex-1 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-offset-4"

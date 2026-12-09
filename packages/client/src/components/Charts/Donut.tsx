@@ -41,7 +41,9 @@ export const Donut: React.FC<DonutProps> = ({
   percent,
   className,
 }) => {
-  const [active, setActive] = React.useState<string | null>(null);
+  const [hovered, setActive] = React.useState<string | null>(null);
+  /** Held to the slices there are now, so one that leaves the data never dims all the rest. */
+  const active = slices.some((item) => item.id === hovered) ? hovered : null;
   const sum = slices.reduce((acc, item) => acc + item.value, 0);
   let offset = 0;
 
