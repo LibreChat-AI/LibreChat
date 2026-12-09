@@ -205,6 +205,25 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
     }
   }
 
+  /** Bounds that move while the calendar is open can leave nothing in view to pick; the view
+   *  then returns to the focused day held inside the new bounds. */
+  React.useEffect(() => {
+    if (tabStop != null) {
+      return;
+    }
+    const target = clampDay(focused, min, max);
+    const month = addMonths(
+      new Date(target.getFullYear(), target.getMonth(), 1),
+      months === 2 && inLastMonth(target, max) ? -1 : 0,
+    );
+    if (month.getTime() !== visible.getTime()) {
+      setVisible(month);
+    }
+    if (!sameDay(target, focused)) {
+      setFocused(target);
+    }
+  }, [tabStop, focused, min, max, months, visible]);
+
   const moveFocus = (next: Date) => {
     /** Keyboard focus stays on a day that can be picked. */
     if (disabled(next)) {

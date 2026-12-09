@@ -134,11 +134,16 @@ describe('DateRangePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
     expect(day(today)).toHaveAttribute('tabindex', '0');
 
+    const tabbable = () =>
+      screen
+        .getAllByRole('gridcell')
+        .flatMap((cell) => Array.from(cell.querySelectorAll('button[tabindex="0"]')));
     rerender(<DateRangePicker {...props} max={new Date(2026, 10, 30)} />);
-    const tabbable = screen
-      .getAllByRole('gridcell')
-      .flatMap((cell) => Array.from(cell.querySelectorAll('button[tabindex="0"]')));
-    expect(tabbable).toHaveLength(1);
-    expect(tabbable[0]).toBeEnabled();
+    expect(tabbable()).toHaveLength(1);
+    expect(tabbable()[0]).toBeEnabled();
+
+    /** Far enough back that neither the shown months nor their neighbours hold a day. */
+    rerender(<DateRangePicker {...props} max={new Date(2026, 7, 31)} />);
+    expect(tabbable()).toEqual([day(new Date(2026, 7, 31))]);
   });
 });
