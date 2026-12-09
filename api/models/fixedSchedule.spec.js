@@ -61,8 +61,9 @@ it('fences real model and Responses writers on a fresh dispatch-disabled server'
     // Reconnect to the same durable data. The production writers have never enabled dispatch.
     await mongoose.disconnect();
     await mongoose.connect(mongo.getUri());
+    // An ordinary writer's claim is a primary read of the hold; failing it must fail closed.
     const claim = jest
-      .spyOn(mongoose.models.Conversation.collection, 'findOneAndUpdate')
+      .spyOn(mongoose.models.Conversation.collection, 'findOne')
       .mockRejectedValueOnce(new Error('Mongo unavailable'));
     try {
       const refused = message(conversationId);
