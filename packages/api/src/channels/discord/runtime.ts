@@ -55,6 +55,8 @@ const disabledProvider: DiscordProviderClient = {
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
+  identityURL: () => refused,
+  exchangeIdentity: async () => refused,
 };
 
 export function createDiscordProviderFactory(deps: {

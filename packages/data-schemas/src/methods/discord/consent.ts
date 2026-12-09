@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
+import { consentCleared as cleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
-import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
@@ -21,6 +21,7 @@ const destination = z.strictObject({
   registrationGeneration: z.uuid(),
 });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const handle = z.string().regex(/^[a-z0-9_.]{2,32}$/);
 export interface DiscordConsentDestination {
   applicationId: string;
   guildId: string;
@@ -70,6 +71,91 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ...scope(),
     ...destination.parse(value),
   });
+  /**
+   * Elects one activation of an accepted consent through a receipt on the application record,
+   * which serializes it with registration changes and credential rotation. The elector is a
+   * worker lease or a browser proof window; either way it activates only while its lease holds.
+   */
+  async function elect(
+    current: ReturnType<typeof locate>,
+    row: ConsentRecord,
+    worker: Worker,
+    expiresAt: Date,
+  ): Promise<ConsentRecord | null> {
+    const applications = createApplicationModel(db);
+    const partition = { ...scope(), _id: current.applicationId };
+    const confirmExpiresAt = z.date().parse(expiresAt);
+    const filter = {
+      ...partition,
+      registrationChange: { $exists: false },
+      pendingUntil: { $exists: false },
+      'registration.status.state': 'registered',
+      $expr: {
+        $and: [
+          { $eq: ['$registration.revision', '$revision'] },
+          {
+            $eq: [
+              { $ifNull: ['$registration.generation', '$registration.token'] },
+              current.registrationGeneration,
+            ],
+          },
+        ],
+      },
+    };
+    let epoch = row.confirmationEpoch ?? 0;
+    for (;;) {
+      const loopNow = await readServerTime(db);
+      if (!(worker.leaseUntil > loopNow)) return null;
+      const receipt = {
+        token: randomUUID(),
+        linkId: row.linkId,
+        generation: current.registrationGeneration,
+        revision: row.revision,
+        epoch,
+        eventId: worker.eventId,
+        leaseUntil: worker.leaseUntil,
+        expiresAt: confirmExpiresAt,
+      };
+      const admitted = await applications.updateOne(
+        { ...filter, confirmation: { $exists: false } },
+        { $set: { confirmation: receipt } },
+        { writeConcern: majority },
+      );
+      if (admitted.modifiedCount) {
+        await finishDiscordConfirmation(db, partition, receipt);
+        break;
+      }
+      const previous = await applications
+        .findOne(filter)
+        .select('+confirmation')
+        .read('primary')
+        .lean();
+      if (!previous) return null;
+      if (previous.confirmation)
+        await finishDiscordConfirmation(db, partition, previous.confirmation);
+      const refreshed = await model
+        .findOne({ ...current, linkId: row.linkId, revision: row.revision, state: 'accepted' })
+        .select('confirmationEpoch')
+        .read('primary')
+        .lean();
+      if (!refreshed) break;
+      epoch = refreshed.confirmationEpoch ?? 0;
+    }
+    const [confirmed, finalNow] = await Promise.all([
+      model
+        .findOne({
+          ...current,
+          linkId: row.linkId,
+          userId: row.userId,
+          state: 'active',
+          confirmedBy: worker.eventId,
+        })
+        .read('primary')
+        .lean(),
+      readServerTime(db),
+    ]);
+    return confirmed && confirmed.expiresAt > finalNow ? confirmed : null;
+  }
   return {
     async actor(value: DiscordConsentDestination): Promise<ConsentRecord | null> {
       const { registrationGeneration, ...key } = locate(value);
@@ -110,7 +196,15 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     async issue(
       value: DiscordConsentDestination,
       fence: Worker,
-      input: { ticketHash: string; linkId: string; expiresAt: Date },
+      input: {
+        ticketHash: string;
+        linkId: string;
+        expiresAt: Date;
+        /** The Discord username shown to the browser user; anything else is dropped. */
+        actorHandle?: string;
+        /** Lets a newer `/link` replace a ticket the browser accepted but never proved. */
+        replace?: boolean;
+      },
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
@@ -118,6 +212,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
+      const actorHandle = handle.safeParse(input.actorHandle).data;
       await ready();
       // Insert only an empty, expiring slot. Publication checks database time even for the first ticket.
       try {
@@ -179,6 +274,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             revision: row.revision,
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
+              ...(input.replace ? [{ state: 'accepted' }] : []),
               { bindingRevision: { $ne: bindingRevision } },
               { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
               { expiresAt: { $lte: publishNow } },
@@ -193,6 +289,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               issuedBy: worker.eventId,
               expiresAt,
               revision: randomUUID(),
+              ...(actorHandle && { actorHandle }),
             },
             $unset: {
               userId: '',
@@ -200,6 +297,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               confirmationHash: '',
               confirmedBy: '',
               acceptedFrom: '',
+              pinEvents: '',
+              ...(!actorHandle && { actorHandle: '' }),
             },
           },
           { returnDocument: 'after', writeConcern: majority },
@@ -212,7 +311,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         revision: string;
         userId: string;
         label: string;
-        confirmationHash: string;
+        confirmationHash?: string;
       },
       permitted: (row: ConsentRecord) => Promise<boolean>,
     ): Promise<ConsentRecord | null> {
@@ -222,7 +321,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         revision: z.uuid().parse(input.revision),
       };
       if (!db.isValidObjectId(input.userId)) return null;
-      const confirmationHash = digest.parse(input.confirmationHash);
+      const confirmationHash = digest.optional().parse(input.confirmationHash);
       const label = z.string().min(1).max(200).parse(input.label);
       const stageNow = await readServerTime(db);
       const stage = await model
@@ -243,9 +342,11 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             .findOne({
               ...scope(),
               ticketHash: key.ticketHash,
-              acceptedFrom: key.revision,
+              // A replay of this accept, or a restart from the accepted ticket after its
+              // identity proof was cancelled or failed.
+              $or: [{ acceptedFrom: key.revision }, { revision: key.revision }],
               userId: input.userId,
-              confirmationHash,
+              ...(confirmationHash && { confirmationHash }),
               state: 'accepted',
             })
             .read('primary')
@@ -276,9 +377,10 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
                 $set: {
                   state: 'accepted',
                   label,
-                  confirmationHash,
+                  ...(confirmationHash && { confirmationHash }),
                   acceptedFrom: key.revision,
                   revision: randomUUID(),
+                  pinEvents: [],
                 },
               },
               { returnDocument: 'after', writeConcern: majority },
@@ -299,14 +401,14 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     async confirm(
       value: DiscordConsentDestination,
       fence: Worker,
-      input: { referenceHash: string; revision: string; expiresAt: Date },
+      input: { referenceHash?: string; revision: string; expiresAt: Date },
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const worker = parseWorker(fence);
-      const referenceHash = digest.parse(input.referenceHash);
+      const referenceHash = digest.optional().parse(input.referenceHash);
       const [row, readNow] = await Promise.all([
         model
-          .findOne({ ...current, confirmationHash: referenceHash })
+          .findOne({ ...current, ...(referenceHash && { confirmationHash: referenceHash }) })
           .read('primary')
           .lean(),
         readServerTime(db),
@@ -320,79 +422,106 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         return null;
       if (row.state === 'active' && row.confirmedBy === worker.eventId) return row;
       if (row.state !== 'accepted' || row.revision !== z.uuid().parse(input.revision)) return null;
-      const applications = createApplicationModel(db);
-      const partition = { ...scope(), _id: current.applicationId };
-      const confirmExpiresAt = z.date().parse(input.expiresAt);
-      const filter = {
-        ...partition,
-        registrationChange: { $exists: false },
-        pendingUntil: { $exists: false },
-        'registration.status.state': 'registered',
-        $expr: {
-          $and: [
-            { $eq: ['$registration.revision', '$revision'] },
-            {
-              $eq: [
-                { $ifNull: ['$registration.generation', '$registration.token'] },
-                current.registrationGeneration,
-              ],
-            },
-          ],
-        },
-      };
-      let epoch = row.confirmationEpoch ?? 0;
-      for (;;) {
-        const loopNow = await readServerTime(db);
-        if (!(worker.leaseUntil > loopNow)) return null;
-        const receipt = {
-          token: randomUUID(),
-          linkId: row.linkId,
-          generation: current.registrationGeneration,
-          revision: row.revision,
-          epoch,
-          eventId: worker.eventId,
-          leaseUntil: worker.leaseUntil,
-          expiresAt: confirmExpiresAt,
-        };
-        const admitted = await applications.updateOne(
-          { ...filter, confirmation: { $exists: false } },
-          { $set: { confirmation: receipt } },
-          { writeConcern: majority },
-        );
-        if (admitted.modifiedCount) {
-          await finishDiscordConfirmation(db, partition, receipt);
-          break;
-        }
-        const previous = await applications
-          .findOne(filter)
-          .select('+confirmation')
-          .read('primary')
-          .lean();
-        if (!previous) return null;
-        if (previous.confirmation)
-          await finishDiscordConfirmation(db, partition, previous.confirmation);
-        const refreshed = await model
-          .findOne({ ...current, linkId: row.linkId, revision: row.revision, state: 'accepted' })
-          .select('confirmationEpoch')
-          .read('primary')
-          .lean();
-        if (!refreshed) break;
-        epoch = refreshed.confirmationEpoch ?? 0;
-      }
-      const [confirmed, finalNow] = await Promise.all([
+      return elect(current, row, worker, input.expiresAt);
+    },
+    /**
+     * Activates an accepted consent after the browser that accepted it proved, through Discord
+     * OAuth, which Discord account it is signed in to. A different account revokes the ticket and
+     * detaches the browser user, so someone else's ticket can never link the account that
+     * opened it.
+     */
+    async prove(
+      input: {
+        ticketHash: string;
+        revision: string;
+        userId: string;
+        actorId: string;
+        expiresAt: Date;
+        leaseUntil: Date;
+      },
+      current: (row: ConsentRecord) => Promise<DiscordConsentDestination | null>,
+    ): Promise<
+      | { ok: true; row: ConsentRecord }
+      | { ok: false; code: 'invalid' | 'identity_mismatch' | 'unavailable' }
+    > {
+      const invalid = { ok: false, code: 'invalid' } as const;
+      const actorId = channelSnowflakeSchema.parse(input.actorId);
+      if (!db.isValidObjectId(input.userId)) return invalid;
+      const key = { ...scope(), ticketHash: digest.parse(input.ticketHash), userId: input.userId };
+      const [row, now] = await Promise.all([
         model
-          .findOne({
-            ...current,
-            linkId: row.linkId,
-            userId: row.userId,
-            state: 'active',
-            confirmedBy: worker.eventId,
-          })
+          .findOne({ ...key, state: { $in: ['accepted', 'active'] } })
           .read('primary')
           .lean(),
         readServerTime(db),
       ]);
-      return confirmed && confirmed.expiresAt > finalNow ? confirmed : null;
+      if (!row || !(row.expiresAt > now) || !(await active(db, input.userId, tenant())))
+        return invalid;
+      if (row.state === 'active')
+        return row.confirmedBy === row.issuedBy && row.actorId === actorId
+          ? { ok: true, row }
+          : invalid;
+      if (row.revision !== z.uuid().parse(input.revision)) return invalid;
+      if (row.actorId !== actorId) {
+        await model.updateOne(
+          { ...key, revision: row.revision, state: 'accepted' },
+          {
+            $set: { state: 'revoked', revision: randomUUID() },
+            $unset: { ...cleared, userId: '' },
+          },
+          { writeConcern: majority },
+        );
+        return { ok: false, code: 'identity_mismatch' };
+      }
+      const live = await current(row);
+      if (!live) return { ok: false, code: 'unavailable' };
+      const activated = await elect(
+        locate(live),
+        row,
+        { eventId: row.issuedBy, leaseUntil: z.date().parse(input.leaseUntil) },
+        input.expiresAt,
+      );
+      return activated ? { ok: true, row: activated } : { ok: false, code: 'unavailable' };
+    },
+    /**
+     * Counts one PIN attempt per Discord interaction before the PIN is compared. The counted
+     * interaction ids are the counter, so a replayed or interleaved retry of any earlier
+     * submission never consumes another attempt. Exhausting the limit revokes the ticket.
+     */
+    async attempt(
+      value: DiscordConsentDestination,
+      input: { revision: string; eventId: string; max: number },
+    ): Promise<'counted' | 'last' | 'repeat' | 'exhausted' | null> {
+      const key = { ...locate(value), state: 'accepted', revision: z.uuid().parse(input.revision) };
+      const eventId = channelSnowflakeSchema.parse(input.eventId);
+      const max = z.number().int().min(1).max(10).parse(input.max);
+      const counted = await model
+        .findOneAndUpdate(
+          // The slot at index max - 1 is free only while fewer than max interactions were counted.
+          { ...key, pinEvents: { $ne: eventId }, ['pinEvents.' + (max - 1)]: { $exists: false } },
+          { $push: { pinEvents: eventId } },
+          { returnDocument: 'after', projection: { pinEvents: 1 }, writeConcern: majority },
+        )
+        .lean();
+      // `last` is the final allowed attempt: a wrong code there ends the ticket.
+      if (counted) return (counted.pinEvents?.length ?? 0) >= max ? 'last' : 'counted';
+      const row = await model.findOne(key).select('pinEvents').read('primary').lean();
+      if (!row) return null;
+      if (row.pinEvents?.includes(eventId)) return 'repeat';
+      await model.updateOne(
+        { ...key, ['pinEvents.' + (max - 1)]: { $exists: true } },
+        { $set: { state: 'revoked', revision: randomUUID() }, $unset: cleared },
+        { writeConcern: majority },
+      );
+      return 'exhausted';
+    },
+    /** Ends a ticket whose final allowed code attempt did not match. */
+    async exhaust(value: DiscordConsentDestination, revision: string): Promise<void> {
+      await model.updateOne(
+        { ...locate(value), state: 'accepted', revision: z.uuid().parse(revision) },
+        { $set: { state: 'revoked', revision: randomUUID() }, $unset: cleared },
+        { writeConcern: majority },
+      );
     },
     async personal(userId: string): Promise<PersonalConsent[]> {
       return model
@@ -512,7 +641,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         },
         {
           $set: { state: 'revoked', revision: randomUUID() },
-          $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
+          $unset: cleared,
         },
         { writeConcern: majority },
       );
@@ -530,7 +659,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         },
         {
           $set: { state: 'revoked', revision: next },
-          $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
+          $unset: cleared,
         },
         { writeConcern: majority },
       );
