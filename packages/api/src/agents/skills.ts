@@ -17,6 +17,7 @@ import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTool
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
+import { appendAgentInstructionTail } from './context';
 import { mapWithConcurrency } from '~/utils/promise';
 import { logAxiosError } from '~/utils';
 
@@ -821,9 +822,15 @@ export async function injectSkillCatalog(
             : `[injectSkillCatalog] skill "${s.name}" description reached the model truncated to ${reached} of ${s.description.length} chars`,
         );
       }
-      agent.additional_instructions = agent.additional_instructions
-        ? `${agent.additional_instructions}\n\n${catalog}`
-        : catalog;
+      /**
+       * Configuration, not conversation: a skill's name or description in this
+       * catalog is model-visible system text, so editing it has to retire the
+       * prompt cache identity.
+       */
+      appendAgentInstructionTail(
+        agent as typeof agent & { configuredAdditionalInstructions?: string },
+        catalog,
+      );
     }
   }
 

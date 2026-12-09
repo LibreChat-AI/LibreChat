@@ -2556,3 +2556,37 @@ describe('getOpenAILLMConfig prompt cache levers', () => {
     expect(config.promptCacheKey).toBeUndefined();
   });
 });
+
+describe('getOpenAILLMConfig prompt cache key policy', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('allows a synthesized key on first-party OpenAI only', () => {
+    expect(build().promptCacheKeyEnabled).toBe(true);
+    expect(build({ baseURL: 'https://gateway.example.com/v1' }).promptCacheKeyEnabled).toBe(
+      undefined,
+    );
+  });
+
+  it.each([
+    ['the endpoint turns the key off', { promptCacheKeyEnabled: false }],
+    ['an administrator pinned a key', { addParams: { prompt_cache_key: 'pinned' } }],
+    ['an administrator dropped the key', { dropParams: ['prompt_cache_key'] }],
+  ])('leaves the key alone when %s', (_label, overrides) => {
+    expect(build(overrides).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it('does not let an agent author widen the scope to every user', () => {
+    const config = build({
+      promptCacheScope: 'user',
+      modelOptions: { model: 'gpt-5.6', promptCacheScope: 'shared' } as never,
+    });
+    expect(config.promptCacheScope).toBe('user');
+  });
+});

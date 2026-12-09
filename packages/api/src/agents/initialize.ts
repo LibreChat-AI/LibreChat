@@ -118,6 +118,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
+  appendAgentInstructionTail,
+  recordConfiguredInstructions,
+  captureConfiguredAdditionalInstructions,
+} from './context';
+import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
@@ -313,13 +318,16 @@ function hasTemporalSpecialVars(text: string): boolean {
   return temporalSpecialVarRegex.test(text);
 }
 
-function appendAdditionalInstructions(agent: Agent, text?: string | null): void {
-  if (text == null || text === '') {
-    return;
-  }
-  agent.additional_instructions = [agent.additional_instructions ?? '', text]
-    .filter(Boolean)
-    .join('\n\n');
+function appendAdditionalInstructions(
+  agent: Agent,
+  text?: string | null,
+  options: { stable?: boolean } = {},
+): void {
+  appendAgentInstructionTail(
+    agent as Agent & { configuredAdditionalInstructions?: string },
+    text,
+    options,
+  );
 }
 
 function appendProjectContextInstructions(
@@ -1306,6 +1314,12 @@ export async function initializeAgent(
     shouldUseChatProjectContext || grantedTools !== inputAgent.tools
       ? { ...inputAgent, tools: grantedTools }
       : inputAgent;
+  /**
+   * Before anything appends to the instruction tail: the author's text is the
+   * identity's starting point, and every configuration-derived addition below
+   * accumulates onto it while request-scoped ones opt out.
+   */
+  captureConfiguredAdditionalInstructions(agent);
   /**
    * Skills are one item of a schedule's grant. Left out, the agent runs without them: none
    * is resolved, no catalog is injected and the skill tool is not registered, so the model
@@ -2864,7 +2878,18 @@ export async function initializeAgent(
       timezone: runtime.requestBody.timezone,
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
+      /**
+       * The template, before resolution. The instructions are still configuration: recording the
+       * unresolved form means editing them retires the identity while the clock does not move it.
+       */
+      const instructionTemplate = replaceSpecialVars({
+        text: agent.instructions,
+        user: user ? (user as unknown as TUser) : null,
+        now: new Date(0),
+        timezone: 'UTC',
+      });
       agent.instructions = undefined;
+      recordConfiguredInstructions(agent, instructionTemplate);
       if (isStableContextEnabled(appConfig)) {
         if (
           hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
@@ -2878,7 +2903,7 @@ export async function initializeAgent(
         }
         temporalInstructions = resolvedInstructions;
       } else {
-        appendAdditionalInstructions(agent, resolvedInstructions);
+        appendAdditionalInstructions(agent, resolvedInstructions, { stable: false });
       }
     } else {
       agent.instructions = resolvedInstructions;

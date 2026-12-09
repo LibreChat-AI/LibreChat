@@ -16,8 +16,24 @@ export type OpenAIModelOptions = Partial<OpenAIParameters>;
 export type OpenAIPromptCacheRetention = 'in-memory' | '24h';
 
 /**
+ * Partition a synthesized `prompt_cache_key` carries. `user` keeps each user's
+ * cache accounting separate, as the `user` field already does; `shared` lets
+ * one cached prefix serve every user running the same agent.
+ */
+export type OpenAIPromptCacheScope = 'user' | 'shared';
+
+/**
  * Configuration options for the getLLMConfig function
  */
+/**
+ * What one discovered tool definition looked like before this conversation's `tool_search`
+ * results reshaped it.
+ */
+export type PromptCacheConfiguredToolState = Record<
+  string,
+  { appended?: true; deferLoading?: boolean }
+>;
+
 export interface OpenAIConfigOptions {
   /** Server-authenticated principal. Omitted only for request-free policy discovery. */
   requestIdentity?: { userId?: string; tenantId?: string };
@@ -39,7 +55,9 @@ export interface OpenAIConfigOptions {
   streaming?: boolean;
   addParams?: Record<string, unknown>;
   dropParams?: string[];
-  /** Endpoint-level prompt cache retention, resolved from `librechat.yaml`. */
+  /** Endpoint-level prompt-cache levers, resolved from `librechat.yaml`. */
+  promptCacheKeyEnabled?: boolean;
+  promptCacheScope?: OpenAIPromptCacheScope;
   promptCacheRetention?: OpenAIPromptCacheRetention;
   /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
   reasoningEfforts?: readonly string[];
@@ -54,6 +72,30 @@ export type OAIClientOptions = Omit<OpenAIClientOptions, 'verbosity'> & {
   includeReasoningContent?: boolean;
   promptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
+  /**
+   * Endpoint policy allows a deterministic `prompt_cache_key` on this request.
+   */
+  promptCacheKeyEnabled?: boolean;
+  /**
+   * Partition the synthesized key carries. Read by `createRun` alongside the
+   * flag above and, like it, removed before the request is sent.
+   */
+  promptCacheScope?: OpenAIPromptCacheScope;
+  /**
+   * Partition identity, stamped by `createRun` from the authenticated user of the run. Not
+   * resolved with the policy above and never read back off the request.
+   */
+  promptCacheScopeId?: string;
+  /**
+   * Stable instruction sources the host folds into the dynamic system tail, an isolated
+   * child's always-apply skill bodies.
+   */
+  promptCacheStableInstructions?: string;
+  /**
+   * What each tool definition this conversation discovered looked like before discovery
+   * reshaped it.
+   */
+  promptCacheConfiguredToolState?: PromptCacheConfiguredToolState;
   /**
    * Declares that this client talks to a first-party OpenAI or Azure surface, which is
    * what gates the agents SDK's model-specific request constraints (GPT-6
