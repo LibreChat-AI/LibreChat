@@ -44,10 +44,10 @@ export const BarChart: React.FC<BarChartProps> = ({
 }) => {
   const tooltipId = React.useId();
   const count = categories.length;
-  /** Indices are held to the columns there are now, so fewer categories never leave the
-   *  tooltip or the slider on one that is gone. */
+  /** Indices are held to the columns there are now: fewer categories move the tooltip and the
+   *  slider to the nearest column left, and none leaves nothing to show. */
   const within = (index: number | null) =>
-    index != null && index >= 0 && index < count ? index : null;
+    index == null || count === 0 ? null : Math.min(count - 1, Math.max(0, index));
   const [picked, setActive] = React.useState<number | null>(null);
   const active = within(picked);
   /** The column the tooltip stays on while it fades out after the pointer leaves. */

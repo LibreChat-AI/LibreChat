@@ -22,9 +22,6 @@ describe('BarChart', () => {
     rerender(chart(['Mon']));
     expect(slider).toHaveAttribute('aria-valuenow', '0');
     expect(slider).toHaveAttribute('aria-valuemax', '0');
-
-    fireEvent.blur(slider);
-    fireEvent.focus(slider);
     expect(slider).toHaveAttribute('aria-valuetext', expect.stringContaining('Mon'));
     const tooltip = document.getElementById(slider.getAttribute('aria-describedby') ?? '');
     expect(tooltip).toHaveTextContent('Mon');
