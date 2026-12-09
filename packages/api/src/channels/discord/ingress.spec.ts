@@ -546,7 +546,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         installationOwner: userId,
       };
       const key = Buffer.alloc(32, 7);
-      const knobs = { mode: 'oauth' as 'oauth' | 'modal_pin', allowed: true };
+      const knobs = { mode: 'oauth' as 'oauth' | 'modal_pin', allowed: true, skewMs: 0 };
       const service = createDiscordCommandService({
         consent,
         // The victim's row for every event, so only the signed reference stops another member.
@@ -556,6 +556,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         components,
         key,
         webBase: 'https://chat.example',
+        now: () => Date.now() + knobs.skewMs,
       });
       const run = (
         command: 'link' | 'confirm' | 'status',
@@ -799,10 +800,14 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
             content: copy.linked,
           });
-          // The worker lost its reply after activating: the same interaction runs again.
+          // The worker lost its reply after activating: the same interaction runs again, after
+          // the code button and its ticket expired.
+          s.knobs.skewMs = 120000;
           expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
             content: copy.linked,
           });
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          s.knobs.skewMs = 0;
           expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
           expect(await s.row()).toMatchObject({ state: 'active', confirmedBy: eventId });
         }));

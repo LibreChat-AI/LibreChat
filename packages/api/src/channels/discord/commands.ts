@@ -104,8 +104,9 @@ export function createDiscordCommandService(deps: {
     if (command === 'confirm') {
       // Only the member the modal was opened for, in modal mode, on a ticket a browser accepted.
       const signed = deps.components.verify(event.reference, scope, now())?.kind === 'pinm';
-      // A retry of the interaction that already activated the link reports that outcome.
-      if (modal && signed && allowed && current?.state === 'active')
+      // A retry of the interaction that already activated the link reports that outcome, even
+      // after its code button expired: confirmedBy names that exact interaction.
+      if (modal && allowed && current?.state === 'active')
         return { content: current.confirmedBy === event.eventId ? copy.linked : copy.expired };
       if (
         !modal ||
