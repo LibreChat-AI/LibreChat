@@ -50,6 +50,8 @@ const refused = { ok: false, error: { code: 'provider_refused' } } as const;
 /** Stands in for the provider while Discord is disabled; every OAuth operation is refused. */
 const disabledProvider: DiscordProviderClient = {
   verifyApplication: async () => refused,
+  commands: async () => refused,
+  writeCommand: async () => refused,
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
@@ -144,6 +146,8 @@ export function createDiscordManagementRuntime(
             return {
               enabled: current?.enabled === true,
               flowLifetimeMs: current?.flowLifetimeMs ?? config.flowLifetimeMs,
+              commandRecreationTtlMs:
+                current?.commandRecreationTtlMs ?? config.commandRecreationTtlMs,
               applicationClaimTtlMs: current?.applicationClaimTtlMs ?? config.applicationClaimTtlMs,
             };
           },
@@ -175,6 +179,7 @@ export function createDiscordManagementRuntime(
     guilds: handle('guilds'),
     disconnect: handle('disconnect'),
     configure: handle('configure'),
+    commands: handle('commands'),
     connect: handle('connect'),
     cancel: handle('cancel'),
     callback: handle('callback'),

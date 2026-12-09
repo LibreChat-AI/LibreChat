@@ -53,3 +53,28 @@ export interface DiscordBindingStatus {
   occupied: boolean;
   assignedToThisAgent: boolean;
 }
+
+export type DiscordCommandName = 'link' | 'status';
+export interface DiscordCommandOwnership {
+  id: string;
+  definition: string;
+}
+export interface DiscordRecreationIntent {
+  oldId: string;
+  revision: string;
+  version: number;
+  expiresAt: number;
+}
+export interface DiscordRegistrationStatus {
+  state: 'registered' | 'missing' | 'conflict' | 'pending';
+  command?: DiscordCommandName;
+  action?: 'delete_replacement_and_register' | 'remove_or_rename_or_use_dedicated_application';
+}
+export interface DiscordRegistration {
+  token: string;
+  revision: string;
+  version: number;
+  status: DiscordRegistrationStatus;
+  owned: Partial<Record<DiscordCommandName, DiscordCommandOwnership>>;
+  intents: Partial<Record<DiscordCommandName, DiscordRecreationIntent>>;
+}

@@ -20,6 +20,8 @@ router.get(
 router.get('/agents/:agentId/binding', requireJwtAuth, handlers.binding);
 router.put('/agents/:agentId/binding', requireJwtAuth, requireSameOrigin, handlers.bind);
 router.delete('/agents/:agentId/binding', requireJwtAuth, requireSameOrigin, handlers.unbind);
+router.get('/apps/:applicationId/commands', requireJwtAuth, handlers.commands);
+router.post('/apps/:applicationId/commands', requireJwtAuth, requireSameOrigin, handlers.commands);
 router.get('/apps', requireJwtAuth, handlers.applications);
 router.get('/guilds', requireJwtAuth, handlers.guilds);
 router.delete('/guilds/:installationId', requireJwtAuth, requireSameOrigin, handlers.disconnect);

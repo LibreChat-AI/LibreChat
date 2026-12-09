@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
+import type { CommandName } from './manifest';
+import { desired, remoteCommands } from './manifest';
 
 const api = 'https://discord.com/api/v10';
 const scopes = ['bot', 'applications.commands', 'guilds'] as const;
@@ -109,6 +111,16 @@ export interface ExchangeDiscordGuild {
 }
 
 export interface DiscordProviderClient {
+  commands(
+    applicationId: string,
+    token: string,
+  ): Promise<DiscordProviderResult<z.infer<typeof remoteCommands>>>;
+  writeCommand(
+    applicationId: string,
+    token: string,
+    name: CommandName,
+    id?: string,
+  ): Promise<DiscordProviderResult<unknown>>;
   verifyApplication(
     input: VerifyDiscordApplication,
   ): Promise<DiscordProviderResult<VerifiedDiscordApplication>>;
@@ -333,6 +345,37 @@ export function createDiscordProviderClient(deps: {
     async verifyApplication(input) {
       try {
         return { ok: true, value: await verifiedApplication(input) };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async commands(applicationId, token) {
+      try {
+        snowflake(applicationId);
+        credential(token);
+        const data = await request(
+          '/applications/' + applicationId + '/commands?with_localizations=true',
+          { headers: { Authorization: 'Bot ' + token } },
+        );
+        return { ok: true, value: parse(remoteCommands, data) };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async writeCommand(applicationId, token, name, id) {
+      try {
+        snowflake(applicationId);
+        if (id) snowflake(id);
+        credential(token);
+        const data = await request(
+          '/applications/' + applicationId + '/commands' + (id ? '/' + id : ''),
+          {
+            method: id ? 'PATCH' : 'POST',
+            headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify(desired(name)),
+          },
+        );
+        return { ok: true, value: data };
       } catch (error) {
         return resultError(error);
       }
