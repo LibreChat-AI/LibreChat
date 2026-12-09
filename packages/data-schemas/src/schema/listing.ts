@@ -41,6 +41,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     },
     state: { type: String, enum: LISTING_STATES, default: 'draft', required: true },
     visibility: { type: String, enum: LISTING_VISIBILITIES, default: 'private', required: true },
+    /** Bumped by every visibility write, so a recompute that read older ACL rows cannot land. */
+    visibilityRev: { type: Number, default: 0 },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
     card: { type: cardSchema, required: true },
