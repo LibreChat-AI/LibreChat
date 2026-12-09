@@ -83,7 +83,10 @@ export function bindProtectedTelemetry<Args extends unknown[], Result>(
 }
 
 /** Use the existing strict config read; do not enter a content consumer while it is pending. */
-export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler {
+export function protectChatTelemetry(
+  loadConfig: RequestHandler,
+  onResolved?: RequestHandler,
+): RequestHandler {
   return (
     req: Parameters<RequestHandler>[0] & {
       config?: AppConfig;
@@ -109,13 +112,14 @@ export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler
           if (req.config == null) {
             return next(new Error('Effective app configuration unavailable'));
           }
+          const proceed = () => (onResolved == null ? next() : onResolved(req, res, next));
           if (hasChatProtection(req.config)) {
-            return next();
+            return proceed();
           }
           const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
             ? unsuppressTracing(active)
             : active;
-          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, next));
+          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, proceed));
         }),
       ),
     );

@@ -9,6 +9,7 @@ import {
   recordAgentStartupMilestone,
   recordAgentStartupResult,
 } from '~/app/metrics';
+import { allowsProtectedTrace, protectsChatTelemetry } from '~/protection/telemetry';
 import { agentStartupMilestones, agentStartupResults } from './phases';
 import { getSafeSpanException } from '~/telemetry/safeException';
 
@@ -46,6 +47,7 @@ interface AgentStartupTelemetryOptions {
   now?: () => number;
   startedAt?: number;
   spanStartedAt?: number;
+  traceAllowed?: boolean;
 }
 
 interface AgentStartupState {
@@ -110,15 +112,16 @@ export function createAgentStartupTelemetry(
     kind: SpanKind.INTERNAL,
     ...(options.spanStartedAt != null && { startTime: options.spanStartedAt }),
   };
-  const span = trace
-    .getTracer('librechat.telemetry')
-    .startSpan(SPAN_NAME, spanOptions, context.active());
-  const tracingEnabled = span.isRecording();
+  const span =
+    options.traceAllowed === false
+      ? undefined
+      : trace.getTracer('librechat.telemetry').startSpan(SPAN_NAME, spanOptions, context.active());
+  const recording = span?.isRecording() ? span : undefined;
   const metricsEnabled = isMetricsConfigured();
-  if (!tracingEnabled) {
-    span.end();
+  if (!recording) {
+    span?.end();
   }
-  if (!tracingEnabled && !metricsEnabled) {
+  if (!recording && !metricsEnabled) {
     return undefined;
   }
   const milestones = new Set<AgentStartupMilestone>();
@@ -133,8 +136,8 @@ export function createAgentStartupTelemetry(
 
     milestones.add(milestone);
     const elapsedMs = elapsedMilliseconds();
-    if (tracingEnabled) {
-      span.addEvent(milestone, {
+    if (recording) {
+      recording.addEvent(milestone, {
         'librechat.agent.startup.elapsed_ms': elapsedMs,
       });
     }
@@ -147,8 +150,8 @@ export function createAgentStartupTelemetry(
     if (ended || !streamId) {
       return;
     }
-    if (tracingEnabled) {
-      span.setAttribute('librechat.stream.id', streamId);
+    if (recording) {
+      recording.setAttribute('librechat.stream.id', streamId);
     }
   };
 
@@ -159,8 +162,8 @@ export function createAgentStartupTelemetry(
 
     ended = true;
     const normalizedResult: AgentStartupResult = RESULTS.has(result) ? result : 'error';
-    if (tracingEnabled) {
-      span.setAttributes({
+    if (recording) {
+      recording.setAttributes({
         'librechat.agent.startup.duration_ms': elapsedMilliseconds(),
         'librechat.agent.startup.milestones.count': milestones.size,
         'librechat.agent.startup.result': normalizedResult,
@@ -170,15 +173,15 @@ export function createAgentStartupTelemetry(
       recordAgentStartupResult(normalizedResult);
     }
 
-    if (tracingEnabled && error) {
-      span.recordException(getSafeSpanException(error));
+    if (recording && error) {
+      recording.recordException(getSafeSpanException(error));
     }
-    if (tracingEnabled && (normalizedResult === 'aborted' || normalizedResult === 'error')) {
-      span.setStatus({ code: SpanStatusCode.ERROR });
+    if (recording && (normalizedResult === 'aborted' || normalizedResult === 'error')) {
+      recording.setStatus({ code: SpanStatusCode.ERROR });
     }
 
-    if (tracingEnabled) {
-      span.end();
+    if (recording) {
+      recording.end();
     }
   };
 
@@ -219,7 +222,7 @@ export function acceptAgentStartupTelemetry(req: ServerRequest, streamId: string
 
 /**
  * Capture the outer request timestamp before body parsing and auth. The recorder is
- * created later, after the HTTP tracing middleware has installed its active context.
+ * created later, after the strict tenant policy resolves.
  */
 export function agentStartupIngressMiddleware(
   req: ServerRequest,
@@ -250,6 +253,8 @@ export function agentStartupTelemetryMiddleware(
   const ingressTime = locals[AGENT_STARTUP_STARTED_AT] as AgentStartupIngressTime | undefined;
   delete locals[AGENT_STARTUP_STARTED_AT];
   const telemetry = createAgentStartupTelemetry({
+    traceAllowed:
+      req.config != null && (!protectsChatTelemetry(req.config) || allowsProtectedTrace()),
     startedAt: ingressTime?.monotonic,
     spanStartedAt: ingressTime?.epoch,
   });

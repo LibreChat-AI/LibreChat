@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   reportLocatorTraversalFailure,
+  agentStartupTelemetryMiddleware,
   isEnabled,
   GenerationJobManager,
   handleQueuedCompactionRequest,
@@ -168,10 +169,14 @@ const privateTextIngress = createPrivateTextIngress({
   getKey: () => process.env.CREDS_KEY ?? '',
 });
 const chatConfigMiddleware = protectChatTelemetry(strictConfigMiddleware);
+const startupConfigMiddleware = protectChatTelemetry(
+  strictConfigMiddleware,
+  agentStartupTelemetryMiddleware,
+);
 router.use(
   '/chat',
   rejectPrivateScheduleStream,
-  unless((req) => !isPreDenialTextSubmission(req), chatConfigMiddleware),
+  unless((req) => !isPreDenialTextSubmission(req), startupConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
 router.use(checkBan);

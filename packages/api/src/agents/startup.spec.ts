@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { FileSources } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Span, Tracer } from '@opentelemetry/api';
 import type { Response } from 'express';
@@ -59,6 +60,7 @@ function createRequest(path = '/'): ServerRequest {
   return {
     method: 'POST',
     path,
+    config: { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png' },
   } as ServerRequest;
 }
 
@@ -254,6 +256,28 @@ describe('agentStartupTelemetryMiddleware', () => {
       },
       context.active(),
     );
+  });
+
+  it('records metrics but creates no span for an unresolved or protected policy', () => {
+    const start = mockTracer(createSpan());
+    const missing = createRequest();
+    delete missing.config;
+    const protectedRequest = createRequest();
+    protectedRequest.config = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      filters: { messages: { pii: { action: 'audit' } } },
+    };
+    for (const req of [missing, protectedRequest]) {
+      const res = createResponse(403);
+      agentStartupTelemetryMiddleware(req, res as Response, jest.fn());
+      res.emit('finish');
+    }
+    expect(start).not.toHaveBeenCalled();
+    expect(recordAgentStartupResult).toHaveBeenCalledTimes(2);
+    agentStartupTelemetryMiddleware(createRequest(), createResponse() as Response, jest.fn());
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it('records the ACK without ending an accepted startup', () => {
