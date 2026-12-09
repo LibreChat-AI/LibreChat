@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getTenantId } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationStorage,
   createDiscordBindingStorage,
@@ -12,7 +13,9 @@ import type {
 } from 'librechat-data-provider';
 import type { DiscordHttpConfig, createDiscordManagementSettingsReader } from './runtime';
 import type { DiscordProviderClient } from './client';
+import type { DiscordKeyring } from './keys';
 import { mapWithConcurrency } from '~/utils/promise';
+import { discordCredentialScope } from './keys';
 
 type Consent = ReturnType<typeof createDiscordConsentStorage>;
 type Row = Awaited<ReturnType<Consent['personal']>>[number];
@@ -24,7 +27,7 @@ export function createDiscordPersonalLinks(deps: {
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
-  decrypt: (value: string) => Promise<string>;
+  keys: Pick<DiscordKeyring, 'open'>;
   provider: (config: DiscordHttpConfig) => Pick<DiscordProviderClient, 'inspectChannel'>;
 }) {
   async function grant(userId: string, row: Row) {
@@ -50,7 +53,11 @@ export function createDiscordPersonalLinks(deps: {
     if (!app) return null;
     let botToken: string;
     try {
-      botToken = await deps.decrypt(app.encryptedBotToken);
+      botToken = await deps.keys.open(
+        'cred',
+        app.encryptedBotToken,
+        discordCredentialScope(getTenantId() || undefined, app.applicationId, app.generation),
+      );
     } catch {
       // Unreadable stored credentials prevent name lookup; the user can still revoke this row.
       return null;

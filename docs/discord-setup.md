@@ -56,3 +56,31 @@ The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `late
 Suggested alert:
 
 - Durable path ACK: p95 of `discord_ingress_latency_seconds{path="durable"}` above 1,500 ms.
+
+## Rotate the credential key
+
+> **Warning:** `CREDS_KEY` also encrypts credentials outside Discord (user API keys, plugin and MCP
+> credentials, Slack tokens), and those have no previous-key reader. Changing `CREDS_KEY` makes
+> them unreadable. Rotate only on a deployment that stores no such credentials, or after
+> re-entering them.
+
+Discord bot tokens, client secrets and queued interactions are sealed with keys derived from
+`CREDS_KEY`. To rotate it:
+
+1. Set `CREDS_KEY_PREVIOUS` to the current `CREDS_KEY` and set `CREDS_KEY` to the new 64-character
+   hex key, then restart LibreChat.
+2. In Settings, open each Discord application, choose **Update credentials** and save with the
+   credential fields blank. The stored credentials are sealed with the new key; the application
+   keeps its revision, so registered commands and linked accounts keep working.
+3. After every application was saved and `inbox.retentionMs` (24 hours by default) has passed,
+   remove `CREDS_KEY_PREVIOUS` and restart.
+
+`CREDS_KEY_PREVIOUS` must be a 64-character hex key when set; any other value stops Discord from
+reading stored data until it is fixed. Values stored before this format carry no key id and no
+integrity tag: they are tried with both keys, and only a result that has the shape of a token or
+an interaction is accepted. A retried `/ask` keeps its conversation across the restart, and a
+redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREVIOUS` is set.
+
+Upgrading to this release changes the stored format of queued interactions. Stop the gateway (or
+let the queue drain) before replacing the API pods, so no older pod claims an interaction it
+cannot read.

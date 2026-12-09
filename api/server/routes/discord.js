@@ -4,6 +4,7 @@ const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { markOAuthNavigation } = require('~/server/middleware/oauthNavigation');
 const { loginLimiter } = require('~/server/middleware/limiters');
 const handlers = require('~/server/services/DiscordManagement');
+const limits = require('~/server/services/DiscordLimits');
 
 const control = require('~/server/services/DiscordControl');
 
@@ -20,15 +21,52 @@ router.get(
   handlers.callback,
 );
 router.get('/agents/:agentId/bindings', requireJwtAuth, handlers.agentBindings);
-router.get('/agents/:agentId/binding', requireJwtAuth, handlers.binding);
-router.put('/agents/:agentId/binding', requireJwtAuth, requireSameOrigin, handlers.bind);
-router.delete('/agents/:agentId/binding', requireJwtAuth, requireSameOrigin, handlers.unbind);
-router.get('/apps/:applicationId/commands', requireJwtAuth, handlers.commands);
-router.post('/apps/:applicationId/commands', requireJwtAuth, requireSameOrigin, handlers.commands);
+router.get('/agents/:agentId/binding', requireJwtAuth, limits.inspect, handlers.binding);
+router.put(
+  '/agents/:agentId/binding',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.bind,
+);
+router.delete(
+  '/agents/:agentId/binding',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.unbind,
+);
+router.get('/apps/:applicationId/commands', requireJwtAuth, limits.reads, handlers.commands);
+router.post(
+  '/apps/:applicationId/commands',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.commands,
+);
 router.get('/apps', requireJwtAuth, handlers.applications);
 router.get('/guilds', requireJwtAuth, handlers.guilds);
-router.delete('/guilds/:installationId', requireJwtAuth, requireSameOrigin, handlers.disconnect);
-router.put('/apps', requireJwtAuth, requireSameOrigin, handlers.configure);
-router.post('/connect', requireJwtAuth, requireSameOrigin, setOAuthSession, handlers.connect);
-router.delete('/attempts/:flowId', requireJwtAuth, requireSameOrigin, handlers.cancel);
+router.delete(
+  '/guilds/:installationId',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.disconnect,
+);
+router.put('/apps', requireJwtAuth, requireSameOrigin, limits.writes, handlers.configure);
+router.post(
+  '/connect',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  setOAuthSession,
+  handlers.connect,
+);
+router.delete(
+  '/attempts/:flowId',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.cancel,
+);
 module.exports = router;

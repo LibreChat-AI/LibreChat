@@ -8,10 +8,11 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
 import type { DiscordChannels } from './normalize';
-import { encryptCredential } from '~/crypto/credentials';
+import type { DiscordKeyring } from './keys';
 import { createDiscordTelemetry } from './telemetry';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
+import { discordInboxScope } from './keys';
 
 export function createDiscordIngressRuntime(deps: {
   /** The API's Discord Channels registration; its normalizer maps verified payloads. */
@@ -22,11 +23,11 @@ export function createDiscordIngressRuntime(deps: {
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   inbox: (
-    key: Buffer,
+    routing: readonly Buffer[],
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
-  credentialKey: () => string | undefined;
+  keys: Pick<DiscordKeyring, 'seal' | 'routes'>;
   sender?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
@@ -67,13 +68,7 @@ export function createDiscordIngressRuntime(deps: {
         );
         if (!admission) return 'conflict';
         if (!inbox) {
-          const key = deps.credentialKey();
-          if (!key || !/^[a-f0-9]{64}$/i.test(key))
-            throw new Error('Discord interaction storage key unavailable');
-          inbox = deps.inbox(
-            Buffer.from(key, 'hex'),
-            async () => (await deps.readSettings()).inbox,
-          );
+          inbox = deps.inbox(deps.keys.routes(), async () => (await deps.readSettings()).inbox);
         }
         const captured = { ...event, applicationRevision: security.revision, ...admission };
         let sender: AdmittedInteraction['sender'] | null;
@@ -123,13 +118,15 @@ export function createDiscordIngressRuntime(deps: {
             awaitFlush: true,
             publicReply: Boolean(sender && event.ask?.public),
             expiresAt,
-            encryptedPayload: await encryptCredential(
+            encryptedPayload: deps.keys.seal(
+              'inbox',
               JSON.stringify({
                 ...captured,
                 ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
                 // Stored under the name every release reads; see the worker's payload schema.
                 ...(sender ? { askOwner: sender } : {}),
               }),
+              discordInboxScope(security.tenantId, event.applicationId, event.eventId),
             ),
           },
           now,

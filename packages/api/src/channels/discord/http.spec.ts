@@ -1,4 +1,5 @@
 import '~/mcp/registry/__tests__/helpers/setupCredsEnv';
+import { Keyv } from 'keyv';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
@@ -25,6 +26,7 @@ import { DISCORD_MANAGEMENT_PATH, DISCORD_FLOW_COOKIE } from './http';
 import { preAuthTenantMiddleware } from '~/middleware/preAuthTenant';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createDiscordManagementRuntime } from './runtime';
+import { createDiscordDeploymentKeys } from './keys';
 import { desired, fingerprint } from './manifest';
 import { setOAuthSession } from '~/oauth/csrf';
 
@@ -159,6 +161,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       requestTimeoutMs: 1000,
       maxResponseBytes: 8192,
       botPermissions: '274877975552',
+      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 0 },
     };
     logError.mockClear();
     authenticate = true;
@@ -200,6 +203,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       applications: createDiscordApplicationStorage(db),
       guilds: createDiscordGuildStorage(db),
       states: createDiscordInstallStorage(db),
+      keys: createDiscordDeploymentKeys(process.env),
       browserSessions: createDiscordBrowserSessionStorage(db),
       access: methods,
       readSettings: async () => settings,
@@ -213,6 +217,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
         ),
       hasCapability: async (user) => user.role === 'ADMIN',
       fetch: providerFetch,
+      cache: new Keyv(),
       logger: { error: logError },
     });
     app = express();
@@ -803,7 +808,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const defaultFetch = providerFetch.getMockImplementation()!;
     providerFetch.mockImplementation(async (url, init) =>
       url.includes(`/channels/${channelId}`)
-        ? new Response('', { status: 429 })
+        ? new Response('', { status: 429, headers: { 'retry-after': '0.001' } })
         : defaultFetch(url, init),
     );
     expect(
@@ -959,6 +964,71 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       .expect(200);
     await scoped(() => models.User.updateOne({ _id: userId }, { $set: { role: 'USER' } }));
     await change({ ...input, expectedRevision: bound.body.revision }).expect(403);
+  });
+
+  it('rechecks Discord for an assignment after a cached inspection allowed it', async () => {
+    settings = {
+      ...settings!,
+      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 },
+    };
+    const flow = await connect();
+    await callback(flow.state, flow.cookies).expect(302);
+    const get = (path: string) =>
+      request(app)
+        .get(base + path)
+        .set('Authorization', 'Bearer admin');
+    const guild = (await get('/guilds').expect(200)).body.guilds[0];
+    const application = (await get('/apps').expect(200)).body.applications[0];
+    const agent = new mongoose.Types.ObjectId();
+    const id = 'agent_' + agent;
+    await models.Agent.collection.insertOne({ _id: agent, id, tenantId });
+    await models.AclEntry.collection.insertOne({
+      tenantId,
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(userId),
+      resourceType: ResourceType.AGENT,
+      resourceId: agent,
+      permBits: PermissionBits.SHARE,
+    });
+    const channelId = '123456789012345682';
+    const target = { installationId: guild.installationId, externalChannelId: channelId };
+    const roles = (permissions: string) => ({
+      id: guildId,
+      name: 'Verified guild',
+      owner_id: '999',
+      roles: [{ id: guildId, permissions }],
+    });
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0, name: 'x' };
+    payloads[`/guilds/${guildId}`] = roles('1024');
+    payloads[`/guilds/${guildId}/members/${applicationId}`] = { roles: [] };
+    const path = '/agents/' + id + '/binding';
+    const inspect = async () =>
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(200)
+      ).body.inspection;
+    const lookups = () =>
+      providerFetch.mock.calls.filter(([url]) => url.endsWith(`/guilds/${guildId}`)).length;
+    providerFetch.mockClear();
+    expect((await inspect()).canAssign).toBe(true);
+    expect(lookups()).toBe(1);
+    payloads[`/guilds/${guildId}`] = roles('0');
+    expect((await inspect()).canAssign).toBe(true);
+    expect(lookups()).toBe(1);
+    const refused = await request(app)
+      .put(base + path)
+      .set('Authorization', 'Bearer admin')
+      .set('Origin', clientBaseUrl)
+      .send({
+        ...target,
+        installationRevision: guild.revision,
+        applicationRevision: application.revision,
+      })
+      .expect(409);
+    expect(refused.body.error.code).toBe('missing_permissions');
+    expect(lookups()).toBe(2);
+    expect((await inspect()).canAssign).toBe(false);
   });
 
   it('cancels the active session flow', async () => {

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
+const { CacheKeys } = require('librechat-data-provider');
 const {
-  decryptCredential,
+  createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
   createDiscordBrowserConsent,
   createDiscordPersonalLinks,
@@ -14,6 +15,7 @@ const {
   createProxyAwareFetch,
   createDiscordManagementSettingsReader,
   discordMetricsSink,
+  standardCache,
 } = require('@librechat/api');
 const {
   createDiscordApplicationLookup,
@@ -39,6 +41,7 @@ const common = {
   serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
+  keys: createDiscordDeploymentKeys(process.env),
 };
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
 const bindings = createDiscordBindingStorage(mongoose);
@@ -54,10 +57,11 @@ module.exports = {
     consent,
     readSettings,
     canUse: access,
-    decrypt: decryptCredential,
+    keys: common.keys,
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
       fetch: createProxyAwareFetch(),
+      cache: standardCache(CacheKeys.DISCORD_METADATA),
     }),
   }),
   browser: createDiscordBrowserConsent({

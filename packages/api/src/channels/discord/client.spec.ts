@@ -1,5 +1,6 @@
+import { Keyv } from 'keyv';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
-import type { DiscordProviderClient, ExchangeDiscordGuild } from './client';
+import type { DiscordProviderClient, DiscordMetadataCache, ExchangeDiscordGuild } from './client';
 import { createDiscordProviderClient } from './client';
 
 const applicationId = '123456789012345678';
@@ -795,4 +796,189 @@ it('returns a trimmed channel name during bot inspection and omits blank or null
       },
     });
   }
+});
+
+describe('metadata cache', () => {
+  const channelId = '110';
+  const input = { application: expected, guildId, channelId, botToken };
+  const cached = { ...configuration, metadataCacheMs: 45_000 };
+  const calls = (path: string) =>
+    fetchProvider.mock.calls.filter(([url]) => url === `https://discord.com/api/v10${path}`).length;
+  const withCache = (cache: DiscordMetadataCache, config = cached) =>
+    createDiscordProviderClient({ config, fetch: fetchProvider, cache });
+
+  beforeEach(() => {
+    payloads[`/guilds/${guildId}`] = {
+      id: guildId,
+      name: 'Guild',
+      owner_id: '108',
+      roles: [{ id: guildId, permissions: '1024' }],
+    };
+    payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [], user: { username: 'bot' } };
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0, name: 'x' };
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('serves a repeated read-only inspection from the cache', async () => {
+    const provider = withCache(new Keyv());
+    const first = await provider.inspectChannel(input);
+    expect(fetchProvider).toHaveBeenCalledTimes(5);
+    expect(await provider.inspectChannel(input)).toEqual(first);
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual({
+      ok: true,
+      value: expected,
+    });
+    expect(fetchProvider).toHaveBeenCalledTimes(5);
+  });
+
+  it('bypasses cached values for fresh reads and refreshes them', async () => {
+    const provider = withCache(new Keyv());
+    await provider.inspectChannel(input);
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 2 };
+    expect(await provider.inspectChannel({ ...input, fresh: true })).toEqual({
+      ok: false,
+      error: { code: 'unsupported_channel' },
+    });
+    expect(fetchProvider).toHaveBeenCalledTimes(10);
+    expect(await provider.inspectChannel(input)).toEqual({
+      ok: false,
+      error: { code: 'unsupported_channel' },
+    });
+    await provider.verifyApplication({ applicationId, botToken, fresh: true });
+    expect(calls('/applications/@me')).toBe(3);
+    expect(calls(`/channels/${channelId}`)).toBe(2);
+  });
+
+  it('expires entries after the configured lifetime', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    await provider.verifyApplication({ applicationId, botToken });
+    now += 44_999;
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(calls('/applications/@me')).toBe(1);
+    now += 2;
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('keeps entries apart per bot token and never stores a credential', async () => {
+    const set = jest.fn<Promise<unknown>, [string, unknown, number]>(async () => true);
+    const store = new Map<string, unknown>();
+    const provider = withCache({
+      get: async (key) => store.get(key),
+      set: async (key, value, ttl) => {
+        store.set(key, value);
+        return set(key, value, ttl);
+      },
+    });
+    await provider.inspectChannel(input);
+    await provider.verifyApplication({ applicationId, botToken: 'other-private-bot-token' });
+    expect(calls('/applications/@me')).toBe(2);
+    const written = JSON.stringify(set.mock.calls);
+    for (const secret of [botToken, 'other-private-bot-token', 'Bot ', 'Authorization'])
+      expect(written).not.toContain(secret);
+    expect(written).not.toContain('username');
+    expect(set.mock.calls.every(([, , ttl]) => ttl === 45_000)).toBe(true);
+    expect(new Set(set.mock.calls.map(([key]) => key.split(':')[0])).size).toBe(2);
+  });
+
+  it('treats cache failures as misses', async () => {
+    const provider = withCache({
+      get: async () => {
+        throw new Error('down');
+      },
+      set: async () => {
+        throw new Error('down');
+      },
+    });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('ignores a cached value that no longer matches the schema', async () => {
+    const store = new Map<string, unknown>();
+    const provider = withCache({
+      get: async (key) => store.get(key),
+      set: async (key, value) => store.set(key, value),
+    });
+    await provider.verifyApplication({ applicationId, botToken });
+    for (const key of store.keys()) store.set(key, { id: 'bad' });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('remembers a refusal briefly and shares identical lookups in flight', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    overrides.set('/applications/@me', () => json({}, 403));
+    const refused = { ok: false, error: { code: 'provider_refused' } };
+    const [first, second] = await Promise.all([
+      provider.verifyApplication({ applicationId, botToken }),
+      provider.verifyApplication({ applicationId, botToken }),
+    ]);
+    expect([first, second]).toEqual([refused, refused]);
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(calls('/applications/@me')).toBe(1);
+    overrides.clear();
+    now += 45_001;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('pauses a rate-limited token until Discord says to retry', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    overrides.set(
+      '/applications/@me',
+      () => new Response('{}', { status: 429, headers: { 'retry-after': '5' } }),
+    );
+    const limited = { ok: false, error: { code: 'rate_limited' } };
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(limited);
+    overrides.clear();
+    now += 4_000;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(limited);
+    expect(calls('/applications/@me')).toBe(1);
+    now += 1_001;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('never caches OAuth exchanges, command listings or writes', async () => {
+    const set = jest.fn(async () => true);
+    const provider = withCache({ get: async () => undefined, set });
+    payloads[`/applications/${applicationId}/commands?with_localizations=true`] = [];
+    await provider.commands(applicationId, botToken);
+    await provider.exchangeGuild(exchange());
+    const paths = (set.mock.calls as unknown as Array<[string]>).map(([key]) =>
+      key.slice(key.indexOf(':') + 1),
+    );
+    expect(paths.sort()).toEqual([
+      'application:/applications/@me',
+      'bot:/users/@me',
+      `guild:/guilds/${guildId}`,
+    ]);
+  });
+
+  it('is disabled when the lifetime is 0', async () => {
+    const cache = { get: jest.fn(async () => undefined), set: jest.fn(async () => true) };
+    const provider = withCache(cache, { ...configuration, metadataCacheMs: 0 });
+    await provider.verifyApplication({ applicationId, botToken });
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(cache.get).not.toHaveBeenCalled();
+    expect(cache.set).not.toHaveBeenCalled();
+    expect(calls('/applications/@me')).toBe(2);
+  });
 });

@@ -64,6 +64,34 @@ jest.mock('~/server/services/Channels', () => {
     feedbackHandlers: { reaction: handler('reaction') },
   };
 });
+const mockLimited = [];
+jest.mock('~/server/services/DiscordLimits', () => {
+  const limiter = (name) => (_req, _res, next) => {
+    mockLimited.push(name);
+    next();
+  };
+  return Object.fromEntries(
+    ['reads', 'writes', 'inspect', 'page'].map((name) => [name, limiter(name)]),
+  );
+});
+jest.mock('~/server/services/DiscordManagement', () =>
+  Object.fromEntries(
+    [
+      'callback',
+      'agentBindings',
+      'binding',
+      'bind',
+      'unbind',
+      'commands',
+      'applications',
+      'guilds',
+      'disconnect',
+      'configure',
+      'connect',
+      'cancel',
+    ].map((name) => [name, (_req, res) => res.json({ handler: `discord.${name}` })]),
+  ),
+);
 
 const app = express();
 app.use(express.json());
@@ -135,4 +163,17 @@ it('requires feature policy and Agent SHARE for management routes', async () => 
     .set('x-test-enabled', 'yes')
     .set('x-test-share', 'yes')
     .expect(200, { handler: 'create' });
+});
+
+it.each([
+  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', []],
+  ['/channels/discord/agents/agent/binding?inspect=true', 'discord.binding', ['inspect']],
+  ['/channels/discord/apps/1/commands?revision=r', 'discord.commands', ['reads']],
+  ['/channels/discord/apps', 'discord.applications', []],
+  ['/channels/discord/guilds', 'discord.guilds', []],
+  ['/channels/links', 'identity.list', ['reads']],
+])('GET %s runs %s behind the Discord read limiters %j', async (path, handler, limiters) => {
+  mockLimited.length = 0;
+  await request(app).get(path).set('x-test-owner', 'yes').expect(200, { handler });
+  expect(mockLimited).toEqual(limiters);
 });

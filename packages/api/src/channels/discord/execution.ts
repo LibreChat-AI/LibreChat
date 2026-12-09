@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { tenantStorage, getTenantId } from '@librechat/data-schemas';
 import {
   channelConfigSchema,
@@ -17,8 +18,8 @@ import type {
   createDiscordManagementSettingsReader,
 } from './runtime';
 import type { DiscordMetricsSink } from './telemetry';
+import type { DiscordKeyring } from './keys';
 import { createDiscordAskSender, createDiscordCommandAuthority } from './commandAuthority';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createDiscordCommandService, discordConsentKey } from './commands';
 import { createDiscordAskGeneration } from './generation';
 import { acceptsChannelServiceToken } from '../service';
@@ -29,6 +30,8 @@ import { createDiscordTelemetry } from './telemetry';
 type Management = Parameters<typeof createDiscordManagementRuntime>[0];
 type ConfigReader = Parameters<typeof createDiscordManagementSettingsReader>[0];
 type Authority = Parameters<typeof createDiscordCommandAuthority>[0];
+
+const askTurnKey = createHash('sha256').update('librechat:discord:ask-turn:v1').digest();
 
 export function createDiscordAgentAccess(
   deps: Pick<Management, 'access' | 'findUser'>,
@@ -67,6 +70,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
+      keys: Pick<DiscordKeyring, 'seal' | 'open'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
       logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {
@@ -104,12 +108,9 @@ export function createDiscordExecutionRuntime(
           };
         },
         authorize: createDiscordAskSender({ ...deps, canUse }),
-        key: () => {
-          const secret = deps.credentialKey();
-          if (!secret || !/^[a-f0-9]{64}$/i.test(secret))
-            throw new Error('Discord ask key unavailable');
-          return discordConsentKey(secret);
-        },
+        // The turn id must stay the same for a retried interaction across a CREDS_KEY rotation;
+        // the chat controller scopes it to the owner, so it needs no deployment secret.
+        key: () => askTurnKey,
         canUse,
         webBase: deps.webBase ?? '',
       },
@@ -127,8 +128,7 @@ export function createDiscordExecutionRuntime(
       });
       return execute(event, fence);
     },
-    encrypt: encryptCredential,
-    decrypt: decryptCredential,
+    keys: deps.keys,
     scoped: (tenantId, run) => tenantStorage.run({ tenantId }, run),
     timeoutMs: async () => {
       const policy = await settings();
