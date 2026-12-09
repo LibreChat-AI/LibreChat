@@ -274,7 +274,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             revision: row.revision,
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
-              ...(input.replace ? [{ state: 'accepted' }] : []),
+              ...(input.replace ? [{ state: 'accepted' as const }] : []),
               { bindingRevision: { $ne: bindingRevision } },
               { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
               { expiresAt: { $lte: publishNow } },
@@ -492,7 +492,11 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       value: DiscordConsentDestination,
       input: { revision: string; eventId: string; max: number },
     ): Promise<'counted' | 'last' | 'repeat' | 'exhausted' | null> {
-      const key = { ...locate(value), state: 'accepted', revision: z.uuid().parse(input.revision) };
+      const key = {
+        ...locate(value),
+        state: 'accepted' as const,
+        revision: z.uuid().parse(input.revision),
+      };
       const eventId = channelSnowflakeSchema.parse(input.eventId);
       const max = z.number().int().min(1).max(10).parse(input.max);
       const counted = await model
