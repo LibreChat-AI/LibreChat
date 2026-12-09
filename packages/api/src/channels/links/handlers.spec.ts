@@ -92,7 +92,7 @@ const slackRows = [
   slackRow(5, 'active'),
 ];
 
-function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
+function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snapshotLimit = 10_000) {
   slackStorage = createChannelIdentityStorage(mongoose);
   const identity = createChannelIdentityService({
     storage: slackStorage,
@@ -152,7 +152,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
       { name: 'slack', channels: { links: createSlackLinkAdapter(identity) } },
       { name: 'discord', channels: withDiscord ? { links: personal.links } : {} },
     ],
-    links: async () => ({ pageSize: 20, summaryScanLimit }),
+    links: async () => ({ pageSize: 20, summaryScanLimit, snapshotLimit }),
   });
   const server = express();
   server.use(express.json());
@@ -560,6 +560,25 @@ test('a row whose access is revoked while Discord answers is not shown as active
   } finally {
     discordAccess = async () => true;
   }
+});
+
+test('bulk revoke follows the configured snapshot limit', async () => {
+  app = build(true, 200, true, 1);
+  for (const provider of ['slack', 'discord']) {
+    const { body } = await get('/links/summary').expect(200);
+    const count = body.providers.find(
+      (row: { provider: string }) => row.provider === provider,
+    ).activeCount;
+    expect(count).toBeGreaterThan(1);
+    expect(
+      (
+        await del('/links/' + provider)
+          .send({ expectedActiveCount: count })
+          .expect(503)
+      ).body,
+    ).toEqual({ error: { code: 'unavailable' } });
+  }
+  app = build();
 });
 
 test('a page asks storage for at most the configured page size', async () => {

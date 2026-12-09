@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { linkSnapshotCap } from '@librechat/data-schemas';
 import {
   isSlackReplyURL,
   SLACK_REPLY_LIFETIME_MS,
@@ -407,6 +406,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       principal: ChannelLinkPrincipal,
       expectedActiveCount: number,
       limit: number,
+      cap: number,
     ): Promise<
       { ok: true; revoked: number } | { ok: false; activeCount: number } | { ok: false; cap: true }
     > {
@@ -421,7 +421,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           now(),
         );
         records.push(...page.records);
-        if (records.length > linkSnapshotCap) return { ok: false, cap: true };
+        if (records.length > cap) return { ok: false, cap: true };
         after = page.next ?? undefined;
       } while (after);
       if (records.length !== expectedActiveCount) return { ok: false, activeCount: records.length };

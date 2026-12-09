@@ -39,7 +39,7 @@ const revokeAllBody = z.object({ expectedActiveCount: z.number().int().min(0) })
  */
 export function createChannelLinkHandlers(deps: {
   registrations: readonly ApiChannelRegistration[];
-  links: () => Promise<{ pageSize: number; summaryScanLimit: number }>;
+  links: () => Promise<{ pageSize: number; summaryScanLimit: number; snapshotLimit: number }>;
   /** Receives sanitized metadata for a failure a route answers with 503. */
   logError?: (metadata: SafeErrorMetadata) => void;
 }): ChannelLinkHandlers {
@@ -85,11 +85,11 @@ export function createChannelLinkHandlers(deps: {
       providers.has(String(req.params.provider)) ? next() : next('route'),
     summary: browserRoute(
       async (_req, res, principal) => {
-        const { summaryScanLimit } = await deps.links();
+        const { summaryScanLimit, snapshotLimit } = await deps.links();
         // One provider's outage leaves the others listed; the failure is logged, not answered.
         const rows = await Promise.all(
           [...adapters.values()].map((adapter) =>
-            adapter.summary(principal, summaryScanLimit).catch((error: unknown) => {
+            adapter.summary(principal, summaryScanLimit, snapshotLimit).catch((error: unknown) => {
               deps.logError?.(getSafeErrorMetadata(error));
               return null;
             }),
@@ -129,11 +129,12 @@ export function createChannelLinkHandlers(deps: {
         res.status(400).json(failure('invalid_input'));
         return;
       }
-      const { summaryScanLimit } = await deps.links();
+      const { summaryScanLimit, snapshotLimit } = await deps.links();
       const result = await adapter.revokeAll(
         principal,
         parsed.data.expectedActiveCount,
         summaryScanLimit,
+        snapshotLimit,
       );
       if (!result.ok && 'activeCount' in result.error) {
         res.status(409).json({ error: result.error });

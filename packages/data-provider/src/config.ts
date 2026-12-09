@@ -1442,6 +1442,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .object({
       pageSize: z.number().int().min(1).max(50).default(20),
       summaryScanLimit: z.number().int().min(1).max(1000).default(200),
+      /** Most active links one bulk revocation or attention check covers for a user. */
+      snapshotLimit: z.number().int().min(1).max(100_000).default(10_000),
     })
     .strict()
     .prefault({}),

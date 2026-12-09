@@ -4189,6 +4189,7 @@ describe('channel link listing configuration', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels?.links).toEqual({
       pageSize: 20,
       summaryScanLimit: 200,
+      snapshotLimit: 10_000,
     });
   });
   it.each([{ pageSize: 51 }, { summaryScanLimit: 0 }, { extra: true }])(

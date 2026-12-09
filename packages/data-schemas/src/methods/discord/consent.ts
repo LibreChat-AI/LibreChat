@@ -433,12 +433,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     },
     /**
      * Database-only counts over every row. `attention` checks every unexpired active row against
-     * its binding slot and guild in keyset batches of `limit`, up to `linkSnapshotCap` rows;
+     * its binding slot and guild in keyset batches of `limit`, up to `cap` rows;
      * rows beyond that are unchecked and counted as needing attention.
      */
     async tally(
       userId: string,
       limit: number,
+      cap: number = linkSnapshotCap,
     ): Promise<{ total: number; active: number; attention: number }> {
       const size = bound.parse(limit);
       const now = await readServerTime(db);
@@ -455,11 +456,11 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       let moved = 0;
       let seen = 0;
       let after: Types.ObjectId | undefined;
-      while (seen < Math.min(count, linkSnapshotCap)) {
+      while (seen < Math.min(count, cap)) {
         const rows = await model
           .find({ ...live, ...(after && { _id: { $gt: after } }) })
           .sort({ _id: 1 })
-          .limit(Math.min(size, linkSnapshotCap - seen))
+          .limit(Math.min(size, cap - seen))
           .select('_id installationId channelId bindingRevision')
           .read('primary')
           .lean();

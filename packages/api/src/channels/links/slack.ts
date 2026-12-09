@@ -51,8 +51,8 @@ export function createSlackLinkAdapter(
         value: { provider: 'slack', linkId, state: 'revoked', revision: result.value.revision },
       };
     },
-    async revokeAll(principal, expectedActiveCount, limit) {
-      const result = await identity.revokeAll(principal, expectedActiveCount, limit);
+    async revokeAll(principal, expectedActiveCount, limit, cap) {
+      const result = await identity.revokeAll(principal, expectedActiveCount, limit, cap);
       if (!result.ok && 'cap' in result) return { ok: false, error: { code: 'unavailable' } };
       if (!result.ok)
         return { ok: false, error: { code: 'changed', activeCount: result.activeCount } };

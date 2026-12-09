@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getTenantId, linkSnapshotCap } from '@librechat/data-schemas';
+import { getTenantId } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationStorage,
   createDiscordBindingStorage,
@@ -248,8 +248,8 @@ export function createDiscordPersonalLinks(deps: {
   }
   const links: ChannelLinkAdapter = {
     provider: 'discord',
-    async summary(principal, limit) {
-      return summarize('discord', await deps.consent.tally(principal.userId, limit));
+    async summary(principal, limit, cap) {
+      return summarize('discord', await deps.consent.tally(principal.userId, limit, cap));
     },
     async page(principal, cursor, limit) {
       if (cursor !== undefined && !linkCursor.test(cursor))
@@ -281,7 +281,7 @@ export function createDiscordPersonalLinks(deps: {
      * (id, revision) pairs in batches of `limit`. Nothing is read after the first write, so rows
      * created or renewed meanwhile are never matched.
      */
-    async revokeAll(principal, expectedActiveCount, limit) {
+    async revokeAll(principal, expectedActiveCount, limit, cap) {
       const rows: Array<{ id: string; revision: string }> = [];
       for (;;) {
         const batch = await deps.consent.revocable(
@@ -290,7 +290,7 @@ export function createDiscordPersonalLinks(deps: {
           rows[rows.length - 1]?.id,
         );
         rows.push(...batch);
-        if (rows.length > linkSnapshotCap) return { ok: false, error: { code: 'unavailable' } };
+        if (rows.length > cap) return { ok: false, error: { code: 'unavailable' } };
         if (batch.length < limit) break;
       }
       if (rows.length !== expectedActiveCount)

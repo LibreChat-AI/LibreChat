@@ -19,7 +19,12 @@ export type ChannelLinksRevokeResult =
 export interface ChannelLinkAdapter {
   provider: ChannelLinkProvider;
   /** Null when the user has no rows for this provider. */
-  summary(principal: ChannelLinkPrincipal, limit: number): Promise<ChannelProviderSummary | null>;
+  /** Counts in batches of `limit`; rows past `cap` are counted as needing attention. */
+  summary(
+    principal: ChannelLinkPrincipal,
+    limit: number,
+    cap: number,
+  ): Promise<ChannelProviderSummary | null>;
   page(
     principal: ChannelLinkPrincipal,
     cursor: string | undefined,
@@ -30,10 +35,12 @@ export interface ChannelLinkAdapter {
     linkId: string,
     revision: string,
   ): Promise<ChannelLinkResult<ChannelLinkRevoked>>;
+  /** Revokes the confirmed snapshot read in pages of `limit`; a snapshot above `cap` is refused. */
   revokeAll(
     principal: ChannelLinkPrincipal,
     expectedActiveCount: number,
     limit: number,
+    cap: number,
   ): Promise<ChannelLinksRevokeResult>;
 }
 
