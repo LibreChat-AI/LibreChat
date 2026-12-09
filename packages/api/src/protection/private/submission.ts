@@ -4,11 +4,16 @@ import {
   decideDestinationWrite,
   destinationPolicyVersion,
 } from 'librechat-data-provider';
-import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
+import type {
+  DestinationEvidence,
+  DestinationWrite,
+  FiltersConfig,
+  MessageFilterPiiConfig,
+} from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
+import type { AssistantConfig } from '../assistant';
 import type { PrivateTextCipher } from './crypto';
-import type { ServerRequest } from '../../types';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
@@ -279,22 +284,24 @@ export function createPrivateTextIngress(options: {
   };
 }
 
+type SubmissionRequest = { user?: { id?: string; tenantId?: string }; config?: AssistantConfig };
+
 /** Only a user turn that will persist its sidecar advertises an owner-readable revision. */
 export function stampPrivateTextMessage<T extends PrivateTextMessage>(
-  req: object | undefined,
+  req: SubmissionRequest | undefined,
   message: T,
   willPersist = true,
 ): T & { privacyRevision?: string } {
   const capture = req == null ? undefined : captures.get(req);
   if (capture == null || message.isCreatedByUser !== true) return message;
-  const principal = (req as ServerRequest | undefined)?.user;
-  const write = {
+  const principal = req?.user;
+  const write: DestinationWrite = {
     destination: 'interactive_output',
     scope: 'owner',
     source: 'user_message',
     payload: 'canonical_text',
     binding: policyBinding(principal?.id ?? '', principal?.tenantId ?? '', capture.revision),
-  } as const;
+  };
   if (
     capture.admissionState() === false ||
     message.text !== capture.text ||
@@ -386,21 +393,26 @@ function policyBinding(userId: string, tenantId: string, writeId: string) {
 /** Encrypts against final server-resolved message identity, then commits both views in one write. */
 export async function savePrivateTextMessage(
   save: MessageMethods['saveMessage'],
-  req: object | undefined,
+  req: SubmissionRequest | undefined,
   ...args: Parameters<MessageMethods['saveMessage']>
 ): ReturnType<MessageMethods['saveMessage']> {
   const [ctx, message, metadata] = args;
   const capture = req == null ? undefined : captures.get(req);
   if (message.isCreatedByUser !== true) {
-    const request = req as ServerRequest | undefined;
-    authorizeAssistantPersistence(request?.config, request?.user, ctx.userId, message);
+    const user = req?.user;
+    authorizeAssistantPersistence(
+      req?.config,
+      user?.id == null ? undefined : { id: user.id, tenantId: user.tenantId },
+      ctx.userId,
+      message,
+    );
     return save(...args);
   }
   if (capture == null) {
     if (message.privacyRevision != null) throw unavailable();
     return save(...args);
   }
-  const principal = (req as ServerRequest | undefined)?.user;
+  const principal = req?.user;
   if (
     capture.admissionState() === false ||
     message.text !== capture.text ||
@@ -419,19 +431,19 @@ export async function savePrivateTextMessage(
   }
   const revision = capture.revision;
   const writeId = JSON.stringify([message.conversationId, message.messageId, revision]);
-  const write = {
+  const write: DestinationWrite = {
     destination: 'persisted_message',
     scope: 'owner',
     source: 'user_message',
     payload: 'canonical_text',
     binding: policyBinding(ctx.userId, capture.tenantId, writeId),
-  } as const;
-  const evidence = {
+  };
+  const evidence: DestinationEvidence = {
     ...write,
     binding: policyBinding(capture.userId, capture.tenantId, writeId),
     version: destinationPolicyVersion,
     proof: 'redacted',
-  } as const;
+  };
   if (!decideDestinationWrite(write, evidence).ok) throw unavailable();
   const original = capture.cipher.open(capture.envelope, [
     capture.userId,
@@ -442,7 +454,7 @@ export async function savePrivateTextMessage(
     original,
     privateTextBinding(capture.userId, capture.tenantId, { ...message, privacyRevision: revision }),
   );
-  const sidecar = { ...write, payload: 'owner_original' } as const;
+  const sidecar: DestinationWrite = { ...write, payload: 'owner_original' };
   if (
     !decideDestinationWrite(sidecar, { ...evidence, payload: 'owner_original', proof: 'sealed' }).ok
   ) {
@@ -470,7 +482,7 @@ export async function savePrivateTextMessage(
 /** An edited reply may reuse an existing protected parent, but cannot rewrite it. */
 async function verifyEditedPrivateParent(
   get: MessageMethods['getPersistedPrivateTextId'],
-  req: ServerRequest,
+  req: SubmissionRequest,
   edited: boolean,
   userId: string,
   message: Parameters<MessageMethods['saveMessage']>[1],
@@ -517,7 +529,7 @@ export async function persistPausedUserMessage<Options>({
   recover,
   observe,
 }: {
-  req: ServerRequest;
+  req: SubmissionRequest;
   edited: boolean;
   userId: string;
   message: PausedMessage | null | undefined;
@@ -567,7 +579,7 @@ export async function persistPausedUserMessage<Options>({
 
 export async function saveTerminalUserMessage(
   store: Pick<MessageMethods, 'saveMessage' | 'getPersistedPrivateTextId'>,
-  req: ServerRequest,
+  req: SubmissionRequest,
   edited: boolean,
   ...args: Parameters<MessageMethods['saveMessage']>
 ): Promise<{ _id?: unknown } | null | undefined> {

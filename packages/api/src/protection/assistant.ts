@@ -32,12 +32,21 @@ import type {
 import type { AIMessage, BaseMessage } from '@librechat/agents/langchain/messages';
 import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
-import type { FinalEvent, FinalMessageFields } from '~/types/events';
+import type { FinalEvent, FinalMessageFields, ServerSentEvent } from '~/types/events';
 import type { GenerationJob, ResumeState } from '~/types/stream';
 import type { loadStrictAppConfig } from '~/app/strict';
 import { createPatternContentInspector } from './detectors/pattern';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { resolveStrictAppConfig } from '~/app/service';
+
+/** Frames passed to the SSE writer, including its attachment-level envelopes. */
+export type AssistantReplayFrame = (
+  | ServerSentEvent
+  | { sync: true; resumeState: ResumeState | null; pendingEvents: AssistantReplayFrame[] }
+  | { error: string; conversation?: object }
+) & { generationProtocolVersion?: number };
+
+type ReplayJob = Pick<GenerationJob, 'streamId' | 'createdAt' | 'metadata'>;
 
 export type AssistantConfig = {
   readonly config?: Pick<TCustomConfig, 'outputProtection'>;
@@ -286,13 +295,16 @@ export function assistantBatchJob(config?: AssistantConfig | null): {
     : { assistantProtected: true };
 }
 
-export const rejectProtectedAssistantSteer: RequestHandler = (req, res, next) => {
-  const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (!requiresAssistantProtection(config)) {
+export function rejectProtectedAssistantSteer(
+  req: { config?: AssistantConfig },
+  res: { status: (status: number) => { json: (body: { code: string }) => unknown } },
+  next: () => void,
+): void {
+  if (!requiresAssistantProtection(req.config)) {
     return next();
   }
   res.status(501).json({ code: 'STEER_UNSUPPORTED' });
-};
+}
 
 export function isAssistantProtectionError(error: unknown): boolean {
   return (
@@ -652,7 +664,7 @@ export function authorizeAssistantFailureContent<T extends readonly unknown[] | 
   }
 }
 
-function requiresReplay(job: GenerationJob): boolean {
+function requiresReplay(job: ReplayJob): boolean {
   return job.metadata.assistantProtected === true || job.metadata.assistantBatch === true;
 }
 
@@ -668,10 +680,7 @@ export async function loadAssistantReplayPolicy(
   req.config = config;
 }
 
-function permitsIncrementalReplay(
-  config: AssistantConfig | undefined,
-  job: GenerationJob,
-): boolean {
+function permitsIncrementalReplay(config: AssistantConfig | undefined, job: ReplayJob): boolean {
   const policy = config?.config?.outputProtection?.assistantText;
   return (
     policy != null &&
@@ -684,7 +693,7 @@ function permitsIncrementalReplay(
 /** A stored snapshot is not fresh release evidence. Reinspect under the authorized current policy. */
 export function authorizeAssistantResume(
   req: { config?: AssistantConfig; user?: Owner },
-  job: GenerationJob,
+  job: ReplayJob,
   state: ResumeState | null,
 ): ResumeState | null {
   const required = requiresReplay(job);
@@ -737,7 +746,7 @@ export function authorizeAssistantResume(
 /** Assistant protection supports no tool approval payloads. */
 export function projectAssistantPendingAction(
   config: AssistantConfig | undefined,
-  job: GenerationJob,
+  job: ReplayJob,
 ): ReturnType<typeof toClientPendingAction> {
   if (requiresReplay(job) || config?.config?.outputProtection?.assistantText != null) return;
   return toClientPendingAction(job.metadata.pendingAction);
@@ -808,12 +817,12 @@ function projectAssistantFinal(
 /** Uncertified streams can deliver control frames and a checked FINAL, not producer events. */
 export function projectAssistantReplayEvent(
   req: { config?: AssistantConfig; user?: Owner },
-  job: GenerationJob,
-  event: object,
-): object | null {
+  job: ReplayJob,
+  event: AssistantReplayFrame,
+): AssistantReplayFrame | null {
   if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
     return event;
-  if ('final' in event && event.final === true) return projectAssistantFinal(event as FinalEvent);
+  if ('final' in event && event.final === true) return projectAssistantFinal(event);
   if ('error' in event && !('event' in event) && !('final' in event)) {
     return {
       error: withheldNotice,
@@ -825,8 +834,11 @@ export function projectAssistantReplayEvent(
   if (permitsIncrementalReplay(req.config, job)) return event;
   if ('event' in event) return null;
   if ('sync' in event && event.sync === true) {
-    const state = 'resumeState' in event ? (event.resumeState as ResumeState | null) : null;
-    return { ...event, resumeState: authorizeAssistantResume(req, job, state), pendingEvents: [] };
+    return {
+      ...event,
+      resumeState: authorizeAssistantResume(req, job, event.resumeState),
+      pendingEvents: [],
+    };
   }
   return event;
 }
@@ -834,8 +846,8 @@ export function projectAssistantReplayEvent(
 /** Each attachment checks its own replay sequence; a later attempt starts without prior evidence. */
 export function createAssistantReplayGuard(
   req: { config?: AssistantConfig; user?: Owner },
-  job: GenerationJob,
-): (event: object) => boolean {
+  job: ReplayJob,
+): (event: AssistantReplayFrame) => boolean {
   if (!requiresReplay(job) && req.config?.config?.outputProtection?.assistantText == null) {
     return () => true;
   }
@@ -865,10 +877,10 @@ export function createAssistantReplayGuard(
     );
     return true;
   };
-  const verify = (event: object): boolean => {
+  const verify = (event: AssistantReplayFrame): boolean => {
     if ('sync' in event && event.sync === true) {
-      if ('resumeState' in event && event.resumeState != null) {
-        const state = event.resumeState as ResumeState;
+      if (event.resumeState != null) {
+        const state = event.resumeState;
         if (!authorizeAssistantResume(req, job, state)) return false;
         text = assistantParts(state.aggregatedContent, limit, () => undefined);
         length = text.length;
@@ -880,9 +892,14 @@ export function createAssistantReplayGuard(
       );
     }
     if ('final' in event && 'responseMessage' in event && event.responseMessage != null) {
-      const reply = event.responseMessage as Projection;
+      const reply = event.responseMessage;
       if (
-        (reply.unfinished || excludeAssistantPrefix(reply)) &&
+        (reply.unfinished ||
+          excludeAssistantPrefix({
+            isCreatedByUser: reply.isCreatedByUser,
+            finish_reason:
+              typeof reply.finish_reason === 'string' ? reply.finish_reason : undefined,
+          })) &&
         !permitsIncrementalReplay(req.config, job)
       ) {
         const emptyAbort =
@@ -892,18 +909,27 @@ export function createAssistantReplayGuard(
           (reply.content == null || (Array.isArray(reply.content) && reply.content.length === 0));
         if (!emptyAbort) return false;
       }
-      return check(reply);
+      return check({
+        ...reply,
+        finish_reason: typeof reply.finish_reason === 'string' ? reply.finish_reason : undefined,
+        tenantId: typeof reply.tenantId === 'string' ? reply.tenantId : undefined,
+      });
     }
     if ('event' in event && event.event === 'on_message_delta') {
       if (!permitsIncrementalReplay(req.config, job)) return false;
-      const data =
-        'data' in event
-          ? (event.data as { delta?: { content?: unknown[] } } | undefined)
-          : undefined;
-      if (!Array.isArray(data?.delta?.content)) return false;
-      const delta = assistantParts(data.delta.content, limit - length);
-      length += delta.length;
-      text += delta;
+      const { data } = event;
+      if (typeof data !== 'object' || data == null) return false;
+      const { delta } = data;
+      if (
+        typeof delta !== 'object' ||
+        delta == null ||
+        !('content' in delta) ||
+        !Array.isArray(delta.content)
+      )
+        return false;
+      const deltaText = assistantParts(delta.content, limit - length);
+      length += deltaText.length;
+      text += deltaText;
       const allowed = check({ text, unfinished: true });
       retain();
       return allowed;

@@ -1,11 +1,14 @@
 import winston from 'winston';
+import mongoose from 'mongoose';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { createServer } from 'node:http';
-import { baseLogFormat, logger, tenantStorage } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { baseLogFormat, createModels, logger, tenantStorage } from '@librechat/data-schemas';
 import {
   FileSources,
+  StepTypes,
+  ContentTypes,
   outputProtectionSchema,
   setPiiRegexProgramSizer,
 } from 'librechat-data-provider';
@@ -18,8 +21,9 @@ import {
 } from '@librechat/agents';
 import type { MessageDeltaEvent, RunStep, TPayload } from '@librechat/agents';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
+import type { AssistantReplayFrame } from './assistant';
+import type { ResumeState } from '~/types/stream';
 import {
   admitAssistantRequest,
   rejectProtectedAssistantSteer,
@@ -177,11 +181,13 @@ async function setup(
   });
   const controller = new AbortController();
   const messages = options.messages ?? [new HumanMessage('Please explain.')];
+  const user = new (createModels(mongoose).User)({ tenantId: 'tenant-a' });
+  Object.defineProperty(user, 'id', { value: 'owner' });
   const run = await createRun({
     agents: [agent],
     signal: controller.signal,
     interactiveAssistant: true,
-    user: { id: 'owner', tenantId: 'tenant-a' } as IUser,
+    user,
     tokenCounter: () => 1,
     messages,
     appConfig,
@@ -220,18 +226,21 @@ function jobManager() {
 }
 
 it('withholds replay when policy or scope is missing and admits a fresh authorized attachment', () => {
-  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
     streamId: 'conversation',
     createdAt: 1,
-    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true as const },
-  });
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true },
+  };
   const user = { id: 'owner', tenantId: 'tenant-a' };
   const req = { config: appConfig, user };
-  const delta = (text: string) => ({
+  const delta = (text: string): AssistantReplayFrame => ({
     event: 'on_message_delta',
     data: { delta: { content: [{ type: 'text', text }] } },
   });
-  const state = { runSteps: [], aggregatedContent: [{ type: 'text' as const, text: allowed }] };
+  const state: ResumeState = {
+    runSteps: [],
+    aggregatedContent: [{ type: ContentTypes.TEXT, text: allowed }],
+  };
   expect(authorizeAssistantResume({ user }, job, state)).toBeNull();
   expect(
     authorizeAssistantResume({ ...req, user: { ...user, tenantId: 'tenant-b' } }, job, state),
@@ -256,10 +265,10 @@ it('withholds replay when policy or scope is missing and admits a fresh authoriz
   const fresh = createAssistantReplayGuard(req, job);
   expect(fresh({ sync: true, resumeState: state, pendingEvents: [] })).toBe(true);
   expect(fresh({ final: true, responseMessage: { text: allowed } })).toBe(true);
-  const batched = {
+  const batched: NonNullable<Parameters<typeof assistantBatchJob>[0]> = {
     config: {
       outputProtection: {
-        version: 1 as const,
+        version: 1,
         assistantText: {
           ...config.outputProtection.assistantText,
           batching: { batchBytes: 128, flushMs: 25 },
@@ -290,19 +299,36 @@ it('withholds replay when policy or scope is missing and admits a fresh authoriz
 });
 
 it('projects only turn identity from unchecked legacy snapshots on status and sync', () => {
-  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
     streamId: 'chat',
     createdAt: 1,
     metadata: { userId: 'owner', tenantId: 'tenant-a', responseMessageId: 'reply' },
-  });
+  };
   const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
-  const state = Object.assign({} as NonNullable<Parameters<typeof authorizeAssistantResume>[2]>, {
-    runSteps: [{ stepDetails: { tool_calls: [{ args: marker, output: marker }] } }],
-    titleEvent: { data: { title: marker } },
-    replayEvents: [{ event: 'on_run_step_delta', data: marker }],
+  const replayEvents = [{ event: 'on_run_step_delta', data: marker }];
+  const state: ResumeState = {
+    runSteps: [
+      {
+        id: 'step',
+        index: 0,
+        type: StepTypes.TOOL_CALLS,
+        stepDetails: {
+          type: StepTypes.TOOL_CALLS,
+          tool_calls: [
+            {
+              id: 'call',
+              type: 'function',
+              function: { name: 'tool', arguments: marker, output: marker },
+            },
+          ],
+        },
+      },
+    ],
+    titleEvent: { event: 'title', data: { title: marker } },
+    replayEvents,
     userMessage: { messageId: 'request', parentMessageId: 'parent', text: marker },
-    aggregatedContent: [{ type: 'text', text: marker }],
-  });
+    aggregatedContent: [{ type: ContentTypes.TEXT, text: marker }],
+  };
   const projected = authorizeAssistantResume(req, job, state);
   expect(projected).toEqual({
     runSteps: [],
@@ -315,7 +341,7 @@ it('projects only turn identity from unchecked legacy snapshots on status and sy
     projectAssistantReplayEvent(req, job, {
       sync: true,
       resumeState: state,
-      pendingEvents: state.replayEvents,
+      pendingEvents: replayEvents,
     }),
   ).toEqual({
     sync: true,
@@ -325,13 +351,13 @@ it('projects only turn identity from unchecked legacy snapshots on status and sy
 });
 
 it('allows an authenticated empty abort terminal but not unchecked partial prose', () => {
-  const job = Object.assign({} as Parameters<typeof authorizeAssistantResume>[1], {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
     streamId: 'chat',
     createdAt: 1,
-    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true as const },
-  });
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true },
+  };
   const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
-  const event = {
+  const event: AssistantReplayFrame = {
     final: true,
     aborted: true,
     responseMessage: { unfinished: true, text: '', content: [] },
@@ -395,7 +421,11 @@ it('persists and replays fixed failure notices without approving adjacent unchec
     conversationId: 'chat',
     content: [{ type: 'text', text: allowed }, notice],
   };
-  for (const destination of ['persisted_message', 'interactive_output'] as const) {
+  const destinations: NonNullable<Parameters<typeof authorizeAssistantPersistence>[5]>[] = [
+    'persisted_message',
+    'interactive_output',
+  ];
+  for (const destination of destinations) {
     const check = (content: object[]) =>
       authorizeAssistantPersistence(
         appConfig,
@@ -471,22 +501,12 @@ it('refuses steering for all protected profiles, using the client queue code', (
   const json = jest.fn();
   const response = { status: jest.fn(() => ({ json })) };
   for (const assistantText of profiles) {
-    const request = {
-      method: 'POST',
-      path: '/chat/steer',
+    const request: Parameters<typeof rejectProtectedAssistantSteer>[0] = {
       config: { config: { outputProtection: { version: 1, assistantText } } },
     };
-    rejectProtectedAssistantSteer(
-      request as unknown as Parameters<typeof rejectProtectedAssistantSteer>[0],
-      response as unknown as Parameters<typeof rejectProtectedAssistantSteer>[1],
-      next,
-    );
+    rejectProtectedAssistantSteer(request, response, next);
   }
-  rejectProtectedAssistantSteer(
-    {} as Parameters<typeof rejectProtectedAssistantSteer>[0],
-    response as unknown as Parameters<typeof rejectProtectedAssistantSteer>[1],
-    next,
-  );
+  rejectProtectedAssistantSteer({}, response, next);
   expect(next).toHaveBeenCalledTimes(1);
   expect(response.status).toHaveBeenCalledTimes(profiles.length);
   expect(response.status).toHaveBeenCalledWith(501);

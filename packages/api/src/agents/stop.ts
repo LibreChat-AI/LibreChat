@@ -606,7 +606,7 @@ async function persistStoppedTurn(
       isCreatedByUser: true,
       user: user.id,
     } as Parameters<MessageMethods['saveMessage']>[1];
-    const responseMessage: Record<string, unknown> = {
+    const responseMessage: Parameters<MessageMethods['saveMessage']>[1] = {
       messageId: jobData.responseMessageId,
       parentMessageId: jobData.userMessage.messageId,
       conversationId: jobData.conversationId,
@@ -665,15 +665,14 @@ async function persistStoppedTurn(
     }
 
     try {
-      const response = responseMessage as Parameters<MessageMethods['saveMessage']>[1];
       authorizeAssistantPersistence(
         input.appConfig,
         user,
         messageContext.userId,
-        response,
+        responseMessage,
         jobData.assistantProtected === true || jobData.assistantBatch === true,
       );
-      const persistedResponse = await deps.messages.saveMessage(messageContext, response, {
+      const persistedResponse = await deps.messages.saveMessage(messageContext, responseMessage, {
         context: `${CONTEXT} - abort endpoint`,
         requireParent: plan.requireParent,
       });

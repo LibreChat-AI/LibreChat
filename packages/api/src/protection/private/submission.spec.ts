@@ -1,7 +1,6 @@
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
-import type { ServerRequest } from '../../types';
 import {
   createPrivateTextIngress,
   savePrivateTextMessage,
@@ -443,7 +442,7 @@ describe('private text submission boundary', () => {
 
   it('verifies an edited reply’s protected parent without rewriting it', async () => {
     const { message } = submit();
-    const req = { user: { id: 'owner', tenantId: 'tenant-a' } } as ServerRequest;
+    const req = { user: { id: 'owner', tenantId: 'tenant-a' } };
     const store = { saveMessage: jest.fn(), getPersistedPrivateTextId: jest.fn() };
     store.getPersistedPrivateTextId.mockResolvedValueOnce(null).mockResolvedValueOnce('stored-id');
     const ctx = { userId: 'owner' };

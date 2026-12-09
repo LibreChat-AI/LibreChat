@@ -1,11 +1,15 @@
 import { logger } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { GenerationJob, SubscribeWithResumeResult } from '~/types/stream';
+import type { AssistantReplayFrame } from '~/protection/assistant';
 import type { SseStreamTelemetry } from '~/telemetry/stream';
 import type { ServerRequest } from '~/types';
 import { createAssistantReplayGuard, projectAssistantReplayEvent } from '~/protection/assistant';
 
-type Write = (event: object, options?: { eventName?: string; final?: boolean }) => boolean;
+type Write = (
+  event: AssistantReplayFrame,
+  options?: { eventName?: string; final?: boolean },
+) => boolean;
 
 export function createReplayWriter(
   req: ServerRequest,
