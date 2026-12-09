@@ -4,7 +4,12 @@ local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 `;
 
-/** No lease can be reacquired for the same execution after expiration. */
+/**
+ * Expiration alone does not end a lease: only a successor that replaced the job (a new
+ * `createdAt`) or a revoked paused segment does, and both are checked here atomically.
+ * An owner that could not reach Redis for longer than its TTL therefore renews the same
+ * lease when nothing acted on the expiry, and loses it when something did.
+ */
 export const RENEW_PROVIDER_LEASE_LUA: string =
   PROVIDER_LEASE_CLOCK_LUA +
   `
@@ -14,7 +19,7 @@ if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] or
    redis.call('HGET', KEYS[1], 'providerDrained') ~= '0' then return 0 end
 if redis.call('HGET', KEYS[1], 'providerLeaseRevoked') == ARGV[2] then return 0 end
 local expires = tonumber(redis.call('HGET', KEYS[1], 'providerLeaseExpiresAt'))
-if not expires or expires <= now then return 0 end
+if not expires then return 0 end
 local next = math.max(expires, now + tonumber(ARGV[4]))
 redis.call('HSET', KEYS[1], 'providerLeaseExpiresAt', tostring(next))
 return 1
@@ -22,51 +27,62 @@ return 1
 
 export type ProviderLease = { token: string; ttlMs: number; graceMs: number };
 
-/** Bound local execution even if a disconnected client never resolves its renewal. */
+/**
+ * Renews every third of the TTL until stopped. Only a renewal Redis answers with 0 means
+ * the lease was lost, to a successor or a revoked pause, and stops local execution.
+ *
+ * A renewal that fails or stalls proves nothing about a successor, so a Redis outage does
+ * not abort live generations: the owner keeps going and renews again, one renewal at a
+ * time. A successor can only start once Redis is reachable and this lease has expired, and
+ * it advances the Mongo write epoch before its provider starts, so the write fence rejects
+ * every later save from this owner; the owner's next renewal then answers 0.
+ */
 export function monitorProviderLease({
   ttlMs,
   startedAt,
   renew,
   lost,
+  unreachable,
 }: {
   ttlMs: number;
   startedAt: number;
   renew: () => Promise<boolean>;
   lost: () => void;
+  /** Called once per outage, when a renewal first fails after a success. */
+  unreachable?: (error: unknown) => void;
 }): () => void {
+  const interval = Math.max(1, Math.floor(ttlMs / 3));
   let stopped = false;
+  let reachable = true;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     stopped = true;
     clearTimeout(heartbeat);
-    clearTimeout(expiry);
   };
-  const fail = () => {
-    if (stopped) return;
-    stop();
-    lost();
-  };
-  const arm = (sentAt: number) => {
-    const remaining = sentAt + ttlMs - performance.now();
-    if (remaining <= 0) return fail();
-    clearTimeout(expiry);
-    expiry = setTimeout(fail, remaining);
-    expiry.unref();
-    heartbeat = setTimeout(
-      () => {
-        const sent = performance.now();
-        void renew().then((ok) => {
-          if (stopped) return;
-          if (!ok || performance.now() >= sentAt + ttlMs) return fail();
-          arm(sent);
-        }, fail);
-      },
-      Math.min(Math.max(1, Math.floor(ttlMs / 3)), remaining),
-    );
+  const schedule = (delay: number) => {
+    heartbeat = setTimeout(beat, Math.max(0, delay));
     heartbeat.unref();
   };
-  arm(startedAt);
+  const beat = () => {
+    void renew().then(
+      (ok) => {
+        if (stopped) return;
+        if (!ok) {
+          stop();
+          return lost();
+        }
+        reachable = true;
+        schedule(interval);
+      },
+      (error: unknown) => {
+        if (stopped) return;
+        if (reachable) unreachable?.(error);
+        reachable = false;
+        schedule(interval);
+      },
+    );
+  };
+  schedule(Math.min(interval, startedAt + ttlMs - performance.now()));
   return stop;
 }
 

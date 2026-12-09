@@ -21,10 +21,15 @@ import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
+import {
+  getGenerationWrites,
+  clearGenerationFences,
+  createGenerationFenceStorage,
+} from './generationFence';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
-import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
@@ -1424,17 +1429,19 @@ export function createMessageMethods(
 
     const fence = getGenerationWrites();
     const messageId = params.newMessageId ?? params.messageId;
-    let target: string | undefined;
+    let reserved: GenerationTarget | undefined;
     if (fence && fence.user === userId && fence.conversationId === conversationId) {
       if (!messageId) throw new Error('Missing fenced generation message identity');
-      target =
+      reserved =
         (await createGenerationFenceStorage(mongoose).reserveMessage(
           fence,
           fence.epoch,
           messageId,
         )) ?? undefined;
-      if (target == null || (reservation && reservation.id.toHexString() !== target)) return null;
+      if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
+        return null;
     }
+    const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const update: Record<string, unknown> = {
@@ -1673,6 +1680,8 @@ export function createMessageMethods(
           {
             ...(fresh && {
               createdAt: createdAtOnInsert ?? new Date(),
+              // The placeholder's own expiry must not outlive it into the stored message.
+              expiredAt: null,
               ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...retentionOnInsert,
             }),
@@ -1693,13 +1702,16 @@ export function createMessageMethods(
           },
         );
 
-      let message: IMessage | null;
+      let message: IMessage | null = null;
       if (target && typeof snapshot !== 'object' && !artifact) {
         const { $or: _snapshotAlternatives, ...freshIdentity } = identity;
-        message = await write(
-          { ...freshIdentity, messageId: `generation-reservation:${target}` },
-          true,
-        );
+        // A row this generation already stored is no longer a placeholder.
+        if (reserved?.fresh !== false) {
+          message = await write(
+            { ...freshIdentity, messageId: `generation-reservation:${target}` },
+            true,
+          );
+        }
         if (message == null && metadata?.insertOnly && !snapshot) {
           message = await Message.findOne({ ...identity, messageId, user: userId });
         } else if (message == null && !identity.messageId) {
@@ -1709,6 +1721,7 @@ export function createMessageMethods(
         message = await write(identity);
       }
       if (message == null) return message;
+      if (reserved) reserved.fresh = false;
 
       const fenceFilter = fencedTarget;
       if (metadata?.requireParent) {
@@ -1733,7 +1746,10 @@ export function createMessageMethods(
             );
           }
         }
-        if (!verified) return null;
+        if (!verified) {
+          if (reserved) reserved.fresh = true;
+          return null;
+        }
       }
 
       if (forcedTemporary) {
@@ -1783,7 +1799,9 @@ export function createMessageMethods(
         message.isTemporary = false;
       }
 
-      return await reconcileSaved(message, fencedTarget.generationWriteEpoch);
+      const saved = await reconcileSaved(message, fencedTarget.generationWriteEpoch);
+      if (saved == null && reserved) reserved.fresh = true;
+      return saved;
     } catch (err: unknown) {
       if (err instanceof FixedScheduleConflict) throw err;
       if ((reservation || target) && isDuplicateKeyError(err)) return null;
@@ -3071,14 +3089,15 @@ export function createMessageMethods(
       const Message = mongoose.models.Message as Model<IMessage>;
       const fence = getGenerationWrites();
       const scoped = fence?.user === userId ? fence : undefined;
-      const target = scoped
+      const reserved = scoped
         ? await createGenerationFenceStorage(mongoose).reserveMessage(
             scoped,
             scoped.epoch,
             messageId,
           )
         : undefined;
-      if (target === null) throw new Error('Message not found or user not authorized.');
+      if (reserved === null) throw new Error('Message not found or user not authorized.');
+      const target = reserved?.id;
       const identity = {
         messageId,
         user: userId,
@@ -5195,12 +5214,11 @@ export function createMessageMethods(
       if (wholeScope && typeof filter.user === 'string') {
         const value = filter.conversationId;
         if (value == null || typeof value === 'string' || Array.isArray(value.$in)) {
-          await clearDeletionJournal(
-            mongoose,
-            filter.user,
-            value,
-            typeof filter.tenantId === 'string' ? filter.tenantId : undefined,
-          );
+          const tenant = typeof filter.tenantId === 'string' ? filter.tenantId : undefined;
+          await Promise.all([
+            clearDeletionJournal(mongoose, filter.user, value, tenant),
+            clearGenerationFences(mongoose, filter.user, value, tenant),
+          ]);
         }
       }
       return removed;

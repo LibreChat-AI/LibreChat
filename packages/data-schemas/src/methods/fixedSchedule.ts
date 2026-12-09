@@ -9,6 +9,7 @@ import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
+import { onceForGeneration } from './generationFence';
 
 interface Scope {
   user: string;
@@ -202,6 +203,17 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           : undefined;
       if (token != null && retention) throw new FixedScheduleConflict();
       const filter = partition(scope);
+      if (token == null && session == null) {
+        /* Outside a transaction the claim is only a check: a held conversation refuses an
+         * ordinary writer. A bound chat generation checks once, at its first write; a hold
+         * taken while it runs applies from the conversation's next turn. */
+        return onceForGeneration(scope, 'fixedScheduleClaim', async () => {
+          const held = await model()
+            .exists({ ...filter, fixedScheduleHold: { $ne: null } })
+            .read('primary');
+          if (held) throw new FixedScheduleConflict();
+        });
+      }
       const matched = await withoutMeiliIndexing(
         model().findOneAndUpdate(
           token == null
