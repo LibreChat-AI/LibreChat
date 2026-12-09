@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { DiffView } from '@librechat/chat/components';
 import { Bot, ChevronRight, MessageSquare, RotateCcw, Trash2 } from 'lucide-react';
 import {
@@ -11,7 +12,6 @@ import {
 } from '@librechat/client';
 import type { SkillRevisionActor, TSkillRevisionSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useSkillRevisionQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -148,14 +148,16 @@ export default function Revision({
                 side="top"
                 render={
                   <Button asChild variant="row-action-reveal" size="icon-xs">
-                    <GuardedLink
+                    <Link
                       to={`/c/${encodeURIComponent(revision.conversationId)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       aria-label={localize('com_ui_skill_revision_conversation_label', {
                         0: when,
                       })}
                     >
                       <MessageSquare className="size-3.5" aria-hidden="true" />
-                    </GuardedLink>
+                    </Link>
                   </Button>
                 }
               />
