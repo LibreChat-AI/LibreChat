@@ -38,12 +38,12 @@ export default function Row({
   const asked = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
-    // Focus returns to Disconnect only when the confirmation closed with focus still in this row
-    // (or dropped to the page), not when another row's confirmation took it.
-    const active = document.activeElement;
-    const here = !active || active === document.body || rowRef.current?.contains(active);
+    // Focus returns to Disconnect when the confirmation closes, unless another row's
+    // confirmation took it.
+    const row = document.activeElement?.closest('li');
+    const elsewhere = row != null && row !== rowRef.current;
     if (confirming) confirmRef.current?.focus();
-    else if (asked.current && here) askRef.current?.focus();
+    else if (asked.current && !elsewhere) askRef.current?.focus();
     asked.current = confirming;
   }, [confirming]);
   let when: string | undefined;

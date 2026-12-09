@@ -270,6 +270,19 @@ describe('manage dialog', () => {
     expect(within(revoked).queryByRole('button')).not.toBeInTheDocument();
   });
 
+  test('keeps focus on a row confirmation opened while Disconnect all was asking', async () => {
+    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('button', { name: /^Confirm disconnecting Guild d1/ }),
+      ).toHaveFocus(),
+    );
+  });
+
   test('keeps focus on a newly opened confirmation when another row had one open', async () => {
     service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();

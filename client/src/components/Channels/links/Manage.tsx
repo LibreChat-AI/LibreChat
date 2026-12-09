@@ -131,8 +131,10 @@ export default function Manage({
   /** The footer confirmation takes focus, and gives it back to Disconnect all, or to the title
    *  after a successful Disconnect all, even if the refreshed summary has not rendered yet. */
   useEffect(() => {
+    // A row confirmation opened while this one was asking keeps the focus it took.
+    const inRow = document.activeElement?.closest('li') != null;
     if (bulk) bulkConfirmRef.current?.focus();
-    else if (bulkAsked.current)
+    else if (bulkAsked.current && !inRow)
       ((bulkDone.current ? null : bulkRef.current) ?? headingRef.current)?.focus();
     bulkAsked.current = bulk;
     bulkDone.current = false;
