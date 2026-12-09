@@ -18,6 +18,10 @@ export interface DiscordOccurrence {
   leaseId?: string;
   leaseUntil?: Date;
   availableAt?: Date;
+  ackReadyAt?: Date;
+  replyReadyAt?: Date;
+  ackDeadline?: Date;
+  attempts?: number;
   encryptedReply?: string;
   expiresAt: Date;
   purgeAt: Date;
@@ -41,6 +45,10 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       leaseId: { type: String, select: false },
       leaseUntil: Date,
       availableAt: Date,
+      ackReadyAt: Date,
+      replyReadyAt: Date,
+      ackDeadline: Date,
+      attempts: Number,
       encryptedReply: { type: String, select: false },
       state: {
         type: String,
@@ -53,6 +61,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
     { timestamps: true, writeConcern: { w: 'majority', j: true } },
   );
   schema.index({ applicationId: 1, eventId: 1 }, { unique: true });
+  schema.index({ state: 1, applicationId: 1, expiresAt: 1 });
   schema.index({ purgeAt: 1 }, { expireAfterSeconds: 0 });
   schema.index(
     { tenantId: 1, applicationId: 1, applicationSlot: 1 },

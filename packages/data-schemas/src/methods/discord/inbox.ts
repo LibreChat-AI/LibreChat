@@ -16,6 +16,8 @@ export interface DiscordInboxSubmission {
   channelId: string;
   actorId: string;
   bodyHash: string;
+  confirmation?: boolean;
+  awaitFlush?: boolean;
   encryptedPayload: string;
   expiresAt: Date;
 }
@@ -31,6 +33,8 @@ const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   channelId: channelSnowflakeSchema,
   actorId: channelSnowflakeSchema,
   /** Digest of the authenticated Discord request body, independent of encryption randomness. */
+  confirmation: z.boolean().optional(),
+  awaitFlush: z.boolean().optional(),
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
   encryptedPayload: discordInboxCiphertext,
   expiresAt: z.date(),
@@ -49,6 +53,9 @@ export const discordInboxRelease = {
   leaseId: '',
   leaseUntil: '',
   availableAt: '',
+  replyReadyAt: '',
+  ackReadyAt: '',
+  ackDeadline: '',
   actorKey: '',
   channelKey: '',
   applicationSlot: '',
@@ -103,18 +110,15 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint state expiresAt')
+          .select('+fingerprint expiresAt')
           .readConcern('majority')
           .read('primary')
           .lean();
       const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
-      const evaluate = (
-        row: { fingerprint?: string; state: string; expiresAt: Date } | null,
-      ): Outcome | null => {
+      const evaluate = (row: { fingerprint?: string; expiresAt: Date } | null): Outcome | null => {
         if (!row) return null;
         if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
-        if (row.state === 'expired' || row.expiresAt <= databaseNow)
-          return { ok: false, code: 'expired' };
+        if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         return { ok: true, duplicate: true };
       };
       const previous = async (): Promise<Outcome | null> => evaluate(await readOwn());
@@ -199,6 +203,10 @@ export function createDiscordInboxStorage(
             actorSlot,
             channelSlot,
             encryptedPayload: parsed.encryptedPayload,
+            ...(parsed.awaitFlush
+              ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+              : {}),
+            ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
             expiresAt: parsed.expiresAt,
             purgeAt: new Date(time + limits.retentionMs),
             state: 'queued',
@@ -213,5 +221,22 @@ export function createDiscordInboxStorage(
       }
       return { ok: false, code: 'busy' };
     },
+  };
+}
+
+/** The public gateway finished writing the deferred response. Discord receipt is verified separately. */
+export function createDiscordAckMarker(db: typeof import('mongoose')) {
+  const model = createDiscordInboxModel(db);
+  return async (applicationId: string, eventId: string): Promise<void> => {
+    await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        applicationId: channelSnowflakeSchema.parse(applicationId),
+        eventId: channelSnowflakeSchema.parse(eventId),
+        state: { $in: ['queued', 'processing', 'reply'] },
+        $or: [{ ackReadyAt: { $exists: true } }, { replyReadyAt: { $exists: true } }],
+      },
+      { $unset: { ackReadyAt: '', replyReadyAt: '' } },
+    );
   };
 }
