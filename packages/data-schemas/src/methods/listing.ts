@@ -1,8 +1,18 @@
 import { Types } from 'mongoose';
+import { randomBytes } from 'crypto';
 import { PrincipalType, ResourceType } from 'librechat-data-provider';
-import type { ListingVisibility } from 'librechat-data-provider';
+import type { ListingVisibility, TListingCard } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IListing, IAclEntry, IListingBlob, IListingBlobDocument } from '~/types';
+import type {
+  IListing,
+  IAclEntry,
+  IListingBlob,
+  IListingVersion,
+  IListingBlobDocument,
+  IListingVersionDocument,
+  IListingDocument,
+} from '~/types';
+import { listingSearchTokens } from '~/utils/search';
 
 /** What the share policy needs to decide on a listing grant. */
 export type ListingShareView = Pick<IListing, '_id' | 'kind' | 'state' | 'ownerId'>;
@@ -35,18 +45,108 @@ export function deriveListingVisibility(
 /** Default for `marketplace.visibilitySyncAttempts`: recomputes racing one listing before giving up. */
 export const VISIBILITY_SYNC_ATTEMPTS = 5;
 
-export function createListingMethods(mongoose: typeof import('mongoose')): {
-  getListingById: (id: string | Types.ObjectId) => Promise<ListingShareView | null>;
-  syncListingVisibility: (
-    id: string | Types.ObjectId,
-    attempts?: number,
-  ) => Promise<ListingVisibility | null>;
-  lowerListingVisibility: (id: string | Types.ObjectId) => Promise<void>;
+export type ListingId = string | Types.ObjectId;
+type Id = ListingId;
+type ListingRow = IListing & { _id: Types.ObjectId };
+type VersionRow = IListingVersion & { _id: Types.ObjectId };
+
+export interface CreateListingInput {
+  kind: IListing['kind'];
+  /** Base slug; a numeric suffix is appended until it is free in the tenant. */
+  slug: string;
+  ownerId: Id;
+  source: { type: ResourceType; id: Id };
+  card: TListingCard;
+}
+
+export type CreateListingResult =
+  | { ok: true; listing: ListingRow }
+  | { ok: false; code: 'source_taken'; existing: ListingRow | null };
+
+export type CreateListingVersionInput = Omit<
+  IListingVersion,
+  | '_id'
+  | 'version'
+  | 'tenantId'
+  | 'listingId'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'review'
+  | 'requires'
+  | 'submittedBy'
+> & {
+  listingId: Id;
+  submittedBy?: Id;
+  /** Ids may be strings; the schema casts them. */
+  requires: Array<{ listingId: Id; minVersion: number }>;
+};
+
+export type ApproveListingVersionResult =
+  | { ok: true; listing: ListingRow }
+  | { ok: false; code: 'version_not_pending' | 'listing_unavailable' | 'baseline_changed' };
+
+/** The unique-index error a duplicate insert raises, with the index it names when known. */
+function duplicateKey(error: unknown): { keys: string[] } | null {
+  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
+  if (err?.code !== 11000) {
+    return null;
+  }
+  return { keys: Object.keys(err.keyPattern ?? {}) };
+}
+
+/** States an approved version moves to `published`; an unlisted listing stays unlisted. */
+/** The default of `moderation.landingGraceMs`: an approval still moving its listing after this long is interrupted. */
+export const LANDING_GRACE_MS = 60_000;
+const PUBLISHABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
+const UNLISTABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
+const SLUG_ATTEMPTS = 50;
+/** Tries with a random suffix once the numbered slugs are exhausted. */
+const SLUG_RANDOM_ATTEMPTS = 5;
+
+/** `primary` reads from the primary, for a read that gates a write and must not see a lagging secondary. */
+export interface ReadOptions {
+  primary?: boolean;
+}
+
+export interface ListingMethods {
+  getListingById: (id: Id) => Promise<ListingShareView | null>;
+  syncListingVisibility: (id: Id, attempts?: number) => Promise<ListingVisibility | null>;
+  lowerListingVisibility: (id: Id) => Promise<void>;
+  getListing: (id: Id, options?: ReadOptions) => Promise<ListingRow | null>;
+  getListingBySource: (source: { type: ResourceType; id: Id }) => Promise<ListingRow | null>;
+  createListing: (input: CreateListingInput) => Promise<CreateListingResult>;
+  getListingVersion: (
+    listingId: Id,
+    versionId: Id,
+    options?: ReadOptions,
+  ) => Promise<VersionRow | null>;
+  createListingVersion: (input: CreateListingVersionInput) => Promise<VersionRow>;
+  approveListingVersion: (params: {
+    listingId: Id;
+    versionId: Id;
+    reviewerId?: Id | null;
+    selfApproved?: boolean;
+    notes?: string;
+    /** The approved version the caller compared against; approval fails if the listing moved off it. */
+    baseline?: Id | null;
+    /** How old an approval must be before it is resumed as interrupted (`moderation.landingGraceMs`). */
+    graceMs?: number;
+  }) => Promise<ApproveListingVersionResult>;
+  markListingPending: (id: Id) => Promise<void>;
+  /** Deletes a version nobody decided on yet, for a publish that lost a race with a takedown. */
+  discardListingVersion: (versionId: Id) => Promise<void>;
+  countOwnerListings: (ownerId: Id) => Promise<number>;
+  countUserVersionsSince: (userId: Id, since: Date) => Promise<number>;
+  detachListingSource: (source: { type: ResourceType; id: Id }) => Promise<number>;
+  detachListingSources: (type: ResourceType, ids: Id[]) => Promise<number>;
+  unlistOwnerListings: (userId: Id) => Promise<number>;
   saveListingBlobs: (
     blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
   ) => Promise<void>;
   getListingBlob: (sha256: string) => Promise<string | null>;
-} {
+}
+
+export function createListingMethods(mongoose: typeof import('mongoose')): ListingMethods {
   /** The listing fields the share policy reads, or `null` for an unknown or malformed id. */
   async function getListingById(id: string | Types.ObjectId): Promise<ListingShareView | null> {
     if (!Types.ObjectId.isValid(id)) {
@@ -128,6 +228,380 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     );
   }
 
+  async function getListing(id: Id, options?: ReadOptions): Promise<ListingRow | null> {
+    if (!Types.ObjectId.isValid(id)) {
+      return null;
+    }
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const query = Listing.findById(id);
+    return (options?.primary ? query.read('primary') : query).lean<ListingRow>();
+  }
+
+  async function getListingBySource(source: {
+    type: ResourceType;
+    id: Id;
+  }): Promise<ListingRow | null> {
+    if (!Types.ObjectId.isValid(source.id)) {
+      return null;
+    }
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    return Listing.findOne({
+      'source.type': source.type,
+      'source.id': new Types.ObjectId(source.id.toString()),
+    }).lean<ListingRow>();
+  }
+
+  /**
+   * Creates the draft listing for a source. The slug gets a numeric suffix until it is free in the
+   * tenant. A source holds one listing, so a lost race on the source index answers
+   * `source_taken` with the listing that won.
+   */
+  async function createListing(input: CreateListingInput): Promise<CreateListingResult> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const source = { type: input.source.type, id: new Types.ObjectId(input.source.id.toString()) };
+    for (let attempt = 1; attempt <= SLUG_ATTEMPTS + SLUG_RANDOM_ATTEMPTS; attempt++) {
+      let slug = input.slug;
+      if (attempt > SLUG_ATTEMPTS) {
+        slug = `${input.slug}-${randomBytes(3).toString('hex')}`;
+      } else if (attempt > 1) {
+        slug = `${input.slug}-${attempt}`;
+      }
+      try {
+        const doc = await Listing.create({
+          kind: input.kind,
+          slug,
+          ownerId: new Types.ObjectId(input.ownerId.toString()),
+          source,
+          state: 'draft',
+          card: input.card,
+          ...listingSearchTokens(input.card),
+        });
+        return { ok: true, listing: doc.toObject() as unknown as ListingRow };
+      } catch (error) {
+        const dup = duplicateKey(error);
+        if (!dup) {
+          throw error;
+        }
+        if (dup.keys.includes('slug')) {
+          continue;
+        }
+        return { ok: false, code: 'source_taken', existing: await getListingBySource(source) };
+      }
+    }
+    throw new Error('No free listing slug');
+  }
+
+  async function getListingVersion(
+    listingId: Id,
+    versionId: Id,
+    options?: ReadOptions,
+  ): Promise<VersionRow | null> {
+    if (!Types.ObjectId.isValid(listingId) || !Types.ObjectId.isValid(versionId)) {
+      return null;
+    }
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const query = ListingVersion.findOne({ _id: versionId, listingId });
+    return (options?.primary ? query.read('primary') : query).lean<VersionRow>();
+  }
+
+  /** Cuts the next pending version of a listing; the number is monotonic per listing. */
+  async function createListingVersion(input: CreateListingVersionInput): Promise<VersionRow> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const listingId = new Types.ObjectId(input.listingId.toString());
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const last = await ListingVersion.findOne({ listingId })
+        .read('primary')
+        .sort({ version: -1 })
+        .select('version')
+        .lean<{ version: number }>();
+      try {
+        const doc = await ListingVersion.create({
+          ...input,
+          listingId,
+          version: (last?.version ?? 0) + 1,
+          review: { state: 'pending', selfApproved: false },
+        });
+        return doc.toObject() as unknown as VersionRow;
+      } catch (error) {
+        if (!duplicateKey(error)) {
+          throw error;
+        }
+      }
+    }
+    throw new Error('Could not allocate a listing version number');
+  }
+
+  /**
+   * Approves a pending version and moves the listing onto it: `latestVersionId`,
+   * `latestVersion`, the card and its search tokens, and `published` (stamping `publishedAt` the
+   * first time). An unlisted listing takes the new version but stays unlisted. The version is
+   * claimed first with a `pending` filter, so two approvals cannot both win. Moderation and the
+   * auto-approve path share this write.
+   */
+  /** Whether the listing has not reached `version` yet. */
+  async function behind(listingId: Types.ObjectId, version: number): Promise<boolean> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const row = await Listing.findOne({ _id: listingId }, { latestVersion: 1 })
+      /** Recovery decides on it: a lagging secondary could hide the move it is checking for. */
+      .read('primary')
+      .lean<{
+        latestVersion?: number;
+      }>();
+    return row != null && (row.latestVersion ?? 0) < version;
+  }
+
+  async function approveListingVersion(params: {
+    listingId: Id;
+    versionId: Id;
+    reviewerId?: Id | null;
+    selfApproved?: boolean;
+    notes?: string;
+    baseline?: Id | null;
+    graceMs?: number;
+  }): Promise<ApproveListingVersionResult> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    if (!Types.ObjectId.isValid(params.listingId) || !Types.ObjectId.isValid(params.versionId)) {
+      return { ok: false, code: 'version_not_pending' };
+    }
+    const listingId = new Types.ObjectId(params.listingId.toString());
+    const listing = await Listing.findOne({ _id: listingId, state: { $ne: 'removed' } })
+      .read('primary')
+      .select('_id')
+      .lean();
+    if (!listing) {
+      return { ok: false, code: 'listing_unavailable' };
+    }
+    const now = new Date();
+    const approved = await ListingVersion.findOneAndUpdate(
+      { _id: params.versionId, listingId, 'review.state': 'pending' },
+      {
+        $set: {
+          'review.state': 'approved',
+          'review.at': now,
+          'review.selfApproved': params.selfApproved === true,
+          'review.landing': true,
+          ...(params.reviewerId ? { 'review.reviewerId': params.reviewerId } : {}),
+          ...(params.notes ? { 'review.notes': params.notes } : {}),
+        },
+      },
+      { new: true },
+    ).lean<VersionRow>();
+    /**
+     * A version already approved whose listing never moved to it (the request died between the
+     * two writes) is finished here, so retrying the approval completes it instead of failing.
+     * It is claimed again in one write, which restarts its grace: an approval still in flight is
+     * never taken, and a concurrent recovery or rejection finds it claimed.
+     */
+    const version =
+      approved ??
+      (await ListingVersion.findOneAndUpdate(
+        {
+          _id: params.versionId,
+          listingId,
+          'review.state': 'approved',
+          'review.landing': true,
+          'review.at': { $lt: new Date(now.getTime() - (params.graceMs ?? LANDING_GRACE_MS)) },
+        },
+        {
+          $set: {
+            'review.at': now,
+            'review.selfApproved': params.selfApproved === true,
+            ...(params.reviewerId ? { 'review.reviewerId': params.reviewerId } : {}),
+            ...(params.notes ? { 'review.notes': params.notes } : {}),
+          },
+        },
+        { new: true },
+      ).lean<VersionRow>());
+    if (!version) {
+      return { ok: false, code: 'version_not_pending' };
+    }
+    /**
+     * A fresh claim took the version from pending, so no rejection of an interrupted approval of it
+     * can still complete: a fence such a rejection left when it stopped part way is lifted.
+     */
+    if (approved) {
+      await Listing.updateOne(
+        { _id: listingId, landingFence: approved._id },
+        { $pull: { landingFence: approved._id } },
+      );
+    }
+    if (!approved && !(await behind(listingId, version.version))) {
+      /** The listing already moved: only its first-publication stamp and the marker may be left. */
+      await Listing.updateOne(
+        { _id: listingId, state: 'published', publishedAt: { $exists: false } },
+        { $set: { publishedAt: version.review?.at ?? now } },
+      );
+      await ListingVersion.updateOne(
+        { _id: version._id, 'review.landing': true },
+        { $unset: { 'review.landing': 1 } },
+      );
+      return { ok: false, code: 'version_not_pending' };
+    }
+    /**
+     * The claim is renewed right before the listing write. A worker that paused past the grace
+     * may have lost it to a recovery or a rejection; then the version is not its to land. What
+     * remains is one round trip between this renewal and the write below.
+     */
+    /** The renewed claim's timestamp is this worker's token: cleanup only touches its own claim. */
+    const token = new Date();
+    const held = await ListingVersion.updateOne(
+      {
+        _id: version._id,
+        'review.state': 'approved',
+        'review.landing': true,
+        'review.at': version.review?.at,
+      },
+      { $set: { 'review.at': token } },
+    );
+    if (held.matchedCount === 0) {
+      return { ok: false, code: 'version_not_pending' };
+    }
+    const move = {
+      latestVersionId: version._id,
+      latestVersion: version.version,
+      card: version.card,
+      ...listingSearchTokens(version.card),
+    };
+    /** Latest only moves forward: approving an older version after a newer one keeps the newer. */
+    const older = {
+      $or: [{ latestVersion: { $exists: false } }, { latestVersion: { $lt: version.version } }],
+    };
+    const bound = params.baseline === undefined ? {} : { latestVersionId: params.baseline ?? null };
+    /** A rejection of this stalled approval fences the listing first, so this write cannot land it. */
+    const unfenced = { landingFence: { $ne: version._id } };
+    const published = await Listing.updateOne(
+      { _id: listingId, state: { $in: PUBLISHABLE_STATES }, ...older, ...bound, ...unfenced },
+      { $set: { ...move, state: 'published' } },
+    );
+    const moved =
+      published.matchedCount > 0 ||
+      (
+        await Listing.updateOne(
+          { _id: listingId, state: 'unlisted', ...older, ...bound, ...unfenced },
+          { $set: move },
+        )
+      ).matchedCount > 0;
+    /** Gives this claim, fresh or resumed, back to the queue as pending. */
+    const release = () =>
+      ListingVersion.updateOne(
+        {
+          _id: version._id,
+          'review.state': 'approved',
+          'review.landing': true,
+          'review.at': token,
+        },
+        {
+          $set: { 'review.state': 'pending' },
+          $unset: { 'review.at': 1, 'review.selfApproved': 1, 'review.landing': 1 },
+        },
+      );
+    if (!moved) {
+      const row = await Listing.findById(listingId)
+        .read('primary')
+        .select('state latestVersionId latestVersion')
+        .lean<{ state?: string; latestVersionId?: Types.ObjectId; latestVersion?: number }>();
+      /**
+       * Another approval moved the listing after the caller compared against its baseline: the
+       * caller compares again against the new one.
+       */
+      if (
+        params.baseline !== undefined &&
+        String(row?.latestVersionId ?? '') !== String(params.baseline ?? '')
+      ) {
+        await release();
+        return { ok: false, code: 'baseline_changed' };
+      }
+      /**
+       * Not moved and not already past this version: the listing left every state an approval
+       * lands in (a takedown removed it) between the check above and the write.
+       */
+      if (!row || (row.latestVersion ?? 0) < version.version) {
+        await release();
+        return { ok: false, code: 'listing_unavailable' };
+      }
+    }
+    await Listing.updateOne(
+      { _id: listingId, state: 'published', publishedAt: { $exists: false } },
+      { $set: { publishedAt: now } },
+    );
+    await ListingVersion.updateOne(
+      { _id: version._id, 'review.landing': true, 'review.at': token },
+      { $unset: { 'review.landing': 1 } },
+    );
+    const updated = await Listing.findById(listingId).read('primary').lean<ListingRow>();
+    return updated ? { ok: true, listing: updated } : { ok: false, code: 'listing_unavailable' };
+  }
+
+  async function discardListingVersion(versionId: Id): Promise<void> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    await ListingVersion.deleteOne({ _id: versionId, 'review.state': 'pending' });
+  }
+
+  /** A listing whose first version awaits review shows as `pending`; published ones are untouched. */
+  async function markListingPending(id: Id): Promise<void> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    await Listing.updateOne({ _id: id, state: 'draft' }, { $set: { state: 'pending' } });
+  }
+
+  /** Listings a user owns that count against the publish cap (everything but `removed`). */
+  async function countOwnerListings(ownerId: Id): Promise<number> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    return Listing.countDocuments({ ownerId, state: { $ne: 'removed' } });
+  }
+
+  /** Versions the user's listings received since `since`, for the daily cap. */
+  async function countUserVersionsSince(userId: Id, since: Date): Promise<number> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    return ListingVersion.countDocuments({ submittedBy: userId, createdAt: { $gte: since } });
+  }
+
+  /**
+   * Called when a source resource is deleted: the listing keeps its versions and installs but can
+   * no longer cut new ones.
+   */
+  async function detachListingSource(source: { type: ResourceType; id: Id }): Promise<number> {
+    if (!Types.ObjectId.isValid(source.id) || !mongoose.models.Listing) {
+      return 0;
+    }
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const result = await Listing.updateMany(
+      { 'source.type': source.type, 'source.id': new Types.ObjectId(source.id.toString()) },
+      { $unset: { source: '' } },
+    );
+    return result.modifiedCount;
+  }
+
+  /** Detaches many sources of one type at once, for bulk deletes. */
+  async function detachListingSources(type: ResourceType, ids: Id[]): Promise<number> {
+    const valid = ids.filter((id) => Types.ObjectId.isValid(id));
+    if (valid.length === 0 || !mongoose.models.Listing) {
+      return 0;
+    }
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const result = await Listing.updateMany(
+      {
+        'source.type': type,
+        'source.id': { $in: valid.map((id) => new Types.ObjectId(id.toString())) },
+      },
+      { $unset: { source: '' } },
+    );
+    return result.modifiedCount;
+  }
+
+  /** Account erasure: the user's listings leave browse. Installs keep working. */
+  async function unlistOwnerListings(userId: Id): Promise<number> {
+    if (!Types.ObjectId.isValid(userId) || !mongoose.models.Listing) {
+      return 0;
+    }
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const result = await Listing.updateMany(
+      { ownerId: new Types.ObjectId(userId.toString()), state: { $in: UNLISTABLE_STATES } },
+      { $set: { state: 'unlisted' } },
+    );
+    return result.modifiedCount;
+  }
+
   /** Stores each text once per tenant by its hash; an existing blob is left as it is. */
   async function saveListingBlobs(
     blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
@@ -171,9 +645,20 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     getListingById,
     syncListingVisibility,
     lowerListingVisibility,
+    getListing,
+    getListingBySource,
+    createListing,
+    getListingVersion,
+    createListingVersion,
+    approveListingVersion,
+    markListingPending,
+    discardListingVersion,
+    countOwnerListings,
+    countUserVersionsSince,
+    detachListingSource,
+    detachListingSources,
+    unlistOwnerListings,
     saveListingBlobs,
     getListingBlob,
   };
 }
-
-export type ListingMethods = ReturnType<typeof createListingMethods>;

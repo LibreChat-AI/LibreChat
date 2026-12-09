@@ -117,7 +117,12 @@ function* strings(value: unknown, path: string): Generator<[string, string]> {
  * Scans the canonical payload and every text file. Known token shapes, URL passwords and
  * credential-named query parameters block; long random-looking strings only warn.
  */
-export function scanListingContent(payload: unknown, files: readonly ScanFile[]): ScanResult {
+export function scanListingContent(
+  payload: unknown,
+  files: readonly ScanFile[],
+  card?: unknown,
+  changelog?: string,
+): ScanResult {
   const blocked: TListingScanFinding[] = [];
   const warnings: TListingScanFinding[] = [];
   const seen = new Set<string>();
@@ -144,6 +149,14 @@ export function scanListingContent(payload: unknown, files: readonly ScanFile[])
   };
   for (const [path, text] of strings(payload, 'payload')) {
     scan(path, text);
+  }
+  if (card !== undefined) {
+    for (const [path, text] of strings(card, 'card')) {
+      scan(path, text);
+    }
+  }
+  if (changelog) {
+    scan('changelog', changelog);
   }
   files.forEach((file, index) => {
     const named = leaks(file.path);

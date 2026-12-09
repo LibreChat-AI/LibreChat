@@ -104,6 +104,13 @@ export function createPromptKind(deps: PromptKindDeps): MarketplaceKind {
         base,
       );
     },
+    cardFragments(card) {
+      return extractPromptContent({
+        name: card.name,
+        oneliner: [card.summary, ...card.tags].join(' '),
+        category: card.category,
+      });
+    },
     fragments({ payload }) {
       return extractPromptContent({
         name: payload.name as string,

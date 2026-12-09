@@ -19,7 +19,7 @@ export interface MarketplaceUser {
 /** A request after authentication and the app config middleware. */
 export type MarketplaceRequest = Request & {
   user?: MarketplaceUser;
-  config?: { config?: { marketplace?: TMarketplaceConfigInput } };
+  config?: { filters?: unknown; config?: { marketplace?: TMarketplaceConfigInput } };
 };
 
 /** The status each stable marketplace code answers with. Unlisted codes answer 400. */
@@ -27,13 +27,32 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.NOT_FOUND]: 404,
   [ListingErrorCodes.DISABLED]: 404,
   [ListingErrorCodes.FORBIDDEN]: 403,
+  [ListingErrorCodes.KIND_DISABLED]: 403,
+  [ListingErrorCodes.INVALID]: 400,
+  [ListingErrorCodes.NAME_RESERVED]: 400,
+  [ListingErrorCodes.FIELD_UNSUPPORTED]: 400,
+  [ListingErrorCodes.ALREADY_LISTED]: 409,
+  [ListingErrorCodes.REMOVED]: 409,
+  [ListingErrorCodes.SOURCE_UNAVAILABLE]: 409,
+  [ListingErrorCodes.WARNINGS_UNACKNOWLEDGED]: 409,
+  [ListingErrorCodes.SECRET_DETECTED]: 422,
+  [ListingErrorCodes.CONTENT_BLOCKED]: 422,
+  [ListingErrorCodes.BINARY_FILE]: 422,
+  [ListingErrorCodes.FILE_TOO_LARGE]: 422,
+  [ListingErrorCodes.VERSION_TOO_LARGE]: 422,
+  [ListingErrorCodes.LIMIT_REACHED]: 429,
+  [ListingErrorCodes.BASELINE_MISSING]: 500,
   [ListingCursorErrorCodes.ORDERING_MISMATCH]: 409,
   [ListingCursorErrorCodes.INVALID]: 400,
 };
 
-/** Sends a failure as its status and `{ code }`; never an error message. */
-export function sendFailure(res: Response, code: string): Response {
-  return res.status(STATUS[code] ?? 400).json({ code });
+/** Sends a failure as its status and `{ code }` plus any extra fields; never an error message. */
+export function sendFailure(
+  res: Response,
+  code: string,
+  extra: Record<string, unknown> = {},
+): Response {
+  return res.status(STATUS[code] ?? 400).json({ code, ...extra });
 }
 
 /**
