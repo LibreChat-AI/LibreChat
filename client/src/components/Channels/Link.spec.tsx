@@ -549,3 +549,22 @@ test('directs an invalid Discord ticket back to Discord', async () => {
   expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
   expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
 });
+
+test('keeps an unavailable Discord destination revocable without exposing its identifiers', async () => {
+  const user = userEvent.setup();
+  const link = {
+    provider: 'discord' as const,
+    linkId: 'discord.opaque',
+    revision: 'fence',
+    state: 'unavailable' as const,
+  };
+  api.list.mockResolvedValue([link]);
+  renderPage(<Links api={api} principalKey="owner" />);
+  expect(await screen.findByText('com_ui_discord_destination_private')).toBeVisible();
+  expect(screen.queryByText(link.linkId)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /com_ui_discord_revoke_for/ }));
+  await user.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_channel_link_revoke' }),
+  );
+  expect(api.revoke).toHaveBeenCalledWith(link.linkId, link.revision);
+});

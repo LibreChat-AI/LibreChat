@@ -128,10 +128,12 @@ export interface DiscordProviderClient {
     application: VerifiedDiscordApplication;
     guildId: string;
     channelId: string;
+    memberId?: string;
     botToken: string;
   }): Promise<
     DiscordProviderResult<{
       channelId: string;
+      name?: string;
       missingNativePermissions: Array<'SEND_MESSAGES' | 'READ_MESSAGE_HISTORY'>;
     }>
   >;
@@ -380,10 +382,11 @@ export function createDiscordProviderClient(deps: {
         return resultError(error);
       }
     },
-    async inspectChannel({ application, guildId, channelId, botToken }) {
+    async inspectChannel({ application, guildId, channelId, memberId, botToken }) {
       try {
         snowflake(guildId);
         snowflake(channelId);
+        if (memberId !== undefined) snowflake(memberId);
         const bot = await verifiedApplication({
           applicationId: application.applicationId,
           botToken,
@@ -391,6 +394,7 @@ export function createDiscordProviderClient(deps: {
           expectedBotUserId: application.botUserId,
         });
         const headers = { Authorization: `Bot ${botToken}` };
+        const targetMemberId = memberId ?? bot.botUserId;
         const [channel, guild, member] = await Promise.all([
           request(`/channels/${channelId}`, { headers }).then((data) =>
             parse(
@@ -398,6 +402,7 @@ export function createDiscordProviderClient(deps: {
                 id: channelSnowflakeSchema,
                 guild_id: channelSnowflakeSchema,
                 type: z.number().int(),
+                name: z.string().min(1).max(100).optional(),
                 permission_overwrites: z
                   .array(overwriteSchema)
                   .nullish()
@@ -409,7 +414,7 @@ export function createDiscordProviderClient(deps: {
           request(`/guilds/${guildId}`, { headers }).then((data) =>
             parse(guildPermissionsSchema, data),
           ),
-          request(`/guilds/${guildId}/members/${bot.botUserId}`, { headers }).then((data) =>
+          request(`/guilds/${guildId}/members/${targetMemberId}`, { headers }).then((data) =>
             parse(guildMemberSchema, data),
           ),
         ]);
@@ -420,7 +425,7 @@ export function createDiscordProviderClient(deps: {
           guildId,
           ownerId: guild.owner_id,
           roles: guild.roles,
-          memberId: bot.botUserId,
+          memberId: targetMemberId,
           memberRoleIds: member.roles,
           overwrites: channel.permission_overwrites,
         });
@@ -429,7 +434,14 @@ export function createDiscordProviderClient(deps: {
         const missingNativePermissions: Array<'SEND_MESSAGES' | 'READ_MESSAGE_HISTORY'> = [];
         if (!permitted(2048)) missingNativePermissions.push('SEND_MESSAGES');
         if (!permitted(65536)) missingNativePermissions.push('READ_MESSAGE_HISTORY');
-        return { ok: true, value: { channelId, missingNativePermissions } };
+        return {
+          ok: true,
+          value: {
+            channelId,
+            ...(memberId && channel.name ? { name: channel.name } : {}),
+            missingNativePermissions,
+          },
+        };
       } catch (error) {
         return resultError(error);
       }

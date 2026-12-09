@@ -58,6 +58,19 @@ export interface DiscordConsentPreview {
 }
 export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
 
+export interface DiscordPersonalLink {
+  provider: 'discord';
+  linkId: string;
+  revision: string;
+  state: 'accepted' | 'active' | 'unavailable' | 'revoked' | 'expired';
+  destination?: { guild: string; channel: string };
+}
+
+export type PersonalChannelLink = ChannelLinkView | DiscordPersonalLink;
+export type ChannelLinkRevocation =
+  | ChannelLinkView
+  | Pick<DiscordPersonalLink, 'provider' | 'linkId' | 'state'>;
+
 export interface ChannelLinkTicket {
   linkId: string;
   /** Digest of the random ticket, used only to bind a signed Slack reply. */
@@ -89,6 +102,6 @@ export interface ChannelLinkAcceptance {
 export interface ChannelIdentityClient {
   preview(ticket: string): Promise<ChannelIdentityResult<ChannelConsentView>>;
   accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelConsentView>>;
-  list(): Promise<ChannelLinkView[]>;
-  revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkView>>;
+  list(): Promise<PersonalChannelLink[]>;
+  revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkRevocation>>;
 }
