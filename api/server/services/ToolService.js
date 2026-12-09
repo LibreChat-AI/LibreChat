@@ -2091,6 +2091,7 @@ async function loadAgentTools({
       unattended,
       useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
+      allowedDomains: appConfig?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -2712,6 +2713,7 @@ async function loadActionToolsForExecution({
       description: functionSignature.description,
       useSSRFProtection: true,
       allowedAddresses,
+      allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
