@@ -538,10 +538,14 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     await ListingVersion.deleteOne({ _id: versionId, 'review.state': 'pending' });
   }
 
-  /** A listing whose first version awaits review shows as `pending`; published ones are untouched. */
+  /** A listing whose first version, or resubmission after a rejection, awaits review shows as `pending`. */
   async function markListingPending(id: Id): Promise<void> {
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
-    await Listing.updateOne({ _id: id, state: 'draft' }, { $set: { state: 'pending' } });
+    /** A rejected listing is resubmitted by publishing a new version. */
+    await Listing.updateOne(
+      { _id: id, state: { $in: ['draft', 'rejected'] } },
+      { $set: { state: 'pending' } },
+    );
   }
 
   /** Listings a user owns that count against the publish cap (everything but `removed`). */

@@ -1,0 +1,255 @@
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createListingModerationMethods } from './listingModeration';
+import { tenantStorage } from '~/config/tenantContext';
+import { createModels } from '~/models';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+let server: MongoMemoryServer;
+let moderation: ReturnType<typeof createListingModerationMethods>;
+
+const inTenant = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
+  tenantStorage.run({ tenantId }, fn);
+
+const createPublished = () =>
+  mongoose.models.Listing.create({
+    kind: 'skill',
+    slug: `skill-${new Types.ObjectId().toString()}`,
+    ownerId: new Types.ObjectId(),
+    state: 'published',
+    visibility: 'tenant',
+    card: { name: 'Changelog helper', summary: '', category: '', tags: [] },
+  });
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  moderation = createListingModerationMethods(mongoose);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+describe('listing reports', () => {
+  it('counts each reporter once, however often they report', async () => {
+    await inTenant('t1', async () => {
+      const listing = await createPublished();
+      const first = new Types.ObjectId();
+      const report = (reporterId: Types.ObjectId, reason: string) =>
+        moderation.reportListing({ listingId: listing._id, reporterId, reason });
+
+      expect(await report(first, 'broken')).toEqual({ ok: true, value: { created: true } });
+      expect(await report(first, 'malicious')).toEqual({ ok: true, value: { created: false } });
+      await report(new Types.ObjectId(), 'secrets');
+
+      const stored = await mongoose.models.Listing.findById(listing._id).lean<{
+        stats?: { reports?: number };
+      }>();
+      expect(stored?.stats?.reports).toBe(2);
+    });
+  });
+
+  it('cannot report a listing of another tenant', async () => {
+    const listing = await inTenant('t1', createPublished);
+    await inTenant('t2', async () => {
+      expect(
+        await moderation.reportListing({
+          listingId: listing._id,
+          reporterId: new Types.ObjectId(),
+          reason: 'broken',
+        }),
+      ).toEqual({ ok: false, code: 'not_found' });
+    });
+    const stored = await inTenant('t1', () =>
+      mongoose.models.Listing.findById(listing._id).lean<{ state: string }>(),
+    );
+    expect(stored?.state).toBe('published');
+  });
+});
+
+describe('promotion', () => {
+  it('promotes only tenant-visible listings, the ones the rail shows', async () => {
+    await inTenant('t1', async () => {
+      const listing = await createPublished();
+      await mongoose.models.Listing.updateOne({ _id: listing._id }, { visibility: 'private' });
+      expect(
+        await moderation.setListingPromotion(listing._id, { promoted: true, rank: 1 }),
+      ).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
+      await mongoose.models.Listing.updateOne({ _id: listing._id }, { visibility: 'tenant' });
+      expect(
+        await moderation.setListingPromotion(listing._id, { promoted: true, rank: 1 }),
+      ).toEqual({
+        ok: true,
+        value: undefined,
+      });
+    });
+  });
+});
+
+describe('reported listings', () => {
+  it('lists live reported listings most reported first, with what reporters wrote', async () => {
+    await inTenant('t3', async () => {
+      const once = await createPublished();
+      const twice = await createPublished();
+      const report = (listingId: Types.ObjectId, note: string) =>
+        moderation.reportListing({
+          listingId,
+          reporterId: new Types.ObjectId(),
+          reason: 'broken',
+          note,
+        });
+      await report(once._id, 'fails to load');
+      await report(twice._id, 'empty output');
+      await report(twice._id, 'wrong language');
+
+      const first = await moderation.listReportedListings({ limit: 1 });
+      expect(first.items.map((item) => [item.id, item.reports])).toEqual([
+        [twice._id.toString(), 2],
+      ]);
+      const second = await moderation.listReportedListings({ limit: 1, after: first.next });
+      expect(second.items.map((item) => item.id)).toEqual([once._id.toString()]);
+      expect(second.next).toBeNull();
+
+      const notes = await moderation.listListingReports(twice._id, 10);
+      expect(notes.map((row) => row.note).sort()).toEqual(['empty output', 'wrong language']);
+    });
+  });
+});
+
+describe('review decisions', () => {
+  const createVersion = (listingId: Types.ObjectId, version: number, review = {}) =>
+    mongoose.models.ListingVersion.create({
+      listingId,
+      version,
+      kind: 'skill',
+      card: { name: 'Changelog helper', summary: '', category: '', tags: [] },
+      payload: {},
+      payloadHash: `hash-${version}`,
+      review: { state: 'pending', ...review },
+    });
+
+  it('offers an approval interrupted before its listing moved on the first queue page', async () => {
+    await inTenant('tenant-stalled', async () => {
+      const listing = await createPublished();
+      const stalled = await createVersion(listing._id, 1, {
+        state: 'approved',
+        at: new Date(Date.now() - 5 * 60_000),
+        landing: true,
+      });
+      const queue = await moderation.listReviewQueue({ limit: 10 });
+      expect(queue.items.map((item) => item.versionId)).toContain(stalled._id.toString());
+    });
+  });
+
+  it('keeps the page size across stalled and pending versions, then continues with pending', async () => {
+    await inTenant('tenant-page', async () => {
+      const listing = await createPublished();
+      await createVersion(listing._id, 1, {
+        state: 'approved',
+        at: new Date(Date.now() - 5 * 60_000),
+        landing: true,
+      });
+      const pending = await createVersion(listing._id, 2);
+      const first = await moderation.listReviewQueue({ limit: 1 });
+      const second = await moderation.listReviewQueue({ limit: 1, after: first.next });
+      expect(first.items).toHaveLength(1);
+      expect(second.items.map((item) => item.versionId)).toEqual([pending._id.toString()]);
+    });
+  });
+
+  it('pages through every stalled approval before the pending versions', async () => {
+    await inTenant('tenant-stalled-pages', async () => {
+      const listing = await createPublished();
+      const old = { state: 'approved', at: new Date(Date.now() - 5 * 60_000), landing: true };
+      const first = await createVersion(listing._id, 1, old);
+      const second = await createVersion(listing._id, 2, old);
+      const pending = await createVersion(listing._id, 3);
+      const seen: string[] = [];
+      let after: Awaited<ReturnType<typeof moderation.listReviewQueue>>['next'] = null;
+      for (let page = 0; page < 4; page++) {
+        const result = await moderation.listReviewQueue({ limit: 1, after });
+        seen.push(...result.items.map((item) => item.versionId));
+        after = result.next;
+        if (!after) {
+          break;
+        }
+      }
+      expect(seen).toEqual([first, second, pending].map((row) => row._id.toString()));
+    });
+  });
+
+  it('rejects an approval that stopped before its listing moved', async () => {
+    await inTenant('tenant-reject-stalled', async () => {
+      const listing = await createPublished();
+      const stalled = await createVersion(listing._id, 1, {
+        state: 'approved',
+        at: new Date(Date.now() - 5 * 60_000),
+        landing: true,
+      });
+      const result = await moderation.rejectListingVersion({
+        versionId: stalled._id,
+        reviewerId: new Types.ObjectId(),
+        notes: 'not this one',
+      });
+      const row = await mongoose.models.ListingVersion.findById(stalled._id).lean<{
+        review: { state: string; landing?: boolean };
+      }>();
+      expect(result).toEqual({ ok: true, value: undefined });
+      expect(row?.review).toMatchObject({ state: 'rejected' });
+      expect(row?.review.landing).toBeUndefined();
+    });
+  });
+
+  it('drops a stalled marker whose listing already reached the version', async () => {
+    await inTenant('tenant-landed', async () => {
+      const listing = await createPublished();
+      const landed = await createVersion(listing._id, 1, {
+        state: 'approved',
+        at: new Date(Date.now() - 5 * 60_000),
+        landing: true,
+      });
+      await mongoose.models.Listing.updateOne(
+        { _id: listing._id },
+        { $set: { latestVersionId: landed._id, latestVersion: 1 } },
+      );
+      const queue = await moderation.listReviewQueue({ limit: 10 });
+      const row = await mongoose.models.ListingVersion.findById(landed._id).lean<{
+        review: { landing?: boolean };
+      }>();
+      expect(queue.items.map((item) => item.versionId)).not.toContain(landed._id.toString());
+      expect(row?.review.landing).toBeUndefined();
+    });
+  });
+
+  it('keeps a listing in review when a resubmission lands during a rejection', async () => {
+    await inTenant('tenant-resubmit', async () => {
+      const listing = await createPublished();
+      await mongoose.models.Listing.updateOne(
+        { _id: listing._id },
+        { $set: { state: 'rejected' } },
+      );
+      const first = await createVersion(listing._id, 1);
+      await createVersion(listing._id, 2);
+      const result = await moderation.rejectListingVersion({
+        versionId: first._id,
+        reviewerId: new Types.ObjectId(),
+        notes: 'unclear',
+      });
+      const row = await mongoose.models.Listing.findById(listing._id).lean<{ state: string }>();
+      expect(result).toEqual({ ok: true, value: undefined });
+      expect(row?.state).toBe('pending');
+    });
+  });
+});
