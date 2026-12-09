@@ -3288,6 +3288,7 @@ export const endpointSchema = baseEndpointSchema.merge(
     vision: visionSchema,
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
+    visible: z.boolean().optional(),
     /**
      * Display labels keyed by model id (`claude-opus-4-8: 'Opus 4.8'`). Purely
      * presentational: the id stays what is declared, matched and sent upstream,
