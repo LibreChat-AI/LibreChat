@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
 import { Alert, Button, Dropdown, EmptyState, Skeleton } from '@librechat/client';
@@ -10,10 +10,12 @@ import {
   useListingsInfiniteQuery,
   usePromotedListingsQuery,
 } from '~/data-provider';
+import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { useDocumentTitle, useLocalize } from '~/hooks';
 import SearchBar from '~/components/Agents/SearchBar';
+import AgentGrid from '~/components/Agents/AgentGrid';
 import ListingCard from './ListingCard';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
@@ -50,6 +52,7 @@ export default function Marketplace() {
   const localize = useLocalize();
   const [params, setParams] = useSearchParams();
   const [seen, setSeen] = useState<string[]>([]);
+  const scroller = useRef<HTMLDivElement>(null);
   const { data: config } = useGetStartupConfig();
   useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
 
@@ -177,6 +180,7 @@ export default function Marketplace() {
             label={localize('com_marketplace_search')}
             className="min-w-[min(100%,10rem)] flex-1"
           />
+          <MarketplaceAdminSettings />
           <Dropdown
             value={sort}
             onChange={(value) => update({ sort: value === 'newest' ? undefined : value })}
@@ -254,7 +258,7 @@ export default function Marketplace() {
           )}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3">
         {rail.length > 0 && (
           <section aria-labelledby="marketplace-promoted" className="mb-6">
             <h2 id="marketplace-promoted" className="text-text-primary mb-2 text-sm font-semibold">
@@ -264,6 +268,27 @@ export default function Marketplace() {
           </section>
         )}
         {results}
+        {/* The v1 list has no shared-only filter, so it would contradict the selected control. */}
+        {kind === 'agent' && !shared && (
+          <section aria-labelledby="marketplace-shared-with-you" className="mt-8">
+            <h2
+              id="marketplace-shared-with-you"
+              className="text-text-primary mb-2 text-sm font-semibold"
+            >
+              {localize('com_marketplace_shared_with_you')}
+            </h2>
+            {/* The v1 list: agents this account can open that were never published as listings. */}
+            <AgentGrid
+              compact
+              embedded
+              category={category ?? 'all'}
+              sort={sort}
+              searchQuery={q}
+              mine={mine ? 1 : 0}
+              scrollElementRef={scroller}
+            />
+          </section>
+        )}
       </div>
     </div>
   );
