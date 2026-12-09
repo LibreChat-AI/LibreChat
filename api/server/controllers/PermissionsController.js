@@ -139,6 +139,7 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
+    const listingStep = afterPermissionUpdate(resourceType, resourceId);
     const results = await runAuditedPermissionUpdate({
       req,
       resourceType,
@@ -162,9 +163,10 @@ const updateResourcePermissions = async (req, res) => {
           revokedPrincipals,
           grantedBy: userId,
           beforeWrite,
-          afterWrite: afterPermissionUpdate(resourceType, resourceId, afterWrite),
+          afterWrite: listingStep.wrap(afterWrite),
         }),
     });
+    await listingStep.settle();
 
     if (resourceType === ResourceType.CODE_ENVIRONMENT) {
       await invalidateCodeEnvironmentConfigCache(req.user.tenantId).catch((error) => {
