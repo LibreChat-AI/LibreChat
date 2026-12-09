@@ -237,6 +237,8 @@ describe('manage dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
+    // The rejected revision stays on screen until a reread succeeds, so it cannot be resent.
+    expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeDisabled();
     const reads = service.getChannelProviderLinks.mock.calls.length;
     service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor ? page([link('d5', { state: 'revoked' })]) : page([link('d1')], 'c2'),
@@ -248,6 +250,7 @@ describe('manage dialog', () => {
       ['discord', 'c2'],
     ]);
     expect(within(dialog).getByText('Revoked')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeEnabled();
   });
 
   test('explains an unavailable row and offers no Disconnect for a revoked one', async () => {

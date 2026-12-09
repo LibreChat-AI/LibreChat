@@ -74,7 +74,9 @@ export default function Manage({
   const links = useProviderLinks(principalKey, provider, open);
   const revoke = useRevokeLink(principalKey, provider);
   const revokeAll = useRevokeAll(principalKey, provider);
-  const busy = revoke.isLoading || revokeAll.isLoading;
+  // A failed read (a reconciling reread included) may hold revisions the server already moved
+  // past, so writes wait for a successful Retry.
+  const busy = revoke.isLoading || revokeAll.isLoading || links.isError;
   const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
