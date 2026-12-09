@@ -116,7 +116,7 @@ async function child(taskId: string, settled: boolean) {
  * stood in for: it enforces the generation admission fence the way the job
  * store does, appends the wake-up turn, and finishes the generation at once.
  */
-function harness(race = false) {
+function harness({ race = false, concurrency = 4 } = {}) {
   let offset = 0;
   const arrivals: Array<() => void> = [];
   let epoch = 0;
@@ -188,7 +188,7 @@ function harness(race = false) {
   };
   const engine = createAgentTriggerDeliveryEngine(
     { store, dispatch: host.dispatch, now: () => new Date(Date.now() + offset) },
-    { concurrency: 4 },
+    { concurrency },
   );
   const notify = createSubagentCompletionWakeupHandler(async (envelope, options) =>
     methods.enqueueAgentTriggerDelivery(prepareAgentTriggerDelivery(envelope, options)),
@@ -224,14 +224,15 @@ async function deliveryStatus(taskId: string) {
 
 describe('subagent completion wake-up lanes', () => {
   it('delivers settled siblings while an earlier child is still running', async () => {
-    const { admitted, register, drain } = harness();
+    // Exercise independent lanes without racing the fixture's two parent-message writes.
+    const { admitted, register, drain } = harness({ concurrency: 1 });
     const stuck = await child('task-a', false);
     const ready = [await child('task-b', true), await child('task-c', true)];
     for (const task of [stuck, ...ready]) {
       await expect(register(task)).resolves.toBe(true);
     }
 
-    await drain(4);
+    await drain(3);
 
     expect(admitted.map(({ taskId }) => taskId).sort()).toEqual(['task-b', 'task-c']);
     expect(await deliveryStatus('task-b')).toBe('succeeded');
@@ -240,7 +241,7 @@ describe('subagent completion wake-up lanes', () => {
   });
 
   it('chains concurrently ready siblings onto one linear parent branch', async () => {
-    const { admitted, rejected, register, drain } = harness(true);
+    const { admitted, rejected, register, drain } = harness({ race: true });
     const tasks = [await child('task-b', true), await child('task-c', true)];
     for (const task of tasks) {
       await register(task);
