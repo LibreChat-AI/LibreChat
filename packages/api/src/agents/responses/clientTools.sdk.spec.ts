@@ -64,7 +64,10 @@ function setup() {
   const registry = new HandlerRegistry();
   graph.handlerRegistry = registry;
   registry.register('on_run_step', handoff.wrapRunStep(stream.handlers.on_run_step));
-  registry.register('on_run_step_delta', stream.handlers.on_run_step_delta);
+  registry.register(
+    'on_run_step_delta',
+    handoff.wrapRunStepDelta(stream.handlers.on_run_step_delta),
+  );
   const metadata = {
     run_id: 'sdk',
     thread_id: 'sdk_thread',
@@ -96,6 +99,65 @@ describe('caller tool handoff through the pinned SDK', () => {
       ['call_a', '{"sql":"SELECT 1"}'],
       ['call_b', '{"sql":"SELECT 2"}'],
     ]);
+  });
+
+  it('hands off every call of a parallel batch that streams in pieces', async () => {
+    const { events, graph, metadata, stream } = setup();
+    const sdk = new ChatModelStreamHandler();
+    const calls = ['call_a', 'call_b', 'call_c'].map((id, index) => ({
+      id,
+      name: 'submit_sql',
+      args: { sql: `SELECT ${index}` },
+    }));
+
+    for (const [index, call] of calls.entries()) {
+      /* The first mark moves the rest of the turn onto a new SDK step, so only the first call
+         is announced by a run step and the others arrive as deltas, each continuation chunk
+         included. The fragments are spaced the way a provider writes them, not the way the
+         finished message serializes them. */
+      for (const part of [
+        { id: call.id, name: call.name, args: '{"sql": ' },
+        { args: `"${call.args.sql}"}` },
+      ]) {
+        await sdk.handle(
+          'on_chat_model_stream',
+          {
+            chunk: new AIMessageChunk({
+              content: '',
+              tool_call_chunks: [{ ...part, index, type: 'tool_call_chunk' }],
+            }),
+          },
+          metadata,
+          graph,
+        );
+      }
+    }
+    stream.handlers.on_chat_model_end.handle('on_chat_model_end', {
+      output: { tool_calls: calls },
+    });
+    stream.finalizeStream();
+
+    expect(
+      toolsCondition(
+        { messages: [{ tool_calls: calls }] } as unknown as Parameters<typeof toolsCondition>[0],
+        'tools',
+        graph.invokedToolIds,
+      ),
+    ).not.toBe('tools');
+    const output = completed(events);
+    expect(output.map((item) => [item.type, item.call_id])).toEqual(
+      calls.map((call) => ['function_call', call.id]),
+    );
+    for (const [index, call] of calls.entries()) {
+      expect(JSON.parse(output[index].arguments ?? '')).toEqual(call.args);
+      expect(
+        events
+          .filter((event) => event.type === 'response.function_call_arguments.delta')
+          .filter((event) => event.call_id === call.id)
+          .map((event) => event.delta)
+          .join(''),
+      ).toBe(output[index].arguments);
+    }
   });
 
   it('emits a deferral result for a client-first mixed batch instead of handing it off', async () => {
