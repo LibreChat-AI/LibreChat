@@ -42,7 +42,9 @@ export {
 } from './promotion';
 export type { SteerPromotionDeps, SteerPromotionInput, SteerPromotionResult } from './promotion';
 export { createOwnedLiveSteerApproval, withLiveSteerGraph } from './owner';
-export { prepareBoundedSteerTurn, sendTurnCompletion } from './turn';
+export { boundedSteerJob, prepareBoundedSteerTurn, sendTurnCompletion } from './turn';
 export type { BoundedSteerHost } from './turn';
 export { createBoundedSteerTransport } from './transport';
 export type { BoundedSteerTransport } from './transport';
+
+export { createBoundedSteerHttp } from './host';

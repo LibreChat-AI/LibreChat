@@ -1,3 +1,8 @@
+const express = require('express');
+const http = require('supertest');
+const passport = require('passport');
+const jwt = require('jsonwebtoken');
+const { Strategy, ExtractJwt } = require('passport-jwt');
 const mongoose = require('mongoose');
 const undici = require('undici');
 const { EventEmitter, once } = require('node:events');
@@ -7,6 +12,7 @@ const {
   GenerationJobManager: jobs,
   createPrimaryAgentAccess,
   createBoundedSteerTransport,
+  createBoundedSteerHttp,
   loadPrimaryAgent,
   matchModelName,
   findMatchingPattern,
@@ -35,7 +41,18 @@ jest.mock('~/server/services/Schedules', () => ({}));
 jest.mock('~/server/services/Events/settle', () => jest.fn(async () => true));
 jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({}));
 jest.mock('~/server/services/Endpoints/agents/titles', () => ({}));
-jest.mock('~/server/middleware', () => ({}));
+jest.mock('~/server/middleware', () => ({
+  moderateText: (_req, _res, next) => next(),
+  requireTermsAcceptance: (_req, _res, next) => next(),
+}));
+jest.mock('~/server/services/Config', () => ({ getAppConfig: async () => ({}) }));
+jest.mock('~/server/services/Endpoints/agents/boundedSteer', () => ({
+  review: (...args) => mockBounded.review(...args),
+  submit: (...args) => mockBounded.submit(...args),
+}));
+let mockBounded;
+const mountBoundedSteer = require('~/server/routes/agents/boundedSteer');
+const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 
 const pricing = createTxMethods(mongoose, { matchModelName, findMatchingPattern });
 const actor = { id: '0123456789abcdef01234567', tenantId: 'tenant', role: 'USER' };
@@ -119,8 +136,19 @@ afterEach(() => {
 });
 afterAll(async () => jobs.destroy());
 
+const readyOrDrain = (ready, drained) =>
+  Promise.race([
+    ready,
+    drained.then(() => {
+      throw new Error('Run ended before review');
+    }),
+  ]);
+
 const modes = [
   'complete',
+  'authenticated',
+  'authenticated-detach',
+  'authenticated-budget',
   'lost-claim',
   'rejected-write',
   'ambiguous-write',
@@ -137,6 +165,9 @@ it.each(modes)(
   'owns bounded completion through canonical controller persistence: %s',
   async (mode) => {
     const conversationId = `bounded-${mode}`;
+    const authenticated = mode.startsWith('authenticated');
+    const overBudget = ['over-budget', 'authenticated-budget'].includes(mode);
+    const detached = mode === 'authenticated-detach';
     const req = {
       user: actor,
       body: {
@@ -255,6 +286,97 @@ it.each(modes)(
       }
     });
     const client = new Chat(req);
+    let ready;
+    const reviewReady = new Promise((resolve) => {
+      ready = resolve;
+    });
+    let subscriber;
+    let review;
+    if (authenticated) {
+      req.config.endpoints = {
+        agents: {
+          boundedSteering: {
+            enabled: true,
+            decisionMs: 10_000,
+            limits: { initialMicrousd: 204_450, runMicrousd: 614_450 },
+          },
+        },
+      };
+      req.headers = { 'x-librechat-bounded-steer': 'fresh_text' };
+      mockBounded = createBoundedSteerHttp({
+        db: methods,
+        pricing,
+        jobs,
+        createTransport: () => transport,
+      });
+      const auth = 'test-only-jwt-secret';
+      passport.use(
+        'jwt',
+        new Strategy(
+          { jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(), secretOrKey: auth },
+          (payload, done) => {
+            done(null, {
+              ...actor,
+              id: payload.sub,
+              tenantId: payload.tenantId,
+              termsAccepted: true,
+            });
+          },
+        ),
+      );
+      const app = express();
+      app.use(express.json(), passport.initialize(), requireJwtAuth);
+      mountBoundedSteer(
+        app,
+        (request, _res, next) => {
+          request.config = req.config;
+          next();
+        },
+        [],
+      );
+      const token = (sub, tenantId = actor.tenantId) => jwt.sign({ sub, tenantId }, auth);
+      review = async () => {
+        expect(clientClosed).toBe(true);
+        expect(calls).toHaveLength(1);
+        const path = '/chat/steer/bounded';
+        const proof = jobs.readLiveSteerExecution(conversationId);
+        const target = { conversationId, generationCreatedAt: proof.createdAt };
+        const body = {
+          ...target,
+          context: 'fresh_text',
+          text: steer,
+          maxSpendMicrousd: overBudget ? cap + 1 : cap,
+        };
+        await http(app).post(path).send(body).expect(401);
+        await http(app)
+          .post(path)
+          .auth(token('0123456789abcdef01234568'), { type: 'bearer' })
+          .send(body)
+          .expect(404);
+        await http(app)
+          .post(path)
+          .auth(token(actor.id, 'other'), { type: 'bearer' })
+          .send(body)
+          .expect(404);
+        await http(app)
+          .get(path)
+          .query(target)
+          .auth(token(actor.id), { type: 'bearer' })
+          .expect(200, { context: 'fresh_text', answer: 'Answer 1' });
+        await http(app)
+          .post(path)
+          .auth(token(actor.id), { type: 'bearer' })
+          .send({ ...body, generationCreatedAt: proof.createdAt - 1 })
+          .expect(404);
+        if (detached) subscriber.unsubscribe();
+        await http(app)
+          .post(path)
+          .auth(token(actor.id), { type: 'bearer' })
+          .send(body)
+          .expect(detached ? 404 : 202);
+        await http(app).post(path).auth(token(actor.id), { type: 'bearer' }).send(body).expect(404);
+      };
+    }
     let proof;
     let approvalId;
     const decision = jest.fn(async ({ approve, context, answer }) => {
@@ -314,31 +436,43 @@ it.each(modes)(
         );
         expect(loaded).toBe(agent);
         expect(readAgent).not.toHaveBeenCalled();
-        await controller(
-          req,
-          res,
-          jest.fn(),
-          async () => ({ client }),
-          null,
-          undefined,
-          mode === 'disabled'
-            ? undefined
-            : {
-                limits: { initialMicrousd: 204_450, runMicrousd: 614_450 },
-                pricing,
-                db: methods,
-                transport,
-                decisionMs: { 'proof-timeout': 25, 'stop-during-proof': 1_000 }[mode],
-                decide: decision,
-              },
-        );
+        let host;
+        if (authenticated) {
+          const selected = mockBounded.select(req);
+          host = {
+            ...selected,
+            async decide(window) {
+              proof = window.execution;
+              subscriber = await jobs.subscribe(conversationId, () => {});
+              const result = selected.decide(window);
+              ready();
+              return result;
+            },
+          };
+        } else if (mode !== 'disabled') {
+          host = {
+            limits: { initialMicrousd: 204_450, runMicrousd: 614_450 },
+            pricing,
+            db: methods,
+            transport,
+            decisionMs: { 'proof-timeout': 25, 'stop-during-proof': 1_000 }[mode],
+            decide: decision,
+          };
+        }
+        await controller(req, res, jest.fn(), async () => ({ client }), null, undefined, host);
         expect(res.json.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ status: 'started' }));
+        if (review) {
+          await readyOrDrain(reviewReady, drained);
+          await review();
+        }
         await drained;
         if (stop) await expect(stop).resolves.toMatchObject({ success: true });
       });
       expect(dispatcher.closed).toBe(false);
       expect(dispatcher.destroyed).toBe(false);
     } finally {
+      subscriber?.unsubscribe();
+      if (review) passport.unuse('jwt');
       await dispatcher.destroy();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
@@ -372,7 +506,7 @@ it.each(modes)(
       ).toBe(false);
       return;
     }
-    expect(decision).toHaveBeenCalledTimes(1);
+    expect(decision).toHaveBeenCalledTimes(authenticated ? 0 : 1);
     if (mode === 'complete') {
       // The remote peer can observe FIN later; the local close event is the proof.
       expect(closedAtReview).toMatchObject({ client: true, destroyed: true });
@@ -380,13 +514,13 @@ it.each(modes)(
     const first = { role: 'developer', content: agent.instructions };
     expect(calls.map((call) => call.messages)).toEqual([
       [first, { role: 'user', content: text }],
-      ...(mode === 'over-budget' ? [] : [[first, { role: 'user', content: steer }]]),
+      ...(overBudget || detached ? [] : [[first, { role: 'user', content: steer }]]),
     ]);
     const completed = writes.filter(
       ({ message }) =>
         message.isCreatedByUser === false && message.unfinished === false && !message.error,
     );
-    if (mode === 'lost-claim' || mode === 'over-budget') {
+    if (mode === 'lost-claim' || overBudget) {
       expect(completed).toHaveLength(0);
       expect(publish.mock.calls.some(([, event]) => event?.responseMessage)).toBe(false);
       return;
@@ -402,6 +536,10 @@ it.each(modes)(
       expect.stringContaining('saveMessageToDatabase'),
       expect.stringContaining('resumable response end'),
     ]);
+    if (detached) {
+      expect(completed.at(-1).message.content).toEqual([{ type: 'text', text: 'Answer 1' }]);
+      return;
+    }
     const response = expect.objectContaining({
       messageId: res.json.mock.calls[0][0].responseMessageId,
       parentMessageId: writes[0].message.messageId,
@@ -427,7 +565,7 @@ it.each(modes)(
     );
     expect(publish).toHaveBeenCalledTimes(1);
     expect(publish.mock.calls[0][1]).toEqual(
-      mode === 'complete'
+      ['complete', 'authenticated'].includes(mode)
         ? expect.objectContaining({ final: true, responseMessage: response })
         : null,
     );

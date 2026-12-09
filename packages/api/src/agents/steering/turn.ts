@@ -1,17 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { TEndpointOption, TMessageContentParts, TPayload } from 'librechat-data-provider';
-import type { TurnTitleDependencies, TurnTitleRequest } from '~/titles/turn';
 import type { HandoffAdmission } from '~/conversations/handoff';
 import type { RequestBody, ServerRequest } from '~/types';
 import type { LiveSteerExecution } from './live';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { withLiveSteerDelivery } from './delivery';
 import { steerModel } from './spend';
 
 type Delivery = Parameters<typeof withLiveSteerDelivery>;
 type Approve = Parameters<Delivery[4]>[0]['approve'];
-type Decision = { actor: Parameters<Approve>[0]; approvalId: string; text: string };
+type Decision = {
+  actor: Parameters<Approve>[0];
+  approvalId: string;
+  text: string;
+  signal?: AbortSignal;
+};
 type Completion = {
   completion: TMessageContentParts[];
   metadata: { liveSteer: { context: 'fresh_text' } };
@@ -23,6 +28,7 @@ export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'pricing'> & {
   limits: NonNullable<Delivery[2]['limits']>;
   decisionMs?: Delivery[2]['decisionMs'];
   decide: (input: {
+    execution: Readonly<LiveSteerExecution>;
     context: 'fresh_text';
     answer: string;
     signal: AbortSignal;
@@ -33,7 +39,7 @@ export type BoundedSteerHost = Pick<Delivery[3], 'db' | 'pricing'> & {
 type TurnRequest = Delivery[0] &
   Pick<ServerRequest, 'resolvedConversation' | 'chatProjectContext'> & {
     _isAgentTrigger?: boolean;
-    body: Pick<RequestBody, 'reasoningOverride'> &
+    body: Pick<RequestBody, 'reasoningOverride' | 'isTemporary'> &
       Pick<TPayload, 'files' | 'quotes' | 'manualSkills'>;
   };
 
@@ -42,7 +48,6 @@ type TurnInput = Pick<TPayload, 'isContinued' | 'isRegenerate' | 'editedContent'
   protocol: number;
   text: string;
   handoff?: HandoffAdmission;
-  generateTitle?: TurnTitleDependencies<TurnTitleRequest>['generate'] | null;
   isNewConvo: boolean;
   isScheduledFire: boolean;
   isCompaction: boolean;
@@ -77,8 +82,8 @@ export function prepareBoundedSteerTurn(
   const { user, config, body } = req;
   if (
     input.handoff ||
-    input.generateTitle ||
     input.isNewConvo ||
+    isTemporaryTurn(req) ||
     input.isScheduledFire ||
     req._isAgentTrigger ||
     input.isCompaction ||
@@ -149,13 +154,13 @@ export function prepareBoundedSteerTurn(
                 ? undefined
                 : await Promise.race([
                     ended,
-                    decide({ context: 'fresh_text', answer, signal, approve }),
+                    decide({ execution, context: 'fresh_text', answer, signal, approve }),
                   ]);
               if (execution.signal.aborted) throw new Error('Bounded steering stopped.');
-              if (decision != null && !signal.aborted) {
+              if (decision != null && !signal.aborted && !decision.signal?.aborted) {
                 const { actor, approvalId, text } = decision;
                 const createdAt = Date.now();
-                const result = await deliver(actor, approvalId, text);
+                const result = await deliver(actor, approvalId, text, decision.signal);
                 if (!result.ok) unsupported();
                 completion.push(
                   { type: ContentTypes.STEER, steer: text, steerId: randomUUID(), createdAt },
@@ -184,4 +189,9 @@ export function sendTurnCompletion<Payload, Options, Result>(
   opts: Options & { boundedCompletion?: () => Promise<Completion> },
 ): Result | Promise<Completion> {
   return opts.boundedCompletion?.() ?? client.sendCompletion(payload, opts);
+}
+
+/** Stamp the server-selected path before admission so queued steer cannot race startup. */
+export function boundedSteerJob(host?: BoundedSteerHost): { boundedSteer?: true } {
+  return host == null ? {} : { boundedSteer: true };
 }

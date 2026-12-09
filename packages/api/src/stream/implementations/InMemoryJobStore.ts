@@ -2046,7 +2046,12 @@ export class InMemoryJobStore implements IJobStoreV2 {
     expectedCreatedAt?: number,
   ): Promise<SteerEnqueueVersionedResult> {
     const job = this.jobs.get(streamId);
-    if (!job || job.status !== 'running' || this.closedSteerQueues.has(streamId)) {
+    if (
+      !job ||
+      job.status !== 'running' ||
+      job.boundedSteer === true ||
+      this.closedSteerQueues.has(streamId)
+    ) {
       return STEER_ENQUEUE_NOT_RUNNING;
     }
     if (expectedCreatedAt != null && job.createdAt !== expectedCreatedAt) {
@@ -2160,6 +2165,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     if (
       !job ||
       job.status !== 'running' ||
+      job.boundedSteer === true ||
       this.closedSteerQueues.has(streamId) ||
       (expectedCreatedAt != null && job.createdAt !== expectedCreatedAt)
     ) {

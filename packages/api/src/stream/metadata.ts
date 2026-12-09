@@ -62,6 +62,7 @@ export function partialAssistantFields(
 
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.boundedSteer === true) patch.boundedSteer = true;
   if (metadata.assistantBatch === true) patch.assistantBatch = true;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(

@@ -51,7 +51,7 @@ it('prepares a hosted existing text turn with empty attachment and skill lists',
 
 const excluded: Array<[string, Partial<Request>, Partial<Input>]> = [
   ['handoff', {}, { handoff: { bind: jest.fn() } }],
-  ['title generation', {}, { generateTitle: jest.fn() }],
+  ['temporary chat', { body: { isTemporary: true } }, {}],
   ['new conversation', {}, { isNewConvo: true }],
   ['schedule', {}, { isScheduledFire: true }],
   ['event trigger', { _isAgentTrigger: true }, {}],

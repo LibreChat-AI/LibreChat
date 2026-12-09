@@ -840,6 +840,7 @@ interface RuntimeJobState {
   createdAt: number;
   abortController: AbortController;
   liveSteerExecution?: Readonly<LiveSteerExecution>;
+  liveSteerReview?: AbortController;
   /** Removes this generation's cross-replica abort listener without touching a replacement. */
   abortUnsubscribe?: () => void;
   /** A durable successor has stopped this provider but has not yet activated
@@ -2021,6 +2022,8 @@ class GenerationJobManagerClass {
 
       runtime.syncSent = false;
       runtime.hasSubscriber = false;
+      runtime.liveSteerReview?.abort();
+      runtime.liveSteerReview = undefined;
       runtime.attachmentGeneration++;
       runtime.lastSubscriberCleanupGeneration = runtime.attachmentGeneration;
       this.stopSubscriberLease(runtime);
@@ -6119,6 +6122,8 @@ class GenerationJobManagerClass {
         if (fencedLastSubscriber) {
           runtime.syncSent = false;
           runtime.hasSubscriber = false;
+          runtime.liveSteerReview?.abort();
+          runtime.liveSteerReview = undefined;
           runtime.attachmentGeneration++;
           runtime.lastSubscriberCleanupGeneration = runtime.attachmentGeneration;
         }
@@ -9347,8 +9352,25 @@ class GenerationJobManagerClass {
     entry.liveSteerPublished = true;
     runtime.liveSteerExecution = published;
     return () => {
-      if (runtime.liveSteerExecution === published) runtime.liveSteerExecution = undefined;
+      if (runtime.liveSteerExecution !== published) return;
+      runtime.liveSteerExecution = undefined;
+      runtime.liveSteerReview?.abort();
+      runtime.liveSteerReview = undefined;
     };
+  }
+
+  /** Review belongs to the current owner-local attachment and cannot survive its detach. */
+  liveSteerAttachment(execution: Readonly<LiveSteerExecution>): AbortSignal | undefined {
+    const live = this.readLiveSteerExecution(execution.conversationId);
+    const runtime = this.runtimeState.get(execution.conversationId);
+    if (
+      live?.executionId !== execution.executionId ||
+      live.executionOwnerId !== execution.executionOwnerId ||
+      live.signal !== execution.signal ||
+      !runtime?.hasSubscriber
+    )
+      return;
+    return (runtime.liveSteerReview ??= new AbortController()).signal;
   }
 
   /** Local half of the proof; callers must independently validate the durable job. */

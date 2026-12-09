@@ -267,6 +267,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').canSettleScheduleInitialization,
   loadFixedOccurrence: jest.requireActual('@librechat/api').loadFixedOccurrence,
   beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
+  boundedSteerJob: jest.requireActual('@librechat/api').boundedSteerJob,
   prepareBoundedSteerTurn: jest.requireActual('@librechat/api').prepareBoundedSteerTurn,
   sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
   publishHandoffTerminal: jest.requireActual('@librechat/api').publishHandoffTerminal,

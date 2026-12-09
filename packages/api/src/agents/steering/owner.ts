@@ -97,6 +97,57 @@ export async function withLiveSteerGraph<T>(
   }
 }
 
+export function readLiveSteerAccess(
+  db: Methods,
+  owner: { id: string; tenantId: string },
+  agentId: string,
+): Promise<{ agentId: string; tenantId: string; allowed: boolean } | null> {
+  const { id: userId, tenantId } = owner;
+  if (!/^[a-f\d]{24}$/i.test(userId) || tenantId === SYSTEM_TENANT_ID || tenantId === '_') {
+    return Promise.resolve(null);
+  }
+  return tenantStorage.run({ tenantId, userId }, async () => {
+    const [user, agent] = await Promise.all([
+      db.getUserById(userId, 'role tenantId idOnTheSource'),
+      db.getAgent({ id: agentId, tenantId }, { _id: 1, id: 1, tenantId: 1 }),
+    ]);
+    if (
+      user?.tenantId !== tenantId ||
+      String(user._id) !== userId ||
+      agent?.tenantId !== tenantId ||
+      agent.id !== agentId
+    ) {
+      return null;
+    }
+    const [use, principals] = await Promise.all([
+      checkAccess({
+        user,
+        permissionType: PermissionTypes.AGENTS,
+        permissions: [Permissions.USE],
+        getRoleByName: db.getRoleByName,
+      }),
+      db.getUserPrincipals({
+        userId,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource ?? null,
+      }),
+    ]);
+    if (!use || principals.length === 0) return null;
+    const allowed = await db.findAccessibleResources(
+      principals,
+      ResourceType.AGENT,
+      PermissionBits.VIEW,
+      [agent._id],
+      true,
+    );
+    return {
+      agentId,
+      tenantId,
+      allowed: allowed.some((id) => String(id) === String(agent._id)),
+    };
+  });
+}
+
 /** Conservative ACL: AGENTS:USE and a current VIEW grant, with no capability bypass. */
 export async function createOwnedLiveSteerApproval(
   actor: Approval[0],
@@ -109,52 +160,7 @@ export async function createOwnedLiveSteerApproval(
   const approval = await createLiveSteerApproval(actor, scope, expiresAt, {
     store: { getJob: (id) => jobs.getJobStore().getJob(id) },
     readExecution: (id) => jobs.readLiveSteerExecution(id),
-    readAccess: (owner, agentId) => {
-      const { id: userId, tenantId } = owner;
-      if (!/^[a-f\d]{24}$/i.test(userId) || tenantId === SYSTEM_TENANT_ID || tenantId === '_') {
-        return Promise.resolve(null);
-      }
-      return tenantStorage.run({ tenantId, userId }, async () => {
-        const [user, agent] = await Promise.all([
-          db.getUserById(userId, 'role tenantId idOnTheSource'),
-          db.getAgent({ id: agentId, tenantId }, { _id: 1, id: 1, tenantId: 1 }),
-        ]);
-        if (
-          user?.tenantId !== tenantId ||
-          String(user._id) !== userId ||
-          agent?.tenantId !== tenantId ||
-          agent.id !== agentId
-        ) {
-          return null;
-        }
-        const [use, principals] = await Promise.all([
-          checkAccess({
-            user,
-            permissionType: PermissionTypes.AGENTS,
-            permissions: [Permissions.USE],
-            getRoleByName: db.getRoleByName,
-          }),
-          db.getUserPrincipals({
-            userId,
-            role: user.role,
-            idOnTheSource: user.idOnTheSource ?? null,
-          }),
-        ]);
-        if (!use || principals.length === 0) return null;
-        const allowed = await db.findAccessibleResources(
-          principals,
-          ResourceType.AGENT,
-          PermissionBits.VIEW,
-          [agent._id],
-          true,
-        );
-        return {
-          agentId,
-          tenantId,
-          allowed: allowed.some((id) => String(id) === String(agent._id)),
-        };
-      });
-    },
+    readAccess: (owner, agentId) => readLiveSteerAccess(db, owner, agentId),
   });
   if (approval.ok) owned.set(approval.consume, expiresAt);
   return approval;

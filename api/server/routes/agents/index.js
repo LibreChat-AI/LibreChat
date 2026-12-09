@@ -79,6 +79,7 @@ const skills = require('./skills');
 const openai = require('./openai');
 const { v1 } = require('./v1');
 const chat = require('./chat');
+const mountBoundedSteer = require('./boundedSteer');
 const fixedStream = require('./fixedStream');
 
 const { LIMIT_MESSAGE_IP, LIMIT_MESSAGE_USER } = process.env ?? {};
@@ -813,6 +814,8 @@ router.post(
       SteerController.createAgentAccessCheck(req),
     ),
 );
+
+mountBoundedSteer(router, chatConfigMiddleware, steerLimiters);
 
 router.post(
   '/chat/steer',

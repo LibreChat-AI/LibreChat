@@ -2143,6 +2143,19 @@ export const agentsEndpointSchema = baseEndpointSchema
   .merge(
     z.object({
       /* agents specific */
+      boundedSteering: z
+        .object({
+          enabled: z.boolean().default(false),
+          decisionMs: z.number().int().min(1).max(30_000).default(30_000),
+          limits: z
+            .object({
+              initialMicrousd: z.number().int().positive().safe(),
+              runMicrousd: z.number().int().positive().safe(),
+            })
+            .strict(),
+        })
+        .strict()
+        .optional(),
       /** Process-wide admission, shared across users, runtimes and resumed turns. */
       sdkHostModels: z
         .object({

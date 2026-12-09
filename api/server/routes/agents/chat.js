@@ -27,6 +27,7 @@ const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
+const boundedSteer = require('~/server/services/Endpoints/agents/boundedSteer');
 const addTitle = require('~/server/services/Endpoints/agents/title');
 const {
   getFiles,
@@ -112,7 +113,17 @@ router.post('/resume', resumeController);
  * @returns {void}
  */
 router.post('/fixed/dispatch', controller);
-router.post('/', controller);
+router.post('/', (req, res, next) =>
+  AgentController(
+    req,
+    res,
+    next,
+    initializeClient,
+    addTitle.generateTitle,
+    undefined,
+    boundedSteer.select(req),
+  ),
+);
 
 /**
  * @route POST /:endpoint (ephemeral agents)

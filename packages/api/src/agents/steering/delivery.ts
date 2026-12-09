@@ -23,6 +23,7 @@ type Delivery = {
     actor: Actor,
     approvalId: string,
     text: string,
+    signal?: AbortSignal,
   ) => Promise<Denied | { ok: true; answer: string }>;
 };
 
@@ -116,7 +117,7 @@ export async function withLiveSteerDelivery<T>(
               approving = false;
             }
           },
-          async deliver(actor, approvalId, text) {
+          async deliver(actor, approvalId, text, signal) {
             if (!active || owner.signal.aborted) return { ok: false, code: 'NO_ACTIVE_RUN' };
             if (!isOwner(actor)) return { ok: false, code: 'UNAUTHORIZED' };
             if (approval == null || approval.id !== approvalId) {
@@ -129,7 +130,7 @@ export async function withLiveSteerDelivery<T>(
             }
             // Claim only this attempt. The transport still consumes the approval and reserves spend.
             delivered = true;
-            return { ok: true, answer: await legs.continue(text, approval) };
+            return { ok: true, answer: await legs.continue(text, { ...approval, signal }) };
           },
         });
       } finally {

@@ -1292,7 +1292,7 @@ const RUNSTEPS_READ_LUA =
 const STEER_ENQUEUE_LUA =
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
-  'if redis.call("HGET", KEYS[1], "steersClosed") == "1" then return -1 end ' +
+  'if (redis.call("HGET", KEYS[1], "steersClosed") == "1" or redis.call("HGET", KEYS[1], "boundedSteer") == "1") then return -1 end ' +
   'if redis.call("LLEN", KEYS[2]) >= tonumber(ARGV[3]) then return -2 end ' +
   'redis.call("RPUSH", KEYS[2], ARGV[1]) ' +
   'redis.call("EXPIRE", KEYS[2], tonumber(ARGV[2])) ' +
@@ -1304,7 +1304,7 @@ const STEER_ENQUEUE_LUA =
 const STEER_ENQUEUE_VERSIONED_LUA =
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
-  'if redis.call("HGET", KEYS[1], "steersClosed") == "1" then return -1 end ' +
+  'if (redis.call("HGET", KEYS[1], "steersClosed") == "1" or redis.call("HGET", KEYS[1], "boundedSteer") == "1") then return -1 end ' +
   'if redis.call("LLEN", KEYS[2]) >= tonumber(ARGV[3]) then return -2 end ' +
   'local item = cjson.decode(ARGV[1]) ' +
   'if item.quotes then local qexec = redis.call("HGET", KEYS[1], "steerQuotesExecutionId") if not qexec or qexec == "" or qexec ~= redis.call("HGET", KEYS[1], "providerExecutionId") then item.quotes = nil end end ' +
@@ -1343,7 +1343,7 @@ const STEER_ENQUEUE_RECEIPT_LUA =
   'if redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" then ' +
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
-  'if redis.call("HGET", KEYS[1], "steersClosed") == "1" then return -1 end ' +
+  'if (redis.call("HGET", KEYS[1], "steersClosed") == "1" or redis.call("HGET", KEYS[1], "boundedSteer") == "1") then return -1 end ' +
   'if redis.call("LLEN", KEYS[2]) >= tonumber(ARGV[3]) then return -2 end ' +
   'local legacyItem = cjson.decode(ARGV[1]) ' +
   'if legacyItem.quotes then local qexec = redis.call("HGET", KEYS[1], "steerQuotesExecutionId") ' +
@@ -1355,7 +1355,7 @@ const STEER_ENQUEUE_RECEIPT_LUA =
   'return cjson.encode({ item = legacyItem, position = redis.call("LLEN", KEYS[2]) }) end ' +
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
-  'if redis.call("HGET", KEYS[1], "steersClosed") == "1" then return -1 end ' +
+  'if (redis.call("HGET", KEYS[1], "steersClosed") == "1" or redis.call("HGET", KEYS[1], "boundedSteer") == "1") then return -1 end ' +
   'if redis.call("LLEN", KEYS[2]) >= tonumber(ARGV[3]) then return -2 end ' +
   'if redis.call("ZCARD", KEYS[4]) >= tonumber(ARGV[9]) then return -3 end ' +
   'local item = cjson.decode(ARGV[1]) ' +
@@ -6302,6 +6302,7 @@ export class RedisJobStore implements IJobStoreV2 {
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
+      ...(data.boundedSteer === '1' && { boundedSteer: true }),
       ...(data.assistantBatch === '1' && { assistantBatch: true }),
       /** The owning replica's seal capability. `serializeJob` writes every
        *  boolean generically, but this mapper is explicit — omitting it here

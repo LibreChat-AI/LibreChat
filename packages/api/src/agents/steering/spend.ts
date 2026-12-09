@@ -127,7 +127,12 @@ type Attestation = {
   noTransportReplay: boolean;
 };
 
-export type SteerContinuation = { scope: Approval[1]; expiresAt: Approval[2]; consume: Consume };
+export type SteerContinuation = {
+  scope: Approval[1];
+  expiresAt: Approval[2];
+  consume: Consume;
+  signal?: AbortSignal;
+};
 
 /** Unwired: the owner must prove exclusive ownership of all model paths and no wire replay. */
 export function createSteerRunSpend(
@@ -255,7 +260,11 @@ export function createSteerRunSpend(
           }),
           duplex: 'half',
           redirect: 'error',
-          signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+          signal: AbortSignal.any([
+            signal,
+            ...(init.signal ? [init.signal] : []),
+            ...(approval?.signal ? [approval.signal] : []),
+          ]),
         };
         const request = new Request(url, options);
         checkRoute(request.signal);

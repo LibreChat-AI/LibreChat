@@ -1,5 +1,4 @@
 import { Client, buildConnector, fetch } from 'undici';
-import type { ReadableStream as NodeStream } from 'node:stream/web';
 import type { Dispatcher } from 'undici';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import { getDirectDispatcher } from '~/utils/proxy';
@@ -16,7 +15,7 @@ export type BoundedSteerTransport = {
   };
 };
 
-function send(request: Request, dispatcher: Dispatcher): Promise<Response> {
+async function send(request: Request, dispatcher: Dispatcher): Promise<Response> {
   if (request.method !== 'POST' || request.body == null || request.bodyUsed) {
     throw new Error('SPEND_ROUTE');
   }
@@ -26,15 +25,47 @@ function send(request: Request, dispatcher: Dispatcher): Promise<Response> {
   });
   // A streamed, non-idempotent POST cannot be replayed on 421 or socket loss.
   headers.connection = 'close';
-  return fetch(request.url, {
+  const body = request.body;
+  const response = await fetch(request.url, {
     dispatcher,
     method: 'POST',
     headers,
-    body: request.body as NodeStream<Uint8Array>,
+    body: (async function* () {
+      const reader = body.getReader();
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) return;
+          yield next.value;
+        }
+      } finally {
+        await reader.cancel();
+        reader.releaseLock();
+      }
+    })(),
     duplex: 'half',
     redirect: 'error',
     signal: request.signal,
-  }) as unknown as Promise<Response>;
+  });
+  const responseHeaders = new Headers();
+  response.headers.forEach((value, key) => responseHeaders.append(key, value));
+  const reader = response.body?.getReader();
+  const stream =
+    reader == null
+      ? null
+      : new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await reader.read();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: responseHeaders,
+  });
 }
 
 /** Only the initial POST owns a client. Continuation borrows the shared dispatcher. */

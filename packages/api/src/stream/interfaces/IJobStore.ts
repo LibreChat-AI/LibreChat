@@ -143,6 +143,7 @@ export interface SerializableJobData {
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  boundedSteer?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
   /** Saver-level checkpoint scope for this exact generation. New jobs use a
    * globally unique opaque identity; LangGraph still sees an empty root
@@ -613,6 +614,7 @@ export type JobMetadataPatch = Partial<
     | 'contextMeta'
     | 'assistantBatch'
     | 'preemptCapable'
+    | 'boundedSteer'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
