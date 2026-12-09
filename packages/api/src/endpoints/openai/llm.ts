@@ -24,6 +24,13 @@ import {
   constructAzureChatBasePath,
   constructAzureInstanceBasePath,
 } from '~/utils/azure';
+import {
+  PROMPT_CACHE_ADMIN_FIELDS,
+  PROMPT_CACHE_WIRE_FIELDS,
+  PROMPT_CACHE_LEVERS,
+  PROMPT_CACHE_RETENTION_LEVER,
+  isPromptCacheLeverDropped,
+} from './promptCache';
 import { isEnabled } from '~/utils/common';
 
 type OpenAILLMConfig = Omit<Partial<t.OAIClientOptions>, 'verbosity'> &
@@ -60,6 +67,17 @@ export const knownOpenAIParams: Set<string> = new Set([
   'service_tier',
   'supportsStrictToolCalling',
   'useResponsesApi',
+  /**
+   * Prompt caching. These are LangChain constructor fields that serialize to
+   * `prompt_cache_key` / `prompt_cache_retention`, and the agents SDK field
+   * that emits `prompt_cache_options` plus the explicit breakpoints. They must
+   * route here rather than to `modelKwargs`: on Chat Completions the explicit
+   * fields are spread *after* `modelKwargs`, so a raw snake_case kwarg is
+   * overwritten with `undefined` and silently never reaches the wire.
+   */
+  'promptCacheKey',
+  'promptCacheRetention',
+  'promptCacheExplicit',
   'configuration',
   // Call-time Options
   'tools',
@@ -878,6 +896,46 @@ export function applyDefaultParams(
   }
 }
 
+/**
+ * Removes every administrator-owned prompt-cache field from one set of client
+ * options and from any fallback client options nested under it.
+ *
+ * The fallbacks matter as much as the top level: `withModelCallbacks` builds a
+ * fallback client from its own `clientOptions`, so an author-supplied key or a
+ * billed `24h` retention there would reach the provider the moment the primary
+ * client failed, past the policy this enforces.
+ */
+function stripPromptCacheControls(options: Record<string, unknown>): void {
+  for (const field of PROMPT_CACHE_ADMIN_FIELDS) {
+    delete options[field];
+  }
+  /**
+   * The wire spellings too, wherever they can ride along. `modelKwargs` is
+   * forwarded to the request body verbatim, so an author who writes
+   * `prompt_cache_key` there reaches the provider without passing any of the
+   * policy above, the same hole as the camelCase fields, one layer down.
+   */
+  const nested = options.modelKwargs;
+  if (nested != null && typeof nested === 'object') {
+    for (const field of [...PROMPT_CACHE_WIRE_FIELDS, ...PROMPT_CACHE_ADMIN_FIELDS]) {
+      delete (nested as Record<string, unknown>)[field];
+    }
+  }
+  for (const field of PROMPT_CACHE_WIRE_FIELDS) {
+    delete options[field];
+  }
+  const fallbacks = options.fallbacks;
+  if (!Array.isArray(fallbacks)) {
+    return;
+  }
+  for (const fallback of fallbacks) {
+    const nested = (fallback as { clientOptions?: unknown } | null)?.clientOptions;
+    if (nested != null && typeof nested === 'object') {
+      stripPromptCacheControls(nested as Record<string, unknown>);
+    }
+  }
+}
+
 export function getOpenAILLMConfig({
   azure,
   apiKey,
@@ -889,6 +947,7 @@ export function getOpenAILLMConfig({
   defaultParams,
   inferenceParameters,
   useOpenRouter,
+  promptCacheRetention,
   directEndpoint,
   requestIdentity,
   reasoningEfforts,
@@ -909,6 +968,7 @@ export function getOpenAILLMConfig({
   useOpenRouter?: boolean;
   directEndpoint?: boolean;
   reasoningFormat?: ReasoningParameterFormat;
+  promptCacheRetention?: t.OpenAIPromptCacheRetention;
   azure?: false | t.AzureOptions;
 }): Pick<t.LLMConfigResult, 'llmConfig' | 'tools'> & {
   azure?: t.AzureOptions;
@@ -952,6 +1012,15 @@ export function getOpenAILLMConfig({
   if (top_p != null) {
     llmConfig.topP = top_p;
   }
+  /**
+   * Prompt caching is an administrator lever, so nothing about it may arrive
+   * through model parameters: an agent's `model_parameters` are author-owned
+   * and land on the client options wholesale, which would let any author buy
+   * billed `24h` retention or pin a key. `addParams` remains the
+   * administrator's route.
+   */
+  stripPromptCacheControls(llmConfig as Record<string, unknown>);
+
   if (frequency_penalty != null) {
     llmConfig.frequencyPenalty = frequency_penalty;
   }
@@ -1299,6 +1368,90 @@ export function getOpenAILLMConfig({
   /** An Azure deployment name does not identify its model, so its declared
    * efforts are evidence of taking one too. */
   const takesEffort = reasoningEfforts != null || takesReasoningEffort(llmConfig.model);
+
+  /**
+   * Prompt-cache levers, first-party OpenAI and Azure only: a gateway or custom
+   * endpoint shares the request shape but not the caching contract, so it keeps
+   * whatever it is configured with.
+   *
+   * An administrator's raw `prompt_cache_key` is moved onto the constructor
+   * field. LangChain spreads `modelKwargs` before writing its own
+   * `promptCacheKey` on Chat Completions, so a key left in the kwargs is
+   * overwritten with `undefined` and never sent.
+   */
+  if (firstPartyEndpoint && typeof modelKwargs.prompt_cache_key === 'string') {
+    llmConfig.promptCacheKey = modelKwargs.prompt_cache_key;
+    delete modelKwargs.prompt_cache_key;
+  }
+  /**
+   * The wire spelling drops it too. `dropParams: ['prompt_cache_retention']`
+   * is the spelling an operator reads in OpenAI's own documentation, and
+   * without this the constructor field is set anyway and LangChain serializes
+   * it straight back to the field they excluded, with billed retention
+   * attached, which is the version of this mistake that costs money.
+   */
+  const promptCacheRetentionDropped = isPromptCacheLeverDropped(
+    PROMPT_CACHE_RETENTION_LEVER,
+    dropParams,
+  );
+  /**
+   * The endpoint value is a default, not an override. `addParams` is the most
+   * specific layer an operator has, a model group's own retention, in either
+   * spelling, and it is applied before this point, so overwriting it would
+   * bill a group at the endpoint's rate against its explicit instruction.
+   */
+  /**
+   * Moved onto the constructor field for the same reason the pinned key is:
+   * the serializer spreads the kwargs first and then writes its own
+   * `promptCacheRetention`, so a raw value left behind is overwritten with
+   * undefined and no retention is sent at all, while still counting as a
+   * parameter-supplied value that suppresses the endpoint default.
+   */
+  if (firstPartyEndpoint && typeof modelKwargs.prompt_cache_retention === 'string') {
+    llmConfig.promptCacheRetention =
+      modelKwargs.prompt_cache_retention as typeof llmConfig.promptCacheRetention;
+    delete modelKwargs.prompt_cache_retention;
+  }
+  const retentionSuppliedByParams = llmConfig.promptCacheRetention != null;
+  if (
+    firstPartyEndpoint &&
+    promptCacheRetention != null &&
+    !promptCacheRetentionDropped &&
+    !retentionSuppliedByParams
+  ) {
+    llmConfig.promptCacheRetention = promptCacheRetention;
+  }
+  if (promptCacheRetentionDropped) {
+    delete llmConfig.promptCacheRetention;
+    delete modelKwargs.prompt_cache_retention;
+  }
+  /**
+   * The last word on every lever, after the generic drop cascade has run.
+   *
+   * The cascade removes the exact name an operator wrote, and by the time it
+   * runs the value is no longer under that name: a request-body spelling has
+   * been promoted onto the constructor field so the serializer cannot
+   * overwrite it, which is what let `dropParams: ['prompt_cache_key']` pass
+   * over a key it had already moved. Each lever is therefore re-read here from
+   * one table and removed under both of its names, so a drop means the same
+   * thing in either alphabet no matter which one the value was resolved from.
+   * A gateway keeps whatever it is configured with.
+   */
+  const finalizePromptCachePolicy = () => {
+    if (!firstPartyEndpoint) {
+      return;
+    }
+    for (const lever of PROMPT_CACHE_LEVERS) {
+      if (!isPromptCacheLeverDropped(lever, dropParams)) {
+        continue;
+      }
+      delete (llmConfig as Record<string, unknown>)[lever.field];
+      for (const name of lever.wire) {
+        delete modelKwargs[name];
+      }
+    }
+  };
+
   if (!useOpenRouter) {
     hasModelKwargs =
       applyReasoningConfig({
@@ -1509,6 +1662,7 @@ export function getOpenAILLMConfig({
   }
 
   if (!azure) {
+    finalizePromptCachePolicy();
     llmConfig.apiKey = apiKey;
     return { llmConfig, tools };
   }
@@ -1521,6 +1675,7 @@ export function getOpenAILLMConfig({
     : azure.azureOpenAIApiDeploymentName ||
       getAzureDeploymentName(baseURL, azure) ||
       (firstPartyResponsesModel || llmConfig.useResponsesApi ? model : undefined);
+  finalizePromptCachePolicy();
 
   if (process.env.AZURE_OPENAI_DEFAULT_MODEL) {
     llmConfig.model = process.env.AZURE_OPENAI_DEFAULT_MODEL;

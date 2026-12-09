@@ -1073,6 +1073,13 @@ export const baseEndpointSchema = z.object({
   reasoningLabelMaxPerRun: z.number().int().positive().optional(),
   /** Maximum characters allowed in a single tool result before truncation. */
   maxToolResultChars: z.number().positive().optional(),
+  /**
+   * `prompt_cache_retention` on first-party OpenAI and Azure OpenAI; ignored by
+   * gateways and custom endpoints, which share the request shape but not the
+   * caching contract. Omitted by default, which is the provider's own in-memory
+   * lifetime; `24h` opts into extended retention and is billed for it.
+   */
+  promptCacheRetention: z.union([z.literal('in-memory'), z.literal('24h')]).optional(),
 });
 
 export type TBaseEndpoint = z.infer<typeof baseEndpointSchema>;
@@ -3379,6 +3386,7 @@ export const azureEndpointSchema = z
         reasoningLabelUpdateChars: true,
         reasoningLabelUpdateIntervalMs: true,
         reasoningLabelMaxPerRun: true,
+        promptCacheRetention: true,
         vision: true,
       })
       .partial(),

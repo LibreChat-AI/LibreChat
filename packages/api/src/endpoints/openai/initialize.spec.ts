@@ -320,3 +320,28 @@ describe('initializeOpenAI – custom headers', () => {
     expect(options.headers).toEqual({ 'X-Global': '{{LIBRECHAT_USER_ID}}' });
   });
 });
+
+describe('initializeOpenAI, prompt-cache retention', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('lets the endpoint override the deployment-wide default', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    /** `createParams` builds a minimal request whose config this spec owns. */
+    const config = params.req.config as { endpoints: Record<string, unknown> };
+    config.endpoints = {
+      all: { promptCacheRetention: '24h' },
+      [EModelEndpoint.openAI]: { promptCacheRetention: 'in-memory' },
+    };
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as { promptCacheRetention?: string };
+    expect(options.promptCacheRetention).toBe('in-memory');
+  });
+});

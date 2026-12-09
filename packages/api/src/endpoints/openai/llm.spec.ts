@@ -2510,3 +2510,40 @@ describe('clearSamplingControls', () => {
     expect(inherited.modelKwargs).toEqual({ top_logprobs: 2, max_completion_tokens: 100 });
   });
 });
+
+describe('getOpenAILLMConfig prompt cache levers', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('sends the configured retention to first-party OpenAI but not to a gateway', () => {
+    expect(build({ promptCacheRetention: '24h' }).promptCacheRetention).toBe('24h');
+    expect(
+      build({ promptCacheRetention: '24h', baseURL: 'https://gateway.example.com/v1' })
+        .promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('keeps a hand-set prompt_cache_key from being overwritten by the serializer', () => {
+    const config = build({ addParams: { prompt_cache_key: 'pinned' } });
+    expect(config.promptCacheKey).toBe('pinned');
+    expect(config.modelKwargs).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it('lets an administrator drop retention in either spelling, and an author not set it', () => {
+    expect(
+      build({ promptCacheRetention: '24h', dropParams: ['prompt_cache_retention'] })
+        .promptCacheRetention,
+    ).toBeUndefined();
+    expect(
+      build({
+        modelOptions: { model: 'gpt-5.6', promptCacheRetention: '24h' } as never,
+      }).promptCacheRetention,
+    ).toBeUndefined();
+  });
+});

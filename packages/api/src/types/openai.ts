@@ -10,6 +10,12 @@ export type OpenAIParameters = z.infer<typeof openAISchema>;
 export type OpenAIModelOptions = Partial<OpenAIParameters>;
 
 /**
+ * `prompt_cache_retention`. `'in-memory'` is the provider default lifetime;
+ * `'24h'` opts into extended retention, which is billed differently.
+ */
+export type OpenAIPromptCacheRetention = 'in-memory' | '24h';
+
+/**
  * Configuration options for the getLLMConfig function
  */
 export interface OpenAIConfigOptions {
@@ -33,6 +39,8 @@ export interface OpenAIConfigOptions {
   streaming?: boolean;
   addParams?: Record<string, unknown>;
   dropParams?: string[];
+  /** Endpoint-level prompt cache retention, resolved from `librechat.yaml`. */
+  promptCacheRetention?: OpenAIPromptCacheRetention;
   /** The efforts an Azure deployment declares it accepts (its group's `reasoningEfforts`). */
   reasoningEfforts?: readonly string[];
   customParams?: Partial<TConfig['customParams']>;
