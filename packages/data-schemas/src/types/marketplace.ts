@@ -1,0 +1,99 @@
+import type {
+  ListingKind,
+  ListingState,
+  ResourceType,
+  TListingCard,
+  ListingCapability,
+  ListingVisibility,
+  ListingReviewState,
+} from 'librechat-data-provider';
+import type { Document, Types } from 'mongoose';
+
+/** The resource a listing's versions are cut from; absent once that resource is deleted. */
+export interface ListingSource {
+  type: ResourceType;
+  id: Types.ObjectId;
+}
+
+/**
+ * One marketplace listing. Its card and latest version move only when a version is approved, so
+ * nobody installs an unreviewed version. The author's name is read per page, never stored.
+ */
+export interface IListing {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  kind: ListingKind;
+  /** Unique per tenant; the listing's address. */
+  slug: string;
+  ownerId: Types.ObjectId;
+  source?: ListingSource;
+  state: ListingState;
+  /** Derived from the listing's ACL rows by `syncListingVisibility`; never written directly. */
+  visibility: ListingVisibility;
+  latestVersionId?: Types.ObjectId;
+  latestVersion?: number;
+  card: TListingCard;
+  stats: { installs: number; reports: number };
+  promoted: boolean;
+  promotedRank?: number;
+  /** mcpServer only: the marketplace-owned server installs are granted on. */
+  materializedId?: Types.ObjectId;
+  publishedAt?: Date;
+  removedAt?: Date;
+  removedReason?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingDocument = IListing & Document<Types.ObjectId>;
+
+/** A text file snapshotted into a skill version. */
+export interface ListingVersionFile {
+  path: string;
+  size: number;
+  sha256: string;
+  storageKey: string;
+}
+
+export interface ListingVersionReview {
+  state: ListingReviewState;
+  reviewerId?: Types.ObjectId;
+  at?: Date;
+  notes?: string;
+  selfApproved: boolean;
+}
+
+export interface ListingVersionScan {
+  /** A hard block stores no version; a stored version always has `false`. */
+  blocked: boolean;
+  /** Field path and rule of each warning, never the matched value. */
+  warnings: Array<{ path: string; rule: string }>;
+  acknowledgedAt?: Date;
+  scannerVersion: number;
+}
+
+/** One cut of a listing. Immutable once it leaves `pending`. */
+export interface IListingVersion {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  /** Monotonic per listing, from 1. */
+  version: number;
+  kind: ListingKind;
+  /** The kind's allowlisted payload; never the source document. */
+  payload: Record<string, unknown>;
+  files?: ListingVersionFile[];
+  /** sha256 of the canonical payload JSON plus file hashes. */
+  payloadHash: string;
+  requires: Array<{ listingId: Types.ObjectId; minVersion: number }>;
+  capabilities: ListingCapability[];
+  /** mcpServer: tool names seen at review. */
+  approvedTools?: string[];
+  changelog?: string;
+  review: ListingVersionReview;
+  scan: ListingVersionScan;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingVersionDocument = IListingVersion & Document<Types.ObjectId>;

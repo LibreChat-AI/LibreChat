@@ -36,6 +36,26 @@ export const GROUP_SEARCH_TOKEN_FIELDS: readonly SearchTokenField[] = [
   { source: 'email', tokens: 'emailTokens', kind: 'email' },
 ];
 
+/**
+ * Marketplace listing search: words of the card name and of its tags. The listing methods stamp
+ * both on every card write through `listingSearchTokens`; the schema runs no token middleware.
+ */
+export const LISTING_SEARCH_TOKEN_FIELDS: readonly SearchTokenField[] = [
+  { source: 'card.name', tokens: 'nameTokens', kind: 'words' },
+  { source: 'card.tags', tokens: 'tagTokens', kind: 'words' },
+];
+
+/** The stored token arrays of a listing card. */
+export function listingSearchTokens(card: { name?: string; tags?: readonly string[] }): {
+  nameTokens: string[];
+  tagTokens: string[];
+} {
+  return {
+    nameTokens: computeSearchTokens('words', card.name),
+    tagTokens: computeSearchTokens('words', (card.tags ?? []).join(' ')),
+  };
+}
+
 /** Longest stored or queried word token; longer words are truncated to this prefix. */
 export const MAX_SEARCH_TOKEN_LENGTH = 64;
 /** Longest whole-value token (a full email address or username). */

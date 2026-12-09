@@ -1,0 +1,115 @@
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PrincipalType, ResourceType } from 'librechat-data-provider';
+import { createListingModel, createListingVersionModel } from '~/models/listing';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { tenantStorage } from '~/config/tenantContext';
+import { createAclEntryMethods } from './aclEntry';
+import { createListingMethods } from './listing';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const OWNER = new Types.ObjectId();
+const GROUP = new Types.ObjectId();
+
+let server: MongoMemoryServer;
+let Listing: ReturnType<typeof createListingModel>;
+let acl: ReturnType<typeof createAclEntryMethods>;
+let listings: ReturnType<typeof createListingMethods>;
+
+const inTenant = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
+  tenantStorage.run({ tenantId }, fn);
+
+async function createListing(slug: string): Promise<Types.ObjectId> {
+  const doc = await Listing.create({
+    kind: 'prompt',
+    slug,
+    ownerId: OWNER,
+    state: 'published',
+    card: { name: 'Release notes writer', summary: '', category: '', tags: [] },
+  });
+  return doc._id;
+}
+
+const principalIds: Partial<Record<PrincipalType, Types.ObjectId>> = {
+  [PrincipalType.USER]: OWNER,
+  [PrincipalType.GROUP]: GROUP,
+};
+
+const grant = (id: Types.ObjectId, type: PrincipalType, expiredAt?: Date) =>
+  acl.grantPermission(
+    type,
+    principalIds[type] ?? null,
+    ResourceType.LISTING,
+    id,
+    1,
+    OWNER,
+    undefined,
+    undefined,
+    expiredAt,
+  );
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createAclEntryModel(mongoose);
+  Listing = createListingModel(mongoose);
+  createListingVersionModel(mongoose);
+  acl = createAclEntryMethods(mongoose);
+  listings = createListingMethods(mongoose);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+afterEach(async () => {
+  await mongoose.connection.dropDatabase();
+});
+
+describe('syncListingVisibility', () => {
+  it('derives private, shared and tenant visibility from the listing ACL rows', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('release-notes');
+      await grant(id, PrincipalType.USER);
+      expect(await listings.syncListingVisibility(id)).toBe('private');
+
+      await grant(id, PrincipalType.GROUP);
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+
+      await grant(id, PrincipalType.PUBLIC);
+      expect(await listings.syncListingVisibility(id)).toBe('tenant');
+      expect((await Listing.findById(id).lean())?.visibility).toBe('tenant');
+
+      await acl.deleteAclEntries({
+        resourceType: ResourceType.LISTING,
+        resourceId: id,
+        principalType: PrincipalType.PUBLIC,
+      });
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+    });
+  });
+
+  it('never counts an expiring PUBLIC row as visible to the whole tenant', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('expiring');
+      await grant(id, PrincipalType.PUBLIC, new Date(Date.now() + 60_000));
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+    });
+  });
+
+  it("cannot read or update another tenant's listing", async () => {
+    const id = await inTenant('t1', () => createListing('tenant-a'));
+    await inTenant('t2', async () => {
+      expect(await listings.getListingById(id)).toBeNull();
+      expect(await listings.syncListingVisibility(id)).toBeNull();
+    });
+    expect((await inTenant('t1', () => listings.getListingById(id)))?.state).toBe('published');
+  });
+});
