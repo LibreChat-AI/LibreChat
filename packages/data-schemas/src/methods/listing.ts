@@ -32,12 +32,15 @@ export function deriveListingVisibility(
   return shared ? 'shared' : 'private';
 }
 
-/** Recomputes racing the same listing this many times before the update gives up. */
-const VISIBILITY_SYNC_ATTEMPTS = 5;
+/** Default for `marketplace.visibilitySyncAttempts`: recomputes racing one listing before giving up. */
+export const VISIBILITY_SYNC_ATTEMPTS = 5;
 
 export function createListingMethods(mongoose: typeof import('mongoose')): {
   getListingById: (id: string | Types.ObjectId) => Promise<ListingShareView | null>;
-  syncListingVisibility: (id: string | Types.ObjectId) => Promise<ListingVisibility | null>;
+  syncListingVisibility: (
+    id: string | Types.ObjectId,
+    attempts?: number,
+  ) => Promise<ListingVisibility | null>;
 } {
   /** The listing fields the share policy reads, or `null` for an unknown or malformed id. */
   async function getListingById(id: string | Types.ObjectId): Promise<ListingShareView | null> {
@@ -60,6 +63,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
    */
   async function syncListingVisibility(
     id: string | Types.ObjectId,
+    attempts: number = VISIBILITY_SYNC_ATTEMPTS,
   ): Promise<ListingVisibility | null> {
     if (!Types.ObjectId.isValid(id)) {
       return null;
@@ -67,10 +71,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     const listingId = new Types.ObjectId(id.toString());
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const Listing = mongoose.models.Listing as Model<IListing>;
-    for (let attempt = 0; attempt < VISIBILITY_SYNC_ATTEMPTS; attempt++) {
-      const current = await Listing.findById(listingId, { visibilityRev: 1 }).lean<{
-        visibilityRev?: number;
-      }>();
+    for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
+      /** Both reads come from the primary: a lagging secondary would hand back the rows a just
+       *  committed grant change replaced, under a revision that has not moved yet. */
+      const current = await Listing.findById(listingId, { visibilityRev: 1 })
+        .read('primary')
+        .lean<{ visibilityRev?: number }>();
       if (!current) {
         return null;
       }
@@ -82,7 +88,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
           $nor: [{ expiredAt: { $lte: new Date() } }],
         },
         { principalType: 1, expiredAt: 1 },
-      ).lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
+      )
+        .read('primary')
+        .lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
       const visibility = deriveListingVisibility(rows);
       const revFilter = rev === 0 ? { $in: [0, null] } : rev;
       const result = await Listing.updateOne(

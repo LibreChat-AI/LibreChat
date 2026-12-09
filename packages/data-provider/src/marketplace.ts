@@ -103,6 +103,11 @@ export const marketplaceConfigSchema = z
   .object({
     /** Turns Marketplace v2 on. Off, every marketplace route answers 404. */
     enabled: z.boolean().default(false),
+    /**
+     * Recomputes of one listing's visibility that may race a concurrent grant change before the
+     * permission update fails; each loses only to a newer recompute.
+     */
+    visibilitySyncAttempts: z.number().int().min(1).max(50).default(5),
     /** Kinds that may be published and installed. */
     kinds: z.array(z.enum(LISTING_KINDS)).default([...LISTING_KINDS]),
     moderation: z
