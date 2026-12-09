@@ -1,8 +1,18 @@
 import '@testing-library/jest-dom';
 import React from 'react';
+import { ResourceCarousel } from '@librechat/chat/components';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { UIResource } from 'librechat-data-provider';
-import UIResourceCarousel from '~/components/Chat/Messages/Content/UIResourceCarousel';
+import UIResourceRenderer, { isSupportedUIResource } from '~/components/MCPUIResource/Renderer';
+
+function UIResourceCarousel({ uiResources }: { uiResources: UIResource[] }) {
+  return mockLegacyHtmlEnabled ? (
+    <ResourceCarousel
+      resources={uiResources.filter(isSupportedUIResource)}
+      renderResource={(resource) => <UIResourceRenderer resource={resource} onSubmit={mockAsk} />}
+    />
+  ) : null;
+}
 
 let mockReducedMotion = false;
 let mockLegacyHtmlEnabled = true;
@@ -11,6 +21,12 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
+    useLocalize: () => (key: string) =>
+      key === 'com_ui_scroll_left'
+        ? 'Scroll left'
+        : key === 'com_ui_scroll_right'
+          ? 'Scroll right'
+          : key,
     useMediaQuery: (query: string) =>
       query === '(prefers-reduced-motion: reduce)' ? mockReducedMotion : false,
   };

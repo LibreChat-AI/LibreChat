@@ -536,3 +536,6 @@ export type { LiveActivity } from './components/parts/phase/activity';
 export { recordFold, useFoldParts, foldHolds } from './components/parts/fold';
 export { HeaderActionSlotContext } from './components/parts/slot';
 export { default as SearchVerticals } from './components/parts/verticals';
+
+export { default as ResourceCarousel } from './components/parts/ResourceCarousel';
+export type { ResourceCarouselProps } from './components/parts/ResourceCarousel';
