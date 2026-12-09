@@ -38,6 +38,7 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.REMOVED]: 409,
   [ListingErrorCodes.SOURCE_UNAVAILABLE]: 409,
   [ListingErrorCodes.WARNINGS_UNACKNOWLEDGED]: 409,
+  [ListingErrorCodes.PREVIEW_CHANGED]: 409,
   [ListingErrorCodes.SECRET_DETECTED]: 422,
   [ListingErrorCodes.CONTENT_BLOCKED]: 422,
   [ListingErrorCodes.BINARY_FILE]: 422,
