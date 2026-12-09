@@ -223,6 +223,7 @@ export function getOpenAIConfig(
       inferenceParameters,
       modelOptions,
       useOpenRouter,
+      promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
       reasoningFormat: getReasoningFormat({
