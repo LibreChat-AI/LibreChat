@@ -13,7 +13,6 @@ import { __resetShutdownStateForTests } from '../../app/shutdown';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { createAgentTriggerEnvelope } from './envelope';
 import { createAgentTriggerService } from './service';
-import * as recovery from '../recovery';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 let mongoServer: MongoMemoryServer;
@@ -168,7 +167,7 @@ describe('durable trigger delivery integration', () => {
     { maintenanceMaxIntervalMs: 640, idleCeilingMs: undefined },
     { maintenanceMaxIntervalMs: 80, idleCeilingMs: 640 },
   ])(
-    'reports full empty conversation pages as idle with maintenance cap $maintenanceMaxIntervalMs and deployment ceiling $idleCeilingMs',
+    'backs off across full empty conversation pages with maintenance cap $maintenanceMaxIntervalMs and deployment ceiling $idleCeilingMs',
     async ({ maintenanceMaxIntervalMs, idleCeilingMs }) => {
       const Conversation = mongoose.models.Conversation;
       const rows = await Conversation.insertMany(
@@ -179,13 +178,18 @@ describe('durable trigger delivery integration', () => {
         })),
       );
       const methods = createMethods(mongoose);
-      const sweep = jest.spyOn(methods, 'expireLegacyAgentEventActorReceipts');
-      const createLoop = recovery.createIdleRecoveryLoop;
-      const loop = jest.spyOn(recovery, 'createIdleRecoveryLoop').mockImplementation((options) => ({
-        ...createLoop(options),
-        // Drive the real database scan directly; recovery.spec.ts tests timer delays.
-        start: async () => {},
-      }));
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      const timers = jest.spyOn(globalThis, 'setTimeout');
+      const scan = methods.expireLegacyAgentEventActorReceipts;
+      let passes = 0;
+      let fifth!: () => void;
+      const started = new Promise<void>((resolve) => {
+        fifth = resolve;
+      });
+      jest.spyOn(methods, 'expireLegacyAgentEventActorReceipts').mockImplementation((...args) => {
+        if (++passes === 5) fifth();
+        return scan(...args);
+      });
       service = createAgentTriggerService({
         methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
         purgeRecoveryIntervalMs: 40,
@@ -198,15 +202,18 @@ describe('durable trigger delivery integration', () => {
           idlePolling: { maintenanceMaxIntervalMs },
           idleCeilingMs,
         });
-        expect(loop).toHaveBeenCalledTimes(1);
-        const [options] = loop.mock.calls[0];
-        expect(options).toMatchObject({ intervalMs: 40, maxIdleIntervalMs: 640 });
-        for (let pass = 0; pass < 5; pass++) {
-          await expect(options.scan()).resolves.toBe(true);
-        }
-        expect(sweep).toHaveBeenCalledTimes(5);
+        await started;
+        // Check requested delays, not the elapsed time between Mongo scans.
+        const waits = [40, 80, 160, 320, 640];
+        expect(
+          timers.mock.calls
+            .map(([, delay]) => delay)
+            .filter((delay) => delay != null && waits.includes(delay)),
+        ).toEqual([80, 160, 320, 640]);
       } finally {
         await service.stop();
+        timers.mockRestore();
+        clock.mockRestore();
         await Conversation.deleteMany({ _id: { $in: rows.map((row) => row._id) } });
       }
     },
