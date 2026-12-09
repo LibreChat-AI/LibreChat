@@ -7,6 +7,7 @@ import type { Span } from '@opentelemetry/api';
 import { attachLogsTransport, detachLogsTransport } from './logs';
 
 interface HttpInstrumentationOptions {
+  ignoreIncomingRequestHook?: (request: IncomingMessage) => boolean;
   requestHook?: (span: Span, request: object) => void;
   startIncomingSpanHook?: (request: IncomingMessage) => Record<string, string>;
   startOutgoingSpanHook?: (request: RequestOptions) => Record<string, string>;
@@ -271,6 +272,24 @@ describe('telemetry SDK lifecycle', () => {
     expect(mockMongoDBInstrumentation).toHaveBeenCalledTimes(1);
     expect(mockIORedisInstrumentation).toHaveBeenCalledTimes(1);
     expect(mockUndiciInstrumentation).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['GET', '/api/agents/chat/stream/id?resume=true', true],
+    ['HEAD', '/API/AGENTS/CHAT/FIXED/STREAM/id', true],
+    ['GET', '/api/agents/chat/status/id', true],
+    ['GET', '/api/agents/chat/active', false],
+    ['POST', '/api/agents/chat', true],
+    ['POST', '/api/agents/chat/resume', true],
+    ['POST', '/api/agents/responses/id/review', true],
+    ['POST', '/api/agents/chatty', false],
+  ])('handles incoming replay telemetry for %s %s', (method, url, ignored) => {
+    const request = new IncomingMessage(new Socket());
+    request.method = method;
+    request.url = url;
+    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
+    const hook = mockHttpInstrumentation.mock.calls[0]?.[0]?.ignoreIncomingRequestHook;
+    expect(hook?.(request)).toBe(ignored);
   });
 
   it('tracks HTTP server request spans for completion updates', () => {

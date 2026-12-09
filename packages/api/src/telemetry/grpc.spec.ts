@@ -5,9 +5,9 @@ import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { sendUnaryData, ServerUnaryCall, ServiceDefinition } from '@grpc/grpc-js';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { protectChatReplayTelemetry, protectChatTelemetry } from '../protection/telemetry';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
-import { protectChatTelemetry } from '../protection/telemetry';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -62,6 +62,22 @@ function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () 
           } catch (failure) {
             reject(failure);
           }
+        });
+      }),
+  );
+}
+
+function replay(tenantId: string, emit: () => Promise<void>): Promise<void> {
+  const req = Object.assign({} as Request, {
+    method: 'GET',
+    originalUrl: '/api/agents/chat/stream/synthetic-generation?resume=true',
+  });
+  return tenantStorage.run(
+    { tenantId },
+    () =>
+      new Promise<void>((resolve, reject) => {
+        void protectChatReplayTelemetry(req, {} as Response, () => {
+          void emit().then(resolve, reject);
         });
       }),
   );
@@ -179,8 +195,24 @@ describe('OTLP/gRPC export', () => {
         chat('tenant-a', audit, async () => {
           await runAsSystem(async () => emitCanary('protected-audit'));
         }),
+        replay('tenant-a', async () => {
+          await Promise.resolve();
+          emitCanary('protected-reattach');
+        }),
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-b')),
       ]);
+      for (const source of [
+        'agentInstructions',
+        'conversationStarters',
+        'skills',
+        'memories',
+      ] as const) {
+        await chat(
+          'tenant-a',
+          { ...ordinary, filters: { [source]: { pii: { action: 'audit' } } } },
+          async () => emitCanary(`protected-${source}`),
+        );
+      }
       await chat('tenant-a', undefined, async () => emitCanary('protected-missing-config'));
       await chat('tenant-a', new Error('protected-config-failure'), async () =>
         emitCanary('protected-error-handler'),
@@ -258,6 +290,11 @@ describe('OTLP/gRPC export', () => {
       'protected-missing-config',
       'protected-config-failure',
       'protected-error-handler',
+      'protected-reattach',
+      'protected-agentInstructions',
+      'protected-conversationStarters',
+      'protected-skills',
+      'protected-memories',
     ]) {
       expect(logs.includes(canary)).toBe(false);
       expect(spans.includes(canary)).toBe(false);

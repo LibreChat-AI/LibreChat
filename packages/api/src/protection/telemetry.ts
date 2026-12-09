@@ -1,6 +1,6 @@
 import { context, trace } from '@opentelemetry/api';
-import { suppressTracing } from '@opentelemetry/core';
 import { decideDestinationWrite } from 'librechat-data-provider';
+import { suppressTracing, unsuppressTracing } from '@opentelemetry/core';
 import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
@@ -10,6 +10,10 @@ function hasChatProtection(app?: AppConfig): boolean {
     app?.config?.outputProtection !== undefined ||
     app?.messageFilter?.pii != null ||
     app?.filters?.messages?.pii != null ||
+    app?.filters?.agentInstructions?.pii != null ||
+    app?.filters?.conversationStarters?.pii != null ||
+    app?.filters?.skills?.pii != null ||
+    app?.filters?.memories?.pii != null ||
     app?.filters?.files?.pii != null ||
     app?.filters?.toolArguments?.pii != null ||
     app?.filters?.modelParameters?.pii != null ||
@@ -35,6 +39,32 @@ export function allowsProtectedTrace(tenantId?: string, writeId?: string): boole
     payload: 'safe_metadata',
   }).ok;
 }
+
+/** Replay can outlive the policy snapshot that admitted generation. */
+export function isChatReplayRequest(method?: string, url?: string): boolean {
+  if ((method !== 'GET' && method !== 'HEAD') || url == null) return false;
+  const path = url.split('?', 1)[0];
+  return /^\/api\/agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)/i.test(path);
+}
+
+/** The inbound span starts before authentication can resolve the tenant's policy. */
+export function isChatTelemetryCandidate(method?: string, url?: string): boolean {
+  return (
+    isChatReplayRequest(method, url) ||
+    (method === 'POST' &&
+      url != null &&
+      /^\/api\/agents\/(?:chat(?:[/?]|$)|responses\/[^/?]+\/(?:review|cancel)(?:[/?]|$))/i.test(
+        url,
+      ))
+  );
+}
+
+export const protectChatReplayTelemetry: RequestHandler = (req, _res, next) => {
+  if (!isChatReplayRequest(req.method, req.originalUrl)) return next();
+  const active = context.active();
+  const scoped = allowsProtectedTrace() ? active : suppressTracing(trace.deleteSpan(active));
+  return withProtectedTelemetryScope({}, () => context.with(scoped, next));
+};
 
 /** Use the existing strict config read; do not enter a content consumer while it is pending. */
 export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler {
@@ -66,7 +96,10 @@ export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler
           if (hasChatProtection(req.config)) {
             return next();
           }
-          return withProtectedTelemetryScope(undefined, () => context.with(active, next));
+          const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
+            ? unsuppressTracing(active)
+            : active;
+          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, next));
         }),
       ),
     );

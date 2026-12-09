@@ -14,6 +14,7 @@ import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
 import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
+import { isChatTelemetryCandidate } from '../protection/telemetry';
 import { attachLogsTransport, detachLogsTransport } from './logs';
 import { registerShutdownTask } from '../app/shutdown';
 import { getTelemetryConfig } from './config';
@@ -55,7 +56,11 @@ function isBunRuntime(): boolean {
 }
 
 function shouldIgnoreIncomingRequest(request: IncomingMessage, healthPath: string): boolean {
-  return request.url === healthPath || request.url?.startsWith(`${healthPath}?`) === true;
+  return (
+    request.url === healthPath ||
+    request.url?.startsWith(`${healthPath}?`) === true ||
+    isChatTelemetryCandidate(request.method, request.url)
+  );
 }
 
 function getIncomingUrlInfo(request: IncomingMessage): { hasQuery: boolean; pathname: string } {

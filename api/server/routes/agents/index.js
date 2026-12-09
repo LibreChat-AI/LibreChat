@@ -33,7 +33,11 @@ const {
   rejectFixedStreamReference,
   rejectBatchedAssistantSteer,
 } = require('@librechat/api');
-const { createSseStreamTelemetry, protectChatTelemetry } = require('@librechat/api/telemetry');
+const {
+  createSseStreamTelemetry,
+  protectChatReplayTelemetry,
+  protectChatTelemetry,
+} = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
 const {
   uaParser,
@@ -140,6 +144,7 @@ router.use('/v1/conversations', conversations);
  */
 router.use('/v1', openai);
 
+router.use('/chat', protectChatReplayTelemetry);
 router.use(requireJwtAuth);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
