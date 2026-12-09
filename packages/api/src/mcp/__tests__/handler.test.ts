@@ -5,6 +5,12 @@ import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shar
 import type { MCPOptions } from 'librechat-data-provider';
 import { MCPOAuthFlowMetadata, MCPOAuthHandler, MCPOAuthTokens } from '~/mcp/oauth';
 
+/** Every OAuth endpoint host goes through `resolveHostnameSSRF`; a live lookup of these fixture
+ *  hosts can outlast the 5 s pre-configured discovery window on a slow resolver. */
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
     debug: jest.fn(),

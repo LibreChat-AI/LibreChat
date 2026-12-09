@@ -421,4 +421,20 @@ describe('Conversation row activation', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     },
   );
+
+  /** The new tab loads this URL from the host, so a bare `/c/<id>` leaves a sub-path deployment. */
+  it('opens the chat in a new tab inside the deployment base path', () => {
+    const base = document.createElement('base');
+    base.setAttribute('href', '/chat/');
+    document.head.appendChild(base);
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      renderRow();
+      fireEvent.click(screen.getByText(conversation.title!), { ctrlKey: true });
+
+      expect(open).toHaveBeenCalledWith(`${window.location.origin}/chat/c/convo-1`, '_blank');
+    } finally {
+      base.remove();
+    }
+  });
 });

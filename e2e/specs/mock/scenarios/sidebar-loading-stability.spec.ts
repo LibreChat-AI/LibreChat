@@ -20,7 +20,6 @@ const TRACKED_RAIL_IDS = [
   'nav-panel-skills',
   'nav-panel-automations',
   'nav-panel-prompts',
-  'nav-panel-memories',
   'nav-panel-bookmarks',
   'nav-panel-parameters',
   'nav-panel-mcp-builder',
@@ -270,7 +269,7 @@ test('desktop rail actions and footer stay anchored across staggered capability 
 
   await page.route('**/api/insights/access', async (route) => {
     await delay(260);
-    await route.fulfill({ json: { access: true } });
+    await route.fulfill({ json: { access: true, scopes: ['agents'] } });
   });
 
   await page.goto('/c/new');

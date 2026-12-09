@@ -80,6 +80,7 @@ export interface ISubagentTaskControlReceipt {
 
 // @ts-ignore
 export interface IMessage extends Document {
+  generationWriteEpoch?: number;
   /** Public content capture version and expected terminal watermark; never a transcript. */
   subagentContent?: { version: 1; throughSequence?: number; deleted?: boolean };
   messageId: string;
@@ -146,7 +147,6 @@ export interface IMessage extends Document {
    * `think:<content index>` with a hash of the part's text.
    */
   providerItems?: Record<string, unknown>;
-  thread_id?: string;
   iconURL?: string;
   addedConvo?: boolean;
   metadata?: Record<string, unknown>;

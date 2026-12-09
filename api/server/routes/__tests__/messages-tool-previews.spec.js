@@ -7,12 +7,13 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mockDb = { methods: null };
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   ...jest.requireActual('@librechat/api'),
   countTokens: jest.fn().mockResolvedValue(10),
   applyForcedRetention: jest.fn().mockResolvedValue(undefined),
   createContentFilter: jest.fn(() => (_req, _res, next) => next()),
   createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: () => jest.fn().mockResolvedValue(false),
   GenerationJobManager: { getJob: jest.fn().mockResolvedValue(null) },
 }));
 

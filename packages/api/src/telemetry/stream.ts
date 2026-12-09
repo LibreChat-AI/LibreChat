@@ -22,6 +22,7 @@ interface SseStreamTelemetryOptions {
   req: ServerRequest;
   res: Response;
   streamId: string;
+  route?: string;
 }
 
 class SseStreamSpanTelemetry implements SseStreamTelemetry {
@@ -36,17 +37,17 @@ class SseStreamSpanTelemetry implements SseStreamTelemetry {
   private firstChunkMs: number | undefined;
   private plannedEndReason: StreamEndReason | undefined;
 
-  constructor({ isResume, req, res, streamId }: SseStreamTelemetryOptions) {
+  constructor({ isResume, req, res, streamId, route = STREAM_ROUTE }: SseStreamTelemetryOptions) {
     this.span = trace.getTracer('librechat.telemetry').startSpan(
       STREAM_SPAN_NAME,
       {
         kind: SpanKind.INTERNAL,
         attributes: {
           'http.request.method': req.method,
-          'http.route': STREAM_ROUTE,
+          'http.route': route,
           'librechat.stream.id': streamId,
           'librechat.stream.resume': isResume,
-          'librechat.stream.route': STREAM_ROUTE,
+          'librechat.stream.route': route,
         },
       },
       context.active(),

@@ -373,10 +373,9 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
  * an admin UI can present it as working.
  */
 const UNREAD_SECRET_FIELDS: Readonly<Record<string, string>> = {
-  'endpoints.assistants.apiKey':
-    'Assistants initialize from ASSISTANTS_API_KEY; the endpoint config apiKey is never read.',
+  'endpoints.assistants.apiKey': 'Redaction only: protects historical configuration documents.',
   'endpoints.azureAssistants.apiKey':
-    'Azure Assistants initialize from AZURE_ASSISTANTS_API_KEY or azureOpenAI groups; the endpoint config apiKey is never read.',
+    'Redaction only: protects historical configuration documents.',
 };
 
 describe('config secret registry runtime readers', () => {

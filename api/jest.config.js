@@ -11,6 +11,7 @@ const esModules = [
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
   'uuid',
+  'sse\\.js',
   'sanitize-html',
   'htmlparser2',
   'domhandler',

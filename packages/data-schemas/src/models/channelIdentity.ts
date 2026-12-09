@@ -1,5 +1,8 @@
 import { Schema } from 'mongoose';
-import type { ChannelExternalIdentity } from 'librechat-data-provider';
+import type {
+  ProviderChannelExternalIdentity,
+  ChannelExternalIdentity,
+} from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -25,11 +28,14 @@ export interface ChannelIdentityRecord {
 export function createChannelIdentityModel(
   mongoose: typeof import('mongoose'),
 ): Model<ChannelIdentityRecord> {
-  const identity = new Schema<ChannelExternalIdentity>(
+  const identity = new Schema<ProviderChannelExternalIdentity>(
     {
       tenantId: { type: String, required: true },
       channelId: { type: String, required: true },
       channelRevision: { type: String, required: true },
+      provider: { type: String, enum: ['discord'] },
+      applicationId: String,
+      guildId: String,
       teamId: { type: String, required: true },
       externalUserId: { type: String, required: true },
       agentId: { type: String, required: true },

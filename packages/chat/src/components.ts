@@ -99,6 +99,7 @@ export { default as ComposerPalette } from './components/composer/Palette';
 export type { ComposerPaletteProps } from './components/composer/Palette';
 export { default as CollapseChat } from './components/composer/CollapseChat';
 export { default as ComposerChip } from './components/composer/bar/Chip';
+export { default as ComposerTool } from './components/composer/bar/Tool';
 export { default as composerClearance } from './components/composer/clearance';
 export { default as SteerReceipt } from './components/composer/steering/Receipt';
 export { default as ComposerQueue } from './components/composer/steering/Queue';
@@ -126,6 +127,7 @@ export type {
   CommandDismissReason,
 } from './components/composer/popover/Command';
 export type { ChipProps as ComposerChipProps } from './components/composer/bar/Chip';
+export type { ToolProps as ComposerToolProps } from './components/composer/bar/Tool';
 export type { SteerReceiptState } from './components/composer/steering/Receipt';
 export { default as FileUpload } from './components/composer/files/FileUpload';
 export { default as RemoveFile } from './components/composer/files/RemoveFile';
@@ -379,7 +381,6 @@ export { default as ThreadMessage } from './components/messages/thread/Message';
 export { default as MessageContent } from './components/messages/MessageContent';
 export { default as ContentRender } from './components/messages/ContentRender';
 export { default as MessageRender } from './components/messages/MessageRender';
-export { default as MessageParts } from './components/messages/MessageParts';
 export { default as Message } from './components/messages/Message';
 export { default as useMessageActions } from './components/messages/useMessageActions';
 export type { TMessageActions, MessageActions } from './components/messages/useMessageActions';

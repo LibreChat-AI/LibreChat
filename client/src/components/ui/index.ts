@@ -10,6 +10,7 @@ export { default as ExpandingToggle } from './ExpandingToggle';
 export { default as AutoHeight } from './AutoHeight';
 export { default as PanelFooter } from './PanelFooter';
 export { default as PanelContent } from './PanelContent';
+export { default as EdgeFades } from './EdgeFades';
 export { default as PanelHeader } from './PanelHeader';
 export { default as PanelTransition } from './PanelTransition';
 export { default as TermsAndConditionsModal } from './TermsAndConditionsModal';

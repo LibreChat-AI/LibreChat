@@ -149,6 +149,25 @@ describe('SSE stream tenant isolation', () => {
     });
   });
 
+  it('does not allow public chat controls to address a private schedule stream', async () => {
+    const streamId = 'fixed-schedule:internal';
+    const encoded = encodeURIComponent(streamId);
+    for (const target of [
+      request(app).get(`/agents/chat/stream/${encoded}?resume=true`),
+      request(app).get(`/agents/chat/status/${encoded}`),
+      request(app)
+        .post('/agents/chat/abort')
+        .send({ abortKey: `${streamId}:message` }),
+      request(app).post('/agents/chat/resume').send({ conversationId: streamId }),
+    ]) {
+      await target.expect(404, { error: 'Generation not found' });
+    }
+    expect(mockGenerationJobManager.getJob).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.getTerminalOutcome).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.subscribeWithResume).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.abortJob).not.toHaveBeenCalled();
+  });
+
   describe('GET /chat/stream/:streamId', () => {
     it('returns 403 when a user from a different tenant accesses a stream', async () => {
       mockUserId = 'user-456';

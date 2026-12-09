@@ -553,9 +553,14 @@ describe('model-level callbacks', () => {
       ],
     });
 
+    /** Every model client also carries its agent's context-overflow signal. */
+    const guards = [
+      modelCallback,
+      expect.objectContaining({ name: 'librechat-context-overflow-signal' }),
+    ];
     const root = agents[0];
     const rootOptions = root.clientOptions as Record<string, unknown>;
-    expect(rootOptions.callbacks).toEqual([modelCallback]);
+    expect(rootOptions.callbacks).toEqual(guards);
     expect(
       (
         (rootOptions.fallbacks as Array<Record<string, unknown>>)[0].clientOptions as Record<
@@ -563,11 +568,11 @@ describe('model-level callbacks', () => {
           unknown
         >
       ).callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const summary = root.summarizationConfig as Record<string, unknown>;
     const summaryParameters = summary.parameters as Record<string, unknown>;
-    expect(summaryParameters.callbacks).toEqual([modelCallback]);
+    expect(summaryParameters.callbacks).toEqual(guards);
     expect(
       (
         (summaryParameters.fallbacks as Array<Record<string, unknown>>)[0].clientOptions as Record<
@@ -575,26 +580,24 @@ describe('model-level callbacks', () => {
           unknown
         >
       ).callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const configs = root.subagentConfigs as Array<Record<string, unknown>>;
     const eager = configs.find((config) => config.type === 'agent_eager');
     expect(
       ((eager?.agentInputs as Record<string, unknown>).clientOptions as Record<string, unknown>)
         .callbacks,
-    ).toEqual([modelCallback]);
+    ).toEqual(guards);
 
     const lazy = configs.find((config) => config.type === 'agent_lazy');
     const lazyInputs = await (
       lazy?.resolveAgentInputs as (context: never) => Promise<Record<string, unknown>>
     )({ signal: new AbortController().signal } as never);
-    expect((lazyInputs.clientOptions as Record<string, unknown>).callbacks).toEqual([
-      modelCallback,
-    ]);
+    expect((lazyInputs.clientOptions as Record<string, unknown>).callbacks).toEqual(guards);
 
     const graph = configs.find((config) => config.type === 'guarded_team');
     const [member] = graph?.agents as Array<Record<string, unknown>>;
-    expect((member.clientOptions as Record<string, unknown>).callbacks).toEqual([modelCallback]);
+    expect((member.clientOptions as Record<string, unknown>).callbacks).toEqual(guards);
   });
 
   it('preserves a pre-existing callback manager when installing model guards', async () => {

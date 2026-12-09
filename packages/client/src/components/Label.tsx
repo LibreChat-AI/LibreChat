@@ -5,7 +5,9 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn, peerDisabledInkClasses } from '~/utils';
 
 type LabelVariantOptions =
-  | ({ variant?: 'default' | 'secondary' | 'option' | 'section' | null | undefined } & ClassProp)
+  | ({
+      variant?: 'default' | 'secondary' | 'option' | 'section' | 'row' | null | undefined;
+    } & ClassProp)
   | undefined;
 
 /**
@@ -29,6 +31,10 @@ const labelVariants: (props?: LabelVariantOptions) => string = cva('', {
        *  checkbox or radio that is itself a click target for its control. */
       option:
         'text-(length:--theme-label-size) leading-(--theme-label-leading) font-theme-label text-text-secondary hover:text-text-primary',
+      /** The name of a settings row: the theme's label size and weight, at the line height of body
+       *  text (the theme's small-text leading, 20 over 14 by default), so every row reads alike
+       *  whichever primitive heads it instead of sitting at a form label's leading of 1. */
+      row: 'text-(length:--theme-label-size) leading-(--theme-text-sm-leading) font-theme-label text-text-primary',
       /** Eyebrow above a field or settings group. */
       section: 'text-[11px] font-medium uppercase tracking-wide text-text-secondary',
     },

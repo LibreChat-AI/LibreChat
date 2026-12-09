@@ -31,7 +31,7 @@ function createRenderers(overrides: Partial<PartRenderers> = {}): PartRenderers 
           {String(isLast)}
         </p>
       ),
-      [ContentTypes.TOOL_CALL]: ({ part }) => <p>assistants:{part.tool_call.type}</p>,
+      [ContentTypes.TOOL_CALL]: ({ part }) => <p>history:{part.tool_call.type}</p>,
     },
     tools: { web_search: named('search') },
     defaultTool: named('generic'),
@@ -131,7 +131,7 @@ describe('Part', () => {
     expect(wrapper.textContent).toBe('matched:lc_transfer:none');
   });
 
-  it('sends the Assistants tool call shapes to the tool call part renderer, unwrapped', () => {
+  it('sends the historical tool call shapes to the tool call part renderer, unwrapped', () => {
     const wrapTool = jest.fn((card: React.ReactNode) => card);
     render(
       <Part
@@ -148,7 +148,7 @@ describe('Part', () => {
         renderers={createRenderers({ wrapTool })}
       />,
     );
-    expect(screen.getByText(`assistants:${ToolCallTypes.CODE_INTERPRETER}`)).toBeTruthy();
+    expect(screen.getByText(`history:${ToolCallTypes.CODE_INTERPRETER}`)).toBeTruthy();
     expect(wrapTool).not.toHaveBeenCalled();
   });
 

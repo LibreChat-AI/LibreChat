@@ -1,4 +1,5 @@
 export * from './agents';
+export * from './archive';
 export * from './audio';
 export * from './code';
 export * from './citations';
@@ -24,6 +25,7 @@ export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
 export * from './rag';
+export * from './embeddingRecovery';
 export * from './rag/context';
 export * from './rag/search';
 export * from './rag/errors';

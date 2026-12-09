@@ -9,10 +9,11 @@ import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import { isAlphabeticalSort } from '~/components/Conversations/chatFilters';
 import { GridHeading, NoMatches, VirtualGrid } from '~/components/ui';
 import { DateLabel } from '~/components/Conversations/Conversations';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import Convo from '~/components/Conversations/Convo';
+import { cn, groupConversations } from '~/utils';
 import { useActiveJobs } from '~/data-provider';
-import { groupConversations } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** A tile is a 40px mark beside three lines of text, plus its padding. */
@@ -260,18 +261,21 @@ function ChatList({
   }
 
   return (
-    <div
-      ref={scrollerRef}
-      className="min-h-0 flex-1 overflow-y-auto"
-      aria-busy={isLoading || isFetchingNextPage}
-      onScroll={(event) => {
-        if (restoredKeyRef.current === scrollKeyRef.current) {
-          const top = event.currentTarget.scrollTop;
-          store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
-        }
-      }}
-    >
-      {body}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollerRef}
+        className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}
+        aria-busy={isLoading || isFetchingNextPage}
+        onScroll={(event) => {
+          if (restoredKeyRef.current === scrollKeyRef.current) {
+            const top = event.currentTarget.scrollTop;
+            store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
+          }
+        }}
+      >
+        {body}
+      </div>
+      <EdgeFades surface="page" />
     </div>
   );
 }

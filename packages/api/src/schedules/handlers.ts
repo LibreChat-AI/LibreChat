@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
+import { logger, FixedScheduleConflict } from '@librechat/data-schemas';
 import {
   createSchedulePayloadSchema,
   updateSchedulePayloadSchema,
@@ -160,6 +160,9 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     agent_id: payload.agent_id,
     timezone: payload.timezone,
     target: payload.target,
+    ...(payload.targetConversationId != null && {
+      targetConversationId: payload.targetConversationId,
+    }),
     enabled: payload.enabled,
     // A structured cadence keeps EXACTLY the shape it hashed under before cron
     // existed. Adding `expression: null` to it would change the canonical JSON, and
@@ -237,6 +240,7 @@ function matchesCreatedSchedule(existing: ISchedule, payload: TCreateSchedule): 
     existing.agent_id === payload.agent_id &&
     existing.timezone === payload.timezone &&
     existing.target === payload.target &&
+    (existing.targetConversationId ?? undefined) === payload.targetConversationId &&
     existing.cadence?.frequency === payload.cadence.frequency &&
     sameCadenceShape(existing.cadence, payload.cadence) &&
     sameList(existing.file_ids, payload.file_ids) &&
@@ -273,6 +277,7 @@ export type WireSchedule = Pick<
   | 'cadence'
   | 'timezone'
   | 'target'
+  | 'targetConversationId'
   | 'chatProjectId'
   | 'codeWorkspaces'
   | 'file_ids'
@@ -346,6 +351,9 @@ export function toWireSchedule(
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     target: schedule.target,
+    ...(schedule.targetConversationId != null && {
+      targetConversationId: schedule.targetConversationId,
+    }),
     chatProjectId: resolveScheduleProjectId(limits ?? {}, schedule.chatProjectId),
     file_ids: schedule.file_ids,
     ...(schedule.codeWorkspaces !== undefined && { codeWorkspaces: schedule.codeWorkspaces }),
@@ -404,6 +412,12 @@ export function decodeRunCursor(cursor: string): { firedAt: Date; id: string } |
 }
 
 export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesHandlers {
+  async function canCreateFixed(limits: ScheduleLimits): Promise<boolean> {
+    if (!limits.enabled || limits.fixed !== true || limits.fixedDispatch !== true) return false;
+    const deployment = await deps.getLimits();
+    return deployment.enabled && deployment.fixedDispatch === true;
+  }
+
   /**
    * Wellformedness only: is this payload storable at all. Anything that depends on
    * CURRENT policy, like the interval floor, is deliberately not here, because this
@@ -654,6 +668,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       deps.getLimits(user),
       deps.methods.getActiveRunsForUser(user.id, LISTED_RUN_STATUSES),
     ]);
+    const fixed = await canCreateFixed(limits);
     const inFlightBySchedule_ = inFlightBySchedule(inFlight);
     retryDeferredDeletions(user.id);
     res.json({
@@ -662,6 +677,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       ),
       limits: {
         maxPerUser: limits.maxPerUser,
+        ...(fixed && { fixed: true }),
         ...(limits.mcpConsent?.enabled && { mcpConsent: true }),
         // minIntervalMinutes ships with the list so the dialog can refuse a cadence
         // the floor would reject, instead of surfacing it as a 400 after submit.
@@ -788,6 +804,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (mcpSignal.aborted) return;
     if (replayed != null) {
       await respondToReplay(replayed);
+      return;
+    }
+    if (parsed.data.target === 'fixed' && !(await canCreateFixed(limits))) {
+      res.status(403).json({ code: 'fixed_schedule_disabled' });
       return;
     }
     const id = `sched_${randomUUID()}`;
@@ -917,18 +937,27 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // rather than one that fires for an account already being erased. The reconciler's
     // unarmed sweep later arms anything left this way, so an inert row is a delay, not
     // a permanent state.
-    const created = await deps.methods.createScheduleWithSlot(
-      {
-        ...fields,
-        ...consent,
-        chatProjectId: chatProjectId ?? undefined,
-        id,
-        user: user.id as never,
-        tenantId: user.tenantId,
-        clientRequestDigest: digest,
-      },
-      limits.maxPerUser,
-    );
+    const created = await deps.methods
+      .createScheduleWithSlot(
+        {
+          ...fields,
+          ...consent,
+          chatProjectId: chatProjectId ?? undefined,
+          id,
+          user: user.id as never,
+          tenantId: user.tenantId,
+          clientRequestDigest: digest,
+        },
+        limits.maxPerUser,
+      )
+      .catch((error) => {
+        if (!(error instanceof FixedScheduleConflict)) throw error;
+        return 'target_unavailable' as const;
+      });
+    if (created === 'target_unavailable') {
+      res.status(400).json({ code: 'fixed_schedule_target_unavailable' });
+      return;
+    }
     if (created === 'limit') {
       // A CONCURRENT first attempt with this key can be what filled the last slot;
       // resolve to it rather than refusing the retry for being at capacity.
@@ -1083,6 +1112,16 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     const agentChanged =
       editedFields.agent_id != null && editedFields.agent_id !== existing.agent_id;
     if (
+      existing.target === 'fixed' &&
+      (agentChanged ||
+        editedFields.target != null ||
+        (editedFields.chatProjectId !== undefined &&
+          (editedFields.chatProjectId ?? undefined) !== (existing.chatProjectId ?? undefined)))
+    ) {
+      res.status(409).json({ code: 'fixed_schedule_target_immutable' });
+      return;
+    }
+    if (
       agentChanged &&
       editedFields.codeWorkspaces === undefined &&
       existing.codeWorkspaces !== undefined
@@ -1210,6 +1249,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         existing.chatProjectId,
       );
       if (resolved === false) {
+        return;
+      }
+      if (existing.target === 'fixed' && resolved !== (existing.chatProjectId ?? undefined)) {
+        res.status(409).json({ code: 'fixed_schedule_target_immutable' });
         return;
       }
       chatProjectId = resolved;

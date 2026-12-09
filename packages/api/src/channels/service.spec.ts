@@ -86,6 +86,13 @@ function activation(channelId: string) {
     });
 }
 
+it('rejects a Discord service credential on the Slack bundle route', async () => {
+  const response = await request(app)
+    .get('/service/slack/acme/channel')
+    .set('Authorization', 'Bearer ' + 'd'.repeat(40));
+  expect(response.status).toBe(401);
+});
+
 it('requires an adequately sized service secret and compares the complete bearer', () => {
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}`, serviceToken)).toBe(true);
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}extra`, serviceToken)).toBe(false);

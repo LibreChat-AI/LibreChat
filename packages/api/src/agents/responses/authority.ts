@@ -30,14 +30,22 @@ export interface BackgroundResponseAuthorityDependencies {
   now?: () => number;
 }
 
-/** Background work retains its original credential's authority, not the worker's signing key. */
 export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthorityDependencies) {
+  const resolve = createBackgroundResponseAuthorityResolver(deps);
+  return async (...args: Parameters<typeof resolve>): Promise<boolean> =>
+    Boolean(await resolve(...args));
+}
+
+/** Background work retains its original credential's authority, not the worker's signing key. */
+export function createBackgroundResponseAuthorityResolver(
+  deps: BackgroundResponseAuthorityDependencies,
+) {
   return async (
     owner: ResponseOwner,
     agentId: string,
     sourceKeyId?: string,
     loadedUser?: IUser,
-  ): Promise<boolean> => {
+  ): Promise<AppConfig | false> => {
     if (!sourceKeyId || !isResponseTenantId(owner.tenantId)) return false;
     const tenantId = responseTenantId(owner.tenantId);
     const currentTenant = getTenantId();
@@ -76,15 +84,15 @@ export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthor
         ))
       )
         return false;
-      return Boolean(
-        key &&
-          (!key.expiresAt || key.expiresAt.getTime() > (deps.now ?? Date.now)()) &&
-          active &&
-          role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
-          remote?.background?.enabled === true &&
-          remote?.auth?.apiKey?.enabled !== false &&
-          (permissions & PermissionBits.VIEW) === PermissionBits.VIEW,
-      );
+      return key &&
+        (!key.expiresAt || key.expiresAt.getTime() > (deps.now ?? Date.now)()) &&
+        active &&
+        role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
+        remote?.background?.enabled === true &&
+        remote?.auth?.apiKey?.enabled !== false &&
+        (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
+        ? config
+        : false;
     });
   };
 }

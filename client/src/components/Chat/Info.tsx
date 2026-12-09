@@ -149,9 +149,6 @@ function Details({ conversation, showUsage, showCost, hour12, currency }: InfoPr
             {conversation.model ?? conversation.modelLabel}
           </Detail>
           <Detail label={localize('com_ui_agent_id')}>{conversation.agent_id}</Detail>
-          <Detail label={localize('com_ui_conversation_assistant_id')}>
-            {conversation.assistant_id}
-          </Detail>
           <Detail label={localize('com_ui_model_spec')}>{conversation.spec}</Detail>
           <Detail label={localize('com_ui_conversation_context_limit')}>
             {conversation.maxContextTokens?.toLocaleString(i18n.language)}

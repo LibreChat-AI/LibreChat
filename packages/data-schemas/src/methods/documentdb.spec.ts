@@ -59,6 +59,7 @@ const UPDATE_METHODS = new Set([
  * they have their own detectors below.
  */
 const FORBIDDEN_TOKENS = [
+  '$$NOW',
   '$$REMOVE',
   '$$CURRENT',
   // stages
@@ -880,6 +881,11 @@ describe('Amazon DocumentDB compatibility', () => {
 
   it('scans the backend workspaces', () => {
     expect(parsedSources.length).toBeGreaterThan(0);
+    expect(
+      parsedSources.some((source) =>
+        source.fileName.startsWith('packages/data-schemas/src/methods/discord/'),
+      ),
+    ).toBe(true);
   });
 
   it('uses no aggregation-pipeline updates', () => {
@@ -1102,6 +1108,11 @@ describe('Amazon DocumentDB compatibility', () => {
     });
 
     it('flags forbidden operators in code but not in prose or type members', () => {
+      expect(
+        findForbiddenTokens(
+          parse('fixture.ts', `const filter = { $expr: { $gt: ['$expiresAt', '$$NOW'] } };`),
+        ),
+      ).not.toEqual([]);
       expect(
         findForbiddenTokens(parse('fixture.ts', `const projection = { x: '$$REMOVE' };`)),
       ).not.toEqual([]);

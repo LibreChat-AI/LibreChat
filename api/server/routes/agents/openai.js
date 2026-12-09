@@ -24,6 +24,7 @@ const {
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
+  admitChatCompletionOutputProtection,
 } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
@@ -127,7 +128,12 @@ router.get('/events/:id', eventHandlers.getEvent);
  * Response (non-streaming):
  * - Standard OpenAI chat.completion format
  */
-router.post('/chat/completions', checkAgentPermission, OpenAIChatCompletionController);
+router.post(
+  '/chat/completions',
+  admitChatCompletionOutputProtection,
+  checkAgentPermission,
+  OpenAIChatCompletionController,
+);
 
 /**
  * @route GET /v1/models

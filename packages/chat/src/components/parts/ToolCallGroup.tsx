@@ -483,7 +483,7 @@ export default function ToolCallGroup({
       if (count === 1) {
         return singleToolLabel
           ? localize('com_ui_tool_preparing', { 0: singleToolLabel })
-          : localize('com_assistants_preparing_action');
+          : localize('com_ui_preparing_action');
       }
       return localize(
         activitySummary.preparingCount === 1
@@ -552,10 +552,10 @@ export default function ToolCallGroup({
           return localize('com_ui_cancelled');
         }
         if (!groupDone) {
-          return localize('com_assistants_running_var', { 0: singleToolLabel });
+          return localize('com_ui_running_var', { 0: singleToolLabel });
         }
         return only?.hasOutput
-          ? localize('com_assistants_completed_function', { 0: singleToolLabel })
+          ? localize('com_ui_completed_function', { 0: singleToolLabel })
           : singleToolLabel;
       }
       return singleToolLabel || localize('com_ui_used_one_tool');

@@ -777,18 +777,23 @@ describe('Message Operations', () => {
     expect(await Message.countDocuments(scope)).toBe(0);
   });
 
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-    'refuses deletion on %s before changing the message tree',
-    async (endpoint) => {
-      const scope = { user: 'owner', conversationId: uuidv4() };
-      await mongoose.models.Conversation.create({ ...scope, endpoint });
-      const row = await Message.create({ ...scope, messageId: 'protected' });
-      await expect(
-        createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
-      ).resolves.toBe('assistants_history_locked');
-      expect(await Message.exists({ _id: row._id })).toBeTruthy();
-    },
-  );
+  it.each([
+    { conversation: { endpoint: 'assistants', endpointType: EModelEndpoint.openAI } },
+    { conversation: { endpointType: 'azureAssistants' } },
+    { message: { endpoint: 'assistants' } },
+  ])('refuses deletion on archived history: %j', async ({ conversation, message }) => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.openAI,
+      ...conversation,
+    });
+    const row = await Message.create({ ...scope, ...message, messageId: 'protected' });
+    await expect(
+      createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
+    ).resolves.toBe('assistants_history_locked');
+    expect(await Message.exists({ _id: row._id })).toBeTruthy();
+  });
 
   it.each([
     { agentEventActor: { checkpoint: { checkpointId: 'active' } } },

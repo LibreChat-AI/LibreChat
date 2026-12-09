@@ -23,7 +23,7 @@ import {
   PermissionTypes,
   AgentCapabilities,
   AGENT_BUILDER_FIELDS,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveModelCatalogKey,
   CREATE_AGENT_TOOL_NAME,
   UPDATE_AGENT_TOOL_NAME,
@@ -711,7 +711,7 @@ async function checkAgentBuilderModel(
 
 /**
  * The providers an agent may run on: the endpoints the agent panel lists, without the
- * assistants endpoints and `agents`, limited to `allowedProviders` when it is set.
+ * retired endpoints and `agents`, limited to `allowedProviders` when it is set.
  */
 export function getAgentProviders(
   endpointsConfig: TEndpointsConfig | null | undefined,
@@ -720,7 +720,7 @@ export function getAgentProviders(
   const allowed = new Set(allowedProviders ?? []);
   return Object.keys(endpointsConfig ?? {}).filter(
     (key) =>
-      !isAssistantsEndpoint(key) &&
+      !isRetiredEndpoint(key) &&
       key !== EModelEndpoint.agents &&
       (allowed.size === 0 || allowed.has(key)),
   );

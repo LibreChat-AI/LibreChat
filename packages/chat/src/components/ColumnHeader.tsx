@@ -7,7 +7,7 @@ import {
   getEndpointField,
   isAgentsEndpoint,
   stripAgentIdSuffix,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   parseEphemeralAgentId,
 } from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
@@ -127,7 +127,7 @@ export default function ColumnHeader({
     const ephemeral = parseEphemeralAgentId(agentId);
     if (ephemeral) {
       const modelLabels =
-        !isAgentsEndpoint(ephemeral.endpoint) && !isAssistantsEndpoint(ephemeral.endpoint)
+        !isAgentsEndpoint(ephemeral.endpoint) && !isRetiredEndpoint(ephemeral.endpoint)
           ? getEndpointField(endpointsConfig, ephemeral.endpoint, 'modelLabels')
           : undefined;
       const modelDisplayName = getModelLabel(modelLabels, ephemeral.model) ?? ephemeral.model;
@@ -154,7 +154,6 @@ export default function ColumnHeader({
             model={author.model}
             isCreatedByUser={false}
             iconURL={author.agent?.avatar?.filepath ?? ''}
-            assistantName=""
             agentName={author.agent?.name ?? ''}
             size={28.8}
           />

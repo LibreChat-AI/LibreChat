@@ -44,6 +44,8 @@ export type MinimalConversation = Pick<
   s.TConversation,
   | 'conversationId'
   | 'endpoint'
+  | 'agent_id'
+  | 'expiredAt'
   | 'title'
   | 'createdAt'
   | 'updatedAt'
@@ -61,7 +63,7 @@ export type MinimalConversation = Pick<
   | 'codeEnvironmentMode'
   | 'codeWorkspaces'
   | 'codeDecisionListed'
->;
+> & { retentionDeadline?: string | null };
 
 export type ConversationListResponse = {
   conversations: MinimalConversation[];

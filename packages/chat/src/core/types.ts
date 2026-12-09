@@ -132,11 +132,6 @@ export type ChatAbortRequest = {
   /** The {@link ChatStream.generationCreatedAt} of the run to stop; a newer run is left running. */
   generationCreatedAt?: number;
   endpoint: string;
-  /**
-   * `conversationId:responseMessageId` of a run with no resumable stream (Assistants), which the
-   * endpoint's own abort route addresses instead of a stream id.
-   */
-  abortKey?: string;
 };
 
 /** What the server did with a stop request for a resumable generation. */
@@ -157,18 +152,7 @@ export type ChatStreamAbortResult = {
   error?: string;
 };
 
-/**
- * An Assistants stop, addressed by `abortKey`. That stream ends without a final event of its own,
- * so the stop's response carries the terminal conversation and messages; `null` when there was no
- * run left to stop.
- */
-export type ChatRunAbortResult = {
-  final: true;
-  conversation: Partial<TConversation>;
-  runMessages: TMessage[];
-} | null;
-
-export type ChatAbortResult = ChatStreamAbortResult | ChatRunAbortResult;
+export type ChatAbortResult = ChatStreamAbortResult;
 
 /** Text folded into the running generation at its next injection boundary. */
 export type ChatSteerRequest = {
@@ -299,7 +283,7 @@ export interface ChatTransport {
   reconnectToStream(request: ChatReconnectRequest): Promise<ChatStream | null>;
   /**
    * Stops the running generation; its stream then reports the abort, unless the result says it
-   * settled first. A request with `abortKey` resolves to a {@link ChatRunAbortResult}.
+   * settled first.
    */
   abort(request: ChatAbortRequest): Promise<ChatAbortResult>;
   /**

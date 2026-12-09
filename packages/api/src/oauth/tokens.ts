@@ -161,6 +161,7 @@ export async function refreshAccessToken(
     encrypted_oauth_client_id,
     encrypted_oauth_client_secret,
     allowedAddresses,
+    allowedDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     userId: string;
@@ -171,6 +172,8 @@ export async function refreshAccessToken(
     encrypted_oauth_client_id: string;
     encrypted_oauth_client_secret: string;
     allowedAddresses?: string[] | null;
+    /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
+    allowedDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -189,7 +192,7 @@ export async function refreshAccessToken(
   refresh_token?: string;
   refresh_token_expires_in?: number;
 }> {
-  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses);
+  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses, allowedDomains);
 
   try {
     const oauth_client_id = await decryptSensitiveValue(encrypted_oauth_client_id);
@@ -266,6 +269,7 @@ export async function getAccessToken(
     encrypted_oauth_client_id,
     encrypted_oauth_client_secret,
     allowedAddresses,
+    allowedDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     code: string;
@@ -277,6 +281,8 @@ export async function getAccessToken(
     encrypted_oauth_client_id: string;
     encrypted_oauth_client_secret: string;
     allowedAddresses?: string[] | null;
+    /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
+    allowedDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -295,7 +301,7 @@ export async function getAccessToken(
   refresh_token?: string;
   refresh_token_expires_in?: number;
 }> {
-  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses);
+  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses, allowedDomains);
 
   const oauth_client_id = await decryptSensitiveValue(encrypted_oauth_client_id);
   const oauth_client_secret = await decryptSensitiveValue(encrypted_oauth_client_secret);
