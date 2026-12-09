@@ -11,6 +11,7 @@ import type {
   ToolCallPartParams,
   ToolCallPartResponse,
   StoredContentPart,
+  TSkillLearningStamp,
 } from 'librechat-data-provider';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
@@ -108,6 +109,17 @@ export type LoadedSkill = {
   instructions: string;
   /** Opens the skill in the app. */
   open: () => void;
+};
+
+/** How an undo of an automatic skill edit ended: `conflict` when the skill changed since. */
+export type SkillUndoResult = 'done' | 'conflict' | 'failed';
+
+/** What the host offers on a skill edit made under learning. */
+export type SkillUndo = {
+  /** Restores the skill to how it stood before the stamped edit, only while the edit is still the latest. */
+  undo: (stamp: TSkillLearningStamp) => Promise<SkillUndoResult>;
+  /** Opens the skill in the app, where its history lists every edit. */
+  open: (skillId: string) => void;
 };
 
 /** Strings a tool call card asks the host to resolve. Values fill `{0}`-style placeholders. */
@@ -355,6 +367,11 @@ export interface MessagePartsHost {
    * empty id, or `enabled` false, skips the lookup.
    */
   useLoadedSkill: (id: string, enabled: boolean) => LoadedSkill | undefined;
+  /**
+   * A hook: how a reader undoes an automatic skill edit and reaches the skill's history. Without
+   * it a stamped edit is labeled and offers no Undo.
+   */
+  useSkillUndo?: () => SkillUndo | undefined;
   /** Localization, MCP lookups, OAuth binding and the app's renderers for a generic tool call. */
   useToolCallChrome: () => ToolCallChrome;
   /**
