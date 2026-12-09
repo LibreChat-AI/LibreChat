@@ -3032,7 +3032,6 @@
   "com_ui_pasted_text_save_error": "Could not save the edited text",
   "com_ui_pasted_text_unavailable": "This pasted text is no longer available to edit",
   "com_ui_path": "Path",
-  "com_ui_people": "people",
   "com_ui_permissions_audit_unavailable": "Permissions could not be updated because the audit log is unavailable. Please try again shortly.",
   "com_ui_permissions_busy": "Another change to these permissions is in progress. Please try again in a moment.",
   "com_ui_permissions_directory_verification_unavailable": "The directory is unavailable. Please try again shortly.",

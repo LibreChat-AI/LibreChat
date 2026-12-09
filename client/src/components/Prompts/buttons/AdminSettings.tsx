@@ -1,8 +1,8 @@
 import { useToastContext } from '@librechat/client';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { PermissionConfig } from '~/components/ui';
-import { useUpdatePromptPermissionsMutation } from '~/data-provider';
 import { AdminSettingsDialog, adminSaveErrorKey } from '~/components/ui';
+import { useUpdatePromptPermissionsMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
