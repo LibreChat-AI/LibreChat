@@ -135,8 +135,11 @@ const setup = (
   return { chat, stream, transport, state, onFinish, onError, onEvent };
 };
 
+/** The event loop's own timer, which stays real in a test that fakes the clock. */
+const tick = setTimeout;
+
 /** Lets every queued stream event and executor job run. */
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const flush = () => new Promise<void>((resolve) => tick(resolve, 0));
 
 describe('Chat', () => {
   it('walks submitted, streaming and ready, merging the final messages', async () => {
@@ -1457,6 +1460,10 @@ describe('Chat', () => {
       return { ...paused, sent };
     };
 
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     it('shows a decision on a paused call nested inside a subagent', async () => {
       const subagent = {
         type: ContentTypes.TOOL_CALL,
@@ -1719,10 +1726,11 @@ describe('Chat', () => {
     });
 
     it('retires a streamed pause when its expiry passes while the stream stays quiet', async () => {
+      jest.useFakeTimers();
       const { chat, stream, sent } = await pause({ ...askAction, expiresAt: Date.now() + 30 });
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
 
       expect(chat.pendingAction).toBeUndefined();
       stream.push(finalEvent());
@@ -1730,6 +1738,7 @@ describe('Chat', () => {
     });
 
     it('leaves an expiring pause to the answer in flight, and drops it when that answer fails', async () => {
+      jest.useFakeTimers();
       let refuse: (error: Error) => void = () => undefined;
       const resume = jest.fn(
         () =>
@@ -1741,7 +1750,7 @@ describe('Chat', () => {
       chat.restorePendingAction({ ...askAction, expiresAt: Date.now() + 30 }, 500);
 
       const answered = chat.addToolOutput({ toolCallId: 'ask-1', output: 'x' });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
       refuse(new Error('The pause expired'));
@@ -1750,6 +1759,7 @@ describe('Chat', () => {
     });
 
     it('drops an expired copy of the pause a status read restored while its answer was in flight', async () => {
+      jest.useFakeTimers();
       let refuse: (error: Error) => void = () => undefined;
       const resume = jest.fn(
         () =>
@@ -1764,7 +1774,7 @@ describe('Chat', () => {
       const answered = chat.addToolOutput({ toolCallId: 'ask-1', output: 'x' });
       await flush();
       chat.restorePendingAction({ ...action }, 500);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      jest.advanceTimersByTime(60);
       expect(chat.pendingAction?.actionId).toBe(askAction.actionId);
 
       refuse(Object.assign(new Error('Service unavailable'), { response: { status: 503 } }));
