@@ -169,6 +169,31 @@ export const Heatmap: React.FC<{
           {labels.more}
         </span>
       </div>
+      {/* Every value for a screen reader, since the shades and the caption only speak for one
+        cell at a time. */}
+      <table className="sr-only">
+        <caption>{labels.label}</caption>
+        <thead>
+          <tr>
+            <th scope="col" />
+            {Array.from({ length: 24 }, (_, hour) => (
+              <th key={hour} scope="col">
+                {labels.hour(hour)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {order.map((day) => (
+            <tr key={day}>
+              <th scope="row">{labels.days[day]}</th>
+              {Array.from({ length: 24 }, (_, hour) => (
+                <td key={hour}>{format(values[day]?.[hour] ?? 0)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 };

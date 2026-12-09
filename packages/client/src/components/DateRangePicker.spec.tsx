@@ -76,4 +76,19 @@ describe('DateRangePicker', () => {
     fireEvent.click(day(new Date(2026, 10, 27)));
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
   });
+
+  it('keeps one day reachable with Tab after the month buttons move the focused day out of view', () => {
+    render(<DateRangePicker onApply={jest.fn()} locale="en-US" labels={labels} max={today} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+
+    /** Two months showing, so two steps back leave the focused day behind. */
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+
+    const tabbable = screen
+      .getAllByRole('gridcell')
+      .flatMap((cell) => Array.from(cell.querySelectorAll('button[tabindex="0"]')));
+    expect(tabbable).toHaveLength(1);
+    expect(tabbable[0]).toBe(day(new Date(2026, 9, 1)));
+  });
 });

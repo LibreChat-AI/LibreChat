@@ -176,6 +176,22 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
     }
   };
 
+  /** The month buttons move the view; when the focused day leaves it, the first day that can be
+   *  picked in the new view takes focus, so Tab still reaches the grid. */
+  const showMonth = (month: Date) => {
+    setVisible(month);
+    const end = addMonths(month, months);
+    if (focused >= month && focused < end) {
+      return;
+    }
+    for (let day = month; day < end; day = addDays(day, 1)) {
+      if (!disabled(day)) {
+        setFocused(day);
+        return;
+      }
+    }
+  };
+
   const moveFocus = (next: Date) => {
     /** Keyboard focus stays on a day that can be picked. */
     if (disabled(next)) {
@@ -221,7 +237,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
           variant="ghost"
           size="icon-button-sm"
           aria-label={labels.previous}
-          onClick={() => setVisible((month) => addMonths(month, -1))}
+          onClick={() => showMonth(addMonths(visible, -1))}
         >
           <ChevronLeft className="size-4" aria-hidden="true" />
         </Button>
@@ -232,7 +248,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
           className="pointer-events-auto"
           aria-label={labels.next}
           disabled={nextDisabled}
-          onClick={() => setVisible((month) => addMonths(month, 1))}
+          onClick={() => showMonth(addMonths(visible, 1))}
         >
           <ChevronRight className="size-4" aria-hidden="true" />
         </Button>
