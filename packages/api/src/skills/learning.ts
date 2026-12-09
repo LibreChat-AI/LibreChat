@@ -203,7 +203,7 @@ function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): 
   state.ledger.set(id, entry);
   return {
     decision: 'ask',
-    reason: `Skill "${entry.name}" changes need your review (${entry.reason})`,
+    reason: `The assistant wants to change the skill "${entry.name}"`,
     allowedDecisions: ['approve', 'reject'],
   };
 }
