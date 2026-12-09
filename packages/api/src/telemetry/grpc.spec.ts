@@ -19,6 +19,7 @@ import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { createFixedPauseReferences } from '../schedules/reference';
+import { runWithDetachedTelemetry } from '../protection/detached';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -381,6 +382,15 @@ describe('OTLP/gRPC export', () => {
       socket.emit('close');
       await fixedReplay();
       await redisReplay();
+      await Promise.all([
+        tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          runWithDetachedTelemetry(() => runAsSystem(async () => emitCanary('detached-a'))),
+        ),
+        tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+          runWithDetachedTelemetry(async () => emitCanary('detached-b')),
+        ),
+        chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
+      ]);
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -450,6 +460,8 @@ describe('OTLP/gRPC export', () => {
     const logs = Buffer.concat(receivedLogs);
     const spans = Buffer.concat(receivedTraces);
     for (const canary of [
+      'detached-a',
+      'detached-b',
       'protected-audit',
       'protected-missing-config',
       'protected-config-failure',
@@ -468,7 +480,7 @@ describe('OTLP/gRPC export', () => {
       expect(spans.includes(canary)).toBe(false);
     }
     expect(logs.includes('ordinary-redis-gap')).toBe(true);
-    for (const canary of ['ordinary-b', 'recovered-a']) {
+    for (const canary of ['ordinary-b', 'ordinary-concurrent', 'recovered-a']) {
       expect(logs.includes(`${canary}-log`)).toBe(true);
       expect(spans.includes(`${canary}-span`)).toBe(true);
     }

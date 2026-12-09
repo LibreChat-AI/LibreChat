@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
 import { logger, runAsSystem } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from './host';
+import { runWithDetachedTelemetry } from '~/protection/detached';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { AgentTriggerDispatchError } from './dispatch';
 import { AgentTriggerExecutionError } from './host';
@@ -730,9 +731,11 @@ export function createAgentTriggerDeliveryEngine(
     const batch: Promise<void>[] = [];
     for (const delivery of deliveries) {
       const userId = String(delivery.user);
-      const task = runAsSystem(() => processDelivery(delivery)).catch((error) => {
-        logger.error('[agent-triggers] delivery processing failed:', error);
-      });
+      const task = runWithDetachedTelemetry(() =>
+        runAsSystem(() => processDelivery(delivery)).catch((error) => {
+          logger.error('[agent-triggers] delivery processing failed:', error);
+        }),
+      );
       const tracked = task.finally(() => {
         processing.delete(tracked);
         const userProcessing = processingByUser.get(userId);

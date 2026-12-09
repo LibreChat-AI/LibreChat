@@ -5,6 +5,7 @@ import type { ScheduleEngineDeps, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { computeNextRunAt } from './cadence';
 
@@ -481,7 +482,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * otherwise throw on the unscoped query). The fire itself re-enters the
    * owner's context via `runInTenantContext`.
    */
-  async function runTick(): Promise<number> {
+  const runTick = withDetachedTelemetry(async (): Promise<number> => {
     // GLOBAL kill switch: stop claiming entirely. This is the operator's hard stop
     // (SCHEDULES_DISABLED, or `interface.schedules: false` in the BASE config), which
     // no principal override can widen — distinct from per-principal availability below.
@@ -650,7 +651,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       throw rejected.reason;
     }
     return fired;
-  }
+  });
 
   const scheduleNext = () => {
     if (stopped) {

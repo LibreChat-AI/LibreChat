@@ -1,4 +1,5 @@
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
+import { getProtectedTelemetryScope } from '@librechat/data-schemas';
 import type {
   AgentTriggerDeliveryFailure,
   AgentTriggerDeliveryRecord,
@@ -63,6 +64,50 @@ function storeWith(overrides: Partial<AgentTriggerDeliveryStore> = {}): AgentTri
 }
 
 describe('createAgentTriggerDeliveryEngine', () => {
+  it('keeps detached retries and recovered attempts inside the worker telemetry scope', async () => {
+    const scopes: boolean[] = [];
+    const observe = () => scopes.push(getProtectedTelemetryScope() != null);
+    const store = storeWith({
+      retry: jest.fn(async () => {
+        observe();
+        return true;
+      }),
+      complete: jest.fn(async () => {
+        observe();
+        return true;
+      }),
+    });
+    const dispatch = jest.fn(async () => {
+      await Promise.resolve();
+      observe();
+      return successResult();
+    });
+    dispatch.mockImplementationOnce(async () => {
+      observe();
+      throw new AgentTriggerExecutionError('fixture failure', {
+        mode: 'fire',
+        certainty: 'definite',
+        retryable: true,
+        code: 'RATE_LIMITED',
+        status: 429,
+      });
+    });
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 1 },
+    );
+    await engine.runTick();
+    const recovered = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 1 },
+    );
+    await recovered.runTick();
+    expect(store.retry).toHaveBeenCalledTimes(1);
+    expect(store.complete).toHaveBeenCalledTimes(1);
+    expect(scopes).toEqual([true, true, true, true]);
+    expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
   it('claims, dispatches, and completes with the per-claim fence', async () => {
     const store = storeWith();
     const dispatch = jest.fn(async () => successResult());
