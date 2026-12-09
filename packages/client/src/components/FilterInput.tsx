@@ -128,7 +128,9 @@ const FilterInput: React.ForwardRefExoticComponent<
             type="button"
             variant="quiet"
             size="icon-xs"
-            className="absolute inset-e-1.5"
+            /* Inset as far from the end as from the top and bottom, with the field's radius
+               less that inset, so its hover tile nests inside the field's corner. */
+            className="absolute inset-e-1 rounded-sm"
             aria-label={localize('com_ui_clear_search')}
             onClick={clear}
           >

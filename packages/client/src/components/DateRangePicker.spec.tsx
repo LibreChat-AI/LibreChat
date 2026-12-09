@@ -1,0 +1,79 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { DateRangePicker } from './DateRangePicker';
+
+const labels = {
+  trigger: 'Choose dates',
+  apply: 'Apply',
+  cancel: 'Cancel',
+  previous: 'Previous month',
+  next: 'Next month',
+  pickStart: 'Pick a start date',
+  pickEnd: 'Pick an end date',
+};
+
+const day = (date: Date) =>
+  screen.getByRole('button', {
+    name: new Intl.DateTimeFormat('en-US', { dateStyle: 'full' }).format(date),
+  });
+
+describe('DateRangePicker', () => {
+  const today = new Date(2026, 11, 8);
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 8, 15, 0) });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('applies two picked days as a whole-day range, and holds back days past the limits', () => {
+    const onApply = jest.fn();
+    render(
+      <DateRangePicker onApply={onApply} locale="en-US" labels={labels} max={today} maxDays={7} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+
+    expect(day(new Date(2026, 11, 9))).toBeDisabled();
+    fireEvent.click(day(new Date(2026, 11, 2)));
+    /** Seven days counting both ends: the 8th is the last one the start allows. */
+    expect(day(new Date(2026, 10, 25))).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+
+    fireEvent.click(day(new Date(2026, 11, 5)));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(onApply).toHaveBeenCalledWith({
+      start: new Date(2026, 11, 2),
+      end: new Date(2026, 11, 5, 23, 59, 59, 999),
+    });
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
+  });
+
+  it('stops the range preview at the last day it may reach and never bands an unavailable day', () => {
+    render(
+      <DateRangePicker
+        onApply={jest.fn()}
+        locale="en-US"
+        labels={labels}
+        min={new Date(2026, 10, 3)}
+        max={today}
+        maxDays={7}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+    const cell = (date: Date) => day(date).closest('[role="gridcell"]') as HTMLElement;
+
+    expect(day(new Date(2026, 10, 2))).toBeDisabled();
+    fireEvent.click(day(new Date(2026, 10, 20)));
+    /** The pointer rests on a day a week past the reach of a seven-day range. */
+    fireEvent.mouseOver(cell(new Date(2026, 11, 3)));
+
+    expect(cell(new Date(2026, 10, 26))).toHaveAttribute('aria-selected', 'true');
+    expect(cell(new Date(2026, 10, 27))).toHaveAttribute('aria-selected', 'false');
+    expect(day(new Date(2026, 10, 27))).toBeDisabled();
+    fireEvent.click(day(new Date(2026, 10, 27)));
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  });
+});
