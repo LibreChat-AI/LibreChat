@@ -283,6 +283,9 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'grok-3-mini': { prompt: 0.3, completion: 0.5 },
     'grok-3-mini-fast': { prompt: 0.6, completion: 4 },
     'grok-4': { prompt: 3.0, completion: 15.0 },
+    /* xAI grok-4.20 standard tier; the 200K+ tier lives in `premiumTokenValues`. */
+    'grok-4.20': { prompt: 1.25, completion: 2.5 },
+    'grok-4-20': { prompt: 1.25, completion: 2.5 },
     'grok-4-fast': { prompt: 0.2, completion: 0.5 },
     'grok-4-1-fast': { prompt: 0.2, completion: 0.5 },
     /* Standard tier. The doubled rate above a 200K prompt lives in
@@ -468,6 +471,8 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   o3: { write: 2, read: 0.5 },
   'o3-mini': { write: 1.1, read: 0.275 },
   'o4-mini': { write: 1.1, read: 0.275 },
+  'grok-4.20': { write: 1.25, read: 0.2 },
+  'grok-4-20': { write: 1.25, read: 0.2 },
   'grok-4.7': { write: 2, read: 0.5 },
   'grok-4-7': { write: 2, read: 0.5 },
   deepseek: { write: 0.28, read: 0.028 },
@@ -532,6 +537,8 @@ export const premiumTokenValues: Record<
   'gpt-6.2-sol': { threshold: 272000, prompt: 4, completion: 15 },
   'gpt-6.1-terra': { threshold: 272000, prompt: 2, completion: 7.5 },
   'gpt-6-luna': { threshold: 272000, prompt: 0.2, completion: 0.75 },
+  'grok-4.20': { threshold: 199999, prompt: 2.5, completion: 5 },
+  'grok-4-20': { threshold: 199999, prompt: 2.5, completion: 5 },
   'grok-4.5': { threshold: 200000, prompt: 4, completion: 12 },
   'grok-4-5': { threshold: 200000, prompt: 4, completion: 12 },
   'grok-4.6': { threshold: 200000, prompt: 4, completion: 12 },
@@ -566,6 +573,8 @@ export const premiumCacheTokenValues: Record<
   'gpt-6.2-sol': { threshold: 272000, write: 5, read: 0.2 },
   'gpt-6.1-terra': { threshold: 272000, write: 2.5, read: 0.1 },
   'gpt-6-luna': { threshold: 272000, write: 0.25, read: 0.02 },
+  'grok-4.20': { threshold: 199999, write: 2.5, read: 0.4 },
+  'grok-4-20': { threshold: 199999, write: 2.5, read: 0.4 },
   'grok-4.7': { threshold: 199999, write: 4, read: 1 },
   'grok-4-7': { threshold: 199999, write: 4, read: 1 },
 };
