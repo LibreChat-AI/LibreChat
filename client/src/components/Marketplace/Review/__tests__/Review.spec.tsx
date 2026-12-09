@@ -43,14 +43,14 @@ const item: TReviewQueueItem = {
   selfReview: false,
 };
 
-function renderAt(path = '/workspace/marketplace/v2/review') {
+function renderAt(path = '/workspace/marketplace/review') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path="/workspace/marketplace/v2/review" element={<Review />} />
-          <Route path="/workspace/marketplace/v2" element={<div data-testid="browse" />} />
+          <Route path="/workspace/marketplace/review" element={<Review />} />
+          <Route path="/workspace/marketplace" element={<div data-testid="browse" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
