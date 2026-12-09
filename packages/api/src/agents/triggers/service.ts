@@ -785,8 +785,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
             ceilingMs: options.idleCeilingMs,
           }),
           scan: recoverPurges,
-          onError: (error) =>
-            logger.error('[agent-triggers] durable delivery maintenance failed:', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.error('[agent-triggers] durable delivery maintenance failed:', error);
+          }),
         });
         await methods.ensureAgentTriggerDeliveryIndexes();
         if (stopping || isShutdownInProgress()) {

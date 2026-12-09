@@ -540,7 +540,9 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
     jitterMs: SWEEP_JITTER_MS,
     initialDelayMs: SWEEP_MS,
     scan: pass,
-    onError: (error) => logger.error('[schedules] erasure sweep failed:', error),
+    onError: withDetachedTelemetry((error: unknown) => {
+      logger.error('[schedules] erasure sweep failed:', error);
+    }),
   });
   void loop.start();
 

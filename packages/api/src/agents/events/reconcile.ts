@@ -34,24 +34,27 @@ export function createSubscriptionReconciler(
 
   const pass = withDetachedTelemetry(() => runAsSystem(() => host.reconcile()));
 
-  async function next(): Promise<void> {
+  const next = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) return;
     const wait = cadence(await host.bounds());
     if (stopped) return;
-    timer = setTimeout(() => {
-      running = pass()
-        .catch((error: unknown) =>
-          logger.error('[events] subscription run reconciliation failed', {
-            error: error instanceof Error ? error.name : 'unknown',
-          }),
-        )
-        .finally(() => {
-          running = undefined;
-          void next();
-        });
-    }, wait);
+    timer = setTimeout(
+      withDetachedTelemetry(() => {
+        running = pass()
+          .catch((error: unknown) =>
+            logger.error('[events] subscription run reconciliation failed', {
+              error: error instanceof Error ? error.name : 'unknown',
+            }),
+          )
+          .finally(() => {
+            running = undefined;
+            void next();
+          });
+      }),
+      wait,
+    );
     timer.unref?.();
-  }
+  });
 
   return {
     pass,

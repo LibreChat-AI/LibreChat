@@ -1257,8 +1257,9 @@ function createAgentQueuedTurnScheduler({
           intervalMs: recoveryIntervalMs,
           maxIdleIntervalMs,
           scan: async () => (await recoverPass()).idle,
-          onError: (error) =>
-            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error);
+          }),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
         if (!stopped) {
