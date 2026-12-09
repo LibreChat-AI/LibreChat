@@ -240,6 +240,7 @@ function serializeRevisionSummary(row: SkillRevisionSummary): TSkillRevisionSumm
     messageId: row.messageId,
     agentId: row.agentId,
     reason: row.reason,
+    held: row.held,
     createdAt: row.createdAt.toISOString(),
   };
 }
