@@ -3043,7 +3043,10 @@ describe('createRolePermissionsUpdateHandler', () => {
     const { deps, handler } = setup(
       mockRole({
         name: 'USER',
-        permissions: { PROMPTS: { SHARE: false }, PEOPLE_PICKER: { VIEW_USERS: false } },
+        permissions: {
+          PROMPTS: { SHARE: false, SHARE_GROUPS: false },
+          PEOPLE_PICKER: { VIEW_USERS: false },
+        },
       } as Partial<IRole>),
     );
     const { req, res, status } = createSendReqRes({ SHARE: true });
