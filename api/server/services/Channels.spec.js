@@ -19,15 +19,19 @@ const mockDb = {
   listDeletingAgentChannels: jest.fn(),
   deleteAgentChannel: jest.fn(),
 };
-jest.mock('@librechat/api', () => {
-  const actual = jest.requireActual('@librechat/api');
-  return { ...actual, createChannelRunHandlers: jest.fn(actual.createChannelRunHandlers) };
-});
+/** `beforeEach` resets the module registry, and the factories below would load both packages whole
+ * again for every test. They hold no state, so one copy of each serves every load. */
+const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
+const mockActualApi = jest.requireActual('@librechat/api');
+jest.mock('@librechat/api', () => ({
+  ...mockActualApi,
+  createChannelRunHandlers: jest.fn(mockActualApi.createChannelRunHandlers),
+}));
 jest.mock('~/models', () => mockDb);
 jest.mock('./Config', () => ({ getAppConfig: (...args) => mockConfig(...args) }));
 jest.mock('./PermissionService', () => ({ getEffectivePermissions: jest.fn() }));
 jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
+  ...mockActualSchemas,
   createResponseStorage: () => ({}),
   createChannelRunStorage: () => ({}),
   createChannelIdentityStorage: () => ({}),
@@ -58,7 +62,7 @@ beforeEach(() => {
   handlers = require('./Channels');
   reached = jest.fn((req, res, channel) =>
     res.json({
-      tenantId: jest.requireActual('@librechat/data-schemas').getTenantId() || null,
+      tenantId: mockActualSchemas.getTenantId() || null,
       channelId: channel.channelId,
     }),
   );
@@ -78,6 +82,7 @@ function channel(tenantId) {
     agentId: 'agent',
     createdBy: 'owner',
     status: 'active',
+    type: 'slack',
     revision: 'v1',
     slack: { teamId: 'T1' },
   };

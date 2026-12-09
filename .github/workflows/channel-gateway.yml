@@ -13,6 +13,9 @@ on:
       - 'docker-compose.channels.yml'
       - 'docker-compose.slack-workspaces.yml'
       - 'docker-compose.channels-build.yml'
+      - 'docker-compose.discord.yml'
+      - 'docker-compose.discord-build.yml'
+      - 'e2e/discord/**'
       - '.github/scripts/test-channel-compose.mjs'
       - '.github/scripts/test-channel-release.mjs'
       - '.github/workflows/tag-images.yml'
@@ -37,6 +40,9 @@ on:
       - 'docker-compose.channels.yml'
       - 'docker-compose.slack-workspaces.yml'
       - 'docker-compose.channels-build.yml'
+      - 'docker-compose.discord.yml'
+      - 'docker-compose.discord-build.yml'
+      - 'e2e/discord/**'
       - '.github/scripts/test-channel-compose.mjs'
       - '.github/scripts/test-channel-release.mjs'
       - '.github/workflows/tag-images.yml'
@@ -71,9 +77,9 @@ jobs:
           node-version: '24.22.3'
           cache: npm
       - name: Install gateway and shared contracts
-        run: npm ci --ignore-scripts --no-audit --workspace @librechat/channel-gateway --workspace librechat-data-provider --include-workspace-root=false
+        run: npm ci --ignore-scripts --no-audit --workspace @librechat/channel-gateway --workspace librechat-data-provider --workspace @librechat/data-schemas --workspace @librechat/api --include-workspace-root=false
       - name: Build shared contracts
-        run: npm run build --workspace librechat-data-provider
+        run: npm run build --workspace librechat-data-provider && npm run build --workspace @librechat/data-schemas && npm run build --workspace @librechat/api
       - name: Typecheck gateway
         run: npm run typecheck --workspace @librechat/channel-gateway
       - name: Test gateway
@@ -131,6 +137,10 @@ jobs:
             if(db.getSiblingDB("replica_test").canary.countDocuments()!==2)throw new Error("Restart lost data");'
       - name: Build standalone image
         run: docker build -f packages/channel-gateway/Dockerfile -t channel-gateway:ci .
+      - name: Verify Discord signed gateway Compose deployment
+        env:
+          DISCORD_TEST_GATEWAY_IMAGE: channel-gateway:ci
+        run: node --test e2e/discord/compose.mjs
       - name: Verify standalone image and fail-closed startup
         shell: bash
         run: |

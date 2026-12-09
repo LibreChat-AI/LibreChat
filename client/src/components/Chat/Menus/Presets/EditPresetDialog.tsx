@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useRecoilState } from 'recoil';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  QueryKeys,
-  alternateName,
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+import { QueryKeys, alternateName, isAgentsEndpoint } from 'librechat-data-provider';
 import {
   Input,
   Label,
@@ -118,7 +113,6 @@ const EditPresetDialog = ({
         endpointType: newEndpointType,
         model: undefined,
         agent_id: undefined,
-        assistant_id: undefined,
       });
     },
     [preset?.endpoint, queryClient, setOptions],
@@ -133,7 +127,7 @@ const EditPresetDialog = ({
 
   const { endpoint: _endpoint, endpointType, model } = preset || {};
   const endpoint = _endpoint ?? '';
-  const hasTarget = !!model || (isAssistantsEndpoint(endpoint) && !!preset?.assistant_id);
+  const hasTarget = !!model;
 
   if (!endpoint) {
     return null;

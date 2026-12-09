@@ -1,7 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
-const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
-const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
+const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
+const { feedbackSchema, isRetiredEndpoint } = require('librechat-data-provider');
 const {
   historyOwnership,
   handleArtifactEdit,
@@ -18,8 +18,7 @@ const {
   traceIdForMessage,
   mergeQuotedTextForCount,
   requireFeedbackEnabled,
-  CHILD_THREAD_READ_ONLY_ERROR,
-  isSubagentThreadWriteBlocked,
+  createConversationWriteGuard,
   createContentFilter,
   extractFeedbackContent,
   extractStoredMessageContent,
@@ -40,6 +39,7 @@ const {
   rejectToolCallPreviewWrites,
   resolveMessagesPageSize,
   awaitPageSize,
+  searchCurrentMessages,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -135,35 +135,10 @@ router.post(
   }),
 );
 
-async function rejectSubagentThreadWrite(
-  req,
-  res,
-  conversationId,
-  reason = { error: CHILD_THREAD_READ_ONLY_ERROR },
-) {
-  const blocked = await isSubagentThreadWriteBlocked(
-    {
-      getConvo: async (...args) => {
-        const conversation = await db.getConvo(...args);
-        req.resolvedConversation = conversation;
-        return conversation;
-      },
-      store: subagentThreadTaskStore,
-    },
-    {
-      userId: req.user.id,
-      conversationId,
-      ...(typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-        ? { tenantId: req.user.tenantId }
-        : {}),
-    },
-  );
-  if (!blocked) {
-    return false;
-  }
-  res.status(409).json(reason);
-  return true;
-}
+const rejectConversationWrite = createConversationWriteGuard({
+  getConvo: db.getConvo,
+  store: subagentThreadTaskStore,
+});
 
 router.get('/', async (req, res) => {
   try {
@@ -244,62 +219,12 @@ router.get('/', async (req, res) => {
         messages: await previewToolCalls(messageResult.value.messages),
       };
     } else if (search) {
-      const pageSize = await pageSizeRead;
-      const searchResults = await db.searchMessages(
+      response = await searchCurrentMessages(db, {
+        user,
         search,
-        {
-          filter: `user = "${user}"`,
-          limit: Math.min(pageSize, MEILI_SEARCH_LIMIT),
-        },
-        true,
-      );
-
-      const messages = searchResults.hits || [];
-
-      const result = await db.getConvosQueried(req.user.id, messages, cursor, pageSize);
-
-      const messageIds = [];
-      const cleanedMessages = [];
-      for (let i = 0; i < messages.length; i++) {
-        let message = messages[i];
-        if (result.convoMap[message.conversationId]) {
-          messageIds.push(message.messageId);
-          cleanedMessages.push(message);
-        }
-      }
-
-      const dbMessages = await db.getMessages(
-        {
-          user,
-          messageId: { $in: messageIds },
-        },
-        CLIENT_MESSAGE_SELECT,
-      );
-
-      const dbMessageMap = {};
-      for (const dbMessage of dbMessages) {
-        dbMessageMap[dbMessage.messageId] = dbMessage;
-      }
-
-      const activeMessages = [];
-      for (const message of cleanedMessages) {
-        const convo = result.convoMap[message.conversationId];
-        const dbMessage = dbMessageMap[message.messageId];
-        /** Search may hydrate server-private fields; only a public projection leaves. */
-        const publicHit = stripPrivateMessageFields(message);
-
-        activeMessages.push({
-          ...publicHit,
-          title: convo.title,
-          conversationId: message.conversationId,
-          model: convo.model,
-          isCreatedByUser: dbMessage?.isCreatedByUser,
-          endpoint: dbMessage?.endpoint,
-          iconURL: dbMessage?.iconURL,
-        });
-      }
-
-      response = { messages: activeMessages, nextCursor: null };
+        cursor,
+        limit: await pageSizeRead,
+      });
     } else {
       response = { messages: [], nextCursor: null };
     }
@@ -344,7 +269,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Source message not found' });
     }
 
-    if (await rejectSubagentThreadWrite(req, res, sourceMessage.conversationId)) {
+    if (await rejectConversationWrite(req, res, sourceMessage.conversationId)) {
       return;
     }
 
@@ -487,7 +412,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
 const artifactEditDeps = {
   getMessage: db.getMessage,
   saveMessage: db.saveMessage,
-  rejectSubagentThreadWrite,
+  rejectSubagentThreadWrite: rejectConversationWrite,
   assertStoredMessageMutationAllowed,
   findAllArtifacts,
   replaceArtifactContent,
@@ -538,7 +463,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
 
 router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res) => {
   try {
-    if (await rejectSubagentThreadWrite(req, res, req.params.conversationId)) {
+    if (await rejectConversationWrite(req, res, req.params.conversationId)) {
       return;
     }
     /** Trace sampling and what started a turn are records only the server writes. */
@@ -612,7 +537,7 @@ const messageEditDeps = {
   assertChatMutationAllowed,
   mergeUserSubmittedPaths,
   applyForcedRetention,
-  rejectSubagentThreadWrite,
+  rejectSubagentThreadWrite: rejectConversationWrite,
   isContentFilterError,
   logger,
   retentionStore,
@@ -646,8 +571,8 @@ router.put(
         { context: 'updateFeedback' },
       );
 
-      // Best-effort: Assistants messages do not have deterministic AgentRun traces.
-      if (!isAssistantsEndpoint(updatedMessage.endpoint)) {
+      // Best-effort: Historical provider messages do not have AgentRun traces.
+      if (!isRetiredEndpoint(updatedMessage.endpoint)) {
         sendFeedbackScore({
           traceId: traceIdForMessage(updatedMessage.langfuseRunId ?? messageId),
           sampled: updatedMessage.langfuseSampled,
@@ -690,7 +615,7 @@ router.put(
 
 router.delete('/:conversationId/:messageId', validateMessageReq, (req, res) =>
   handleDeleteMessage(req, res, {
-    rejectSubagentThreadWrite,
+    rejectSubagentThreadWrite: rejectConversationWrite,
     jobs: GenerationJobManager,
     remove: db.deleteMessage,
     lease: db,

@@ -21,6 +21,7 @@ const mockQueuedTurnLifecycle = {
 const mockWatchContinue = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  createEphemeralRunAccess: jest.fn(() => ({ authorize: jest.fn(), bind: jest.fn() })),
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
@@ -166,6 +167,20 @@ describe('agent trigger service composition', () => {
       maxIdleIntervalMs: 60_000,
       idleCeilingMs: 900_000,
     });
+  });
+
+  it('binds the MCP lookup it is initialized with to the model-only run check', async () => {
+    const { initializeAgentTriggerService } = require('./triggers');
+    const { createEphemeralRunAccess, createAgentQueuedTurnLifecycle } = require('@librechat/api');
+    const handle = createEphemeralRunAccess.mock.results[0].value;
+    expect(createAgentQueuedTurnLifecycle.mock.calls[0][0].authorizeEphemeralRun).toBe(
+      handle.authorize,
+    );
+
+    const getAccessibleMCPServers = jest.fn();
+    await initializeAgentTriggerService({ address: 'local', getAccessibleMCPServers });
+
+    expect(handle.bind).toHaveBeenCalledWith(getAccessibleMCPServers);
   });
 
   it('injects the configured background completion batch size', async () => {

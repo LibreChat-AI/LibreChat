@@ -13,6 +13,7 @@ import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import { stage } from '~/components/Events/pending';
+import MemoriesRedirect from './MemoriesRedirect';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -21,6 +22,7 @@ import dashboardRoutes from './Dashboard';
 import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
+import Moved from './Moved';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -117,6 +119,20 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
+      path: 'channels/discord/install/resume?',
+      lazy: () =>
+        importWithRecovery(() => import('./DiscordInstall')).then((m) => ({
+          Component: m.default,
+        })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'channels/discord/result',
+      lazy: () =>
+        importWithRecovery(() => import('./DiscordResult')).then((m) => ({ Component: m.default })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: 'channels/link',
       element: <ChannelLinkRoute />,
       errorElement: <RouteErrorBoundary />,
@@ -208,6 +224,34 @@ export const router = createBrowserRouter(
                   lazy: loadSearch,
                 },
                 {
+                  path: 'workspace/projects',
+                  lazy: loadProjectsView,
+                },
+                {
+                  path: 'workspace/projects/:projectId',
+                  lazy: loadProjectWorkspace,
+                },
+                {
+                  path: 'workspace/insights',
+                  lazy: loadInsightsView,
+                },
+                {
+                  path: 'workspace/automations/activity',
+                  lazy: loadAutomations,
+                },
+                {
+                  path: 'workspace/marketplace',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/marketplace/:category',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/memories',
+                  element: <MemoriesRedirect />,
+                },
+                {
                   path: 'workspace/:section',
                   lazy: loadWorkspace,
                 },
@@ -229,11 +273,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'insights',
-                  lazy: loadInsightsView,
+                  element: <Moved to="/workspace/insights" />,
                 },
                 {
                   path: 'automations',
-                  lazy: loadAutomations,
+                  element: <Moved to="/workspace/automations/activity" />,
                 },
                 {
                   path: 'skills/new',
@@ -249,19 +293,19 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'projects',
-                  lazy: loadProjectsView,
+                  element: <Moved to="/workspace/projects" />,
                 },
                 {
                   path: 'projects/:projectId',
-                  lazy: loadProjectWorkspace,
+                  element: <Moved to="/workspace/projects/:projectId" />,
                 },
                 {
                   path: 'agents',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace" />,
                 },
                 {
                   path: 'agents/:category',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace/:category" />,
                 },
               ],
             },

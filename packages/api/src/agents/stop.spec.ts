@@ -166,6 +166,9 @@ function makeDeps(abort?: Partial<AbortResult>): {
       remove: jest.fn(async () => undefined),
     },
     schedules: {
+      bindFixedScheduleStop: jest.fn(async () => true),
+      beginFixedScheduleStop: jest.fn(async () => 'attempt'),
+      acknowledgeFixedScheduleStop: jest.fn(async () => true),
       beginScheduledStop: jest.fn(async () => true as const),
       acknowledgeScheduledStopPersistence: jest.fn(async () => undefined),
       recordScheduleOutcome: jest.fn(async () => true),
@@ -231,6 +234,18 @@ describe('stopGeneration', () => {
       user: 'user-1',
     });
     expect(calls.convos).toHaveLength(1);
+  });
+
+  it('keeps a batched prefix out of model history when Stop owns persistence', async () => {
+    const { deps, calls } = makeDeps({ jobData: makeJobData({ assistantBatch: true }) });
+    await stopGeneration(input(), deps);
+    expect(calls.saved).toContainEqual(
+      expect.objectContaining({
+        messageId: 'response-msg',
+        text: 'partial answer',
+        finish_reason: 'assistant_output_failed',
+      }),
+    );
   });
 
   it('reports a persistence failure without claiming a clean stop', async () => {

@@ -13,7 +13,6 @@ import { useFavorites, useLocalize } from '~/hooks';
 type Kwargs = {
   model?: string;
   agent_id?: string;
-  assistant_id?: string;
   spec?: string | null;
 };
 

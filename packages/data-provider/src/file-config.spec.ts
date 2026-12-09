@@ -1047,76 +1047,6 @@ describe('getEndpointFileConfig', () => {
     });
   });
 
-  describe('assistants endpoint handling', () => {
-    it('should find assistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.assistants]: {
-            disabled: false,
-            fileLimit: 20,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.assistants,
-      });
-
-      expect(result.disabled).toBe(false);
-      expect(result.fileLimit).toBe(20);
-    });
-
-    it('should find azureAssistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.azureAssistants]: {
-            disabled: true,
-            fileLimit: 15,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.azureAssistants,
-      });
-
-      expect(result.disabled).toBe(true);
-      expect(result.fileLimit).toBe(15);
-    });
-
-    it('should not fallback to agents for assistants endpoints', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.agents]: {
-            disabled: true,
-            fileLimit: 5,
-          },
-          default: {
-            disabled: false,
-            fileLimit: 10,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: 'unknownAssistants',
-        endpointType: EModelEndpoint.assistants,
-      });
-
-      /** Should use default, not agents */
-      expect(result.fileLimit).toBe(10);
-    });
-  });
-
   describe('agents endpoint handling', () => {
     it('should find agents endpoint config', () => {
       const fileConfig: FileConfig = {
@@ -1224,6 +1154,19 @@ describe('getEndpointFileConfig', () => {
       const merged = mergeFileConfig(undefined);
 
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
+    });
+
+    it('limits PDF page-count budgets and defaults partial configuration', () => {
+      expect(fileConfigSchema.parse({ pdfPageCount: { timeoutMs: 5_000 } }).pdfPageCount).toEqual({
+        timeoutMs: 5_000,
+        maxMemoryMiB: 256,
+      });
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { timeoutMs: 10_001 } }).success).toBe(
+        false,
+      );
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { maxMemoryMiB: 385 } }).success).toBe(
+        false,
+      );
     });
 
     it('defaults pptxMetafile conversion limits and preserves configured overrides', () => {

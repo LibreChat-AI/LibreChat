@@ -922,6 +922,39 @@ describe('useDrivenContract', () => {
         expect(view.result.current.followed.isUnattached).toBe(false);
       });
 
+      it('can still be stopped while its rows are read, before the server says it has ended', async () => {
+        const { harness, runs } = opened();
+        const onStopped = jest.fn();
+        harness.reconnectToStream.mockImplementationOnce(async (request) => {
+          request?.onGeneration?.(named);
+          return null;
+        });
+        const view = setup({ runs: { ...runs, onStopped }, harness });
+        let land: () => void = () => undefined;
+        const held = new Promise<TMessage[]>((resolve) => {
+          land = () => resolve([user, reply('response-1', 'Hi')]);
+        });
+        view.loadMessages.mockImplementation(async () =>
+          view.loadMessages.mock.calls.length === 1 ? [user, reply('response-1', 'Hi')] : held,
+        );
+        await view.ready();
+        await waitFor(() => expect(view.loadMessages).toHaveBeenCalledTimes(2));
+        await settle();
+
+        /** Its stream is gone, but only the status asked after this read says whether it runs. */
+        expect(view.result.current.followed.isFollowing).toBe(true);
+        expect(view.result.current.followed.isRunning).toBe(true);
+        expect(view.store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
+        await act(async () => {
+          void view.result.current.contract.stopGenerating();
+          await Promise.resolve();
+        });
+        expect(onStopped).toHaveBeenCalledWith({ createdAt: 3000, protocolVersion: 2 });
+
+        await act(async () => land());
+        await settle();
+      });
+
       it('is settled by the server’s word when its stream could never be had', async () => {
         const { harness, onGeneration, onRunEnd, runs } = opened();
         harness.reconnectToStream.mockImplementation(async (request) => {
@@ -1575,12 +1608,15 @@ describe('useDrivenContract', () => {
   });
 
   it('stops the generation the chat is running', async () => {
-    const { result, abort, streams, ready } = setup();
+    const onStopped = jest.fn();
+    const { result, abort, streams, store, ready } = setup({ runs: { onStopped } });
     await ready();
     act(() => {
       result.current.contract.ask({ text: 'Next question' });
     });
     await waitFor(() => expect(streams).toHaveLength(1));
+    expect(result.current.followed.isRunning).toBe(true);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
 
     await act(async () => {
       void result.current.contract.stopGenerating();
@@ -1591,6 +1627,169 @@ describe('useDrivenContract', () => {
     expect(abort.mock.calls[0]).toMatchObject([
       { endpoint: EModelEndpoint.agents, streamId: conversationId, generationCreatedAt: 3000 },
     ]);
+    expect(onStopped).toHaveBeenCalledWith({ createdAt: 3000, protocolVersion: 1 });
+  });
+
+  it('reads as busy until a stopped turn’s stop is answered, not only until its stream ends', async () => {
+    const { result, abort, streams, store, ready } = setup();
+    await ready();
+    let answerStop: () => void = () => undefined;
+    abort.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerStop = () => resolve({ success: true });
+        }),
+    );
+    act(() => {
+      result.current.contract.ask({ text: 'Next question' });
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const sent = (result.current.contract.getMessages() ?? [])[2];
+    act(() => streams[0].push(created(sent, 'response-2')));
+    await settle();
+
+    await act(async () => {
+      void result.current.contract.stopGenerating();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(abort).toHaveBeenCalledTimes(1));
+
+    /** The server ends the stream on the stop before its answer to the stop arrives. */
+    act(() => {
+      streams[0].push(
+        final(sent, { ...reply('response-2', 'Part of an', sent.messageId), unfinished: true }),
+      );
+    });
+    await waitFor(() => expect(result.current.followed.status).toBe('ready'));
+    await settle();
+    expect(result.current.followed.canSend()).toBe(false);
+    expect(result.current.followed.isSettling).toBe(true);
+    expect(result.current.contract.isSubmitting).toBe(true);
+    expect(store.get(isSubmittingFamily(SIDE_PANE))).toBe(true);
+    /** Its stream is over, so there is nothing left to stop: the stop asked for is the one awaited. */
+    expect(result.current.followed.isRunning).toBe(false);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(false);
+    let again = false;
+    void result.current.contract.stopGenerating().then(() => {
+      again = true;
+    });
+    await settle();
+    expect(again).toBe(false);
+    expect(abort).toHaveBeenCalledTimes(1);
+
+    await act(async () => answerStop());
+    await waitFor(() => expect(again).toBe(true));
+    await waitFor(() => expect(result.current.contract.isSubmitting).toBe(false));
+    expect(result.current.followed.isSettling).toBe(false);
+    expect(result.current.followed.canSend()).toBe(true);
+    expect(store.get(isSubmittingFamily(SIDE_PANE))).toBe(false);
+  });
+
+  it('offers no stop while a turn that is over is read back, and takes no stop of it', async () => {
+    const onStopped = jest.fn();
+    const onRunEnd = jest.fn();
+    const { result, sendMessages, streams, setStatus, loadMessages, abort, store, ready } = setup({
+      runs: { onStopped, onRunEnd },
+    });
+    await ready();
+    /** Someone else's turn got there first, so its end is read back rather than taken. */
+    setStatus({ active: true, streamId: conversationId, createdAt: 4000 });
+    sendMessages.mockResolvedValueOnce({
+      status: 'replaced',
+      conversationId,
+      streamId: conversationId,
+      generationCreatedAt: 4000,
+      generationProtocolVersion: 2,
+    });
+    act(() => {
+      result.current.contract.regenerate({
+        messageId: 'response-1',
+        parentMessageId: 'user-1',
+        isCreatedByUser: false,
+      });
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await settle();
+    expect(result.current.followed.isRunning).toBe(true);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
+
+    const theirs: TMessage = { ...user, messageId: 'user-2', parentMessageId: 'response-1' };
+    const stored = [user, reply('response-1', 'Hi'), theirs, reply('response-2', 'Done', 'user-2')];
+    let land: (messages: TMessage[]) => void = () => undefined;
+    loadMessages.mockReturnValue(
+      new Promise<TMessage[]>((resolve) => {
+        land = resolve;
+      }),
+    );
+    setStatus({ active: false });
+    act(() => streams[0].push(final(theirs, reply('response-2', 'Done', 'user-2'))));
+    await waitFor(() => expect(loadMessages).toHaveBeenCalledTimes(2));
+    await settle();
+
+    /** Busy for a send, which the chat would refuse, but with no run left to stop. */
+    expect(result.current.followed.status).toBe('ready');
+    expect(result.current.followed.canSend()).toBe(false);
+    expect(result.current.contract.isSubmitting).toBe(true);
+    expect(store.get(isSubmittingFamily(SIDE_PANE))).toBe(true);
+    expect(result.current.followed.isRunning).toBe(false);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(false);
+
+    await act(async () => {
+      await result.current.contract.stopGenerating();
+    });
+    expect(abort).not.toHaveBeenCalled();
+    expect(onStopped).not.toHaveBeenCalled();
+
+    await act(async () => land(stored));
+    await waitFor(() => expect(result.current.contract.isSubmitting).toBe(false));
+    expect(onStopped).not.toHaveBeenCalled();
+    expect(onRunEnd).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: 'completed', generationCreatedAt: 3000 }),
+    );
+    expect(ids(result.current.contract.getMessages())).toEqual(ids(stored));
+  });
+
+  it('offers no stop while a followed run that is over is read back, and takes no stop of it', async () => {
+    const onStopped = jest.fn();
+    const { result, streams, setStatus, loadMessages, abort, store, ready, rerender } = setup({
+      runs: { onStopped },
+    });
+    await ready();
+    setStatus({ active: true, streamId: conversationId, createdAt: 3000 });
+    rerender({ live: true });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    await settle();
+    expect(result.current.followed.isFollowing).toBe(true);
+    expect(result.current.followed.isRunning).toBe(true);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(true);
+
+    let land: (messages: TMessage[]) => void = () => undefined;
+    loadMessages.mockReturnValue(
+      new Promise<TMessage[]>((resolve) => {
+        land = resolve;
+      }),
+    );
+    setStatus({ active: false });
+    const theirs: TMessage = { ...user, messageId: 'user-2', parentMessageId: 'response-1' };
+    act(() => streams[0].push(final(theirs, reply('response-2', 'Done', 'user-2'))));
+    await waitFor(() => expect(loadMessages).toHaveBeenCalledTimes(2));
+    await settle();
+
+    expect(result.current.followed.isFollowing).toBe(true);
+    expect(result.current.contract.isSubmitting).toBe(true);
+    expect(result.current.followed.isRunning).toBe(false);
+    expect(store.get(showStopButtonByIndex(SIDE_PANE))).toBe(false);
+    await act(async () => {
+      await result.current.contract.stopGenerating();
+    });
+    expect(abort).not.toHaveBeenCalled();
+    expect(onStopped).not.toHaveBeenCalled();
+
+    await act(async () =>
+      land([user, reply('response-1', 'Hi'), theirs, reply('response-2', 'Done', 'user-2')]),
+    );
+    await waitFor(() => expect(result.current.contract.isSubmitting).toBe(false));
+    expect(onStopped).not.toHaveBeenCalled();
   });
 
   it('attaches again to a turn whose stream dropped, then takes the stored result', async () => {
@@ -1729,6 +1928,8 @@ describe('useDrivenContract', () => {
     /** The turn is over and nothing streams, but the list is about to be replaced. */
     expect(result.current.followed.status).toBe('ready');
     expect(result.current.followed.canSend()).toBe(false);
+    /** And the pane says so, rather than offering a send the chat would refuse. */
+    expect(result.current.contract.isSubmitting).toBe(true);
     let asked: unknown;
     act(() => {
       asked = result.current.contract.ask({ text: 'Too soon' });
@@ -1738,6 +1939,7 @@ describe('useDrivenContract', () => {
 
     await act(async () => land(stored));
     await waitFor(() => expect(result.current.followed.canSend()).toBe(true));
+    expect(result.current.contract.isSubmitting).toBe(false);
     expect(ids(result.current.contract.getMessages())).toEqual(ids(stored));
   });
 

@@ -199,9 +199,11 @@ test('mergeReports accepts RuntimeError and CompileError mutants as terminal (In
   assert.ok(statuses.includes('CompileError'));
 });
 
-test('the merge CLI reports a partial run, exits non-zero with a distinct message, and skips the legacy summary', () => {
+test('the merge CLI reports a partial run as incomplete, exits 0, and skips the legacy summary', () => {
   const plan = fixture();
   const directory = mkdtempSync(join(tmpdir(), 'quality-merge-'));
+  const outputs = join(directory, 'outputs');
+  writeFileSync(outputs, '');
   try {
     for (const index of [1, 2, 3]) {
       const shard = plan.shards.find((item) => item.index === index)!;
@@ -278,16 +280,23 @@ test('the merge CLI reports a partial run, exits non-zero with a distinct messag
         '--base',
         BASE,
       ],
-      { cwd: process.cwd(), encoding: 'utf8', timeout: 30000 },
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        timeout: 30000,
+        env: { ...process.env, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: '' },
+      },
     );
-    assert.notEqual(run.status, 0);
-    assert.match(run.stdout + run.stderr, new RegExp(BUDGET_INCOMPLETE_MESSAGE));
+    // Mutation results never gate a merge: running out of time is reported, not failed.
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, new RegExp(BUDGET_INCOMPLETE_MESSAGE));
     // A budget-incomplete run gets its own annotation and heading, distinct from a tool error or
-    // a low score, even though the gate outcome (non-zero exit) is the same either way.
+    // a low score.
     assert.match(
       run.stdout,
-      /::error title=Quality incomplete::execution budget reached \(1 of 8 mutants unfinished\)/,
+      /::warning title=Mutation incomplete::incomplete: execution budget reached \(1 of 8 mutants unfinished\)/,
     );
+    assert.equal(readFileSync(outputs, 'utf8'), 'status=partial\nplanned=8\ntotal=8\n');
     assert.match(run.stdout, /^## Incomplete: execution budget reached$/m);
     const output = 'coverage/changes/data-schemas/mutation';
     const findings = JSON.parse(readFileSync(join(output, 'findings.json'), 'utf8'));

@@ -3,6 +3,7 @@ import type { ConnectionProvider, ConnectionKind } from './connections';
 import type { CodeWorkspaceSelection } from '../code/workspace';
 import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
+import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
@@ -409,6 +410,14 @@ export interface Subscription {
   revision: number;
   /** Present while the server holds it turned off. */
   suspended?: SubscriptionSuspension;
+}
+
+/**
+ * The state of the grant each of the caller's subscriptions holds, by subscription id: what
+ * reading each grant alone would say. A subscription whose grant could not be read is absent.
+ */
+export interface SubscriptionGrantStates {
+  states: Record<string, RunGrantView['state']>;
 }
 
 export interface SubscriptionsResponse {

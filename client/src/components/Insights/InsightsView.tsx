@@ -7,6 +7,7 @@ import {
   FilterInput,
   InfoHoverCard,
   MultiSelect,
+  Radio,
   Spinner,
   TooltipAnchor,
 } from '@librechat/client';
@@ -23,14 +24,20 @@ import type {
   TInsightsUser,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import {
+  useInsightsQuery,
+  useGetStartupConfig,
+  useInsightsAccessQuery,
+  useInsightsConversationsQuery,
+} from '~/data-provider';
 import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
 import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
-import { useGetStartupConfig, useInsightsQuery } from '~/data-provider';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { LocalizedDateRangePicker } from '~/components/ui';
 import { getRollingDateRange } from './dateRange';
+import { insightsAvailable } from './available';
 import { cn } from '~/utils';
 
 type ShortcutRange = Exclude<InsightsRange, 'custom'>;
@@ -184,6 +191,17 @@ function Sparkline({
       }),
     [locale],
   );
+  /** The 24 hour range buckets by hour, so its points name the hour as well. */
+  const hourFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  );
 
   useEffect(
     () => () => {
@@ -297,7 +315,10 @@ function Sparkline({
   const tooltipRatio = Math.max(0.14, Math.min(0.86, xRatio));
   const usePixelTransforms = bounds != null && bounds.width > 0 && bounds.height > 0;
   const formattedActiveDate = activePoint
-    ? formatDateWithFormatter(activePoint.date, formatter)
+    ? formatDateWithFormatter(
+        activePoint.date,
+        activePoint.date.includes('T') ? hourFormatter : formatter,
+      )
     : '';
 
   return (
@@ -773,18 +794,20 @@ export default function InsightsView() {
   const [pendingAgentIds, setPendingAgentIds] = useState<string[] | null>(null);
   const dateRangeSelectionTimeout = useRef<number>();
   const isSmallScreen = useDrawerViewport();
-  const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
+  const insightsFeatureEnabled = insightsAvailable(startupConfig, user?.role);
   const selectedAgentIds = useMemo(
     () => [...new Set(urlSearchParams.getAll('agentIds').filter(Boolean))].sort(),
     [urlSearchParams],
   );
+  const access = useInsightsAccessQuery(user?.id, { enabled: !!user && insightsFeatureEnabled });
+  /** A viewer who may read the whole deployment chooses between it and the agents. */
+  const canReadAll = access.data?.scopes?.includes('all') === true;
+  const scope = canReadAll && urlSearchParams.get('scope') !== 'agents' ? 'all' : 'agents';
   const insightsParams = useMemo<TInsightsParams>(() => {
     const params: TInsightsParams = {
-      page,
-      pageSize: 10,
-      search,
+      scope,
       timeZone,
-      ...(selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
+      ...(scope === 'agents' && selectedAgentIds.length > 0 ? { agentIds: selectedAgentIds } : {}),
     };
     if (customDateRange) {
       return {
@@ -795,15 +818,19 @@ export default function InsightsView() {
       };
     }
     return { ...params, range };
-  }, [customDateRange, page, range, search, selectedAgentIds, timeZone]);
+  }, [customDateRange, range, scope, selectedAgentIds, timeZone]);
   const displayDateRange = useMemo(
     () => customDateRange ?? getShortcutDateRange(range),
     [customDateRange, range],
   );
   const insights = useInsightsQuery(insightsParams, {
-    enabled: !!user && insightsFeatureEnabled,
+    enabled: !!user && insightsFeatureEnabled && access.isFetched,
     retry: false,
   });
+  const latest = useInsightsConversationsQuery(
+    { ...insightsParams, page, pageSize: 10, search },
+    { enabled: !!user && insightsFeatureEnabled && insights.isSuccess, retry: false },
+  );
   const data = insights.data;
   const insightsStatus = responseStatus(insights.error);
   const isRecoveringAgentFilters = shouldRecoverAgentFilters(insightsStatus, selectedAgentIds);
@@ -871,25 +898,25 @@ export default function InsightsView() {
         title: localize('com_insights_total_conversations'),
         description: localize('com_insights_conversations_definition'),
         value: data.summary.totalConversations,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.conversations })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.conversations })),
       },
       {
         id: 'users',
         title: localize('com_insights_total_users'),
         value: data.summary.totalUsers,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.users })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.users })),
       },
       {
         id: 'messages',
         title: localize('com_insights_messages'),
         value: data.summary.totalMessages,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.messages })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.messages })),
       },
       {
         id: 'tokens',
         title: localize('com_insights_total_tokens'),
         value: data.summary.totalTokens,
-        sparkline: data.daily.map((row) => ({ date: row.date, value: row.totalTokens })),
+        sparkline: data.timeline.map((row) => ({ date: row.date, value: row.totalTokens })),
       },
     ];
   }, [data, localize]);
@@ -963,7 +990,29 @@ export default function InsightsView() {
           <h1 className="text-base font-semibold">{localize('com_insights_title')}</h1>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2 md:flex-nowrap">
-          {data && (
+          {canReadAll && (
+            <Radio
+              size="sm"
+              value={scope}
+              onChange={(value) => {
+                const nextParams = new URLSearchParams(urlSearchParams);
+                nextParams.delete('agentIds');
+                if (value === 'agents') {
+                  nextParams.set('scope', 'agents');
+                } else {
+                  nextParams.delete('scope');
+                }
+                setUrlSearchParams(nextParams, { replace: true });
+                setPage(1);
+              }}
+              aria-label={localize('com_insights_scope')}
+              options={[
+                { value: 'all', label: localize('com_insights_scope_all') },
+                { value: 'agents', label: localize('com_insights_scope_agents') },
+              ]}
+            />
+          )}
+          {data && scope === 'agents' && (
             <MultiSelect
               placeholder={localize('com_ui_agents')}
               items={agentItems}
@@ -1112,18 +1161,31 @@ export default function InsightsView() {
                 <TopUsersTable rows={data.topUsers} localize={localize} locale={locale} />
                 <ChurnedUsersTable rows={data.churnedUsers} localize={localize} locale={locale} />
               </div>
-              <LatestConversations
-                rows={data.latest.conversations}
-                search={searchInput}
-                activeSearch={search}
-                page={data.latest.page}
-                pages={data.latest.pages}
-                isFetching={insights.isFetching}
-                setPage={setPage}
-                setSearch={setSearchInput}
-                localize={localize}
-                locale={locale}
-              />
+              {latest.data && (
+                <LatestConversations
+                  rows={latest.data.conversations}
+                  search={searchInput}
+                  activeSearch={search}
+                  page={latest.data.page}
+                  pages={latest.data.pages}
+                  isFetching={latest.isFetching}
+                  setPage={setPage}
+                  setSearch={setSearchInput}
+                  localize={localize}
+                  locale={locale}
+                />
+              )}
+              {/* A failed refresh keeps the last rows on screen, so the failure shows beside
+                them as well as in their place. */}
+              {latest.isError && (
+                <Panel className="flex items-center gap-2">
+                  <AlertCircle className="text-status-error size-4" />
+                  <span className="text-sm">{localize('com_insights_load_error')}</span>
+                </Panel>
+              )}
+              {!latest.data && !latest.isError && (
+                <LoadingState message={localize('com_insights_loading')} />
+              )}
             </>
           )}
         </div>

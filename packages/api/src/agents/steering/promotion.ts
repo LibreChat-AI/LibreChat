@@ -1,17 +1,23 @@
 import { Types } from 'mongoose';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
+  Constants,
   ContentTypes,
   isAgentsEndpoint,
   isEphemeralAgentId,
+  isRetiredEndpoint,
   getPromotedSteerRequestId,
 } from 'librechat-data-provider';
+import type {
+  AgentQueuedTurnMethods,
+  AgentQueuedTurnRecord,
+  AgentQueuedTurnEphemeralRun,
+} from '@librechat/data-schemas';
 import type {
   TPendingSteer,
   TPromotedSteer,
   TAgentQueuedTurnFileRef,
 } from 'librechat-data-provider';
-import type { AgentQueuedTurnMethods, AgentQueuedTurnRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem, SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { SteeringLifecycle, SteerContentView } from '~/stream/SteeringLifecycle';
 import type { AgentQueuedTurnLifecycle, PromotedSteerHandoff } from '../queuedTurns';
@@ -25,6 +31,7 @@ import { toSteerFileRef } from './refs';
 interface PromotionConversation {
   agent_id?: string;
   endpoint?: string;
+  endpointType?: string;
   tenantId?: string;
 }
 
@@ -71,6 +78,9 @@ export interface SteerPromotionInput {
   completed: boolean;
   /** The server, not the user or the model, ended this run. */
   interrupted?: boolean;
+  /** A model-only run's settings, which its promoted turns replay. Without it
+   * a model-only chat's steers stay on the tab-local path. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 }
 
 export interface SteerPromotionResult {
@@ -85,6 +95,7 @@ type PromotionTarget = {
   parentMessageId: string;
   /** Absent only when the lineage joined was opened by a root admission. */
   expectedPredecessorCreatedAt?: number;
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 };
 
 function appliedSteerIds(content: SteerContentView): Set<string> {
@@ -138,22 +149,22 @@ async function resolveTarget(
       generationCreatedAt: input.claim.createdAt,
     }),
   ]);
-  const agentId = conversation?.agent_id;
   if (
     conversation == null ||
     (user.tenantId == null
       ? conversation.tenantId != null
-      : conversation.tenantId !== user.tenantId) ||
-    !isAgentsEndpoint(conversation.endpoint) ||
-    typeof agentId !== 'string' ||
-    isEphemeralAgentId(agentId)
+      : conversation.tenantId !== user.tenantId)
   ) {
+    return null;
+  }
+  const run = runOf(conversation, input.ephemeralRun);
+  if (run == null) {
     return null;
   }
   if (lineage == null) {
     return {
       scope,
-      agentId,
+      ...run,
       parentMessageId: input.responseMessageId,
       expectedPredecessorCreatedAt: input.claim.createdAt,
     };
@@ -173,7 +184,26 @@ async function resolveTarget(
   }
   /** The lineage's own pair, exactly: a root lineage has no epoch, and giving
    * the promoted turn one would put it in a lineage of its own again. */
-  return { scope, agentId, ...lineage };
+  return { scope, ...run, ...lineage };
+}
+
+/** What a promoted turn runs: the conversation's saved agent, or in a model-only
+ * chat the ended run's own settings. */
+function runOf(
+  conversation: PromotionConversation,
+  ephemeralRun: AgentQueuedTurnEphemeralRun | undefined,
+): Pick<PromotionTarget, 'agentId' | 'ephemeralRun'> | null {
+  const { endpoint, endpointType, agent_id: agentId } = conversation;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return null;
+  }
+  if (isAgentsEndpoint(endpoint)) {
+    return typeof agentId === 'string' && !isEphemeralAgentId(agentId) ? { agentId } : null;
+  }
+  if (endpoint == null || ephemeralRun == null) {
+    return null;
+  }
+  return { agentId: Constants.EPHEMERAL_AGENT_ID as string, ephemeralRun };
 }
 
 /** Retires a row whose steer the job store did not hand over. Nothing was
@@ -255,6 +285,7 @@ async function promoteOne(
       clientSteerId: item.clientSteerId,
       generationCreatedAt: input.claim.createdAt,
     },
+    ...(target.ephemeralRun != null && { ephemeralRun: target.ephemeralRun }),
   };
   const { turn } = await deps.methods.enqueueAgentQueuedTurn({
     ...enqueueInput,
@@ -467,6 +498,7 @@ export async function promoteInterruptedSteers(
           responseMessageId,
           completed: false,
           interrupted: true,
+          ...(target.ephemeralRun != null && { ephemeralRun: target.ephemeralRun }),
         },
         deps,
       );

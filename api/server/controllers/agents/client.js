@@ -81,6 +81,8 @@ const {
   resolveAttachedCodeApprovalMode,
   resolvePersistedCodeApprovalMode,
   getCodeApprovalPreservedFields,
+  createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
   markNativeCodeToolApprovalRequests,
   markToolApprovalAllowAlways,
   resolveRunToolApprovalAllows,
@@ -213,6 +215,7 @@ const {
   attachSubagentContent,
   getDynamicToolContexts,
   getSafeErrorMetadata,
+  fixedPauseExecution,
   createInitializedAgentContextFingerprint,
   getTemporalAgentInstructions,
   createSkillContentDigest,
@@ -238,6 +241,8 @@ const {
   hasEntityEmbeddings,
   restoreGoogleThoughtSignatures,
   getGoogleHistoryFormatOptions,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } = require('@librechat/api');
 const {
   Run,
@@ -1005,7 +1010,11 @@ class AgentClient extends BaseClient {
       getReqData: (data = {}) => {
         getReqData?.(data);
         if (data.userMessagePromise instanceof Promise) {
-          store.registerParentPersistence(subagentTasks.scopeId, data.userMessagePromise);
+          store.registerParentPersistence(
+            subagentTasks.scopeId,
+            data.userMessagePromise,
+            this.options.req?.resolvedConversation,
+          );
         }
       },
     });
@@ -2009,6 +2018,7 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         options.req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
       ),
+      codeApprovalModeSince: getCodeApprovalModeSince(this),
     };
   }
 
@@ -2355,6 +2365,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      omit: excludeAssistantPrefix,
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
@@ -4089,6 +4100,7 @@ class AgentClient extends BaseClient {
     }
     const pauseProjection = {
       expectedCreatedAt: this.jobCreatedAt,
+      ...fixedPauseExecution(staged.streamId, this.providerExecutionId),
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
@@ -4990,6 +5002,11 @@ class AgentClient extends BaseClient {
           requestBody: config.configurable.requestBody,
           promptClock: this.options.req,
           codeApprovalMode,
+          liveCodeApprovalMode: createConversationCodeApprovalModeSource({
+            follows: showsApprovalCard(this.options.req),
+            run: this,
+            read: db.getConvoCodeApprovalMode,
+          }),
           user: createSafeUser(this.options.req?.user),
           traceContext: buildTraceContext(this.options),
           tenantId: resolveRequestTenantId(this.options.req ?? {}),
@@ -5012,6 +5029,7 @@ class AgentClient extends BaseClient {
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
           watch: this.options.watch,
+          sessionReads: this.options.sessionReads,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5145,6 +5163,7 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        run,
       });
       completionContent = contentBeforeReshape;
     } catch (err) {
@@ -5208,6 +5227,8 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        const protection = settleAssistantPrefix(run, err, this.metadata);
+        this.metadata = protection.fields;
         const videoError = resolveGoogleVideoError({
           error: err,
           provider: this.options.agent?.provider,
@@ -5217,6 +5238,7 @@ class AgentClient extends BaseClient {
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
             videoError ??
+            protection.notice ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',
@@ -5341,6 +5363,7 @@ class AgentClient extends BaseClient {
     invokedSkills,
     activityPhaseSnapshot,
     compactionSemanticIndex,
+    followsCodeApprovalMode = false,
   }) {
     restoreAuthoredSkills(
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
@@ -5822,6 +5845,11 @@ class AgentClient extends BaseClient {
         requestBody: config.configurable.requestBody,
         promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
+        liveCodeApprovalMode: createConversationCodeApprovalModeSource({
+          follows: followsCodeApprovalMode,
+          run: this,
+          read: db.getConvoCodeApprovalMode,
+        }),
         user: createSafeUser(this.options.req?.user),
         traceContext: buildTraceContext(this.options),
         tenantId: resolveRequestTenantId(this.options.req ?? {}),
@@ -5836,6 +5864,7 @@ class AgentClient extends BaseClient {
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
         watch: this.options.watch,
+        sessionReads: this.options.sessionReads,
       });
 
       if (!run) {

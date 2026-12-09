@@ -49,7 +49,6 @@ export * from './mcp/catalog/store';
 export * from './mcp/catalog/recovery';
 export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
-export * from './mcp/assistants';
 export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
@@ -68,6 +67,7 @@ export type { EncodingName } from './utils/tokenizer';
 export * from './db/connect';
 export * from './db/utils';
 export * from './db/migration';
+export * from './db/meiliRetention';
 /* HTML */
 export * from './html';
 /* OAuth */
@@ -92,8 +92,6 @@ export * from './memory';
 export * from './modelSpecs';
 /* Agents */
 export * from './agents';
-/* Assistants */
-export * from './assistants';
 /* Actions */
 export * from './actions';
 /* Prompts */
@@ -171,6 +169,14 @@ export * from './mcp/approval';
 
 export { createChannelStorageConfigReader } from './channels/config';
 export * from './channels/service';
+export * from './channels/discord/client';
+export * from './channels/discord/runtime';
+export * from './channels/discord/ingress';
+export * from './channels/discord/execution';
+export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
+export { createDiscordAskOwner } from './channels/discord/commandAuthority';
+export * from './channels/discord/browser';
+export * from './channels/discord/personal';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';

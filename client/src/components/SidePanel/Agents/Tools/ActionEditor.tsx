@@ -16,8 +16,8 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type { ActionAuthForm } from '~/common';
-import ActionsAuth from '~/components/SidePanel/Builder/ActionsAuth';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import ActionsAuth from '~/components/SidePanel/Agents/ActionsAuth';
 import { useDeleteAgentAction } from '~/data-provider';
 import { isEphemeralAgent } from '~/common';
 import ActionsInput from '../ActionsInput';
@@ -43,7 +43,7 @@ export default function ActionEditor({
   const deleteAgentAction = useDeleteAgentAction({
     onSuccess: () => {
       showToast({
-        message: localize('com_assistants_delete_actions_success'),
+        message: localize('com_ui_delete_action_success'),
         status: 'success',
       });
       onDeleted?.();
@@ -51,7 +51,7 @@ export default function ActionEditor({
     },
     onError(error) {
       showToast({
-        message: (error as Error).message ?? localize('com_assistants_delete_actions_error'),
+        message: (error as Error).message ?? localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },

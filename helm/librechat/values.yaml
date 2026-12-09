@@ -86,7 +86,6 @@ librechat:
   #      # Endpoint-level configuration
   #      titleModel: "gpt-4o"
   #      plugins: true
-  #      assistants: true
   #      groups:
   #           Group-level configuration
   #         - group: "my-resource-sweden"
@@ -94,7 +93,6 @@ librechat:
   #           instanceName: "my-resource-sweden"
   #           deploymentName: gpt-4-1106-preview
   #           version: "2024-03-01-preview"
-  #           assistants: true
   #           # Model-level configuration
   #           models:
   #             gpt-4o: true
@@ -152,6 +150,15 @@ serviceAccount:
   # The name of the service account to use.
   # If not set and create is true, a name is generated using the fullname template
   name: ""
+
+# Seconds Kubernetes waits after SIGTERM before it kills the LibreChat container. On SIGTERM
+# LibreChat stops admitting work, waits for in-flight provider streams to drain, then claims and
+# finalizes the remaining runs (promoting their queued steers) and force-exits itself after 60 s.
+# Keep this above that 60 s budget: a pod killed first leaves its runs unclaimed until the stale
+# reap (about 20 minutes with Redis) and loses queued steers without Redis. A preStop hook set in
+# `lifecycle` runs before SIGTERM and counts against this value, so add its duration on top.
+# Set to null to use the Kubernetes default (30 s).
+terminationGracePeriodSeconds: 75
 
 lifecycle: {}
 # # base for adding a custom banner // see https://github.com/LibreChat-AI/LibreChat/pull/3952 for an example

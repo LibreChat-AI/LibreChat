@@ -1,5 +1,11 @@
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import type { Subscriptions, InstallState, Connections, Watches } from '@librechat/data-schemas';
+import type {
+  Subscriptions,
+  InstallState,
+  Connections,
+  EventStops,
+  Watches,
+} from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { Inbound, Lifecycle, Source, Verdict } from './provider';
@@ -71,6 +77,7 @@ export interface Received {
 
 export interface ReceiveDeps {
   connections: Pick<Connections, 'resolve' | 'record'>;
+  stops?: Pick<EventStops, 'covers'>;
   /**
    * Ends the running turns of an item a person asked to stop (`createCancel`). Absent, such an
    * event is acknowledged and starts nothing.
@@ -307,11 +314,25 @@ export function createReceive(deps: ReceiveDeps) {
           if (occurrence.stop !== true) continue;
           await cancel(connection, occurrence, source, {
             identity: delivery.key ?? delivery.digest,
-            expiresAt: new Date(now() + (settings.keepMs ?? retentionMs(undefined))),
+            // Keep coverage at least as long as a delivery at the signed cutoff
+            // could still pass admission, even when Linear's clock leads ours.
+            expiresAt: new Date(
+              Math.max(now(), occurrence.occurredAt) + (settings.keepMs ?? retentionMs(undefined)),
+            ),
           });
         }
       }
-      const occurrences = outcome.value.filter((occurrence) => occurrence.stop !== true);
+      const occurrences: Occurrence[] = [];
+      for (const occurrence of outcome.value) {
+        if (occurrence.stop === true) continue;
+        if (
+          occurrence.item.provider === 'linear' &&
+          occurrence.item.kind === 'session' &&
+          (await deps.stops?.covers(connection, itemKey(occurrence.item), occurrence.occurredAt))
+        )
+          continue;
+        occurrences.push(occurrence);
+      }
       if (occurrences.length === 0) {
         return reply(accepted, { code: 'stopped' });
       }

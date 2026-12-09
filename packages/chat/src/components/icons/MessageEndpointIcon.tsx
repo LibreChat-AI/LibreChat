@@ -1,14 +1,7 @@
 import { memo, useMemo } from 'react';
 import { Feather } from 'lucide-react';
-import { EModelEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
-import {
-  cn,
-  pxToRem,
-  useImageLoad,
-  AssistantIcon,
-  TooltipAnchor,
-  ProviderAvatar,
-} from '@librechat/client';
+import { EModelEndpoint } from 'librechat-data-provider';
+import { cn, pxToRem, useImageLoad, TooltipAnchor, ProviderAvatar } from '@librechat/client';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { IconProps } from './types';
 import { resolveProviderIcon, resolveFallbackProvider } from '../../core/icons';
@@ -20,13 +13,10 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
     endpoint,
     size = 30,
     model = '',
-    assistantName,
     agentName,
     endpointsConfig,
   } = props;
-  const isAssistant = isAssistantsEndpoint(endpoint);
   const isAgent = endpoint === EModelEndpoint.agents;
-  const isEntity = isAssistant || isAgent;
 
   const { provider, imageURL } = useMemo(
     () => resolveProviderIcon({ endpoint, iconURL, endpointsConfig }),
@@ -39,49 +29,14 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
     [provider, imageURL, endpoint, endpointsConfig, iconURL],
   );
 
-  const entityImage = useImageLoad(isEntity ? iconURL : null);
-  const endpointImage = useImageLoad(!isEntity ? imageURL : null);
+  const entityImage = useImageLoad(isAgent ? iconURL : null);
+  const endpointImage = useImageLoad(!isAgent ? imageURL : null);
 
   const errorBadge = error === true && (
     <span className="border-surface-primary bg-status-error-strong text-text-on-status text-3xs absolute inset-e-0 top-[1.25rem] -me-2 flex h-3 w-3 items-center justify-center rounded-full border">
       !
     </span>
   );
-
-  if (isAssistant) {
-    const label = assistantName?.trim() ?? '';
-    if (entityImage.showImage && entityImage.src != null) {
-      return (
-        <div className="relative flex h-6 max-h-full w-6 max-w-full shrink-0 items-center justify-center overflow-hidden rounded-full">
-          <TooltipAnchor
-            description={label}
-            className={cn('h-full w-full overflow-hidden', props.className ?? '')}
-          >
-            <img
-              key={entityImage.src}
-              ref={entityImage.imgRef}
-              className="avatar-stroke h-full w-full rounded-full object-cover"
-              src={entityImage.src}
-              alt={label}
-              aria-hidden={label === '' ? true : undefined}
-              onLoad={entityImage.onLoad}
-              onError={entityImage.onError}
-            />
-          </TooltipAnchor>
-        </div>
-      );
-    }
-    return (
-      <div className="h-6 max-h-full w-6 max-w-full shrink-0">
-        <div
-          className="avatar-stroke flex h-full w-full items-center justify-center overflow-hidden rounded-full"
-          aria-hidden="true"
-        >
-          <AssistantIcon tone="tertiary" />
-        </div>
-      </div>
-    );
-  }
 
   if (isAgent) {
     const label = agentName?.trim() ?? '';

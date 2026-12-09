@@ -4,6 +4,7 @@ import { agentFadingContextDefinition } from './fading';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -157,9 +158,6 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: [{ type: mongoose.Schema.Types.Mixed }],
       default: undefined,
       meiliIndex: true,
-    },
-    thread_id: {
-      type: String,
     },
     /* frontend components */
     iconURL: {
@@ -494,5 +492,8 @@ messageSchema.index(
 
 // index for MeiliSearch sync operations
 messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+// Tenant and owner are equality prefixes of the session event page.
+messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });
 
 export default messageSchema;

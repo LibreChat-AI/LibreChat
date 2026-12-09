@@ -530,8 +530,7 @@ export interface AppConfigServiceDeps {
    */
   overrideEnvAllowlist?: string;
   /**
-   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) and the
-   * Azure Assistants switch derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
+   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
    * Off, those overrides stay inert, as before.
    */
   rederiveEndpoints?: boolean;
@@ -720,7 +719,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   reloadBaseConfig: () => Promise<ConfigLoadResult>;
   /** The TTL in ms this service caches per-principal merged configs for. */
   overrideCacheTtl: number;
-  /** Whether this service derives Azure groups, Vertex AI and Azure Assistants again. */
+  /** Whether this service derives Azure groups and Vertex AI again. */
   rederiveEndpoints: boolean;
 } {
   const {

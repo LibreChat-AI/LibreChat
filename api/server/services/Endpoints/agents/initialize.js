@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
+  createSessionReadTools,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
   resolveAdmittedCodeEnvironmentDecision,
@@ -69,6 +70,7 @@ const {
   hasEntityEmbeddings,
   isStableContextEnabled,
   AgentNotFoundError,
+  admitResolvedAgent,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -258,6 +260,7 @@ const initializeClientWithProvider = async ({
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
   isResume,
+  admitAgent,
 }) => {
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
@@ -389,6 +392,7 @@ const initializeClientWithProvider = async ({
       if (!primaryAgent) {
         throw new AgentNotFoundError();
       }
+      await admitResolvedAgent(primaryAgent, admitAgent);
 
       const validationResult = await validateAgentModel({
         req,
@@ -2176,6 +2180,7 @@ const initializeClientWithProvider = async ({
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFileBindings.session,
+    sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
     watch: await resolveWatchTools({ user: req.user, agentId: primaryConfig.id, conversationId }),
     sdkFiles: createChatSdkFileSession({
       audit: (event) => logger.warn('[agents:sdk-files]', event),

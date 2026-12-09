@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
+import { openMemoriesSettings } from './ui-scale.helpers';
 import { openPanel } from './panels';
 
 const LONG_NAME = 'Aleksandra Wiśniewska-Kowalczyk';
@@ -284,7 +285,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await expect(fallbackMenu.getByRole('note')).toHaveText('USER');
   });
 
-  test('memories cards cap long agent badges and UsageRing keeps over-100% text inside the ring @scenario:memories-card-and-usage-ring', async ({
+  test('memories cards cap long agent badges and the usage row stays inside the tab over 100% @scenario:memories-card-and-usage-ring', async ({
     page,
   }) => {
     await patchConfig(page, { interface: { memories: true } });
@@ -328,44 +329,19 @@ test.describe('narrow sharing, account, and memories controls', () => {
     });
 
     await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-    await openPanel(page, 'memories', 'Memories');
+    await openMemoriesSettings(page);
 
-    const ring = page.locator('[role="img"][aria-label*="142%"]').first();
-    await expect(ring).toBeVisible({ timeout: 10_000 });
-    await expect(ring).toContainText('99%+');
-    expect(await ring.getAttribute('aria-label')).toContain('1,420');
-    expect(await ring.getAttribute('aria-label')).toContain('1,000');
-
-    const ringMetrics = await ring.evaluate((node) => {
-      const circles = node.querySelectorAll('circle');
-      const circle = circles[0];
-      const progressCircle = circles[1];
-      const span = node.querySelector('span');
-      const ringBox = node.getBoundingClientRect();
-      const spanBox = span?.getBoundingClientRect();
-      const r = Number(circle?.getAttribute('r') || 12);
-      const sw = Number(circle?.getAttribute('stroke-width') || 2.5);
-      const scale = ringBox.width / 32;
-      return {
-        innerDiameterPx: 2 * (r - sw / 2) * scale,
-        textWidthPx: spanBox?.width ?? 0,
-        truncated: span ? span.scrollWidth > span.clientWidth : true,
-        transitionProperty: progressCircle
-          ? getComputedStyle(progressCircle).transitionProperty
-          : '',
-      };
+    const usage = page.getByTestId('memory-usage-value');
+    await expect(usage).toBeVisible({ timeout: 10_000 });
+    await expect(usage).toHaveText('1,420 / 1,000 tokens used');
+    await expect(usage).toHaveClass(/text-status-error/);
+    const bar = page.getByRole('progressbar', { name: 'Usage' });
+    await expect(bar).toBeVisible();
+    const fits = await bar.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.right <= document.documentElement.clientWidth && box.width > 0;
     });
-    expect(ringMetrics.truncated).toBe(false);
-    expect(ringMetrics.textWidthPx).toBeLessThanOrEqual(ringMetrics.innerDiameterPx);
-    expect(ringMetrics.transitionProperty).toBe('stroke-dashoffset');
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reducedRingTransition = await ring.evaluate((node) => {
-      const progressCircle = node.querySelectorAll('circle')[1];
-      return progressCircle ? getComputedStyle(progressCircle).transitionProperty : '';
-    });
-    expect(reducedRingTransition).toBe('none');
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    expect(fits).toBe(true);
 
     const longCard = page
       .locator('.group')

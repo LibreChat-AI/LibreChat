@@ -112,6 +112,6 @@ export type { GenerationSettledSource, GenerationSettledWaitOptions } from './se
 
 export type { GenerationSettlementState } from './interfaces/IJobStore';
 
-export { buildGenerationStartedResponse } from './metadata';
+export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';

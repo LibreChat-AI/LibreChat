@@ -1,0 +1,91 @@
+const mongoose = require('mongoose');
+const {
+  decryptCredential,
+  createDiscordIngressRuntime,
+  createDiscordBrowserConsent,
+  createDiscordPersonalLinks,
+  createDiscordProviderFactory,
+  createDiscordAgentAccess,
+  createDiscordAskOwner,
+  createDiscordExecutionRuntime,
+  GenerationJobManager,
+  createProxyAwareFetch,
+  createDiscordManagementSettingsReader,
+} = require('@librechat/api');
+const {
+  createDiscordApplicationLookup,
+  createDiscordApplicationStorage,
+  createDiscordGuildStorage,
+  createDiscordAdmissionLookup,
+  createDiscordAckMarker,
+  createDiscordBindingStorage,
+  createDiscordConsentStorage,
+  createDiscordEffectStorage,
+  createDiscordWebhookPause,
+  logger,
+  createDiscordInboxStorage,
+} = require('@librechat/data-schemas');
+const { getAppConfig } = require('~/server/services/Config');
+
+const db = require('~/models');
+const { dispatchAgentTrigger } = require('./Agents/triggers');
+const readSettings = createDiscordManagementSettingsReader({ readAppConfig: getAppConfig });
+const common = {
+  admission: createDiscordAdmissionLookup(mongoose),
+  security: createDiscordApplicationLookup(mongoose),
+  serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
+  slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
+  credentialKey: () => process.env.CREDS_KEY,
+};
+const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
+const bindings = createDiscordBindingStorage(mongoose);
+const consent = createDiscordConsentStorage(mongoose);
+module.exports = {
+  personal: createDiscordPersonalLinks({
+    applications: createDiscordApplicationStorage(mongoose),
+    guilds: createDiscordGuildStorage(mongoose),
+    bindings,
+    consent,
+    readSettings,
+    canUse: access,
+    decrypt: decryptCredential,
+    provider: createDiscordProviderFactory({
+      publicBaseUrl: process.env.DOMAIN_SERVER,
+      fetch: createProxyAwareFetch(),
+    }),
+  }),
+  browser: createDiscordBrowserConsent({
+    ...common,
+    readSettings,
+    consent,
+    bindings,
+    canUse: access,
+  }),
+  ...createDiscordIngressRuntime({
+    ...common,
+    askOwner: createDiscordAskOwner({ ...common, bindings, consent, canUse: access }),
+    readSettings,
+    markFlushed: createDiscordAckMarker(mongoose),
+    inbox: createDiscordInboxStorage.bind(null, mongoose),
+  }),
+  work: createDiscordExecutionRuntime({
+    ...common,
+    readAppConfig: getAppConfig,
+    effects: createDiscordEffectStorage.bind(null, mongoose),
+    generation: {
+      dispatch: dispatchAgentTrigger,
+      resume: GenerationJobManager.getResumeState.bind(GenerationJobManager),
+      job: GenerationJobManager.getJob.bind(GenerationJobManager),
+      stop: GenerationJobManager.abortJob.bind(GenerationJobManager),
+      message: db.getMessage,
+    },
+    consent,
+    bindings,
+    pause: createDiscordWebhookPause(mongoose),
+    access: db,
+    findUser: db.findUser,
+    fetch: createProxyAwareFetch(),
+    webBase: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER,
+    logger,
+  }),
+};

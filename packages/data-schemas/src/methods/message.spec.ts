@@ -776,18 +776,23 @@ describe('Message Operations', () => {
     expect(await Message.countDocuments(scope)).toBe(0);
   });
 
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-    'refuses deletion on %s before changing the message tree',
-    async (endpoint) => {
-      const scope = { user: 'owner', conversationId: uuidv4() };
-      await mongoose.models.Conversation.create({ ...scope, endpoint });
-      const row = await Message.create({ ...scope, messageId: 'protected' });
-      await expect(
-        createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
-      ).resolves.toBe('assistants_history_locked');
-      expect(await Message.exists({ _id: row._id })).toBeTruthy();
-    },
-  );
+  it.each([
+    { conversation: { endpoint: 'assistants', endpointType: EModelEndpoint.openAI } },
+    { conversation: { endpointType: 'azureAssistants' } },
+    { message: { endpoint: 'assistants' } },
+  ])('refuses deletion on archived history: %j', async ({ conversation, message }) => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.openAI,
+      ...conversation,
+    });
+    const row = await Message.create({ ...scope, ...message, messageId: 'protected' });
+    await expect(
+      createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
+    ).resolves.toBe('assistants_history_locked');
+    expect(await Message.exists({ _id: row._id })).toBeTruthy();
+  });
 
   it.each([
     { agentEventActor: { checkpoint: { checkpointId: 'active' } } },
@@ -4067,6 +4072,36 @@ describe('Message Operations', () => {
       expect(messages).toHaveLength(2);
       expect(messages[0].text).toBe('First message');
       expect(messages[1].text).toBe('Second message');
+    });
+
+    it('loads a history longer than the default first batch in one round trip', async () => {
+      /* The driver's first batch holds 101 rows, so every chat longer than that cost an
+         extra getMore round trip even though the whole history is always read. */
+      const conversationId = uuidv4();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Message.collection.insertMany(
+        Array.from({ length: 150 }, (_, i) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: `Message ${i}`,
+          isCreatedByUser: i % 2 === 0,
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const messages = await getMessages({ conversationId, user: 'user123' });
+      await db.command({ profile: 0 });
+      const getMores = await db
+        .collection('system.profile')
+        .countDocuments({ ns: `${db.databaseName}.messages`, op: 'getmore' });
+      await db.collection('system.profile').drop();
+
+      expect(messages).toHaveLength(150);
+      expect(getMores).toBe(0);
     });
   });
 

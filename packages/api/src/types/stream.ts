@@ -1,5 +1,6 @@
 import type {
   IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
@@ -50,6 +51,9 @@ export interface GenerationJobMetadata {
   /** Exact normalized MCP placeholder identity for this turn. Persisted so HITL
    * resume does not reconstruct a different parent or overridden conversation. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
   /** Authorized first insert for a subscription delivery, absent on legacy jobs. */
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
@@ -109,6 +113,8 @@ export interface GenerationJobMetadata {
    * occurrence attached to the exact generation that owns it. */
   scheduleId?: string;
   scheduledFor?: string;
+  /** Server-only authority for this occurrence’s fixed destination. */
+  fixedScheduleToken?: string;
   scheduleConfigRevision?: number;
   scheduleManual?: boolean;
   /** Original schedule root for a legacy completion, never occurrence bookkeeping. */
@@ -140,6 +146,8 @@ export interface GenerationJobMetadata {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
   /** See `SerializableJobData.preemptCapable`. */
   preemptCapable?: boolean;
   /** See `SerializableJobData.steerQuotesCapable`. */

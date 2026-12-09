@@ -17,6 +17,33 @@ jest.mock('../Content', () =>
   ),
 );
 
+/**
+ * jsdom runs no CSS, so every `getAnimations()` call hands Headless UI one pending transition
+ * that finishes only when the test drains it.
+ */
+function fakeTransitions() {
+  const resolvers: Array<() => void> = [];
+  const originalCSSTransition = (globalThis as Record<string, unknown>).CSSTransition;
+  const originalGetAnimations = Element.prototype.getAnimations;
+  class FakeCSSTransition {
+    finished: Promise<void>;
+    constructor() {
+      this.finished = new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+    }
+  }
+  (globalThis as Record<string, unknown>).CSSTransition = FakeCSSTransition;
+  Element.prototype.getAnimations = () => [new FakeCSSTransition() as unknown as Animation];
+  return {
+    drain: () => resolvers.splice(0).forEach((resolve) => resolve()),
+    restore: () => {
+      (globalThis as Record<string, unknown>).CSSTransition = originalCSSTransition;
+      Element.prototype.getAnimations = originalGetAnimations;
+    },
+  };
+}
+
 describe('SettingsDialog', () => {
   it('renders the General tab by default with its sections', () => {
     render(<SettingsDialog open onOpenChange={jest.fn()} />);
@@ -39,20 +66,7 @@ describe('SettingsDialog', () => {
   });
 
   it('applies explicit, reduced-motion-safe enter and leave transitions on scrim and panel', async () => {
-    const resolvers: Array<() => void> = [];
-    const originalCSSTransition = (globalThis as Record<string, unknown>).CSSTransition;
-    const originalGetAnimations = Element.prototype.getAnimations;
-    class FakeCSSTransition {
-      finished: Promise<void>;
-      constructor() {
-        this.finished = new Promise<void>((resolve) => {
-          resolvers.push(resolve);
-        });
-      }
-    }
-    (globalThis as Record<string, unknown>).CSSTransition = FakeCSSTransition;
-    Element.prototype.getAnimations = () => [new FakeCSSTransition() as unknown as Animation];
-
+    const transitions = fakeTransitions();
     try {
       const onAfterLeave = jest.fn();
       const { rerender } = render(
@@ -84,7 +98,7 @@ describe('SettingsDialog', () => {
 
       // Drain all enter transitions (Transition root + scrim + wrapper) before starting leave.
       await waitFor(() => {
-        resolvers.splice(0).forEach((resolve) => resolve());
+        transitions.drain();
         expect(scrim).not.toHaveAttribute('data-enter');
         expect(wrapper).not.toHaveAttribute('data-enter');
       });
@@ -113,13 +127,141 @@ describe('SettingsDialog', () => {
       expect(onAfterLeave).not.toHaveBeenCalled();
 
       await waitFor(() => {
-        resolvers.splice(0).forEach((resolve) => resolve());
+        transitions.drain();
         expect(onAfterLeave).toHaveBeenCalledTimes(1);
       });
     } finally {
-      (globalThis as Record<string, unknown>).CSSTransition = originalCSSTransition;
-      Element.prototype.getAnimations = originalGetAnimations;
+      transitions.restore();
     }
+  });
+
+  it('plays the rest of the enter and then the leave when closed mid-enter', async () => {
+    const transitions = fakeTransitions();
+    try {
+      const onAfterLeave = jest.fn();
+      const { rerender } = render(
+        <SettingsDialog open onOpenChange={jest.fn()} onAfterLeave={onAfterLeave} />,
+      );
+      const scrim = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+      expect(scrim).toHaveAttribute('data-enter', '');
+
+      rerender(
+        <SettingsDialog open={false} onOpenChange={jest.fn()} onAfterLeave={onAfterLeave} />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(scrim).toHaveAttribute('data-enter', '');
+      expect(scrim).not.toHaveAttribute('data-leave');
+
+      await waitFor(() => {
+        transitions.drain();
+        expect(scrim).toHaveAttribute('data-leave', '');
+      });
+      await waitFor(() => {
+        transitions.drain();
+        expect(onAfterLeave).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      transitions.restore();
+    }
+  });
+
+  it('plays the rest of the leave and then a fresh enter when reopened mid-leave', async () => {
+    const transitions = fakeTransitions();
+    try {
+      const onAfterLeave = jest.fn();
+      const { rerender } = render(
+        <SettingsDialog open onOpenChange={jest.fn()} onAfterLeave={onAfterLeave} />,
+      );
+      const scrim = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+      await waitFor(() => {
+        transitions.drain();
+        expect(scrim).not.toHaveAttribute('data-transition');
+      });
+
+      rerender(
+        <SettingsDialog open={false} onOpenChange={jest.fn()} onAfterLeave={onAfterLeave} />,
+      );
+      await waitFor(() => expect(scrim).toHaveAttribute('data-leave', ''));
+      rerender(<SettingsDialog open onOpenChange={jest.fn()} onAfterLeave={onAfterLeave} />);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(scrim).toHaveAttribute('data-leave', '');
+      expect(scrim).not.toHaveAttribute('data-enter');
+
+      await waitFor(() => {
+        transitions.drain();
+        expect(onAfterLeave).toHaveBeenCalledTimes(1);
+      });
+      await waitFor(() => {
+        transitions.drain();
+        const reopened = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+        expect(reopened).not.toBeNull();
+        expect(reopened).not.toHaveAttribute('data-transition');
+      });
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    } finally {
+      transitions.restore();
+    }
+  });
+
+  describe('focus after the exit', () => {
+    function Page({ open, restoreFocus }: { open: boolean; restoreFocus?: boolean }) {
+      return (
+        <>
+          <button type="button">Opener</button>
+          <button type="button">Elsewhere</button>
+          <SettingsDialog open={open} restoreFocus={restoreFocus} onOpenChange={jest.fn()} />
+        </>
+      );
+    }
+
+    /** Opens Settings from a focused opener, then starts the exit once the enter has settled. */
+    async function openThenClose(transitions: ReturnType<typeof fakeTransitions>) {
+      const { rerender } = render(<Page open={false} />);
+      const opener = screen.getByRole('button', { name: 'Opener' });
+      opener.focus();
+      rerender(<Page open />);
+      const scrim = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+      await waitFor(() => {
+        transitions.drain();
+        expect(scrim).not.toHaveAttribute('data-transition');
+      });
+      expect(opener).not.toHaveFocus();
+      rerender(<Page open={false} />);
+      await waitFor(() => expect(scrim).toHaveAttribute('data-leave', ''));
+      return { rerender, opener };
+    }
+
+    const drainUntilUnmounted = (transitions: ReturnType<typeof fakeTransitions>) =>
+      waitFor(() => {
+        transitions.drain();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+    it('returns focus to the opener once the exit finishes', async () => {
+      const transitions = fakeTransitions();
+      try {
+        const { opener } = await openThenClose(transitions);
+        await drainUntilUnmounted(transitions);
+        expect(opener).toHaveFocus();
+      } finally {
+        transitions.restore();
+      }
+    });
+
+    it('leaves focus on a control the user moved to during the exit', async () => {
+      const transitions = fakeTransitions();
+      try {
+        const { rerender, opener } = await openThenClose(transitions);
+        const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+        elsewhere.focus();
+        rerender(<Page open={false} restoreFocus={false} />);
+        await drainUntilUnmounted(transitions);
+        expect(elsewhere).toHaveFocus();
+        expect(opener).not.toHaveFocus();
+      } finally {
+        transitions.restore();
+      }
+    });
   });
 
   it('keeps current tab while closing and resets tab/search when reopened mid-exit', async () => {

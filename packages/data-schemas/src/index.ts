@@ -12,9 +12,29 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export {
+  createGenerationFenceStorage,
+  withGenerationWrites,
+  captureGenerationWrites,
+  bindGenerationWrites,
+} from './methods/generationFence';
+export type { GenerationFenceStorage } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';
 export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
 export type { PlaygroundHistory } from './methods/playgroundHistory';
+export * from './methods/discord/flow';
+export { createDiscordInboxStorage } from './methods/discord/inbox';
+export type { DiscordInboxSubmission } from './methods/discord/inbox';
+export * from './methods/discord/effects';
+export * from './methods/discord/session';
+export type { DiscordInstallView } from './models/discord/flow';
+export { createDiscordDirectoryStorage } from './methods/discord/directory';
+export { createDiscordBindingStorage } from './methods/discord/binding';
+export { createDiscordGuildStorage } from './methods/discord/guild';
+export {
+  createDiscordApplicationStorage,
+  createDiscordApplicationLookup,
+} from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
@@ -32,12 +52,19 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
   createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
+export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export {
+  fixedOccurrenceToken,
+  withFixedScheduleWriter,
+  FixedScheduleConflict,
+} from './methods/fixedSchedule';
 export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
@@ -207,10 +234,12 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -330,3 +359,21 @@ export type {
 
 export { createEventStops } from './methods/eventStop';
 export type { EventStops } from './methods/eventStop';
+
+export type {
+  SessionReadMethods,
+  SessionReadPosition,
+  SessionReaderScope,
+  SessionReadStorage,
+} from './methods/sessionReads';
+
+export { createHandoffStore } from './methods/handoff';
+export type { HandoffForkFact, HandoffIntent, HandoffScope, HandoffStore } from './methods/handoff';
+export { createDiscordAdmissionLookup } from './methods/discord/admission';
+export type { DiscordApplicationAuthority } from './methods/discord/admission';
+
+export { createDiscordConsentStorage } from './methods/discord/consent';
+export type { DiscordConsentDestination } from './methods/discord/consent';
+
+export { createDiscordAckMarker } from './methods/discord/inbox';
+export { createDiscordWebhookPause } from './methods/discord/pause';

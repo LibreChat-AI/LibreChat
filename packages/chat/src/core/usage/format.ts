@@ -120,14 +120,26 @@ export function formatCost(usd: number, currency: CurrencyConfig = DEFAULT_CURRE
   return currencyFormatter(code, base, base).format(amount);
 }
 
-/** A credit amount in the configured display: money for `currency`, whole credits otherwise. */
+/** From this many credits a `compact` amount reads 98.1B instead of 98,137,433,291.42: the
+ *  longest exact figure below it still fits a row of the sidebar card beside its unit. */
+const COMPACT_FROM = 1e9;
+
+/** A credit amount in the configured display: money for `currency`, whole credits otherwise.
+ *  `compact` is for tight spots; it shortens only the amounts too long to fit. */
 export function formatBalanceAmount(
   credits: number,
   display: BalanceDisplay,
   currency?: CurrencyConfig,
+  { compact = false }: { compact?: boolean } = {},
 ): string {
   if (display === 'currency') {
     return formatCost(credits / CREDITS_PER_USD, currency);
+  }
+  if (compact && Math.abs(credits) >= COMPACT_FROM) {
+    return new Intl.NumberFormat(undefined, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(credits);
   }
   /** Credits are fractional when pricing multipliers are; two places keep a shortfall like
    *  100.4 against 100.3 visible, and whole amounts still print without decimals */

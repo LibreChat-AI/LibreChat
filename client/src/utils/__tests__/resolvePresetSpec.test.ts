@@ -26,7 +26,7 @@ const modelSpecs = [
   {
     name: 'helper',
     label: 'Helper',
-    preset: { endpoint: EModelEndpoint.assistants, assistant_id: 'asst_helper' },
+    preset: { endpoint: 'assistants', model: 'gpt-4o' },
   },
   {
     name: 'leftover-agent-id',
@@ -73,25 +73,10 @@ describe('resolvePresetSpec', () => {
     ).toBe('inferred-agent');
   });
 
-  it('matches an assistant spec by assistant id even when the preset also stores a model', () => {
+  it('clears a spec for a retired endpoint even when the preset still matches', () => {
     expect(
       resolvePresetSpec(
-        preset({
-          spec: 'helper',
-          endpoint: EModelEndpoint.assistants,
-          assistant_id: 'asst_helper',
-          model: 'gpt-4o',
-        }),
-        modelSpecs,
-      ),
-    ).toBe('helper');
-    expect(
-      resolvePresetSpec(
-        preset({
-          spec: 'helper',
-          endpoint: EModelEndpoint.assistants,
-          assistant_id: 'asst_other',
-        }),
+        preset({ spec: 'helper', endpoint: 'assistants', model: 'gpt-4o' }),
         modelSpecs,
       ),
     ).toBeNull();

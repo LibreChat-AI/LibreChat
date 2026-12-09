@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Button } from '@librechat/client';
-import { alternateName, getEndpointField } from 'librechat-data-provider';
-import type { TEndpointsConfig } from 'librechat-data-provider';
+import { EModelEndpoint, alternateName, getEndpointField } from 'librechat-data-provider';
+import type { ArchiveFileKey, TEndpointsConfig } from 'librechat-data-provider';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { formatKeyExpiryLabel } from '~/components/Input/SetKeyDialog/utils';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
@@ -10,18 +10,31 @@ import { useProviderIcon } from '~/hooks/Endpoint';
 
 interface ProviderKeyRowProps {
   endpoint: string;
-  endpointsConfig: TEndpointsConfig;
+  endpointsConfig?: TEndpointsConfig;
+  archive?: ArchiveFileKey;
 }
 
-export default function ProviderKeyRow({ endpoint, endpointsConfig }: ProviderKeyRowProps) {
+export default function ProviderKeyRow({
+  endpoint,
+  endpointsConfig,
+  archive,
+}: ProviderKeyRowProps) {
   const localize = useLocalize();
   const [dialogOpen, setDialogOpen] = useState(false);
   const { getExpiry, checkExpiry } = useUserKey(endpoint);
 
   const endpointType = getEndpointField(endpointsConfig, endpoint, 'type');
-  const { provider, imageURL } = useProviderIcon({ endpoint, endpointsConfig });
-
-  const label = useMemo(() => alternateName[endpoint] || endpoint, [endpoint]);
+  const archiveProvider =
+    archive?.name === 'assistants' ? EModelEndpoint.openAI : EModelEndpoint.azureOpenAI;
+  const { provider, imageURL } = useProviderIcon({
+    endpoint: archive ? archiveProvider : endpoint,
+    endpointsConfig,
+  });
+  const label = archive
+    ? localize(
+        archive.name === 'assistants' ? 'com_ui_openai_archive_key' : 'com_ui_azure_archive_key',
+      )
+    : (alternateName[endpoint] ?? endpoint);
   const expiry = getExpiry();
   const hasKey = !!expiry && checkExpiry();
   const hour12 = useClockFormat();
@@ -62,7 +75,10 @@ export default function ProviderKeyRow({ endpoint, endpointsConfig }: ProviderKe
           onOpenChange={setDialogOpen}
           endpoint={endpoint}
           endpointType={endpointType}
-          userProvideURL={getEndpointField(endpointsConfig, endpoint, 'userProvideURL')}
+          archiveLabel={archive ? label : undefined}
+          userProvideURL={
+            archive?.userProvideURL ?? getEndpointField(endpointsConfig, endpoint, 'userProvideURL')
+          }
           userProvideAccessKeyId={getEndpointField(
             endpointsConfig,
             endpoint,

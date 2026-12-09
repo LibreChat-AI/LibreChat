@@ -36,7 +36,6 @@ export interface IPreset extends Document {
   resendFiles?: boolean;
   imageDetail?: string;
   agent_id?: string;
-  assistant_id?: string;
   instructions?: string;
   stop?: string[];
   isArchived?: boolean;

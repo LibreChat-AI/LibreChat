@@ -3,7 +3,7 @@ import { useSetAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
 import { useNavigate } from 'react-router-dom';
-import { GearIcon, Avatar, Skeleton, TooltipAnchor } from '@librechat/client';
+import { GearIcon, Avatar, Skeleton, TooltipAnchor, useMenuEscape } from '@librechat/client';
 import {
   Archive,
   ChevronRight,
@@ -21,6 +21,7 @@ import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useEventSetupAccess } from '~/data-provider/Events';
+import { ACTIVITY_PATH } from '~/components/Workspace/paths';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { openInNewTab, policyUrls } from '~/utils';
@@ -45,9 +46,11 @@ function HelpSubmenu({
   const hasPrivacy = !!privacyPolicyURL;
   const showLegalDivider = (hasHelpFaq || true) && (hasTos || hasPrivacy);
   const submenuSide = inlineSide(useDirection(), 'end');
+  const submenu = Menu.useMenuStore({ placement: `${submenuSide}-start` });
+  const handleEscape = useMenuEscape(submenu);
 
   return (
-    <Menu.MenuProvider placement={`${submenuSide}-start`}>
+    <Menu.MenuProvider store={submenu}>
       <Menu.MenuItem
         hideOnClick={false}
         render={
@@ -62,6 +65,7 @@ function HelpSubmenu({
         data-icon-motion-scope="account-menu"
         portal
         gutter={12}
+        hideOnEscape={handleEscape}
         className="popover-ui popover-from-left z-[126] w-[min(15.25rem,90vw)]"
       >
         {hasHelpFaq && (
@@ -130,45 +134,48 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const trimmedEmail = user?.email?.trim();
   const accountName = user?.name?.trim() || user?.username?.trim() || localize('com_nav_user');
   const accountEmail = trimmedEmail || localize('com_nav_user');
+  const menu = Menu.useMenuStore({
+    placement: collapsed ? `${railSide}-end` : 'top-start',
+    setOpen: (open) => open && setOpened(true),
+  });
+  const handleEscape = useMenuEscape(menu);
 
   return (
-    <Menu.MenuProvider
-      placement={collapsed ? `${railSide}-end` : 'top-start'}
-      setOpen={(open) => open && setOpened(true)}
-    >
+    <Menu.MenuProvider store={menu}>
       <TooltipAnchor
-        description={collapsed ? localize('com_nav_account_settings') : accountName}
-        side={collapsed ? 'right' : 'top'}
+        description={localize('com_nav_account_settings')}
+        side="right"
+        /* Expanded, the button draws the account name itself. */
+        enabled={collapsed}
         render={
           <Menu.MenuButton
             ref={accountSettingsButtonRef}
             aria-label={localize('com_nav_account_settings')}
             data-testid="nav-user"
-            className={
-              collapsed
-                ? 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-9 w-9 items-center justify-center rounded-lg transition-colors'
-                : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-colors ease-out motion-reduce:transition-none'
-            }
+            className="hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast relative flex h-9 w-9 items-center rounded-lg ps-1 transition-colors ease-out motion-reduce:transition-none"
           >
-            <div className={collapsed ? 'size-7 shrink-0' : 'h-8 w-8 shrink-0'}>
+            <div className="size-7 shrink-0">
               <div className="relative flex">
-                <Avatar user={user} size={collapsed ? 28 : 32} />
+                <Avatar user={user} size={28} />
               </div>
             </div>
-            {!collapsed && (
-              <div
-                dir="auto"
-                className="text-text-primary min-w-0 grow truncate ltr:text-left rtl:text-right"
-              >
-                {accountName}
-              </div>
-            )}
+            {/* Always mounted: the rail fades and slides the name with its other labels. */}
+            <span
+              data-sidebar-navigation-label=""
+              data-sidebar-label-fill=""
+              aria-hidden={collapsed}
+              dir="auto"
+              className="text-text-primary text-sm ltr:text-left rtl:text-right"
+            >
+              <span className="block truncate">{accountName}</span>
+            </span>
           </Menu.MenuButton>
         }
       />
       <Menu.Menu
         data-icon-motion-scope="account-menu"
         portal
+        hideOnEscape={handleEscape}
         className="popover-ui z-[125] w-[min(19.0625rem,90vw)] md:w-[min(15.25rem,90vw)]"
         style={{
           transformOrigin: collapsed
@@ -219,7 +226,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         </Menu.MenuItem>
         {setsUpEvents && (
           <Menu.MenuItem
-            onClick={() => navigate('/automations')}
+            onClick={() => navigate(ACTIVITY_PATH)}
             className="select-item text-sm"
             data-testid="nav-event-connections"
           >

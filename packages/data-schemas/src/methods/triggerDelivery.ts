@@ -34,10 +34,12 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { activeExpirationFilter } from '~/utils/retention';
@@ -494,6 +496,12 @@ export interface AgentTriggerDeliveryMethods {
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
+  settleManualSubscriptionCap: (scope: {
+    deliveryKey: string;
+    subscription: string;
+    owner: string;
+    tenantId: string | null;
+  }) => Promise<boolean>;
   retireAgentTriggerDelivery: (
     input: {
       deliveryKey: string;
@@ -1565,10 +1573,12 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -2652,6 +2662,47 @@ export function createAgentTriggerDeliveryMethods(
       });
     }
     return true;
+  }
+
+  /** Projects the run's cap outcome without changing the transport lifecycle or its fences. */
+  async function settleManualSubscriptionCap({
+    deliveryKey,
+    subscription,
+    owner,
+    tenantId,
+  }: Parameters<AgentTriggerDeliveryMethods['settleManualSubscriptionCap']>[0]): Promise<boolean> {
+    const scope = {
+      deliveryKey,
+      user: owner,
+      tenantId,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      'envelope.mode': 'fire',
+      'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      'envelope.event.source.type': 'subscription',
+      'envelope.event.source.id': subscription,
+    };
+    // A retry can acknowledge the same generation without proving admission.
+    const provisional = {
+      status: 'succeeded',
+      'result.mode': 'fire',
+      'result.status': { $in: ['started', 'resumed', 'settled'] },
+    };
+    return runAsSystem(async () => {
+      const updated = await Delivery().updateOne(
+        { ...scope, ...provisional },
+        { $set: { result: { mode: 'fire', status: 'skipped_cap' } } },
+        { timestamps: false },
+      );
+      if (updated.matchedCount === 1) return true;
+      // When the run row wins the race, leave bookkeeping open for the existing sweep.
+      const unsettled = await Delivery()
+        .exists({
+          ...scope,
+          $or: [{ status: { $in: UNDELIVERED_STATUSES } }, provisional],
+        })
+        .read('primary');
+      return unsettled == null;
+    });
   }
 
   /** Retires an internally pre-admitted delivery when its producer can prove
@@ -5476,6 +5527,7 @@ export function createAgentTriggerDeliveryMethods(
             'envelope.event.source.id': 1,
             'envelope.event.occurredAt': 1,
             'envelope.run.metadata.revision': 1,
+            'envelope.event.payload.subscriptionRevision': 1,
           },
         )
         .sort({ 'envelope.event.occurredAt': 1 })
@@ -5483,7 +5535,11 @@ export function createAgentTriggerDeliveryMethods(
           Array<
             Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
               envelope?: {
-                event?: { source?: { id?: unknown }; occurredAt?: unknown };
+                event?: {
+                  source?: { id?: unknown };
+                  occurredAt?: unknown;
+                  payload?: { subscriptionRevision?: unknown };
+                };
                 run?: { metadata?: { revision?: unknown } };
               };
             }
@@ -5494,7 +5550,8 @@ export function createAgentTriggerDeliveryMethods(
     return rows.flatMap((row): AgentEventItemDelivery[] => {
       const subscription = row.envelope?.event?.source?.id;
       const occurredAt = row.envelope?.event?.occurredAt;
-      const revision = row.envelope?.run?.metadata?.revision;
+      const revision =
+        row.envelope?.run?.metadata?.revision ?? row.envelope?.event?.payload?.subscriptionRevision;
       if (typeof subscription !== 'string' || typeof occurredAt !== 'number') return [];
       return [
         {
@@ -5750,6 +5807,7 @@ export function createAgentTriggerDeliveryMethods(
     beginAgentTriggerDeliveryAttempt,
     deferAgentTriggerDeliveryAttempt,
     completeAgentTriggerDelivery,
+    settleManualSubscriptionCap,
     retireAgentTriggerDelivery,
     renewAgentTriggerDeliveryProducerLease,
     getAgentTriggerDeliveryProducerLease,

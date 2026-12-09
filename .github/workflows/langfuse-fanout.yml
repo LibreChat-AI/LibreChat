@@ -6,7 +6,12 @@ on:
     paths:
       - '.github/workflows/langfuse-fanout.yml'
       - 'otel/langfuse-fanout/**'
+      - 'packages/api/src/langfuse/**'
+      - 'package-lock.json'
       - '!**.md'
+
+env:
+  COLLECTOR_IMAGE: otel/opentelemetry-collector-contrib:0.123.0
 
 permissions:
   contents: read
@@ -45,6 +50,19 @@ jobs:
           go test ./...
           go vet ./...
 
+      - name: Check collector tenant isolation
+        working-directory: otel/langfuse-fanout
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/collector-isolation.test" ./cmd/langfuse-fanout
+          install -m 644 otelcol.yaml "$RUNNER_TEMP/otelcol.yaml"
+          # Run the collector and both synthetic receivers on loopback only.
+          docker run --rm --network none --tmpfs /tmp --workdir /verification/cmd/langfuse-fanout \
+            --mount "type=bind,src=$RUNNER_TEMP/collector-isolation.test,dst=/verification/collector-isolation.test,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/otelcol.yaml,dst=/verification/otelcol.yaml,readonly" \
+            --env LANGFUSE_TEST_COLLECTOR=/otelcol-contrib \
+            --entrypoint /verification/collector-isolation.test \
+            "$COLLECTOR_IMAGE" -test.run '^TestCollectorTenantIsolation$' -test.v
+
       - name: Build runtime image
         run: docker build --pull -f otel/langfuse-fanout/Dockerfile -t langfuse-fanout:test .
 
@@ -56,3 +74,41 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/langfuse-fanout.test,dst=/verification/langfuse-fanout.test,readonly" \
             --entrypoint /verification/langfuse-fanout.test \
             langfuse-fanout:test -test.v
+
+      - name: Check trace routing and logs from the packaged gateway
+        working-directory: otel/langfuse-fanout
+        run: |
+          gateway=$(docker create langfuse-fanout:test)
+          redis=""
+          cleanup() {
+            docker rm "$gateway" >/dev/null
+            if [ -n "$redis" ]; then docker rm -fv "$redis" >/dev/null; fi
+          }
+          trap cleanup EXIT
+          docker cp "$gateway:/usr/local/bin/langfuse-fanout" "$RUNNER_TEMP/langfuse-fanout"
+          redis=$(docker run -d -p 127.0.0.1::6379 redis:7-alpine --save '' --appendonly no)
+          timeout 10s bash -c 'until [ "$(docker exec "$1" redis-cli ping 2>/dev/null)" = PONG ]; do sleep 0.2; done' _ "$redis"
+          mapping=$(docker port "$redis" 6379/tcp)
+          LANGFUSE_TEST_GATEWAY_BINARY="$RUNNER_TEMP/langfuse-fanout" \
+            LANGFUSE_TEST_REDIS_PORT="${mapping##*:}" \
+            go test ./cmd/langfuse-fanout -run '^TestRuntimeTraceLogs$' -count=1 -v
+
+      - name: Set up Node for the SDK wire fixture
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: npm
+
+      - name: Prepare the installed SDK wire fixture
+        run: |
+          npm ci
+          npm run build:data-provider
+          npm run build:data-schemas
+
+      - name: Check SDK masking at both Collector destinations
+        working-directory: otel/langfuse-fanout
+        run: |
+          container=$(docker create "$COLLECTOR_IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/otelcol-contrib" "$RUNNER_TEMP/otelcol-contrib"
+          LANGFUSE_TEST_SDK_COLLECTOR="$RUNNER_TEMP/otelcol-contrib" go test ./cmd/langfuse-fanout -run '^TestCollectorSDKPrivacy$' -count=1 -v

@@ -8,13 +8,8 @@ import type {
   AgentProvider,
   TMessageTrigger,
 } from 'src/schemas';
-import type {
-  FunctionTool,
-  ToolResources,
-  AgentToolOptions,
-  ToolApprovalGrantBinding,
-} from './tools';
 import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
+import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
@@ -103,8 +98,7 @@ export namespace Agents {
   export type SubagentAttachmentCall = { id: string; agentId?: string; stepId?: string };
 
   export type ToolCall = {
-    /** Type ("tool_call") according to Assistants Tool Call Structure; optional literal
-     *  form included to mirror langchain's ToolCall, whose `type` is optional. */
+    /** Optional discriminator on saved tool calls. */
     type?: ToolCallTypes.TOOL_CALL | 'tool_call';
     /** The name of the tool to be called */
     name: string;
@@ -474,7 +468,7 @@ export namespace Agents {
   /**
    * Mirrors the agents SDK's function tool-call variant: `arguments` may arrive as a
    * parsed object, and `output` is attached by LibreChat aggregation only once available
-   * (the legacy assistants `FunctionToolCall` requires both as string/present).
+   * (older stored function calls contain both as strings).
    */
   export type AgentFunctionToolCall = {
     id: string;
@@ -854,7 +848,8 @@ export type Action = {
   settings?: Record<string, unknown>;
   metadata: ActionMetadata;
   version: number | string;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id: string });
+  agent_id: string;
+};
 
 export type ActionMetadata = {
   api_key?: string;
@@ -886,7 +881,8 @@ export type ActionMetadataRuntime = ActionMetadata & {
 export type MCP = {
   serverName: string;
   metadata: MCPMetadata;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id?: string });
+  agent_id?: string;
+};
 
 export type MCPMetadata = Omit<ActionMetadata, 'auth'> & {
   name?: string;
@@ -903,7 +899,8 @@ export type MCPAuth = ActionAuth;
 export type AgentToolType = {
   tool_id: string;
   metadata: ToolMetadata;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id?: string });
+  agent_id?: string;
+};
 
 export type ToolMetadata = TPlugin;
 
@@ -1297,7 +1294,7 @@ export type AgentUpdateParams = {
   /** Links these instructions to a native prompt group revision; `null` removes the link. */
   instructionsPrompt?: AgentInstructionsPrompt | null;
   tools?: Array<FunctionTool | string>;
-  tool_resources?: ToolResources;
+  tool_resources?: AgentToolResources;
   provider?: AgentProvider;
   model?: string | null;
   model_parameters?: AgentModelParameters;

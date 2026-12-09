@@ -159,6 +159,7 @@ import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
@@ -2641,9 +2642,19 @@ export async function initializeAgent(
    * `params.memoryAvailable` is the full run-level gate (capability enabled,
    * memory configured, user permitted); the marker on `agent.tools` is the
    * per-agent opt-in. The runtime instances are created in the tool service.
+   * A temporary turn never changes stored memories, so it registers neither tool.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  const inlineMemoryRegistered = params.memoryAvailable === true && agentRequestsMemory;
+  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
+  const temporaryTurn = isTemporaryTurn(
+    params.req ?? {
+      body: runtime.requestBody,
+      config: runtime.appConfig,
+      resolvedConversation: runtime.resolvedConversation,
+    },
+  );
+  const inlineMemoryRegistered =
+    params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {
     const memoryResult = registerMemoryTools({
       toolRegistry,
@@ -2655,7 +2666,7 @@ export async function initializeAgent(
     appendAdditionalInstructions(agent, memoryToolUsageGuard);
   } else if (agentRequestsMemory) {
     logger.debug(
-      `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}; skipping set_memory + delete_memory registration.`,
+      `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}, temporary=${String(temporaryTurn)}; skipping set_memory + delete_memory registration.`,
     );
   }
 

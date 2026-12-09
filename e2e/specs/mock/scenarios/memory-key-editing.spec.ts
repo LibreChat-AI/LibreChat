@@ -3,7 +3,7 @@ import { expect, test } from '../fixtures';
 import { getE2EUser } from '../../../setup/user';
 import { NEW_CHAT_PATH } from '../helpers';
 import { withMongo } from '../db';
-import { openPanel } from './panels';
+import { openMemoriesSettings } from './ui-scale.helpers';
 
 const DIGIT_KEY = 'pull_request_feature_final_status_v2';
 const LEGACY_KEY = 'legacy-agent-key';
@@ -65,7 +65,7 @@ test.describe('memory key validation and editing', () => {
       expect(createRes.status()).toBe(201);
 
       await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-      await openPanel(page, 'memories', 'Memories');
+      await openMemoriesSettings(page);
 
       const cardText = page.getByText(DIGIT_KEY, { exact: true }).first();
       await expect(cardText).toBeVisible({ timeout: 10_000 });
@@ -74,7 +74,7 @@ test.describe('memory key validation and editing', () => {
       const card = page.locator('.group').filter({ hasText: DIGIT_KEY }).first();
       await card.getByRole('button', { name: 'Edit' }).click();
 
-      const dialog = page.locator('[role="dialog"]').first();
+      const dialog = page.getByRole('dialog', { name: 'Edit Memory' });
       await expect(dialog).toBeVisible();
       const keyInput = dialog.locator('#memory-key');
       const valueInput = dialog.locator('#memory-value');
@@ -116,7 +116,7 @@ test.describe('memory key validation and editing', () => {
 
     try {
       await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
-      await openPanel(page, 'memories', 'Memories');
+      await openMemoriesSettings(page);
 
       const cardText = page.getByText(LEGACY_KEY, { exact: true }).first();
       await expect(cardText).toBeVisible({ timeout: 10_000 });
@@ -125,7 +125,7 @@ test.describe('memory key validation and editing', () => {
       const card = page.locator('.group').filter({ hasText: LEGACY_KEY }).first();
       await card.getByRole('button', { name: 'Edit' }).click();
 
-      const dialog = page.locator('[role="dialog"]').first();
+      const dialog = page.getByRole('dialog', { name: 'Edit Memory' });
       await expect(dialog).toBeVisible();
       const keyInput = dialog.locator('#memory-key');
       const valueInput = dialog.locator('#memory-value');

@@ -75,8 +75,7 @@ test.describe('Tailwind v4 focus treatment', () => {
 
     /** The restoring rule is `html.high-contrast *`, so it has to hold for every
      *  control that halves its own ring rather than only the one focused above:
-     *  the assistants attach button and the composer's collapse both write the
-     *  same class. */
+     *  attachment and composer controls can share that class. */
     for (const selector of ['#attach-file', HALVED_RING_CONTROL]) {
       const control = page.locator(selector);
       if ((await control.count()) === 0) continue;

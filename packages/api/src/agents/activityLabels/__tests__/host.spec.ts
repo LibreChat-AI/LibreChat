@@ -374,17 +374,17 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
     });
   });
 
-  it('maps OpenAI cached_tokens to cache_read', () => {
+  it('maps OpenAI cached_tokens and cache_write_tokens to cache_read and cache_creation', () => {
     const [usage] = mapCollectedMetadataToUsage([
       {
         usage: {
           prompt_tokens: 50,
           completion_tokens: 7,
-          prompt_tokens_details: { cached_tokens: 40 },
+          prompt_tokens_details: { cached_tokens: 40, cache_write_tokens: 6 },
         },
       },
     ]);
-    expect(usage.input_token_details).toEqual({ cache_read: 40, cache_creation: undefined });
+    expect(usage.input_token_details).toEqual({ cache_read: 40, cache_creation: 6 });
   });
 
   it('passes through LangChain-standard input_token_details', () => {

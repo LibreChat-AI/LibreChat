@@ -5,7 +5,7 @@ import React from 'react';
 import { DndProvider } from 'react-dnd';
 import { getDefaultStore, useSetAtom } from 'jotai';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { ReasoningEffort } from 'librechat-data-provider';
+import { ReasoningEffort, getPromotedSteerRequestId } from 'librechat-data-provider';
 import { act, render, screen, within, waitFor, fireEvent } from '@testing-library/react';
 import type { SteeringControls } from '../../../../react/steering/useSteering';
 import type { QueuedMessage } from '../../../../core/steer/types';
@@ -313,7 +313,23 @@ describe('Queue', () => {
     expect(mockSendQueuedNow).not.toHaveBeenCalled();
   });
 
-  /* Answer mode (and Assistants still generating) leave duringRunActive false
+  it('holds send now until a stopped run has released, without promising a send at its end', () => {
+    renderQueue(
+      [queued()],
+      steeringWith({ stopping: true, canSteer: false, canSendQueuedNow: false }),
+    );
+    const sendButton = screen.getByRole('button', { name: 'Send now' });
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).toHaveAttribute('title', 'Available once the response has stopped');
+    expect(
+      screen.queryByRole('img', { name: 'Sends when this response finishes' }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(sendButton);
+    expect(mockSendQueuedNow).not.toHaveBeenCalled();
+  });
+
+  /* Answer mode can leave duringRunActive false
      while isSubmitting is true; sendQueuedNow would no-op, so the control must
      not look actionable. */
   it('disables send now when no immediate send route exists', () => {
@@ -1090,6 +1106,37 @@ describe('Queue', () => {
       );
       expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
       expect(screen.getByLabelText('Remove message')).toBeEnabled();
+    });
+
+    it.each(['PARENT_NOT_FOUND', 'PREDECESSOR_ABORTED', 'PREDECESSOR_FAILED'])(
+      'explains a promoted steer held after its run was interrupted (%s)',
+      (errorCode) => {
+        renderQueue([
+          queued({
+            clientRequestId: getPromotedSteerRequestId('client-steer-1'),
+            server: { id: 'server-q1', status: 'rejected', errorCode },
+          }),
+        ]);
+
+        const label = screen.getByText('Interrupted, not sent');
+        expect(label).toHaveAttribute('title', expect.stringContaining('server restarted'));
+        expect(label).toHaveTextContent('Send it now, edit it, or remove it.');
+        expect(screen.queryByText('Queued message failed')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled();
+        expect(screen.getByLabelText('Remove message')).toBeEnabled();
+      },
+    );
+
+    it('keeps the generic failure for a directly queued turn whose branch is gone', () => {
+      renderQueue([
+        queued({
+          clientRequestId: 'client-request-1',
+          server: { id: 'server-q1', status: 'rejected', errorCode: 'PARENT_NOT_FOUND' },
+        }),
+      ]);
+
+      expect(screen.getByText('Queued message failed')).toBeInTheDocument();
+      expect(screen.queryByText('Interrupted, not sent')).not.toBeInTheDocument();
     });
 
     it('dismisses an expired uncertain row without discarding or restoring it', () => {

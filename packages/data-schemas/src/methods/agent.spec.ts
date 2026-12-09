@@ -32,6 +32,7 @@ import {
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   EDGE_CLEANUP_BATCH,
   EDGE_CLEANUP_MAX_SWEEPS,
+  AgentRevisionConflictError,
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
@@ -1116,6 +1117,73 @@ describe('Agent Methods', () => {
         expect((await getAgent({ id: agentId }))!.mcpServerNames).toEqual([]);
       },
     );
+
+    describe('with expectedTools', () => {
+      async function createToolAgent(tools: string[]) {
+        const { agentId, authorId } = createTestIds();
+        await createAgent({
+          id: agentId,
+          name: 'Tool Agent',
+          provider: 'test',
+          model: 'test-model',
+          author: authorId,
+          tools,
+        });
+        return agentId;
+      }
+
+      test('saves while the stored tool list equals the one read', async () => {
+        const agentId = await createToolAgent(['web_search']);
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['web_search', 'calculator'] },
+          { expectedTools: ['web_search'] },
+        );
+
+        expect(updated!.tools).toEqual(['web_search', 'calculator']);
+      });
+
+      test('refuses the write and saves nothing after the stored tool list changed', async () => {
+        const agentId = await createToolAgent(['web_search', 'file_search']);
+
+        await expect(
+          updateAgent(
+            { id: agentId },
+            { tools: ['web_search', 'calculator'], description: 'Changed' },
+            { expectedTools: ['web_search'] },
+          ),
+        ).rejects.toThrow(AgentRevisionConflictError);
+
+        expect(await getAgent({ id: agentId })).toMatchObject({
+          tools: ['web_search', 'file_search'],
+        });
+        expect((await getAgent({ id: agentId }))!.description).toBeUndefined();
+      });
+
+      test.each([
+        ['an empty', { $set: { tools: [] } }],
+        ['a null', { $set: { tools: null } }],
+        ['a missing', { $unset: { tools: 1 } }],
+      ])('matches an empty read against %s stored list', async (_label, storedTools) => {
+        const agentId = await createToolAgent([]);
+        await Agent.updateOne({ id: agentId }, storedTools, { timestamps: false });
+
+        const updated = await updateAgent(
+          { id: agentId },
+          { tools: ['calculator'] },
+          { expectedTools: [] },
+        );
+
+        expect(updated!.tools).toEqual(['calculator']);
+      });
+
+      test('throws for an agent that no longer exists', async () => {
+        await expect(
+          updateAgent({ id: 'agent_missing' }, { tools: ['calculator'] }, { expectedTools: [] }),
+        ).rejects.toThrow(AgentRevisionConflictError);
+      });
+    });
 
     test('should prune nonexistent skill ids from the allowlist on create', async () => {
       const { agentId, authorId } = createTestIds();

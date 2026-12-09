@@ -1,6 +1,7 @@
 import { findCheckpointSummaryPart } from 'librechat-data-provider';
 import type { ClientSession, Model, Types } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
+import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { historyLeaseKey, withStoredLease, LEASE_TTL_MS } from '~/utils/lease';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createResourceLockMethods } from './resourceLock';
@@ -39,6 +40,20 @@ export function createCheckpointWriter<
     const publish = async (fence: () => Promise<void>) => {
       if (!params.messageId) return null;
       const Message = mongoose.models.Message as Model<IMessage>;
+      const generation = getGenerationWrites();
+      const active =
+        generation?.user === scope.user && generation.conversationId === scope.conversationId
+          ? generation
+          : undefined;
+      const target = active
+        ? await createGenerationFenceStorage(mongoose).reserveMessage(
+            active,
+            active.epoch,
+            params.messageId,
+          )
+        : undefined;
+      if (target === null) return null;
+      const epoch = target && active ? { generationWriteEpoch: active.epoch } : {};
       const token = new mongoose.Types.ObjectId().toHexString();
       const until = new Date(Date.now() + LEASE_TTL_MS);
       const reservation = { token, until, scope: key };
@@ -46,14 +61,17 @@ export function createCheckpointWriter<
       // replaces its token before a delayed publication can use it.
       const existing = await withoutMeiliIndexing(
         Message.findOneAndUpdate(
-          { ...scope, messageId: params.messageId },
+          target ? { _id: target, ...epoch } : { ...scope, messageId: params.messageId },
           { $set: { checkpointReservation: reservation } },
           { timestamps: false },
         ),
       )
-        .select('_id')
+        .select('_id messageId')
         .lean();
+      if (target && !existing) return null;
       const id = existing?._id ?? new mongoose.Types.ObjectId();
+      const fresh =
+        !existing || (target != null && existing.messageId === `generation-reservation:${target}`);
       if (!existing) {
         // Omit user and conversation identity until the conditional publication. The
         // TTL applies only to this private, content-free row if the writer crashes.
@@ -73,7 +91,7 @@ export function createCheckpointWriter<
           ),
         );
       }
-      const owned = { _id: id, 'checkpointReservation.token': token };
+      const owned = { _id: id, ...epoch, 'checkpointReservation.token': token };
       try {
         const conversation = await Conversation.findOne(scope)
           .select('messageHistoryRevision +messageDeletionInProgress +playgroundPublication')
@@ -85,7 +103,7 @@ export function createCheckpointWriter<
         )
           return null;
         await fence();
-        return await saveMessage(ctx, params, metadata, { id, token, fresh: !existing });
+        return await saveMessage(ctx, params, metadata, { id, token, fresh });
       } finally {
         try {
           if (!existing)

@@ -9,6 +9,7 @@ const {
   isLangfuseFanoutEnabled,
   getBalanceConfig,
   getCloudFrontConfig,
+  getArchiveFileKeys,
   getAppConfigOptionsFromUser,
   resolveBuildInfo,
   resolveTitleTiming,
@@ -33,6 +34,7 @@ const {
   withSafePolicyLinks,
   getAgentOfficialStatusStartupConfig,
   resolveCompactionCapabilities,
+  resolveHandoffCapability,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -171,6 +173,7 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
+    archiveFileKeys: getArchiveFileKeys(process.env),
     ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
@@ -335,6 +338,7 @@ router.get('/', async function (req, res) {
       ...publicSharePayload,
       ...officialStatusAccess,
       ...buildPostLoginPayload(appConfig),
+      ...resolveHandoffCapability(appConfig),
       ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
       conversationListLimits,
       sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),

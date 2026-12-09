@@ -41,6 +41,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -62,6 +63,7 @@ const {
   createAgentEventTerminalHandler,
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
+  startMeiliRetention,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
   createSdkFileHost,
@@ -533,6 +535,15 @@ if (cluster.isMaster) {
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
     registerShutdownTask(
+      'Meili retention',
+      startMeiliRetention(appConfig?.config?.meiliRetention, {
+        env: process.env,
+        indexes: mongoose.models,
+        locks: agentEventMethods,
+        logger,
+      }),
+    );
+    registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
         appConfig?.config?.messages?.playgroundRepairBatchSize,
@@ -620,6 +631,7 @@ if (cluster.isMaster) {
     });
 
     indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+    indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(
@@ -742,7 +754,6 @@ if (cluster.isMaster) {
     app.use('/api/balance', routes.balance);
     app.use('/api/models', routes.models);
     app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
-    app.use('/api/assistants', routes.assistants);
     app.use('/api/files', await routes.files.initialize());
     app.use(
       '/images/',

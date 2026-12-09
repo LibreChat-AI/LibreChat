@@ -34,14 +34,6 @@ export function isAgentsStream(response: Response) {
   return isAgentGenerationStart(response);
 }
 
-/** The request that stops an Assistants run: a Stop, or the pane leaving the run's stream. */
-export function isAssistantsStop(response: Response) {
-  return (
-    response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === '/api/assistants/v2/chat/abort'
-  );
-}
-
 export function isAgentGenerationStart(response: Response) {
   const { pathname } = new URL(response.url());
   const isAgentsChat = pathname === '/api/agents/chat' || pathname.startsWith('/api/agents/chat/');
@@ -82,6 +74,19 @@ export async function selectMockEndpoint(page: Page, endpoint: MockEndpoint) {
   }
   await expect(trigger).toContainText(expands ? endpoint.model : endpoint.label);
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+}
+
+/**
+ * Keeps this page's queued rows in the tab. A durable row keeps its server order and its
+ * own sending, so reordering and holding are local-row interactions; an older server's
+ * unsupported reply to the enqueue is what keeps a row local.
+ */
+export async function keepQueueLocal(page: Page) {
+  await page.route(/\/api\/agents\/chat\/queued-turns(\/v\d+)?$/, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 404, json: {} })
+      : route.fallback(),
+  );
 }
 
 /** Open the model selector and choose a configured model spec by label. */

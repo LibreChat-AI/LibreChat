@@ -51,6 +51,7 @@ import {
   FileContext,
   FileSources,
   PermissionTypes,
+  RetentionMode,
   AgentCapabilities,
   configSchema,
   setFileConfigRegexCompiler,
@@ -64,7 +65,12 @@ import type {
   FiltersConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
-import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
+import type {
+  RequestBody,
+  ServerRequest,
+  InitializeResultBase,
+  EndpointTokenConfig,
+} from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
 import type { InitializeAgentDbMethods } from '../initialize';
 import type { CodeExecutionContext } from '../execution';
@@ -7881,11 +7887,46 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.get('create_agent')?.allowed_callers).toEqual(['direct']);
   });
 
+  it('offers update_agent with id, the listed fields and tool changes when configured', async () => {
+    const builder = { update: { fields: ['description', 'tools'] } };
+    const tools = byName(await initialize(undefined, true, { builder }));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'update_agent']);
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+    expect(Object.keys(tools.get('update_agent')?.parameters?.properties ?? {})).toEqual([
+      'id',
+      'description',
+      'add_tools',
+      'remove_tools',
+    ]);
+  });
+
+  it('keeps update_agent direct-only even when tool options allow code callers', async () => {
+    const builder = { update: { fields: ['description'] } };
+    const tools = byName(
+      await initialize(
+        {
+          '*': { allowed_callers: ['code_execution'] },
+          [AgentCapabilities.agent_builder]: { allowed_callers: ['code_execution'] },
+          update_agent: { allowed_callers: ['code_execution'] },
+        },
+        true,
+        { builder },
+      ),
+    );
+
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+  });
+
   it('offers no write tool when the role lacks AGENTS CREATE', async () => {
-    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const builder = {
+      create: { fields: ['name', 'provider', 'model'] },
+      update: { fields: ['description'] },
+    };
     const tools = byName(await initialize(undefined, true, { builder, agentsCreate: false }));
 
     expect(tools.has('create_agent')).toBe(false);
+    expect(tools.has('update_agent')).toBe(false);
     expect(tools.has('list_agents')).toBe(true);
   });
 
@@ -7913,12 +7954,15 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.has('create_agent')).toBe(false);
   });
 
-  it('asks before a create_agent that only a skill brought into the turn', async () => {
+  it.each([
+    ['create_agent', 'create'],
+    ['update_agent', 'update'],
+  ])('asks before %s when only a skill brought it into the turn', async (toolName, operation) => {
     const { agent, req, res, loadTools, db } = createMocks();
     const { Types } = await import('mongoose');
     const skillId = new Types.ObjectId();
     const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
-    const agentsConfig = { builder: { create: { fields } } };
+    const agentsConfig = { builder: { [operation]: { fields } } };
     req.user = { id: 'user-1', role: 'USER' } as never;
     req.config = { endpoints: { agents: agentsConfig } } as never;
     db.getRoleByName = jest.fn().mockResolvedValue({
@@ -7960,14 +8004,14 @@ describe('initializeAgent — agent_builder marker', () => {
       },
     );
 
-    expect(byName(result).has('create_agent')).toBe(true);
+    expect(byName(result).has(toolName)).toBe(true);
     const { asks } = resolveAgentBuilderRunApproval({
       config: agentsConfig,
       agents: [result],
       approvalCard: true,
     });
     const policy = resolveToolApprovalPolicy({ asks });
-    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: [toolName] });
   });
 
   it('registers nothing when the loader dropped the marker', async () => {
@@ -9213,5 +9257,63 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     const projectCall = calls.find((c) => c.files.some((f) => f.file_id === projectFile.file_id));
     expect(convCall?.consumedBytes).toBe(8000);
     expect(projectCall?.consumedBytes).toBe(13000);
+  });
+});
+
+describe('initializeAgent — inline memory on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode; runtimeOnly?: boolean };
+
+  async function inlineMemory({ isTemporary, retentionMode, runtimeOnly }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [Tools.memory];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    const body = { isTemporary } as RequestBody;
+    Object.assign(req, { body, config: appConfig });
+    const context = runtimeOnly
+      ? { runtime: { user: req.user, appConfig, requestBody: body, turnStartedAt: Date.now() } }
+      : { req, res };
+    const result = await initializeAgent(
+      {
+        ...context,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+        memoryAvailable: true,
+      },
+      db,
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      tools: names.filter((name) => name === 'set_memory' || name === 'delete_memory'),
+      registered: result.memoryToolsRegistered,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }],
+    ['a normal turn without a request', { runtimeOnly: true }],
+  ])('registers set_memory and delete_memory for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({
+      tools: ['set_memory', 'delete_memory'],
+      registered: true,
+    });
+  });
+
+  it.each([
+    ['a temporary chat', { isTemporary: true }],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+    [
+      'forced ephemeral retention without a request',
+      { retentionMode: RetentionMode.EPHEMERAL, runtimeOnly: true },
+    ],
+  ])('registers no memory tool for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({ tools: [], registered: false });
   });
 });

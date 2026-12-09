@@ -1960,6 +1960,28 @@ describe('createDisconnectSnapshotQueue', () => {
     expect(order).toEqual(['live:start', 'live:end', 'settle:start', 'settle:end']);
   });
 
+  it('drains an in-flight disconnect save and rejects later snapshots after close', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const persist = jest.fn(() => blocked);
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: false,
+      persist,
+      readContent: jest.fn(),
+    });
+    void queue.onDisconnect([text]);
+    const done = jest.fn();
+    const closed = queue.close().then(done);
+    void queue.onDisconnect([stored]);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    release();
+    await closed;
+    expect(persist.mock.calls).toHaveLength(1);
+  });
+
   it('reports a failed settle plan and still runs after a failed live write', async () => {
     const liveError = new Error('live failed');
     const settleError = new Error('read failed');

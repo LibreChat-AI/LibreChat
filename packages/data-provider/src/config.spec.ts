@@ -250,6 +250,21 @@ describe('stream keepalive interval', () => {
   });
 });
 
+describe('Redis generation lease', () => {
+  it('defaults on, accepts overrides, and supports explicit opt-out', () => {
+    expect(agentsEndpointSchema.parse({}).redisGenerationLease).toEqual({
+      ttlMs: 10000,
+      graceMs: 2000,
+    });
+    expect(
+      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000 } }).redisGenerationLease,
+    ).toEqual({ ttlMs: 5000, graceMs: 2000 });
+    expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
+      false,
+    );
+  });
+});
+
 describe('Redis finalization recovery', () => {
   it.each([
     [undefined, 30_000],
@@ -581,6 +596,21 @@ describe('agent builder configuration', () => {
     ]);
   });
 
+  it('accepts an update operation with any known fields and requires its fields', () => {
+    const result = parse({ update: { fields: ['description', 'tools'] } });
+    expect(result.success).toBe(true);
+    expect(result.data?.endpoints?.agents?.builder).toEqual({
+      update: { fields: ['description', 'tools'] },
+    });
+    expect(issuePaths({ update: {} })).toEqual(['endpoints.agents.builder.update.fields']);
+    expect(issuePaths({ update: { fields: [] } })).toEqual([
+      'endpoints.agents.builder.update.fields',
+    ]);
+    expect(issuePaths({ update: { fields: ['description', 'avatar'] } })).toEqual([
+      'endpoints.agents.builder.update.fields.1',
+    ]);
+  });
+
   it('rejects an operation or option it does not know', () => {
     expect(parse({ delete: { fields: ['name'] } }).success).toBe(false);
     expect(parse({ create: { fields: ['provider', 'model'], all: true } }).success).toBe(false);
@@ -595,6 +625,46 @@ describe('agent builder configuration', () => {
       'model',
       'tools',
     ]);
+  });
+});
+
+describe('session read budgets', () => {
+  const parse = (sessionReadBudgets: unknown) =>
+    configSchema.safeParse({ version: '1.3.0', endpoints: { agents: { sessionReadBudgets } } });
+
+  it('keeps the switch off and resolves omitted fields to the original budgets', () => {
+    expect(parse(undefined).data?.endpoints?.agents).toMatchObject({ sessionReads: false });
+    expect(parse({}).data?.endpoints?.agents?.sessionReadBudgets).toEqual({
+      timeoutMs: 2000,
+      ledgerRows: 500,
+      excerptChars: 1600,
+      excerptParts: 16,
+    });
+    expect(
+      parse({ timeoutMs: 10_000, ledgerRows: 1, excerptParts: 2 }).data?.endpoints?.agents
+        ?.sessionReadBudgets,
+    ).toEqual({
+      timeoutMs: 10_000,
+      ledgerRows: 1,
+      excerptChars: 1600,
+      excerptParts: 2,
+    });
+  });
+
+  it.each([
+    ['timeoutMs', 99],
+    ['timeoutMs', 10_001],
+    ['timeoutMs', '2000'],
+    ['ledgerRows', 0],
+    ['ledgerRows', 501],
+    ['ledgerRows', 1.5],
+    ['excerptChars', 0],
+    ['excerptChars', 1601],
+    ['excerptParts', 0],
+    ['excerptParts', 17],
+    ['unknown', 1],
+  ])('rejects %s = %p', (key, value) => {
+    expect(parse({ [key]: value }).success).toBe(false);
   });
 });
 
@@ -3805,10 +3875,10 @@ it.each([{ baseMs: 1 }, { maxMs: 600001 }, { baseMs: 1000, maxMs: 500 }])(
 );
 
 describe('conversation playground', () => {
-  it('requires an explicit deployment opt-in', () => {
-    expect(interfaceSchema.parse(undefined).playground).toBe(false);
-    expect(interfaceSchema.parse({}).playground).toBe(false);
-    expect(interfaceSchema.parse({ playground: true }).playground).toBe(true);
+  it('is on unless the deployment turns it off', () => {
+    expect(interfaceSchema.parse(undefined).playground).toBe(true);
+    expect(interfaceSchema.parse({}).playground).toBe(true);
+    expect(interfaceSchema.parse({ playground: false }).playground).toBe(false);
     expect(interfaceSchema.safeParse({ playground: 'true' }).success).toBe(false);
   });
 });
@@ -3940,13 +4010,15 @@ describe('agent recursion limits', () => {
 });
 
 describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
-  type Node = { _def: { typeName?: string; innerType?: Node; schema?: Node }; shape?: unknown };
+  type Node = { _def: { innerType?: Node; schema?: Node; out?: Node }; shape?: unknown };
 
-  /** The object schema beneath optional, default and refinement wrappers. */
+  /** The output object beneath optional, default and preprocessing wrappers. */
   function unwrap(node: Node): Node {
     let current = node;
-    while (current._def.innerType ?? current._def.schema) {
-      current = (current._def.innerType ?? current._def.schema) as Node;
+    let inner = current._def.innerType ?? current._def.schema ?? current._def.out;
+    while (inner) {
+      current = inner;
+      inner = current._def.innerType ?? current._def.schema ?? current._def.out;
     }
     return current;
   }
@@ -4172,6 +4244,13 @@ describe('complete channel operator configuration', () => {
     { signatureToleranceSeconds: 1.5 },
   ])('rejects malformed shared gateway policy %p', (channels) => {
     expect(agentsEndpointSchema.safeParse({ channels }).success).toBe(false);
+  });
+  it('opts shared Slack message webhooks in explicitly', () => {
+    const parse = (slackApp: object) =>
+      agentsEndpointSchema.parse({ channels: { slackApp } }).channels?.slackApp;
+    expect(parse({})?.messageAdapter).toBe(false);
+    expect(parse({ messageAdapter: true })?.messageAdapter).toBe(true);
+    expect(() => parse({ messageAdapter: 'true' })).toThrow();
   });
   it('keeps channel execution disabled by default and accepts explicit enablement with runtime limits', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels?.enabled).toBe(false);

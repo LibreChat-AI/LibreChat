@@ -6,11 +6,20 @@ import {
   AgentQueuedTurnLaneRetiredError,
 } from '@librechat/data-schemas';
 import {
+  Constants,
   enqueueAgentQueuedTurnSchema,
   MAX_AGENT_QUEUED_TURN_TEXT_LENGTH,
+  isRetiredEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
 } from 'librechat-data-provider';
+import type {
+  AgentQueuedTurnEphemeralRun,
+  AgentQueuedTurnActiveRecord,
+  AgentQueuedTurnMethods,
+  AgentQueuedTurnRecord,
+  IMongoFile,
+} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   TAgentQueuedTurnFileRef,
@@ -18,12 +27,6 @@ import type {
   TFile,
   TReasoningOverride,
 } from 'librechat-data-provider';
-import type {
-  AgentQueuedTurnActiveRecord,
-  AgentQueuedTurnMethods,
-  AgentQueuedTurnRecord,
-  IMongoFile,
-} from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { AgentQueuedTurnLifecycle } from './queuedTurns';
 import type { SteerFileFetcher } from './steering/request';
@@ -40,6 +43,7 @@ const CAPABILITY = { supported: true, durability: 'durable', protocolVersion: 2 
 interface QueuedTurnConversation {
   agent_id?: string;
   endpoint?: string;
+  endpointType?: string;
   tenantId?: string;
 }
 
@@ -59,6 +63,14 @@ export interface AgentQueuedTurnHttpDeps {
   ) => Promise<unknown[]>;
   checkAgentAccess?: (run: { agentId?: string; endpoint?: string }) => Promise<boolean>;
   isPrincipalActive?: (userId: string) => boolean | Promise<boolean>;
+  /** The conversation's generation, whose settings a model-only chat's turn
+   * queued behind it replays. */
+  getGenerationJob?: (conversationId: string) => Promise<QueuedTurnGeneration | null | undefined>;
+}
+
+interface QueuedTurnGeneration {
+  createdAt: number;
+  metadata?: { userId?: string; ephemeralRun?: AgentQueuedTurnEphemeralRun };
 }
 
 export interface AgentQueuedTurnHttpResult {
@@ -192,6 +204,22 @@ function matchesReplayIntent(
   );
 }
 
+/** The agent a conversation's queued turns run: its saved agent, or, for a
+ * model-only chat, the ephemeral target whose turns replay the run's settings. */
+function queueTarget(conversation: QueuedTurnConversation): string | undefined {
+  const { endpoint, endpointType, agent_id: agentId } = conversation;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return undefined;
+  }
+  if (isAgentsEndpoint(endpoint)) {
+    return typeof agentId === 'string' && !isEphemeralAgentId(agentId) ? agentId : undefined;
+  }
+  if (endpoint == null) {
+    return undefined;
+  }
+  return Constants.EPHEMERAL_AGENT_ID;
+}
+
 async function authorizeConversation(
   user: SteerRequestUser,
   conversationId: string,
@@ -207,12 +235,8 @@ async function authorizeConversation(
   if (conversation == null || !sameTenant(conversation.tenantId, user.tenantId)) {
     return { status: 404, body: { code: 'CONVERSATION_NOT_FOUND' } };
   }
-  const agentId = conversation.agent_id;
-  if (
-    !isAgentsEndpoint(conversation.endpoint) ||
-    typeof agentId !== 'string' ||
-    isEphemeralAgentId(agentId)
-  ) {
+  const agentId = queueTarget(conversation);
+  if (agentId == null) {
     return { status: 501, body: { code: 'QUEUED_TURNS_UNSUPPORTED' } };
   }
   if (
@@ -290,6 +314,20 @@ export async function handleAgentQueuedTurnEnqueue(
   body: unknown,
   deps: AgentQueuedTurnHttpDeps,
 ): Promise<AgentQueuedTurnHttpResult> {
+  /** The settings of this user's own run the turn is queued behind, frozen now. */
+  const queuedBehind = async (
+    conversationId: string,
+    createdAt: number | undefined,
+  ): Promise<AgentQueuedTurnEphemeralRun | undefined> => {
+    if (createdAt == null || deps.getGenerationJob == null) {
+      return undefined;
+    }
+    const job = await deps.getGenerationJob(conversationId);
+    if (job == null || job.createdAt !== createdAt || job.metadata?.userId !== user.id) {
+      return undefined;
+    }
+    return job.metadata?.ephemeralRun;
+  };
   const parsed = enqueueAgentQueuedTurnSchema.safeParse(body);
   if (!parsed.success) {
     return { status: 400, body: { code: 'INVALID_QUEUED_TURN' } };
@@ -361,6 +399,13 @@ export async function handleAgentQueuedTurnEnqueue(
   if ('body' in authorized) {
     return authorized;
   }
+  let ephemeralRun: AgentQueuedTurnEphemeralRun | undefined;
+  if (authorized.conversation.agent_id === Constants.EPHEMERAL_AGENT_ID) {
+    ephemeralRun = await queuedBehind(input.conversationId, input.expectedPredecessorCreatedAt);
+    if (ephemeralRun == null) {
+      return { status: 501, body: { code: 'QUEUED_TURNS_UNSUPPORTED' } };
+    }
+  }
   const resolvedFiles = await resolveFiles(input.files, user, deps);
   if (resolvedFiles.error != null) {
     return resolvedFiles.error;
@@ -382,10 +427,11 @@ export async function handleAgentQueuedTurnEnqueue(
       ...(input.expectedPredecessorCreatedAt != null && {
         expectedPredecessorCreatedAt: input.expectedPredecessorCreatedAt,
       }),
+      ...(ephemeralRun != null && { ephemeralRun }),
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
-      ...(input.codeApprovalMode != null && {
+      ...((input.codeApprovalMode != null || ephemeralRun != null) && {
         deliveryReservation: createQueuedTurnDeliveryReservation(enqueueInput),
       }),
     });

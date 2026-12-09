@@ -2,11 +2,13 @@ import { createServer } from 'node:http';
 import { Registry, collectDefaultMetrics, Counter } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { loadBootstrap, resolveGatewayConfig } from './config';
+import { DiscordTokenConfigError, loadBootstrap, resolveGatewayConfig } from './config';
 import { ChannelWorker, recoveryEvent } from './worker';
 import { runSharedWorkers } from './shared/worker';
+import { DiscordGatewayApp } from './discord/app';
 import { WorkspaceClient } from './shared/client';
 import { SharedGatewayApp } from './shared/app';
+import { slack as provider } from './providers';
 import { ServiceError } from './transport';
 import { connectSocket } from './socket';
 import { ChannelClient } from './client';
@@ -17,7 +19,7 @@ import { logger } from './types';
 async function main(): Promise<void> {
   const bootstrap = loadBootstrap(process.env);
   const controller = new AbortController();
-  let app: GatewayApp | SharedGatewayApp | undefined;
+  let app: GatewayApp | SharedGatewayApp | DiscordGatewayApp | undefined;
   let server: Server | undefined;
   let connection: SocketConnection | undefined;
   let worker: Promise<void> | undefined;
@@ -38,13 +40,23 @@ async function main(): Promise<void> {
   process.once('SIGINT', shutdown);
   try {
     const config = bootstrap.config;
-    let application: GatewayApp | SharedGatewayApp;
+    let application: GatewayApp | SharedGatewayApp | DiscordGatewayApp;
     let startWorker: () => Promise<void>;
     let startSocket: (() => Promise<SocketConnection>) | undefined;
-    if (bootstrap.mode === 'shared') {
+    if (bootstrap.mode === 'discord') {
+      const gateway = await DiscordGatewayApp.start(bootstrap.config, logger, controller.signal);
+      application = gateway;
+      startWorker = gateway.run;
+    } else if (bootstrap.mode === 'shared') {
       const client = new WorkspaceClient(bootstrap.config);
       const settings = await client.bootstrap(controller.signal);
-      application = new SharedGatewayApp(bootstrap.config, client, settings, logger);
+      application = new SharedGatewayApp(
+        bootstrap.config,
+        client,
+        settings,
+        logger,
+        provider.channels,
+      );
       startWorker = () => runSharedWorkers(bootstrap.config, client, logger, controller.signal);
     } else {
       const client = new ChannelClient(bootstrap.config);
@@ -120,6 +132,7 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
+  if (error instanceof DiscordTokenConfigError) logger.error(error.message);
   if (error instanceof ServiceError) logger.error(recoveryEvent(error));
   logger.error('channel_gateway_startup_failed');
   process.exitCode = 1;

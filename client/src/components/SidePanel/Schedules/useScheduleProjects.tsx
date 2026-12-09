@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
-import { Folder } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
 import { useProjectsInfiniteQuery } from '~/data-provider';
+import { ProjectIcon } from '~/components/Projects/icon';
 
 /** Shared with `useProjectMenuItem`, so every project surface reads one cached page set
  *  instead of each card and menu opening its own list. */
@@ -91,7 +91,7 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
       options.push({
         label: project.name,
         value: project._id,
-        icon: <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />,
+        icon: <ProjectIcon className="text-text-secondary h-4 w-4" aria-hidden="true" />,
       });
     }
     return { items: options, namesById: names };

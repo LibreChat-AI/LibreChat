@@ -143,8 +143,21 @@ test.describe('parameters page', () => {
     }).toPass({ timeout: 20000 });
     await expect(page.locator('[data-workspace-wide]')).toHaveCount(0);
 
-    const [above, below] = await Promise.all([box(identity), box(sampling)]);
+    /** The rail panel slides in from the inline start when it mounts (`PanelTransition`), and
+     *  two separate `boundingBox` reads can land on different frames of that slide, a pixel or
+     *  two apart. So the layout is read once the enter has finished, with both sections taken
+     *  from the same frame. */
+    const panel = sampling.locator('xpath=ancestor::*[@data-panel-transition]');
+    await expect.poll(() => panel.evaluate((node) => node.getAnimations().length)).toBe(0);
+    const [above, below] = await sampling.evaluate(
+      (node, other) =>
+        [other.getBoundingClientRect(), node.getBoundingClientRect()].map(
+          ({ x, y, width, height }) => ({ x, y, width, height }),
+        ),
+      await identity.elementHandle(),
+    );
     expect(below.y).toBeGreaterThanOrEqual(above.y + above.height - 1);
     expect(Math.round(below.x)).toBe(Math.round(above.x));
+    expect(Math.round(below.width)).toBe(Math.round(above.width));
   });
 });

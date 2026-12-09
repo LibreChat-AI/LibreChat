@@ -24,7 +24,6 @@ const PATH_NORMALIZATIONS: [RegExp, string][] = [
   [/^\/api\/convos\/[^/]+(?=\/|$)/, '/api/convos/#id'],
   [/^\/api\/files\/[^/]+(?=\/|$)/, '/api/files/#id'],
   [/^\/api\/agents\/[^/]+(?=\/|$)/, '/api/agents/#id'],
-  [/^\/api\/assistants\/[^/]+(?=\/|$)/, '/api/assistants/#id'],
   [/^\/api\/share\/[^/]+(?=\/|$)/, '/api/share/#token'],
   [/^\/share\/[^/]+(?=\/|$)/, '/share/#id'],
   [/^\/api\/(tags|tools|runs|sessions)\/[0-9a-f]{24}(?=\/|$)/i, '/api/$1/#id'],
@@ -74,7 +73,7 @@ const LOW_CARDINALITY_PATHS: RegExp[] = [
   /^\/api\/messages\/artifact\/#id$/,
   /^\/api\/convos\/#id$/,
   /^\/api\/convos\/#id\/messages\/#id$/,
-  /^\/api\/(files|agents|assistants|tags|tools|runs|sessions)\/#id$/,
+  /^\/api\/(files|agents|tags|tools|runs|sessions)\/#id$/,
   /^\/api\/share\/#token$/,
   /^\/share\/#id(?:\/edit)?$/,
 ];

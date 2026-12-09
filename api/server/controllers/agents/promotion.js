@@ -1,4 +1,5 @@
 const {
+  toEphemeralRun,
   promoteDrainedSteers,
   isShutdownInProgress,
   promoteInterruptedSteers,
@@ -16,7 +17,11 @@ const lifecycle = {
  * before its FINAL is published; see `promoteDrainedSteers`. */
 const promoteUnappliedSteers = (req, input) =>
   promoteDrainedSteers(
-    { ...input, user: { id: req.user?.id ?? '', tenantId: req.user?.tenantId } },
+    {
+      ...input,
+      user: { id: req.user?.id ?? '', tenantId: req.user?.tenantId },
+      ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
+    },
     {
       methods: db,
       lifecycle,

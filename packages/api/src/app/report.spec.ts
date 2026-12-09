@@ -31,11 +31,6 @@ describe('getEndpointOverrideReport', () => {
     const report = getEndpointOverrideReport(
       [
         config('vertex', { endpoints: { anthropic: { vertex: { enabled: false } } } }),
-        config(
-          'assistants',
-          { endpoints: { azureOpenAI: { assistants: true } } },
-          { tenantId: 't1' },
-        ),
         config('merged', {
           endpoints: {
             azureOpenAI: { groups: [{ group: 'east', models: { o3: { deploymentName: 'o3' } } }] },
@@ -66,7 +61,7 @@ describe('getEndpointOverrideReport', () => {
     );
 
     expect(report).toEqual({
-      rederived: ['role/assistants in tenant t1'],
+      rederived: [],
       ignoredVertex: ['role/vertex', 'role/unvertexed'],
       azureGroups: ['role/merged', 'role/replaced', 'role/removed'],
       unresolvedAzureGroups: ['role/noise (inactive)'],

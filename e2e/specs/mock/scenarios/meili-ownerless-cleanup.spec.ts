@@ -6,12 +6,11 @@ import { spawn } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { AddressInfo } from 'node:net';
 import type { Db } from 'mongodb';
-import { getMongoUri } from '../db';
+import { getMongoUri } from '../../../setup/env';
 
 /**
- * Startup search sync against search documents written before `user` joined the
- * projection. Meilisearch is an external service the harness does not run, so the
- * scenario serves the few endpoints the sync calls; MongoDB and the sync itself are real.
+ * The loopback fixture captures document writes from the real Meilisearch SDK.
+ * MongoDB, incremental indexing and startup sync are real; Meilisearch is stubbed.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
@@ -29,7 +28,7 @@ interface SearchIndex {
 interface FakeSearch {
   url: string;
   indexes: Map<string, SearchIndex>;
-  added: Map<string, string[]>;
+  writes: Map<string, SearchDocument[]>;
   close: () => Promise<void>;
 }
 
@@ -49,7 +48,7 @@ async function readBody(request: http.IncomingMessage): Promise<unknown> {
 
 async function startFakeSearch(seed: Record<string, SearchIndex>): Promise<FakeSearch> {
   const indexes = new Map(Object.entries(seed));
-  const added = new Map<string, string[]>();
+  const writes = new Map<string, SearchDocument[]>();
   let taskUid = 0;
 
   const server = http.createServer(async (request, response) => {
@@ -130,12 +129,13 @@ async function startFakeSearch(seed: Record<string, SearchIndex>): Promise<FakeS
       });
     }
     if (resource === 'documents' && (request.method === 'POST' || request.method === 'PUT')) {
-      for (const document of body as SearchDocument[]) {
+      const documents = body as SearchDocument[];
+      writes.set(uid, [...(writes.get(uid) ?? []), ...documents]);
+      for (const document of documents) {
         const id = String(document[index.primaryKey]);
         const merged =
           request.method === 'PUT' ? { ...index.documents.get(id), ...document } : document;
         index.documents.set(id, merged);
-        added.set(uid, [...(added.get(uid) ?? []), id]);
       }
       return task(uid);
     }
@@ -157,7 +157,7 @@ async function startFakeSearch(seed: Record<string, SearchIndex>): Promise<FakeS
   return {
     url: `http://127.0.0.1:${port}`,
     indexes,
-    added,
+    writes,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -186,7 +186,11 @@ async function withScenarioDb<T>(uri: string, run: (db: Db) => Promise<T>): Prom
   }
 }
 
-function runStartupSync(mongoUri: string, searchUrl: string): Promise<string> {
+function runIndexing(
+  mongoUri: string,
+  searchUrl: string,
+  incremental?: SearchDocument[],
+): Promise<string> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     MONGO_URI: mongoUri,
@@ -200,15 +204,20 @@ function runStartupSync(mongoUri: string, searchUrl: string): Promise<string> {
       : `--require ${NO_AUTO_INDEX}`,
   };
   delete env.MEILI_NO_SYNC;
-  const child = spawn(process.execPath, [DRIVER], { cwd: REPO_ROOT, env });
+  const child = spawn(process.execPath, incremental ? [DRIVER, 'incremental'] : [DRIVER], {
+    cwd: REPO_ROOT,
+    env,
+  });
   let output = '';
   child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
   child.stderr?.on('data', (chunk: Buffer) => (output += chunk.toString()));
   return new Promise((resolve, reject) => {
     child.on('error', reject);
+    child.stdin.on('error', reject);
     child.on('close', (code) =>
-      code === 0 ? resolve(output) : reject(new Error(`sync exited ${code}:\n${output}`)),
+      code === 0 ? resolve(output) : reject(new Error(`indexing exited ${code}:\n${output}`)),
     );
+    child.stdin.end(incremental && JSON.stringify(incremental));
   });
 }
 
@@ -249,13 +258,13 @@ test('a legacy search document without an owner is reindexed with its owner @sce
         .insertOne({ ...indexed, conversationId, user, title: 'Legacy chat', endpoint: 'openAI' });
     });
 
-    await runStartupSync(mongoUri, search.url);
+    await runIndexing(mongoUri, search.url);
 
     const messages = search.indexes.get('messages')!.documents;
     expect(messages.get('legacy')).toMatchObject({ messageId: 'legacy', user });
     expect(messages.get('current')).toMatchObject({ messageId: 'current', user });
     expect(search.indexes.get('convos')!.documents.get(conversationId)).toMatchObject({ user });
-    expect(search.added.get('messages')).toEqual(['legacy']);
+    expect(search.writes.get('messages')?.map((doc) => doc.messageId)).toEqual(['legacy']);
 
     const records = await withScenarioDb(mongoUri, async (db) => ({
       messages: await db.collection('messages').find({}).sort({ messageId: 1 }).toArray(),
@@ -296,11 +305,11 @@ test('an orphaned search document without an owner is deleted without a full reb
         .insertOne({ ...indexed, conversationId, user, title: 'Current chat', endpoint: 'openAI' });
     });
 
-    await runStartupSync(mongoUri, search.url);
+    await runIndexing(mongoUri, search.url);
 
     expect([...search.indexes.get('messages')!.documents.keys()]).toEqual(['current']);
     expect([...search.indexes.get('convos')!.documents.keys()]).toEqual([conversationId]);
-    expect(search.added.size).toBe(0);
+    expect(search.writes.size).toBe(0);
 
     const current = await withScenarioDb(mongoUri, (db) =>
       db.collection('messages').findOne({ messageId: 'current' }),
@@ -312,3 +321,125 @@ test('an orphaned search document without an owner is deleted without a full reb
     await withScenarioDb(mongoUri, (db) => db.dropDatabase());
   }
 });
+
+for (const mode of ['incremental', 'bulk'] as const) {
+  test(`${mode} Meili writes emit approved message text without private sidecars @scenario:meili-${mode}-emits-approved-text`, async () => {
+    test.setTimeout(120_000);
+    const mongoUri = scenarioMongoUri();
+    const common = { conversationId: randomUUID(), user: 'synthetic-owner', sender: 'User' };
+    const approved = { ...common, messageId: 'protected', text: 'Contact [EMAIL_1_example]' };
+    const control = { ...common, messageId: 'control', text: 'Ordinary searchable text' };
+    // Model the canonical stored row, not the upstream filter or encryption implementation.
+    const sidecars = {
+      privateText: 'v1:synthetic-encrypted-owner-original',
+      privacyRevision: 'synthetic-privacy-revision',
+      privateTextTokens: ['synthetic-inspection-token'],
+      isUserSubmitted: true,
+    };
+    const documents = [
+      { ...approved, ...sidecars, isCreatedByUser: true },
+      { ...control, isCreatedByUser: true },
+    ];
+    const search = await startFakeSearch({
+      messages: searchIndex('messageId', []),
+      convos: searchIndex('conversationId', []),
+    });
+
+    try {
+      if (mode === 'bulk') {
+        await withScenarioDb(mongoUri, (db) => db.collection('messages').insertMany(documents));
+        await runIndexing(mongoUri, search.url);
+      } else {
+        await runIndexing(mongoUri, search.url, documents);
+      }
+
+      const stored = await withScenarioDb(mongoUri, (db) =>
+        db.collection('messages').findOne({ messageId: approved.messageId }),
+      );
+      expect(stored).toMatchObject({ ...approved, ...sidecars });
+      // Match the complete decoded request bodies, before the fixture applies any updates.
+      expect(
+        search.writes
+          .get('messages')
+          ?.sort((a, b) => String(a.messageId).localeCompare(String(b.messageId))),
+      ).toStrictEqual([control, approved]);
+    } finally {
+      await search.close();
+      await withScenarioDb(mongoUri, (db) => db.dropDatabase());
+    }
+  });
+}
+
+for (const mode of ['incremental', 'bulk'] as const) {
+  test(`${mode} Meili sync replaces stale fields and excludes expired messages @scenario:meili-${mode}-reconciles-message-lifecycle`, async () => {
+    test.setTimeout(120_000);
+    const mongoUri = scenarioMongoUri();
+    const common = { conversationId: randomUUID(), user: 'synthetic-owner', sender: 'User' };
+    const active = { isTemporary: false, expiredAt: new Date(Date.now() + 3_600_000) };
+    const expiredAt = new Date(0);
+    const approved = { ...common, messageId: 'replacement', text: 'Approved replacement' };
+    const stale = { ...common, messageId: 'expired', text: 'Previously retained' };
+    const fresh = { ...common, messageId: 'never-indexed', text: 'Already expired at write' };
+    const control = { ...common, messageId: 'control', text: 'Unchanged retained message' };
+    const sidecar = { privateText: 'synthetic-obsolete-index-field' };
+    const previous = { ...approved, text: 'Superseded text' };
+    const search = await startFakeSearch({
+      messages: searchIndex('messageId', [{ ...previous, ...sidecar }, stale, control]),
+      convos: searchIndex('conversationId', []),
+    });
+
+    try {
+      await withScenarioDb(mongoUri, (db) =>
+        db.collection('messages').insertMany([
+          { ...indexed, ...active, ...control },
+          ...(mode === 'bulk'
+            ? [
+                { ...indexed, ...active, ...approved, ...sidecar, _meiliIndexSchemaVersion: 0 },
+                { ...indexed, ...active, ...stale, expiredAt },
+                { ...active, ...fresh, expiredAt },
+              ]
+            : [
+                { ...indexed, ...active, ...previous, ...sidecar },
+                { ...indexed, ...active, ...stale },
+              ]),
+        ]),
+      );
+
+      const messages = search.indexes.get('messages')!.documents;
+      if (mode === 'bulk') {
+        // The stale schema marker triggers a sync; expiry alone need not trigger a scan.
+        await runIndexing(mongoUri, search.url);
+      } else {
+        await runIndexing(mongoUri, search.url, [
+          { ...approved, ...sidecar },
+          { ...stale, expiredAt },
+          { ...fresh, isTemporary: false, expiredAt },
+        ]);
+      }
+
+      // The projection carries the retention deadline as a number, which the expiry sweep filters on.
+      const projected = { ...approved, _retentionExpiresAt: active.expiredAt.getTime() };
+      expect(search.writes.get('messages')).toStrictEqual([projected]);
+      expect(messages).toStrictEqual(searchIndex('messageId', [projected, control]).documents);
+
+      const records = await withScenarioDb(mongoUri, (db) =>
+        db.collection('messages').find({}).toArray(),
+      );
+      expect(records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ ...approved, ...sidecar, ...indexed, ...active }),
+          expect.objectContaining({ messageId: stale.messageId, isTemporary: false, expiredAt }),
+          expect.objectContaining({ messageId: fresh.messageId, isTemporary: false, expiredAt }),
+        ]),
+      );
+      for (const id of [stale.messageId, fresh.messageId]) {
+        const record = records.find((doc) => doc.messageId === id);
+        expect(record).not.toHaveProperty('_meiliIndex');
+        expect(record).not.toHaveProperty('_meiliIndexAttempted');
+      }
+    } finally {
+      await search.close();
+      await withScenarioDb(mongoUri, (db) => db.dropDatabase());
+    }
+  });
+}

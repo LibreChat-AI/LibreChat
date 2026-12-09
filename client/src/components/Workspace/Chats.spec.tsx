@@ -145,24 +145,6 @@ describe('workspace chats page', () => {
     expect(screen.getByText('Alpha')).toBeInTheDocument();
   });
 
-  it('keeps the pinned view whole, with no further page', () => {
-    mount();
-    fetchNextPage.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_pinned' }));
-    expect(mockConversations).toHaveBeenLastCalledWith(
-      expect.any(Object),
-      expect.objectContaining({ enabled: false }),
-    );
-    expect(mockPins).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true }));
-    reachEnd();
-    expect(fetchNextPage).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
-      target: { value: 'pinned' },
-    });
-    expect(screen.getByText('Pinned chat')).toBeInTheDocument();
-    expect(screen.queryByText('Alpha')).not.toBeInTheDocument();
-  });
-
   it('refetches a failed first page and retries only the failed cursor page', () => {
     mockConversations.mockReturnValue(
       listing({

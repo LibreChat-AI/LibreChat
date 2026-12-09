@@ -1,15 +1,10 @@
 import React from 'react';
 import { Bot } from 'lucide-react';
-import {
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-  resolveLocalizedString,
-} from 'librechat-data-provider';
+import { isAgentsEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import type {
   Agent,
   TModelSpec,
   TAgentsMap,
-  TAssistantsMap,
   LocalizedString,
   TEndpointsConfig,
   LocalizedLocaleInput,
@@ -22,13 +17,13 @@ import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { getModelLabel, getSpecAgentAvatarURL } from '~/utils';
 import { Endpoint, SelectedValues } from '~/common';
 
-type NamedEndpoint = Pick<Endpoint, 'value' | 'agentNames' | 'assistantNames' | 'modelLabels'>;
+type NamedEndpoint = Pick<Endpoint, 'value' | 'agentNames' | 'modelLabels'>;
 
 /**
  * The name to show for a model, or `undefined` when it has none and should
  * render its own id, so each caller keeps its own fallback.
  *
- * Agents and assistants carry names from their records. Every other endpoint may
+ * Agents carry names from their records. Every other endpoint may
  * declare `modelLabels`, a display-only map from model id to label; the id stays
  * what is selected, stored and sent upstream.
  */
@@ -43,8 +38,6 @@ export function getModelName(
   let names = endpoint.modelLabels;
   if (isAgentsEndpoint(endpoint.value)) {
     names = endpoint.agentNames;
-  } else if (isAssistantsEndpoint(endpoint.value)) {
-    names = endpoint.assistantNames;
   }
 
   return getModelLabel(names, modelId);
@@ -52,11 +45,11 @@ export function getModelName(
 
 /**
  * The strings a model can be found by. A declared label is additive (labelling
- * a model never makes its id unsearchable), while an agent or assistant name
+ * a model never makes its id unsearchable), while an agent name
  * replaces the id on screen and so is searched in its place.
  */
 export function modelSearchNames(endpoint: NamedEndpoint, modelId: string): string[] {
-  if (!isAgentsEndpoint(endpoint.value) && !isAssistantsEndpoint(endpoint.value)) {
+  if (!isAgentsEndpoint(endpoint.value)) {
     const label = getModelLabel(endpoint.modelLabels, modelId);
     if (label) {
       return [label, modelId];
@@ -80,7 +73,6 @@ export function filterItems<
   items: T[],
   searchValue: string,
   agentsMap: TAgentsMap | undefined,
-  assistantsMap: TAssistantsMap | undefined,
   localize?: ReturnType<typeof useLocalize>,
 ): T[] | null {
   const searchTermLower = searchValue.trim().toLowerCase();
@@ -124,7 +116,7 @@ export function filterItems<
         }
 
         /* A declared label is additive; the id above stays searchable. */
-        if (!isAgentsEndpoint(item.value) && !isAssistantsEndpoint(item.value)) {
+        if (!isAgentsEndpoint(item.value)) {
           const label = getModelLabel(item.modelLabels, modelId.name);
           if (label?.toLowerCase().includes(searchTermLower)) {
             return true;
@@ -134,15 +126,6 @@ export function filterItems<
         if (isAgentsEndpoint(item.value) && agentsMap && modelId.name in agentsMap) {
           const agentName = agentsMap[modelId.name]?.name;
           return typeof agentName === 'string' && agentName.toLowerCase().includes(searchTermLower);
-        }
-
-        if (isAssistantsEndpoint(item.value) && assistantsMap) {
-          const endpoint = item.value ?? '';
-          const assistant = assistantsMap[endpoint][modelId.name];
-          if (assistant && typeof assistant.name === 'string') {
-            return assistant.name.toLowerCase().includes(searchTermLower);
-          }
-          return false;
         }
 
         return false;
@@ -187,7 +170,6 @@ export function filterModels(
   models: string[],
   searchValue: string,
   agentsMap: TAgentsMap | undefined,
-  assistantsMap: TAssistantsMap | undefined,
 ): string[] {
   const searchTermLower = searchValue.trim().toLowerCase();
   if (!searchTermLower) {
@@ -196,7 +178,7 @@ export function filterModels(
 
   return models.filter((modelId) => {
     /* A declared label is additive; the id below stays searchable. */
-    if (!isAgentsEndpoint(endpoint.value) && !isAssistantsEndpoint(endpoint.value)) {
+    if (!isAgentsEndpoint(endpoint.value)) {
       const label = getModelLabel(endpoint.modelLabels, modelId);
       if (label?.toLowerCase().includes(searchTermLower)) {
         return true;
@@ -207,14 +189,6 @@ export function filterModels(
 
     if (isAgentsEndpoint(endpoint.value) && agentsMap && agentsMap[modelId]) {
       modelName = agentsMap[modelId]?.name || modelId;
-    } else if (
-      isAssistantsEndpoint(endpoint.value) &&
-      assistantsMap &&
-      assistantsMap[endpoint.value]
-    ) {
-      const assistant = assistantsMap[endpoint.value][modelId];
-      modelName =
-        typeof assistant.name === 'string' && assistant.name ? (assistant.name as string) : modelId;
     }
 
     return modelName.toLowerCase().includes(searchTermLower);

@@ -64,9 +64,17 @@ async function remote(request: APIRequestContext, token: string) {
   };
 }
 
+/** Spelled out so a contract scenario can find its test in the source. */
+const scenarios: Record<string, string> = {
+  'false-false': '@scenario:responses-stored-client-tools-false-false',
+  'false-true': '@scenario:responses-stored-client-tools-false-true',
+  'true-false': '@scenario:responses-stored-client-tools-true-false',
+  'true-true': '@scenario:responses-stored-client-tools-true-true',
+};
+
 for (const stream of [false, true])
   for (const parallel of [false, true]) {
-    test(`stored client-tool lifecycle: stream=${stream}, parallel=${parallel} @scenario:responses-stored-client-tools-${stream}-${parallel}`, async ({
+    test(`stored client-tool lifecycle: stream=${stream}, parallel=${parallel} ${scenarios[`${stream}-${parallel}`]}`, async ({
       playwright,
       baseURL,
       page,

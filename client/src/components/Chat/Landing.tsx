@@ -3,13 +3,13 @@ import { HatGlasses } from 'lucide-react';
 import { easings } from '@react-spring/web';
 import { EModelEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
-import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
 import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
+import { useChatContext, useAgentsMapContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 import { announceGreetingSettled } from './welcome';
@@ -41,8 +41,7 @@ function getTextSizeClass(text: string | undefined | null) {
 export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: boolean }) {
   const { conversation } = useChatContext();
   const agentsMap = useAgentsMapContext();
-  const assistantMap = useAssistantsMapContext();
-  const { data: startupConfig } = useGetStartupConfig();
+  const { data: startupConfig, isError: startupFailed } = useGetStartupConfig();
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { user } = useAuthContext();
   const localize = useLocalize();
@@ -69,9 +68,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { entity, isAgent } = getEntity({
     endpoint: endpointType,
     agentsMap,
-    assistantMap,
     agent_id: conversation?.agent_id,
-    assistant_id: conversation?.assistant_id,
   });
 
   const modelSpec = useMemo(
@@ -87,8 +84,12 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? resolveLocalizedString(modelSpec.description, lang, '')
       : '';
   const isGreetingHeading = startupConfig?.interface?.landingHeading === 'greeting';
+  /** `customWelcome` and `landingHeading` reach the client only with the authenticated startup
+   * config, so the welcome waits for it instead of painting the defaults that answer replaces.
+   * A failed request releases it, so the screen still greets. */
+  const awaitingConfig = startupConfig == null && !startupFailed;
   /** Greeting mode drops the entity icon: the header selector already shows it. */
-  const showIcon = isTemporary || !isGreetingHeading;
+  const showIcon = isTemporary || (!awaitingConfig && !isGreetingHeading);
   const name = isTemporary || isGreetingHeading ? '' : (entity?.name ?? brandedSpecLabel);
   const description = isTemporary
     ? localize('com_ui_temporary_description')
@@ -163,9 +164,11 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? customWelcome.replace(/{{user.name}}/g, user.name)
       : customWelcome;
 
+  const defaultGreeting = awaitingConfig ? '' : scheduledGreeting;
+
   const greetingText = isTemporary
     ? localize('com_ui_temporary')
-    : (resolvedWelcome ?? scheduledGreeting);
+    : (resolvedWelcome ?? defaultGreeting);
 
   return (
     <div
@@ -187,12 +190,9 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                 ) : (
                   <ConvoIcon
                     agentsMap={agentsMap}
-                    assistantMap={assistantMap}
                     conversation={conversation}
                     endpointsConfig={endpointsConfig}
-                    containerClassName={containerClassName}
                     context="landing"
-                    className="text-text-primary h-2/3 w-2/3"
                     size={41}
                   />
                 )}

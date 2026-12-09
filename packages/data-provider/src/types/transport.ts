@@ -19,7 +19,6 @@ import type {
 } from './runs';
 import type { TMessage, TPayload, TConversation, TEditedContent } from '../types';
 import type { TPromotedSteer } from './queuedTurns';
-import type { StreamContentData } from './content';
 import type { TAttachment } from '../schemas';
 import type { Agents } from './agents';
 import type { TFile } from './files';
@@ -66,14 +65,10 @@ export type ChatCreatedFrame = {
   turn?: ChatCreatedTurn;
 };
 
-/**
- * `{ sync: true }`: server-assigned ids for the turn (Assistants), or the
- * snapshot a reconnecting client rebuilds from (resumable streams).
- */
+/** `{ sync: true }`: the snapshot a reconnecting client rebuilds from. */
 export type ChatSyncFrame = {
   sync: true;
   conversationId?: string;
-  thread_id?: string;
   messages?: TMessage[];
   requestMessage?: Partial<TMessage>;
   responseMessage?: Partial<TMessage>;
@@ -91,7 +86,6 @@ export type ChatFinalFrame = {
   terminalStatus?: 'complete' | 'error' | 'aborted';
   generationCreatedAt?: number;
   generationProtocolVersion?: number;
-  /** Assistants runs send only `parentMessageId` and `thread_id` here. */
   requestMessage?: Partial<TMessage> | null;
   responseMessage?: Partial<TMessage> | null;
   conversation?: Partial<TConversation> | null;
@@ -173,25 +167,12 @@ export type ChatTextFrame = {
   parentMessageId?: string;
 };
 
-/**
- * A content part streamed with its message ids (Assistants). Unlike
- * `TContentData`, `userMessageId` is optional: the Assistants emitters omit it.
- */
-export type ChatContentFrame = StreamContentData & {
-  messageId: string;
-  conversationId: string;
-  thread_id: string;
-  userMessageId?: string;
-  stream?: boolean;
-};
-
 /** Every JSON body the server writes on the `message` event. */
 export type ChatFrame =
   | ChatCreatedFrame
   | ChatSyncFrame
   | ChatFinalFrame
   | ChatEventFrame
-  | ChatContentFrame
   | ChatTextFrame;
 
 /**
@@ -257,8 +238,6 @@ export type ChatEvent =
    * `start-step` and `finish-step`, which LibreChat carries as graph step events.
    */
   | { type: 'step'; data: ChatStepFrame }
-  /** AI SDK: `text-delta` and friends, for content-part streams (Assistants). */
-  | { type: 'content'; data: ChatContentFrame }
   /** AI SDK: `text-delta`, except the text is cumulative rather than a delta. */
   | { type: 'text'; data: ChatTextFrame }
   /**
