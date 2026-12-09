@@ -101,7 +101,7 @@ describe('durable trigger delivery integration', () => {
       orderingKey: 'expired-worker-claim',
       availableAt: new Date(Date.now() - 60_000),
     });
-    const methods = createMethods(mongoose) satisfies AgentTriggerDeliveryPersistence;
+    const methods = createMethods(mongoose);
     await runAsSystem(() => methods.enqueueAgentTriggerDelivery(prepared));
     const { stdout } = await promisify(execFile)(
       process.execPath,
@@ -149,7 +149,14 @@ describe('durable trigger delivery integration', () => {
       );
     };
     const worker = createAgentTriggerService({
-      methods,
+      methods: {
+        ...methods,
+        getAgentTriggerDeliveryBatch: ({ id, batchMemberIds }) =>
+          methods.getAgentTriggerDeliveryBatch({
+            id,
+            batchMemberIds: batchMemberIds?.map((id) => new mongoose.Types.ObjectId(String(id))),
+          }),
+      },
       fetch: fetcher,
       mintToken: () => 'trigger-token',
       deliveryOptions: { concurrency: 1, tickMs: 5 },
