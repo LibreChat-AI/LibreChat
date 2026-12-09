@@ -21,12 +21,11 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
-    useLocalize: () => (key: string) =>
-      key === 'com_ui_scroll_left'
-        ? 'Scroll left'
-        : key === 'com_ui_scroll_right'
-          ? 'Scroll right'
-          : key,
+    useLocalize: () => (key: string) => {
+      if (key === 'com_ui_scroll_left') return 'Scroll left';
+      if (key === 'com_ui_scroll_right') return 'Scroll right';
+      return key;
+    },
     useMediaQuery: (query: string) =>
       query === '(prefers-reduced-motion: reduce)' ? mockReducedMotion : false,
   };
