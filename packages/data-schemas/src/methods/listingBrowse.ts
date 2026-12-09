@@ -365,6 +365,8 @@ export function createListingBrowseMethods(
             size,
           );
 
+    /** Taken before any read, so a count that rises while this page is read is caught next page. */
+    const readAt = Date.now();
     const [rowsA, shared] = await Promise.all([
       branchA(search ? null : cursor?.a),
       viewableIds(principals, params.maxSharedIds ?? LISTING_SHARED_ID_CAP),
@@ -421,6 +423,7 @@ export function createListingBrowseMethods(
     }
 
     const caughtUp = new Set<string>();
+    let capped = false;
     const furthest = [cursor?.a, cursor?.b]
       .filter((pos): pos is Position => pos != null)
       .sort((x, y) => x.k - y.k || (x.id < y.id ? -1 : 1))[0];
@@ -448,6 +451,7 @@ export function createListingBrowseMethods(
         .limit(CATCH_UP_LIMIT)
         .lean<RawRow[]>()
         .then((rows) => rows.map(plain));
+      capped = rose.length >= CATCH_UP_LIMIT;
       for (const row of rose) {
         const id = row._id.toString();
         if (!pool.has(id)) {
@@ -477,7 +481,8 @@ export function createListingBrowseMethods(
           o: ordering,
           a: advance(fromA, cursor?.a),
           b: advance(fromB, cursor?.b),
-          ...(order === 'popular' && { at: Date.now() }),
+          /** A capped catch-up leaves risen rows unserved: keep the old mark so the next page finds them. */
+          ...(order === 'popular' && { at: capped && cursor?.at != null ? cursor.at : readAt }),
         })
       : null;
     return { ok: true, value: { items, nextCursor, truncated: shared.truncated } };
