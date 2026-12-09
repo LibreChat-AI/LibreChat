@@ -83,7 +83,7 @@ describe('mobile drawer header', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });

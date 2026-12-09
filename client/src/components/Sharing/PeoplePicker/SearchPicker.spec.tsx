@@ -6,6 +6,7 @@ import { SearchPicker } from './SearchPicker';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 const alice = { key: 'alice', value: 'alice', name: 'Alice' };
+const noOptions: Array<typeof alice> = [];
 
 function page({ options = [alice], query = 'al', loading = false } = {}) {
   const pick = jest.fn();
@@ -147,4 +148,41 @@ test('outside a dialog, Escape clears the search and is marked handled for the c
   expect(input).toHaveValue('');
   expect(onQueryChange).toHaveBeenLastCalledWith('');
   expect(handled).toEqual([true]);
+});
+
+test('a host re-render while the query is debouncing still delivers the typed query', async () => {
+  const delivered = jest.fn();
+  const picker = (revision: number) => (
+    <SearchPicker
+      label={`Search people ${revision}`}
+      options={noOptions}
+      renderOptions={(option) => <div>{option.name}</div>}
+      query=""
+      onQueryChange={(query) => delivered(query)}
+      onPick={jest.fn()}
+    />
+  );
+  const { rerender } = render(picker(0));
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Test User B' } });
+  rerender(picker(1));
+  await waitFor(() => expect(delivered).toHaveBeenCalledWith('Test User B'));
+  expect(delivered).toHaveBeenCalledTimes(1);
+});
+
+test('unmounting while the query is debouncing drops it', async () => {
+  const delivered = jest.fn();
+  const { unmount } = render(
+    <SearchPicker
+      label="Search people"
+      options={noOptions}
+      renderOptions={(option) => <div>{option.name}</div>}
+      query=""
+      onQueryChange={delivered}
+      onPick={jest.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Test User B' } });
+  unmount();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  expect(delivered).not.toHaveBeenCalled();
 });

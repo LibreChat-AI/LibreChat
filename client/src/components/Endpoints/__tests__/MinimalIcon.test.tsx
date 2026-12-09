@@ -25,13 +25,6 @@ describe('MinimalIcon', () => {
     expect(screen.getByTestId('convo-icon')).toHaveAttribute('title', 'My Agents');
   });
 
-  it('keeps the assistant art out of the provider registry', () => {
-    render(<MinimalIcon endpoint={EModelEndpoint.assistants} isCreatedByUser={false} />);
-
-    expect(screen.queryByRole('img', { hidden: true })).not.toBeInTheDocument();
-    expect(screen.getByTestId('convo-icon')).toHaveAttribute('title', 'Assistant');
-  });
-
   it('renders a configured image iconURL instead of provider art', () => {
     render(
       <MinimalIcon

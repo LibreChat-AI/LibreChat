@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
-import { Plus } from 'lucide-react';
-import { MCPIcon, IconButton } from '@librechat/client';
-import { ComposerChip as Chip } from '@librechat/chat/components';
+import { ChevronDown } from 'lucide-react';
+import { MCPIcon } from '@librechat/client';
+import { ComposerTool as Tool } from '@librechat/chat/components';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import { useBadgeRowContext } from '~/Providers';
@@ -57,27 +57,18 @@ interface ServersChipProps {
   triggerRef: React.Ref<HTMLButtonElement>;
 }
 
-/** A pinned chip like the built-in tools', whose `+` opens the full server list. */
+/** A launcher rather than a toggle: it opens the full server list, where servers are switched. */
 export function ServersChip({ entry, triggerRef }: ServersChipProps) {
   const localize = useLocalize();
   return (
-    <Chip
+    <Tool
       label={entry.label}
       icon={entry.icon}
-      trailing={
-        <IconButton
-          ref={triggerRef}
-          label={localize('com_ui_composer_show_all_label', { 0: entry.label })}
-          size="xs"
-          className="-mr-1"
-          aria-haspopup="dialog"
-          onClick={entry.onSelect}
-        >
-          <Plus className="text-text-secondary size-3" aria-hidden="true" />
-        </IconButton>
-      }
-      onRemove={() => entry.onPinChange?.(false)}
-      removeLabel={localize('com_ui_unpin')}
+      hint={localize('com_ui_mcp_choose_servers')}
+      haspopup="dialog"
+      buttonRef={triggerRef}
+      onClick={entry.onSelect}
+      trailing={<ChevronDown className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />}
       data-testid="composer-mcp-servers"
     />
   );

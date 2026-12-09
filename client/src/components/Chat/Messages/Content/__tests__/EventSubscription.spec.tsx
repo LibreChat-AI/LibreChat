@@ -115,7 +115,7 @@ describe('EventSubscription', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'com_ui_events_open_subscription_label' }),
     );
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?subscription=sub_1');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?subscription=sub_1');
     expect(mockSetSidebarOpen).not.toHaveBeenCalled();
   });
 

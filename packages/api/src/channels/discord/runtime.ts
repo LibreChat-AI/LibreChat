@@ -1,0 +1,194 @@
+import {
+  ResourceType,
+  PermissionBits,
+  hasPermissions,
+  channelConfigSchema,
+  discordChannelConfigSchema,
+} from 'librechat-data-provider';
+import type {
+  AppConfig,
+  AllMethods,
+  DiscordBrowserSessionStorage,
+  createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
+  createDiscordApplicationStorage,
+  createDiscordGuildStorage,
+  DiscordInstallStorage,
+} from '@librechat/data-schemas';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { RequestHandler } from 'express';
+import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
+import type { GetAppConfigOptions } from '~/app/service';
+import type { DiscordManagementHandlers } from './http';
+import type { SafeErrorMetadata } from '~/utils/errors';
+import type { DiscordProviderClient } from './client';
+import { createDiscordManagementHandlers, DISCORD_CALLBACK_PATH } from './http';
+import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { createSlackWorkspaceAdminGuard } from '../workspaceRuntime';
+import { createDiscordManagementService } from './service';
+import { createDiscordProviderClient } from './client';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { getOAuthCallbackUrl } from '~/oauth/url';
+
+export type DiscordHttpConfig = Omit<
+  DiscordChannelConfig,
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress'
+>;
+
+export function createDiscordManagementSettingsReader(deps: {
+  readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
+}): () => Promise<DiscordChannelConfig> {
+  return async () => {
+    const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
+    const channels = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
+    const discord = channels.discord ?? discordChannelConfigSchema.parse({});
+    return { ...discord, enabled: channels.enabled && discord.enabled };
+  };
+}
+
+const refused = { ok: false, error: { code: 'provider_refused' } } as const;
+/** Stands in for the provider while Discord is disabled; every OAuth operation is refused. */
+const disabledProvider: DiscordProviderClient = {
+  verifyApplication: async () => refused,
+  commands: async () => refused,
+  writeCommand: async () => refused,
+  inspectChannel: async () => refused,
+  authorizationURL: () => refused,
+  exchangeGuild: async () => refused,
+};
+
+export function createDiscordProviderFactory(deps: {
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  publicBaseUrl?: string;
+}): (config: DiscordHttpConfig) => DiscordProviderClient {
+  const redirectUri = getOAuthCallbackUrl(
+    deps.publicBaseUrl || 'http://localhost:3080',
+    DISCORD_CALLBACK_PATH,
+  );
+  return (config) =>
+    createDiscordProviderClient({ fetch: deps.fetch, config: { ...config, redirectUri } });
+}
+
+export function createDiscordManagementRuntime(
+  deps: Omit<SlackWorkspaceAdminDependencies, 'findUser'> & {
+    findUser: (filter: { _id: string }) => ReturnType<SlackWorkspaceAdminDependencies['findUser']>;
+    access: Pick<AllMethods, 'findAgentIdentity' | 'getUserPrincipals' | 'getEffectivePermissions'>;
+    bindings: ReturnType<typeof createDiscordBindingStorage>;
+    directory: ReturnType<typeof createDiscordDirectoryStorage>;
+    applications: ReturnType<typeof createDiscordApplicationStorage>;
+    guilds: ReturnType<typeof createDiscordGuildStorage>;
+    states: DiscordInstallStorage;
+    browserSessions: DiscordBrowserSessionStorage;
+    readSettings: () => Promise<DiscordHttpConfig | undefined>;
+    sessionSecret: string;
+    publicBaseUrl?: string;
+    clientBaseUrl?: string;
+    fetch: (url: string, init: RequestInit) => Promise<Response>;
+    logger: { error: (message: string, metadata: SafeErrorMetadata) => void };
+  },
+): DiscordManagementHandlers {
+  const publicBaseUrl = deps.publicBaseUrl || 'http://localhost:3080';
+  const clientBaseUrl = deps.clientBaseUrl || publicBaseUrl;
+  const providerFor = createDiscordProviderFactory(deps);
+  const logError = (metadata: SafeErrorMetadata) =>
+    deps.logger.error('[DiscordManagement] Operation failed', metadata);
+  const canManage = createSlackWorkspaceAdminGuard({
+    ...deps,
+    findUser: (id) => deps.findUser({ _id: id }),
+  });
+  const handle =
+    (method: keyof DiscordManagementHandlers): RequestHandler =>
+    async (req, res, next) => {
+      res.set('Cache-Control', 'no-store');
+      try {
+        const config = (await deps.readSettings()) ?? discordChannelConfigSchema.parse({});
+        const cleanup = [
+          'cancel',
+          'disconnect',
+          'applications',
+          'guilds',
+          'agentBindings',
+          'binding',
+          'unbind',
+        ].includes(method);
+        if (!config.enabled && !cleanup) {
+          if (method === 'callback') {
+            res.redirect(
+              getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_not_configured'),
+            );
+          } else res.sendStatus(404);
+          return;
+        }
+        const provider = config.enabled ? providerFor(config) : disabledProvider;
+        const service = createDiscordManagementService({
+          ...deps,
+          provider,
+          canManage,
+          canShare: async (principal, agentId) => {
+            const [user, agent] = await Promise.all([
+              deps.findUser({ _id: principal.id }),
+              deps.access.findAgentIdentity(agentId),
+            ]);
+            if (!user || (user.tenantId || undefined) !== principal.tenantId) return false;
+            if (!agent) return null;
+            const principals = await deps.access.getUserPrincipals({
+              userId: principal.id,
+              role: user.role ?? null,
+              idOnTheSource: user.idOnTheSource ?? null,
+            });
+            const permissions = await deps.access.getEffectivePermissions(
+              principals,
+              ResourceType.AGENT,
+              agent._id,
+            );
+            return hasPermissions(permissions, PermissionBits.SHARE);
+          },
+          directory: deps.directory,
+          pageSize: config.managementPageSize,
+          encrypt: encryptCredential,
+          decrypt: decryptCredential,
+          settings: async () => {
+            const current = await deps.readSettings();
+            return {
+              enabled: current?.enabled === true,
+              flowLifetimeMs: current?.flowLifetimeMs ?? config.flowLifetimeMs,
+              commandRecreationTtlMs:
+                current?.commandRecreationTtlMs ?? config.commandRecreationTtlMs,
+              applicationClaimTtlMs: current?.applicationClaimTtlMs ?? config.applicationClaimTtlMs,
+            };
+          },
+        });
+        const handlers = createDiscordManagementHandlers({
+          ...deps,
+          service,
+          logError,
+          publicBaseUrl,
+          clientBaseUrl,
+          requireTrustedUrls: config.enabled,
+          flowLifetimeMs: config.flowLifetimeMs,
+        });
+        await handlers[method](req, res, next);
+      } catch (error) {
+        logError(getSafeErrorMetadata(error));
+        if (method === 'callback') {
+          res.redirect(
+            getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_unavailable'),
+          );
+        } else res.status(503).json({ ok: false, error: { code: 'unavailable' } });
+      }
+    };
+  return {
+    agentBindings: handle('agentBindings'),
+    binding: handle('binding'),
+    bind: handle('bind'),
+    unbind: handle('unbind'),
+    applications: handle('applications'),
+    guilds: handle('guilds'),
+    disconnect: handle('disconnect'),
+    configure: handle('configure'),
+    commands: handle('commands'),
+    connect: handle('connect'),
+    cancel: handle('cancel'),
+    callback: handle('callback'),
+  };
+}

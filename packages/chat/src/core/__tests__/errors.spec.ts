@@ -27,8 +27,7 @@ const newChatSubmission = (endpoint: string): EventSubmission =>
     conversation: { conversationId: Constants.NEW_CONVO, endpoint },
   }) as unknown as EventSubmission;
 
-const ERROR_TEXT =
-  'The Assistant run failed to initialize. Try sending a message in a new conversation.';
+const ERROR_TEXT = 'The run failed to initialize. Try sending a message in a new conversation.';
 
 /** The settled error message `sendError` writes: final, addressed to the saved conversation. It
  *  carries the conversation's reply stamp only when the server saved the error turn. */
@@ -64,7 +63,7 @@ const resolve = (endpoint: string, saved: boolean) =>
   });
 
 describe('resolveErrorTurn on the new-chat route', () => {
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants, EModelEndpoint.agents])(
+  it.each([EModelEndpoint.openAI, EModelEndpoint.google, EModelEndpoint.agents])(
     'keeps an unsaved settled %s error on screen instead of rebuilding into a conversation without it',
     (endpoint) => {
       const turn = resolve(endpoint, false);
@@ -74,7 +73,7 @@ describe('resolveErrorTurn on the new-chat route', () => {
     },
   );
 
-  it.each([EModelEndpoint.agents, EModelEndpoint.assistants])(
+  it.each([EModelEndpoint.agents, EModelEndpoint.openAI])(
     'still rebuilds into the saved conversation when the server saved the %s error turn',
     (endpoint) => {
       const turn = resolve(endpoint, true);

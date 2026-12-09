@@ -33,7 +33,7 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   await page.keyboard.press('Enter');
   const usage = page.getByRole('dialog', { name: 'Account usage' });
   await expect(usage).toBeVisible();
-  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits left');
+  await expect(usage.getByTestId('balance-value')).toHaveText('28,000 credits used');
   await expect(usage).toHaveCSS('opacity', '1');
   const accessibility = await new AxeBuilder({ page })
     .include('[role="dialog"][aria-label="Account usage"]')
@@ -60,7 +60,7 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   ).toBeVisible();
   const billing = settings.getByRole('heading', { name: 'Billing', exact: true });
   await expect(billing).toBeInViewport();
-  await expect(settings.getByTestId('balance-value')).toHaveText('72,000 credits left');
+  await expect(settings.getByTestId('balance-value')).toHaveText('28,000 credits used');
   await testInfo.attach('account-billing', {
     body: await settings.screenshot(),
     contentType: 'image/png',
@@ -83,17 +83,17 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   await page.reload();
   await reachableInSidebar(page, trigger, 'the account usage button');
   await trigger.click();
-  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits left');
+  await expect(usage.getByTestId('balance-value')).toHaveText('28,000 credits used');
   await page.keyboard.press('Escape');
   await expect(usage).toBeHidden();
   tokenCredits = 41000;
   // Age the cached reading while keeping the same page focused and mounted.
   await page.clock.fastForward(30_001);
   await trigger.click();
-  await expect(usage.getByTestId('balance-value')).toHaveText('41,000 credits left');
+  await expect(usage.getByTestId('balance-value')).toHaveText('59,000 credits used');
 });
 
-test('previews usage on hover in the labeled sidebar and hides it when disabled @scenario:sidebar-usage-hover-card', async ({
+test('shows usage as a card in the labeled sidebar that opens Billing, and hides it when disabled @scenario:sidebar-usage-hover-card', async ({
   page,
   isMobile,
 }) => {
@@ -117,13 +117,13 @@ test('previews usage on hover in the labeled sidebar and hides it when disabled 
     page.getByTestId('account-usage-button'),
     'the usage row',
   );
-  await expect(row).toContainText('Usage');
-  await expect(row).toContainText('6%');
+  await expect(row).toContainText('Current usage');
+  await expect(row).toContainText('94% used');
   await row.hover();
-  await expect(page.getByTestId('balance-value')).toHaveText('6% left');
-  await expect(page.getByRole('tooltip')).toHaveCount(0);
-  await page.mouse.move(700, 400);
-  await expect(page.getByTestId('balance-value')).toBeHidden();
+  await expect(page.getByTestId('balance-value')).toHaveCount(0);
+  await row.click();
+  await expect(page.locator('[id^="headlessui-dialog-panel-"]')).toBeVisible();
+  await page.keyboard.press('Escape');
   enabled = false;
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();

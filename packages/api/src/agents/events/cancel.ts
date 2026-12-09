@@ -129,7 +129,7 @@ export function createCancel(
       await deps.receipts.applied(connection, key);
       if (!answered || done.withdrawn > 0) {
         void source.reply
-          ?.post(connection.installation, { item }, STOPPED_REPLY, key, 'answer')
+          ?.post(connection, { item }, STOPPED_REPLY, key, 'answer')
           .then((posted) => {
             if (!posted.ok)
               logger.warn(`[events] a stopped item could not be told so: ${posted.code}`);

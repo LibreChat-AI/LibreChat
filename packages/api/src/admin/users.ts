@@ -12,8 +12,8 @@ import type {
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
 import type { Response } from 'express';
+import type { UserErasureDeps, UserErasureParams } from '~/user/erasure';
 import type { UserGenerationControl } from '~/user/generations';
-import type { UserErasureDeps } from '~/user/erasure';
 import type { ServerRequest } from '~/types/http';
 import { eraseUserData, createUserDeletionAttempt } from '~/user/erasure';
 import { stopUserGenerations } from '~/user/generations';
@@ -63,6 +63,8 @@ export interface AdminErasureTarget {
 export interface AdminErasureContext {
   deps: UserErasureDeps;
   checkpointer?: TCheckpointerConfig;
+  fileConfig?: UserErasureParams['fileConfig'];
+  ragEnabled?: boolean;
 }
 
 export interface AdminUsersDeps {
@@ -304,6 +306,8 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           userId: id,
           tenantId: targetUser?.tenantId,
           checkpointer: erasure.checkpointer,
+          fileConfig: erasure.fileConfig,
+          ragEnabled: erasure.ragEnabled,
           deletionAttemptId: deletionAttempt.id,
         },
         erasureDeps,

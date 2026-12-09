@@ -41,10 +41,14 @@ export default function SettingsDialog({
   onAfterLeave,
   initialTab,
   initialSection,
+  restoreFocus = true,
 }: TDialogProps & {
   initialTab?: SettingsTab;
   initialSection?: SectionId;
   onAfterLeave?: () => void;
+  /** Whether closing returns focus to the element focused before Settings opened. Pass `false`
+   *  once the user has moved to another control during the exit, which then keeps its focus. */
+  restoreFocus?: boolean;
 }) {
   const localize = useLocalize();
   const ctx = useSettingsContext();
@@ -134,9 +138,24 @@ export default function SettingsDialog({
     return () => document.removeEventListener('keydown', onDocumentKeyDown, true);
   }, [open, requestClose]);
 
+  /**
+   * Headless UI focuses the dialog's opener when the dialog unmounts at the end of its exit,
+   * wherever focus is by then, so a menu opened during the fade loses focus and closes. It skips
+   * that only for a dialog it no longer counts as open; `static` keeps the fading dialog rendered
+   * through the exit either way.
+   */
+  const dialogOpen = open || restoreFocus;
+
   return (
     <Transition appear show={show} afterLeave={onAfterLeave}>
-      <Dialog ref={dialogRef} as="div" className="relative z-50" onClose={requestClose}>
+      <Dialog
+        ref={dialogRef}
+        as="div"
+        static
+        open={dialogOpen}
+        className="relative z-50"
+        onClose={requestClose}
+      >
         <TransitionChild
           enter="transition-opacity duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           enterFrom="opacity-0"

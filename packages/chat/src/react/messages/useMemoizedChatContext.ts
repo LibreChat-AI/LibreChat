@@ -59,7 +59,6 @@ export default function useMemoizedChatContext(
       chatCtx.conversation?.spec,
       chatCtx.conversation?.modelLabel,
       chatCtx.conversation?.agent_id,
-      chatCtx.conversation?.assistant_id,
     ],
   );
 

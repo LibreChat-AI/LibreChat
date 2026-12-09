@@ -14,11 +14,12 @@ test.describe.configure({ timeout: 120_000 });
 const userEmail = getE2EUser().email;
 
 /** `aria-label` of the sidebar's chat-history region (`com_ui_chat_history`). */
-const HISTORY_REGION = 'Chat History';
+const HISTORY_REGION = 'Chats';
 /** `aria-label` of the Pinned section's region (`com_ui_pinned`). */
 const PINNED_REGION = 'Pinned';
 
-const historyRegion = (page: Page): Locator => page.getByRole('region', { name: HISTORY_REGION });
+const historyRegion = (page: Page): Locator =>
+  page.getByRole('region', { name: HISTORY_REGION, exact: true });
 const pinnedRegion = (page: Page): Locator => page.getByRole('region', { name: PINNED_REGION });
 
 type Seeded = { conversationId: string; title: string };

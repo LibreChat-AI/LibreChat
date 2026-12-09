@@ -61,7 +61,7 @@ jest.mock('~/models', () => {
     findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),
     updateUserPlugins: jest.fn(),
-    deleteAssistants: jest.fn().mockResolvedValue(undefined),
+    deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),

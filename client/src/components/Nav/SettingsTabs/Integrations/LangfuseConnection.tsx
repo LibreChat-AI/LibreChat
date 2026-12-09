@@ -460,7 +460,7 @@ export default function LangfuseConnection() {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <div className="font-medium">{localize('com_ui_langfuse_title')}</div>
+          <div>{localize('com_ui_langfuse_title')}</div>
           <div className="border-brand-purple/40 bg-brand-purple/10 text-brand-purple rounded-full border px-2 py-0.5 text-xs font-medium">
             {localize('com_ui_beta')}
           </div>

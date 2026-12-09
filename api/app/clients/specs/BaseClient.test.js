@@ -2176,6 +2176,38 @@ describe('BaseClient', () => {
       expect(client.modelBoundUserMessagePersistence.isPending()).toBe(false);
     });
 
+    test('checks a missing history leaf before starting or saving a guarded turn', async () => {
+      const history = [{ messageId: 'other-leaf', text: 'Another branch', isCreatedByUser: true }];
+      const { client, req, provider } = protectedClient(history);
+      const onStart = jest.fn();
+      const beforeTurnStart = jest.fn((_message, _response, leaf) => {
+        expect(leaf).toBeUndefined();
+        throw new Error('Refused branch');
+      });
+      await expect(
+        client.sendMessage(req.body.text, {
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          preallocatedUserMessageId: 'new-user',
+          preallocatedResponseMessageId: 'new-response',
+          beforeTurnStart,
+          onStart,
+        }),
+      ).rejects.toThrow('Refused branch');
+      expect(beforeTurnStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          messageId: 'new-user',
+        }),
+        'new-response',
+        undefined,
+      );
+      expect(client.saveMessageToDatabase).not.toHaveBeenCalled();
+      expect(onStart).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+    });
+
     test('onStart is called with the correct arguments', async () => {
       const onStart = jest.fn();
       const opts = { onStart };

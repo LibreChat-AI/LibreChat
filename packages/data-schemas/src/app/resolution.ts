@@ -10,6 +10,8 @@ import {
   isProcessMCPServerConfig,
   EModelEndpoint,
   configSchema,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
 } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type {
@@ -40,15 +42,6 @@ import {
   getConfigMergeArrayPath,
 } from './collections';
 import {
-  AZURE_RESOLVED_GROUP_FIELDS,
-  toAzureGroupMapEntry,
-  completeAzureResolution,
-  getEmptyAzureResolution,
-  narrowAzureServedModels,
-  lacksAzureAssistantModels,
-  resolveServedAzureGroups,
-} from './azure';
-import {
   getGroupNames,
   isVertexConfigured,
   createConfigTouches,
@@ -58,6 +51,14 @@ import {
   getDerivedConfigIssues,
   WRITE_ONLY_DERIVED_ISSUES,
 } from './derive';
+import {
+  AZURE_RESOLVED_GROUP_FIELDS,
+  toAzureGroupMapEntry,
+  completeAzureResolution,
+  getEmptyAzureResolution,
+  narrowAzureServedModels,
+  resolveServedAzureGroups,
+} from './azure';
 import { setConfigFields, toConfigOverrideState, renameConfigEntriesTombstones } from './mutations';
 import { parseFieldPath, isDotFreePath, isSegmentPrefix, isKeyedConfigPath } from './paths';
 import { isBaseConfigPrincipal, sortByConfigPrecedence } from './precedence';
@@ -641,8 +642,21 @@ function normalizedSection(section: string, input: unknown, merged: unknown, par
     : explicitValues(input, merged, parsed, section);
 }
 
+const retiredAzureFields = ['assistants', 'assistantModels', 'assistantGroups'] as const;
+
+function omitRetiredAzureFields(value: unknown): unknown {
+  if (!isPlainObject(value) || !retiredAzureFields.some((key) => hasOwn(value, key))) {
+    return value;
+  }
+  const result = { ...value };
+  for (const key of retiredAzureFields) {
+    delete result[key];
+  }
+  return result;
+}
+
 export function normalizeLoadedConfig(input: TCustomConfig, parsed: TCustomConfig): TCustomConfig {
-  return Object.fromEntries(
+  const config = Object.fromEntries(
     Object.entries(input).map(([section, value]) => [
       section,
       hasOwn(parsed, section)
@@ -650,6 +664,23 @@ export function normalizeLoadedConfig(input: TCustomConfig, parsed: TCustomConfi
         : value,
     ]),
   ) as TCustomConfig;
+  if (config.endpoints) {
+    const endpoints = omitRetiredEndpointKeys(config.endpoints);
+    if (endpoints !== config.endpoints && Object.keys(endpoints).length === 0) {
+      delete config.endpoints;
+    } else {
+      const azure = endpoints.azureOpenAI;
+      const next = omitRetiredAzureFields(azure) as typeof azure;
+      config.endpoints = next === azure ? endpoints : { ...endpoints, azureOpenAI: next };
+    }
+  }
+  if (config.fileConfig?.endpoints) {
+    config.fileConfig = {
+      ...config.fileConfig,
+      endpoints: omitRetiredEndpointKeys(config.fileConfig.endpoints),
+    };
+  }
+  return config;
 }
 
 /**
@@ -1328,6 +1359,28 @@ function collectOverrideIssues(
     const exact = schemaIssue != null && segments.length === issuePath.length;
     issues.push(toIssue(segments, code, exact ? getConfigIssueParams(schemaIssue) : undefined));
   };
+  const endpoints = overrides.endpoints;
+  if (isPlainObject(endpoints)) {
+    for (const key of Object.keys(endpoints)) {
+      if (isRetiredEndpoint(key)) {
+        report(['endpoints', key], 'retired_setting');
+      }
+    }
+    if (isPlainObject(endpoints.azureOpenAI)) {
+      for (const key of retiredAzureFields) {
+        if (hasOwn(endpoints.azureOpenAI, key)) {
+          report(['endpoints', 'azureOpenAI', key], 'retired_setting');
+        }
+      }
+    }
+  }
+  if (isPlainObject(overrides.fileConfig) && isPlainObject(overrides.fileConfig.endpoints)) {
+    for (const key of Object.keys(overrides.fileConfig.endpoints)) {
+      if (isRetiredEndpoint(key)) {
+        report(['fileConfig', 'endpoints', key], 'retired_setting');
+      }
+    }
+  }
   const shape = configSchema.shape;
   const validSections = new Set<string>();
   for (const section of Object.keys(overrides)) {
@@ -2060,8 +2113,6 @@ function resolveLayerAzureGroups(params: {
     groupMap,
     modelGroupMap: resolved.modelGroupMap,
     modelNames: resolved.modelNames,
-    assistantModels: resolved.assistantModels,
-    assistantGroups: resolved.assistantGroups,
   };
   const next: AnyObject = { ...served };
   for (const field of AZURE_RESOLVED_GROUP_FIELDS) {
@@ -2080,17 +2131,8 @@ function resolveLayerAzureGroups(params: {
 }
 
 /**
- * `merged` with the Azure model lists narrowed to what its groups serve
- * (`narrowAzureServedModels`), and Azure assistants turned off when none of the models it serves
- * supports them (`lacksAzureAssistantModels`), a combination `azureConfigSetup` refuses in
- * librechat.yaml. A list an override writes directly, or one whose groups a later layer replaced
- * or tombstoned, could otherwise name a model no group serves, and groups without an assistant
- * model under an inherited `assistants: true` would leave the Azure Assistants client no model to
- * default to. Judged on the merged result, so a later layer whose groups serve assistants keeps
- * them on. An Azure endpoint the layers leave without the fields its groups resolve to (one a
- * layer recreates after a tombstone of it or of `endpoints`) serves no group
- * (`completeAzureResolution`), with or without `rederiveEndpoints`: nothing of what the removed
- * groups resolved to survives the tombstone.
+ * Serve only Azure models the merged groups still serve. An endpoint restored without groups
+ * after a tombstone serves none, rather than falling back to unusable environment defaults.
  */
 function withServedAzureModels<T extends AppConfig>(
   merged: T,
@@ -2109,25 +2151,19 @@ function withServedAzureModels<T extends AppConfig>(
     );
   }
   const { config: served, narrowed } = narrowAzureServedModels(complete);
-  if (narrowed.length > 0) {
+  if (narrowed) {
     logger.warn(
-      `[mergeConfigOverrides] Leaving out of ${narrowed.map((field) => `${AZURE_CONFIG_PATH}.${field}`).join(', ')} for ${principals} the Azure models and groups no merged group serves`,
+      `[mergeConfigOverrides] Leaving out of ${AZURE_CONFIG_PATH}.modelNames for ${principals} the Azure models no merged group serves`,
     );
   }
-  const assistantsOff = lacksAzureAssistantModels(served);
-  if (assistantsOff) {
-    logger.warn(
-      `[mergeConfigOverrides] Turning off ${AZURE_CONFIG_PATH}.assistants for ${principals}: none of the Azure models they serve supports assistants`,
-    );
-  }
-  if (completed.length === 0 && narrowed.length === 0 && !assistantsOff) {
+  if (completed.length === 0 && !narrowed) {
     return merged;
   }
   return {
     ...merged,
     endpoints: {
       ...endpoints,
-      [EModelEndpoint.azureOpenAI]: assistantsOff ? { ...served, assistants: false } : served,
+      [EModelEndpoint.azureOpenAI]: served,
     },
   };
 }
@@ -2232,8 +2268,6 @@ function withHiddenAzureGroups<T extends AnyObject>(
     groupMap,
     modelGroupMap: resolved.modelGroupMap,
     modelNames: resolved.modelNames,
-    assistantModels: resolved.assistantModels,
-    assistantGroups: resolved.assistantGroups,
   }) as T;
   return { merged: next, unresolved };
 }
@@ -2796,30 +2830,21 @@ function setResolved(tracker: FoldTracker, segments: readonly string[], value: u
       : (setPath(tracker.resolved, [...segments], value) as AnyObject);
 }
 
-/**
- * Replays on the YAML-shaped result what {@link withServedAzureModels} did to the served config:
- * an Azure model list a layer wrote directly, narrowed to what the merged groups serve, and
- * `assistants` turned off when none of them supports assistants.
- */
+/** Report which layer named Azure models that the merged groups no longer serve. */
 function replayAzureServed(tracker: FoldTracker, before: AppConfig, after: AppConfig): void {
-  const segments = AZURE_CONFIG_PATH.split('.');
+  const segments = [...AZURE_CONFIG_PATH.split('.'), 'modelNames'];
   const served = getPath(after, segments);
   const resolved = getPath(tracker.resolved, segments);
-  if (served === getPath(before, segments) || !isPlainObject(served) || !isPlainObject(resolved)) {
+  if (
+    served === getPath(before, segments) ||
+    resolved === undefined ||
+    isSameJson(resolved, served)
+  ) {
     return;
   }
-  for (const field of ['assistants', 'modelNames', 'assistantModels', 'assistantGroups']) {
-    if (!hasOwn(resolved, field) || isSameJson(resolved[field], served[field])) {
-      continue;
-    }
-    setResolved(tracker, [...segments, field], served[field]);
-    const writers =
-      field === 'assistants'
-        ? getWriters(tracker, segments)
-        : getWriters(tracker, [...segments, field]);
-    for (const track of writers) {
-      track.ignored.push(toLayerIgnored([...segments, field], 'azure_unserved'));
-    }
+  setResolved(tracker, segments, served);
+  for (const track of getWriters(tracker, segments)) {
+    track.ignored.push(toLayerIgnored(segments, 'azure_unserved'));
   }
 }
 
@@ -2967,12 +2992,11 @@ function mergeLayers(
  * Configs merge in precedence order (`compareConfigPrecedence`): Base first, then ascending
  * priority, then role < group < user, then document identity; the last layer wins. Each
  * config's `overrides` is deep-merged into the base config in that order. A stored web search
- * key is dropped when a layer other than its own decides the URL it is sent to, the Azure model
- * lists name only models the merged groups serve, and Azure assistants none of those supports
- * are turned off (`withServedAzureModels`). What AppService derives from the parts layers wrote
+ * key is dropped when a layer other than its own decides its destination. Azure lists retain
+ * only models the merged groups serve (`withServedAzureModels`). What AppService derives from the parts layers wrote
  * is derived again (`rederiveMergedConfig`): custom endpoint parameters (with
  * `expandCustomEndpoint`), the agents endpoint's memory capability, and with `rederiveEndpoints`
- * the Azure groups, Vertex AI and the Azure Assistants endpoint.
+ * the Azure groups and Vertex AI.
  */
 export function mergeConfigOverrides(
   baseConfig: AppConfig,
@@ -3010,7 +3034,7 @@ export function mergeConfigOverridesWithSource(
  * Not replayed, because they are AppService derivations librechat.yaml never holds: the fields
  * Azure `groups` resolve to (`groupMap`, `modelNames`, ...; `resolved` keeps the `groups`), what
  * `rederiveMergedConfig` derives again (expanded custom parameters, Vertex AI, the agents
- * capabilities, the Azure Assistants endpoint, and the model specs whose endpoint the layers
+ * capabilities and the model specs whose endpoint the layers
  * leave), and the `afterLayer` policy a caller adds (the admin API replays its secret rebinding
  * itself).
  */

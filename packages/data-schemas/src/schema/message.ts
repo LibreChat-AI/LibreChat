@@ -4,6 +4,7 @@ import { agentFadingContextDefinition } from './fading';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -160,9 +161,6 @@ const messageSchema: Schema<IMessage> = new Schema(
     },
     /** Server-written by `saveMessage`; encrypted reasoning, so it stays out of every ordinary read. */
     providerItems: { type: Schema.Types.Mixed, select: false },
-    thread_id: {
-      type: String,
-    },
     /* frontend components */
     iconURL: {
       type: String,

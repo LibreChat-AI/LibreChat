@@ -1004,8 +1004,7 @@ export interface AdminConfigDeps {
    */
   overrideEnvAllowlist?: string;
   /**
-   * Whether the app config service derives Azure groups, Vertex AI and the Azure Assistants
-   * endpoint from overrides again (`CONFIG_REDERIVE_ENDPOINTS`): `GET /meta` reports it as
+   * Whether the app config service derives Azure groups and Vertex AI from overrides again (`CONFIG_REDERIVE_ENDPOINTS`): `GET /meta` reports it as
    * `features.endpointRederive`, and write responses judge what a write drops by the same merge.
    */
   rederiveEndpoints?: boolean;

@@ -3172,7 +3172,7 @@ describe('Share Methods', () => {
       expect(result.conversationId).toBe(conversationId);
     });
 
-    test('should handle messages with assistant_id', async () => {
+    test('anonymizes historical Assistant model IDs', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;

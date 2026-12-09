@@ -32,6 +32,8 @@ export type RequestBody = {
   model?: string;
   imageDetail?: Agents.ImageDetail;
   key?: string;
+  /** Browser-requested temporary chat; read through `isTemporaryTurn`, which also applies forced retention. */
+  isTemporary?: boolean;
   chatProjectId?: string | null;
   endpointOption?: Partial<TEndpointOption>;
   reasoningOverride?: TReasoningOverride;

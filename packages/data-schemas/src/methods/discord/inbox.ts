@@ -1,0 +1,255 @@
+import { z } from 'zod';
+import { createHmac, randomInt } from 'node:crypto';
+import { channelSnowflakeSchema, discordChannelConfigSchema } from 'librechat-data-provider';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { createChannelIndexGate } from '../channelIndexes';
+import { digest } from '../channelProtocol';
+import { readServerTime } from './clock';
+import { tenant } from './authority';
+
+export interface DiscordInboxSubmission {
+  applicationId: string;
+  eventId: string;
+  guildId: string;
+  channelId: string;
+  actorId: string;
+  bodyHash: string;
+  confirmation?: boolean;
+  awaitFlush?: boolean;
+  publicReply?: boolean;
+  encryptedPayload: string;
+  expiresAt: Date;
+}
+
+export const discordInboxCiphertext: z.ZodType<string> = z
+  .string()
+  .max(65536)
+  .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/);
+const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
+  applicationId: channelSnowflakeSchema,
+  eventId: channelSnowflakeSchema,
+  guildId: channelSnowflakeSchema,
+  channelId: channelSnowflakeSchema,
+  actorId: channelSnowflakeSchema,
+  /** Digest of the authenticated Discord request body, independent of encryption randomness. */
+  confirmation: z.boolean().optional(),
+  awaitFlush: z.boolean().optional(),
+  publicReply: z.boolean().optional(),
+  bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
+  encryptedPayload: discordInboxCiphertext,
+  expiresAt: z.date(),
+});
+
+type Outcome =
+  | { ok: true; duplicate: boolean; publicReply?: true }
+  | {
+      ok: false;
+      code: 'capacity' | 'event_conflict' | 'expired' | 'busy';
+    };
+
+export const discordInboxRelease = {
+  encryptedPayload: '',
+  encryptedReply: '',
+  leaseId: '',
+  leaseUntil: '',
+  availableAt: '',
+  replyReadyAt: '',
+  ackReadyAt: '',
+  ackDeadline: '',
+  actorKey: '',
+  channelKey: '',
+  applicationSlot: '',
+  actorSlot: '',
+  channelSlot: '',
+} as const;
+
+function free(used: number[], limit: number): number | undefined {
+  if (used.length >= limit) return;
+  const slots = new Set(used);
+  // Ranks are restricted to the remaining capacity even if an operator lowered the limit.
+  let rank = randomInt(limit - used.length);
+  for (let slot = 0; slot < limit; slot++) {
+    if (slots.has(slot)) continue;
+    if (rank === 0) return slot;
+    rank--;
+  }
+}
+
+/** Enqueue and quota reservation share a single document and its unique indexes. */
+export function createDiscordInboxStorage(
+  db: typeof import('mongoose'),
+  routingKey: Buffer,
+  readPolicy: () => Promise<Partial<DiscordChannelConfig['inbox']>> = async () => ({}),
+) {
+  if (routingKey.length < 32)
+    throw new TypeError('Discord inbox routing key must be at least 32 bytes');
+  const hash = (value: object) =>
+    createHmac('sha256', routingKey).update(digest(value)).digest('hex');
+  const model = createDiscordInboxModel(db);
+  const ready = createChannelIndexGate(() => [model]);
+  return {
+    async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
+      const parsed = admission.parse(input);
+      const time = z.date().parse(now).getTime();
+      if (parsed.expiresAt.getTime() <= time || parsed.expiresAt.getTime() > time + 900_000)
+        return { ok: false, code: 'expired' };
+      const partition = tenant();
+      const scope = { tenantId: partition ?? null, applicationId: parsed.applicationId };
+      const key = { ...scope, eventId: parsed.eventId };
+      const fingerprint = hash({
+        ...key,
+        actorId: parsed.actorId,
+        guildId: parsed.guildId,
+        channelId: parsed.channelId,
+        bodyHash: parsed.bodyHash,
+      });
+      const actorKey = hash({ ...scope, actor: parsed.actorId });
+      const channelKey = hash({ ...scope, channel: parsed.channelId, guild: parsed.guildId });
+      const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
+      await ready();
+      const readOwn = () =>
+        model
+          .findOne(key)
+          .select('+fingerprint expiresAt publicReply')
+          .readConcern('majority')
+          .read('primary')
+          .lean();
+      const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
+      const evaluate = (
+        row: { fingerprint?: string; expiresAt: Date; publicReply?: boolean } | null,
+      ): Outcome | null => {
+        if (!row) return null;
+        if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
+        if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
+        return {
+          ok: true,
+          duplicate: true,
+          ...(row.publicReply ? { publicReply: true as const } : {}),
+        };
+      };
+      const previous = async (): Promise<Outcome | null> => evaluate(await readOwn());
+      const resolveEventCollision = async (): Promise<Outcome> => {
+        // On a lagging multi-member replica set, a duplicate-key error can arrive before the
+        // winning insert is majority-committed. Retry bounded majority reads before returning
+        // `busy`, reserving `event_conflict` for a confirmed fingerprint or tenant mismatch.
+        for (let retry = 0; retry < 5; retry++) {
+          const winner = await previous();
+          if (winner) return winner;
+          const owner = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
+            model
+              .findOne({ applicationId: parsed.applicationId, eventId: parsed.eventId })
+              .select('tenantId')
+              .readConcern('majority')
+              .read('primary')
+              .lean()
+              .exec(),
+          );
+          if (owner) {
+            if ((owner.tenantId ?? null) !== (partition ?? null))
+              return { ok: false, code: 'event_conflict' };
+            const visible = await previous();
+            if (visible) return visible;
+          }
+          if (retry < 4) await new Promise((resolve) => setTimeout(resolve, 10 * (retry + 1)));
+        }
+        return { ok: false, code: 'busy' };
+      };
+      const stored = evaluate(initialRow);
+      if (stored) return stored;
+      // Retry an index collision a bounded number of times before asking the ingress to retry.
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const [applications, actors, channels] = await Promise.all([
+          model
+            .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
+            .read('primary'),
+          model
+            .distinct('actorSlot', { ...scope, actorKey, actorSlot: { $exists: true } })
+            .read('primary'),
+          model
+            .distinct('channelSlot', { ...scope, channelKey, channelSlot: { $exists: true } })
+            .read('primary'),
+          ...(attempt === 0
+            ? [
+                model.updateMany(
+                  {
+                    ...scope,
+                    state: { $in: ['queued', 'processing', 'reply'] },
+                    expiresAt: { $lte: databaseNow },
+                    applicationSlot: { $exists: true },
+                  },
+                  { $set: { state: 'expired' }, $unset: discordInboxRelease },
+                ),
+              ]
+            : []),
+        ]);
+        const applicationSlot = free(applications, limits.maxPendingPerApplication);
+        const actorSlot = free(actors, limits.maxPendingPerActor);
+        const channelSlot = free(channels, limits.maxPendingPerChannel);
+        if (applicationSlot == null || actorSlot == null || channelSlot == null) {
+          // Attempt 0 reads slots concurrently with expiry cleanup; re-read once after cleanup finishes.
+          if (attempt === 0) continue;
+          const winner = await previous();
+          if (winner) return winner;
+          const pending = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
+            model
+              .exists({ applicationId: parsed.applicationId, eventId: parsed.eventId })
+              .read('primary'),
+          );
+          return pending ? resolveEventCollision() : { ok: false, code: 'capacity' };
+        }
+        try {
+          await model.create({
+            tenantId: partition,
+            applicationId: parsed.applicationId,
+            eventId: parsed.eventId,
+            fingerprint,
+            actorKey,
+            channelKey,
+            applicationSlot,
+            actorSlot,
+            channelSlot,
+            encryptedPayload: parsed.encryptedPayload,
+            ...(parsed.awaitFlush
+              ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+              : {}),
+            ...(parsed.publicReply ? { publicReply: true } : {}),
+            ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
+            expiresAt: parsed.expiresAt,
+            purgeAt: new Date(time + limits.retentionMs),
+            state: 'queued',
+          });
+          return {
+            ok: true,
+            duplicate: false,
+            ...(parsed.publicReply ? { publicReply: true as const } : {}),
+          };
+        } catch (error) {
+          if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+          if ('eventId' in (error.keyPattern ?? {})) return resolveEventCollision();
+          const winner = await previous();
+          if (winner) return winner;
+        }
+      }
+      return { ok: false, code: 'busy' };
+    },
+  };
+}
+
+/** The public gateway finished writing the deferred response. Discord receipt is verified separately. */
+export function createDiscordAckMarker(db: typeof import('mongoose')) {
+  const model = createDiscordInboxModel(db);
+  return async (applicationId: string, eventId: string): Promise<void> => {
+    await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        applicationId: channelSnowflakeSchema.parse(applicationId),
+        eventId: channelSnowflakeSchema.parse(eventId),
+        state: { $in: ['queued', 'processing', 'reply'] },
+        $or: [{ ackReadyAt: { $exists: true } }, { replyReadyAt: { $exists: true } }],
+      },
+      { $unset: { ackReadyAt: '', replyReadyAt: '' } },
+    );
+  };
+}

@@ -7,15 +7,12 @@ const {
   megabyte,
   FileContext,
   FileSources,
-  imageExtRegex,
-  EModelEndpoint,
   EToolResources,
   mergeCodeEnvRef,
   mergeFileConfig,
   AgentCapabilities,
   checkOpenAIStorage,
   removeNullishValues,
-  isAssistantsEndpoint,
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
   isNativelyReadableText,
@@ -31,6 +28,7 @@ const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
   generatedImageNames,
+  getSafeErrorMetadata,
   isMissingStorageError,
   createDeleteFileWithSecondaryStorage,
   finalizeFileDeletion,
@@ -56,7 +54,6 @@ const {
   withStoredUploadCleanup,
   recordAgentUpload,
   resolveAgentUploadBasePath,
-  resolveStoredUploadTarget,
   shouldConvertAgentUploadImage,
   startFileSweeps,
   resolveToolRoleGrants,
@@ -66,20 +63,13 @@ const {
   failUnresolvedFile,
   isLeader,
 } = require('@librechat/api');
-const {
-  convertImage,
-  resizeAndConvert,
-  resizeImageBuffer,
-} = require('~/server/services/Files/images');
-const { addResourceFileId, deleteResourceFileId } = require('~/server/controllers/assistants/v2');
-const { getOpenAIClient } = require('~/server/controllers/assistants/helpers');
+const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { checkCapability } = require('~/server/services/Config');
 const { LB_QueueAsyncCall } = require('~/server/utils/queue');
 const { getRetentionExpiry, getAgentFileRetentionExpiry } = require('./retention');
 const { getStrategyFunctions } = require('./strategies');
-const { determineFileType } = require('~/server/utils');
 const { STTService } = require('./Audio/STTService');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -117,7 +107,6 @@ const createSanitizedUploadWrapper = (uploadFunction) => {
  * @param {Promise[]} params.promises - The array of promises to await.
  * @param {Set<string>} params.resolvedFileIds - File IDs whose storage delete succeeded.
  * @param {Set<string>} params.failedFileIds - File IDs whose storage delete failed.
- * @param {OpenAI | undefined} [params.openai] - If an OpenAI file, the initialized OpenAI client.
  */
 function enqueueDeleteOperation({
   req,
@@ -126,14 +115,13 @@ function enqueueDeleteOperation({
   promises,
   resolvedFileIds,
   failedFileIds,
-  openai,
 }) {
   if (checkOpenAIStorage(file.source)) {
     // Enqueue to leaky bucket
     promises.push(
       new Promise((resolve, reject) => {
         LB_QueueAsyncCall(
-          () => deleteFile(req, file, openai),
+          () => deleteFile(req, file),
           [],
           (err, result) => {
             if (err) {
@@ -144,7 +132,7 @@ function enqueueDeleteOperation({
                 return;
               }
               failedFileIds.add(file.file_id);
-              logger.error('Error deleting file from OpenAI source', err);
+              logger.error('Error deleting archived provider file', getSafeErrorMetadata(err));
               reject(err);
             } else {
               resolvedFileIds.add(file.file_id);
@@ -203,44 +191,15 @@ const resolveUploadDeleteFile = (source) =>
  * @param {ServerRequest} params.req - The express request object.
  * @param {DeleteFilesBody} params.req.body - The request body.
  * @param {string} [params.req.body.agent_id] - The agent ID if file uploaded is associated to an agent.
- * @param {string} [params.req.body.assistant_id] - The assistant ID if file uploaded is associated to an assistant.
- * @param {string} [params.req.body.tool_resource] - The tool resource if assistant file uploaded is associated to a tool resource.
  *
  * @returns {Promise<{ deletedFileIds: string[], failedFileIds: string[] }>}
  * @throws {Error} When storage deletion cannot be scheduled or file metadata cleanup fails.
  */
 const processDeleteRequest = async ({ req, files }) => {
-  const appConfig = req.config;
   const resolvedFileIds = new Set();
   const failedFileIds = new Set();
   const deletionMethods = {};
   const promises = [];
-
-  /** @type {Record<string, OpenAI | undefined>} */
-  const client = { [FileSources.openai]: undefined, [FileSources.azure]: undefined };
-  const initializeClients = async () => {
-    if (appConfig.endpoints?.[EModelEndpoint.assistants]) {
-      const openAIClient = await getOpenAIClient({
-        req,
-        overrideEndpoint: EModelEndpoint.assistants,
-      });
-      client[FileSources.openai] = openAIClient.openai;
-    }
-
-    if (!appConfig.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants) {
-      return;
-    }
-
-    const azureClient = await getOpenAIClient({
-      req,
-      overrideEndpoint: EModelEndpoint.azureAssistants,
-    });
-    client[FileSources.azure] = azureClient.openai;
-  };
-
-  if (req.body.assistant_id !== undefined) {
-    await initializeClients();
-  }
 
   for (const file of files) {
     const source = file.source ?? FileSources.local;
@@ -248,26 +207,6 @@ const processDeleteRequest = async ({ req, files }) => {
     if (source === FileSources.text) {
       resolvedFileIds.add(file.file_id);
       continue;
-    }
-
-    if (checkOpenAIStorage(source) && !client[source]) {
-      await initializeClients();
-    }
-
-    const openai = client[source];
-
-    if (req.body.assistant_id && req.body.tool_resource) {
-      promises.push(
-        deleteResourceFileId({
-          req,
-          openai,
-          file_id: file.file_id,
-          assistant_id: req.body.assistant_id,
-          tool_resource: req.body.tool_resource,
-        }),
-      );
-    } else if (req.body.assistant_id) {
-      promises.push(openai.beta.assistants.files.del(req.body.assistant_id, file.file_id));
     }
 
     const deleteFile = getDeleteMethod({ source, deletionMethods });
@@ -286,7 +225,6 @@ const processDeleteRequest = async ({ req, files }) => {
       promises,
       resolvedFileIds,
       failedFileIds,
-      openai,
     });
   }
 
@@ -625,160 +563,9 @@ const uploadImageBuffer = async ({ req, context, metadata = {}, resize = true })
   );
 };
 
-/**
- * Applies the current strategy for file uploads.
- * Saves file metadata to the database with an expiry TTL.
- * Files must be deleted from the server filesystem manually.
- *
- * @param {Object} params - The parameters object.
- * @param {ServerRequest} params.req - The Express request object.
- * @param {Express.Response} params.res - The Express response object.
- * @param {FileMetadata} params.metadata - Additional metadata for the file.
- * @param {import('@librechat/api').UploadSseStream | null} [params.sseStream] - Active upload SSE stream, if enabled.
- * @returns {Promise<void>}
- */
-/**
- * @param {OpenAI} [params.openai] - Client the caller already built (the legacy
- * assistant preflight needs one to authorize). Reused rather than rebuilt, since
- * constructing it re-reads the user's key.
- */
-const processFileUpload = async ({ req, res, metadata, sseStream, openai: providedOpenAI }) => {
-  const retentionExpiryPromise = getRetentionExpiry(req);
-  const appConfig = req.config;
-  const isAssistantUpload = isAssistantsEndpoint(metadata.endpoint);
-  const assistantSource =
-    metadata.endpoint === EModelEndpoint.azureAssistants ? FileSources.azure : FileSources.openai;
-  // Use the configured file strategy for regular file uploads (not vectordb)
-  const source = isAssistantUpload ? assistantSource : appConfig.fileStrategy;
-  const { handleFileUpload } = getStrategyFunctions(source);
-  const { file_id, temp_file_id = null } = metadata;
-
-  /** @type {OpenAI | undefined} */
-  let openai = providedOpenAI;
-  if (openai == null && checkOpenAIStorage(source)) {
-    ({ openai } = await getOpenAIClient({ req }));
-  }
-
-  const { file } = req;
-  const sanitizedUploadFn = createSanitizedUploadWrapper(handleFileUpload);
-  const {
-    id,
-    bytes,
-    filename,
-    filepath: _filepath,
-    storageKey: _storageKey,
-    storageRegion: _storageRegion,
-    embedded,
-    height,
-    width,
-  } = await sanitizedUploadFn({
-    req,
-    file,
-    file_id,
-    openai,
-  });
-
-  if (isAssistantUpload && !metadata.message_file && !metadata.tool_resource) {
-    /** Authorized at the route before any bytes are sent — see
-     *  `assertLegacyAssistantUploadAllowed` in `~/server/routes/files/files`. */
-    await openai.beta.assistants.files.create(metadata.assistant_id, {
-      file_id: id,
-    });
-  } else if (isAssistantUpload && !metadata.message_file) {
-    await addResourceFileId({
-      req,
-      openai,
-      file_id: id,
-      assistant_id: metadata.assistant_id,
-      tool_resource: metadata.tool_resource,
-    });
-  }
-
-  let filepath = isAssistantUpload ? `${openai.baseURL}/files/${id}` : _filepath;
-  let storageMetadata = getStorageMetadata({
-    filepath,
-    source,
-    storageKey: _storageKey,
-    storageRegion: _storageRegion,
-  });
-  let convertedImage;
-  if (isAssistantUpload && file.mimetype.startsWith('image')) {
-    const result = await processImageFile({
-      req,
-      file,
-      metadata: { file_id: v4() },
-      returnFile: true,
-    });
-    filepath = result.filepath;
-    convertedImage = { file_id: result.file_id, filepath, source: result.source };
-    storageMetadata = getStorageMetadata({
-      filepath,
-      source: result.source,
-      storageKey: result.storageKey,
-      storageRegion: result.storageRegion,
-    });
-  }
-
-  const target = resolveStoredUploadTarget({
-    isAssistantUpload,
-    stored: { file_id: id ?? file_id, filepath, source, embedded },
-    convertedImage,
-    storageMetadata,
-  });
-  const storedCleanup = {
-    req,
-    logger,
-    recordExists: fileRecordExists,
-    resolveDeleteFile: () => target && getStrategyFunctions(target.source).deleteFile,
-    stored: target?.stored ?? { file_id: id ?? file_id, filepath, source },
-  };
-  const result = await withStoredUploadCleanup(
-    { ...storedCleanup, trackWrite: true },
-    async (beginWrite) => {
-      const retentionExpiry = await retentionExpiryPromise;
-      beginWrite();
-      return db.createFile(
-        {
-          user: req.user.id,
-          file_id: id ?? file_id,
-          temp_file_id,
-          bytes,
-          filepath,
-          ...storageMetadata,
-          filename: filename ?? sanitizeFilename(file.originalname),
-          context: isAssistantUpload ? FileContext.assistants : FileContext.message_attachment,
-          model: isAssistantUpload ? req.body.model : undefined,
-          type: file.mimetype,
-          ...retentionExpiry,
-          embedded,
-          source,
-          height,
-          width,
-          tenantId: req.user.tenantId,
-        },
-        true,
-      );
-    },
-  );
-  sendUploadSuccess(res, sseStream, 'File uploaded and processed successfully', result);
-};
-
-/**
- * Applies the current strategy for file uploads.
- * Saves file metadata to the database with an expiry TTL.
- * Files must be deleted from the server filesystem manually.
- *
- * @param {Object} params - The parameters object.
- * @param {ServerRequest} params.req - The Express request object.
- * @param {Express.Response} params.res - The Express response object.
- * @param {FileMetadata} params.metadata - Additional metadata for the file.
- * @param {import('@librechat/api').UploadSseStream | null} [params.sseStream] - Active upload SSE stream, if enabled.
- * @returns {Promise<void>}
- */
 /** Reader-facing names for the destinations an upload can be rejected against. */
 const TOOL_RESOURCE_LABELS = {
   [EToolResources.execute_code]: 'the code interpreter',
-  [EToolResources.code_interpreter]: 'the code interpreter',
   [EToolResources.file_search]: 'file search',
   [EToolResources.context]: 'text context',
   [EToolResources.image_edit]: 'image editing',
@@ -1458,201 +1245,6 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 };
 
 /**
- * @param {object} params - The params object.
- * @param {OpenAI} params.openai - The OpenAI client instance.
- * @param {string} params.file_id - The ID of the file to retrieve.
- * @param {string} params.userId - The user ID.
- * @param {string} [params.filename] - The name of the file. `undefined` for `file_citation` annotations.
- * @param {boolean} [params.saveFile=false] - Whether to save the file metadata to the database.
- * @param {boolean} [params.updateUsage=false] - Whether to update file usage in database.
- */
-const processOpenAIFile = async ({
-  openai,
-  file_id,
-  userId,
-  filename,
-  saveFile = false,
-  updateUsage = false,
-}) => {
-  const retentionExpiryPromise = saveFile ? getRetentionExpiry(openai.req) : null;
-  const _file = await openai.files.retrieve(file_id);
-  const originalName = filename ?? (_file.filename ? path.basename(_file.filename) : undefined);
-  const filepath = `${openai.baseURL}/files/${userId}/${file_id}${
-    originalName ? `/${originalName}` : ''
-  }`;
-  const type = mime.getType(originalName ?? file_id);
-  const source =
-    openai.req.body.endpoint === EModelEndpoint.azureAssistants
-      ? FileSources.azure
-      : FileSources.openai;
-  const file = {
-    ..._file,
-    type,
-    file_id,
-    filepath,
-    usage: 1,
-    user: userId,
-    context: _file.purpose,
-    source,
-    model: openai.req.body.model,
-    filename: originalName ?? file_id,
-    ...(await retentionExpiryPromise),
-    tenantId: openai.req?.user?.tenantId,
-  };
-
-  if (saveFile) {
-    await db.createFile(file, true);
-  } else if (updateUsage) {
-    try {
-      await db.updateFileUsage({
-        file_id,
-        user: userId,
-        tenantId: openai.req?.user?.tenantId,
-      });
-    } catch (error) {
-      logger.error('Error updating file usage', error);
-    }
-  }
-
-  return file;
-};
-
-/**
- * Process OpenAI image files, convert to target format, save and return file metadata.
- * @param {object} params - The params object.
- * @param {ServerRequest} params.req - The Express request object.
- * @param {Buffer} params.buffer - The image buffer.
- * @param {string} params.file_id - The file ID.
- * @param {string} params.filename - The filename.
- * @param {string} params.fileExt - The file extension.
- * @returns {Promise<MongoFile>} The file metadata.
- */
-const processOpenAIImageOutput = async ({ req, buffer, file_id, filename, fileExt }) => {
-  const retentionExpiryPromise = getRetentionExpiry(req);
-  const currentDate = new Date();
-  const formattedDate = currentDate.toISOString();
-  const appConfig = req.config;
-  const _file = await convertImage(req, buffer, undefined, `${file_id}${fileExt}`);
-
-  // Create only one file record with the correct information
-  const file = {
-    ..._file,
-    usage: 1,
-    user: req.user.id,
-    type: mime.getType(fileExt),
-    createdAt: formattedDate,
-    updatedAt: formattedDate,
-    source: getFileStrategy(appConfig, { isImage: true }),
-    context: FileContext.assistants_output,
-    file_id,
-    filename,
-    ...(await retentionExpiryPromise),
-    tenantId: req.user.tenantId,
-  };
-  try {
-    await db.createFile(file, true);
-  } catch (error) {
-    logger.warn('Error saving OpenAI image output file metadata', error);
-  }
-  return file;
-};
-
-/**
- * Retrieves and processes an OpenAI file based on its type.
- *
- * @param {Object} params - The params passed to the function.
- * @param {OpenAIClient} params.openai - The OpenAI client instance.
- * @param {RunClient} params.client - The LibreChat client instance: either refers to `openai` or `streamRunManager`.
- * @param {string} params.file_id - The ID of the file to retrieve.
- * @param {string} [params.basename] - The basename of the file (if image); e.g., 'image.jpg'. `undefined` for `file_citation` annotations.
- * @param {boolean} [params.unknownType] - Whether the file type is unknown.
- * @returns {Promise<{file_id: string, filepath: string, source: string, bytes?: number, width?: number, height?: number} | null>}
- * - Returns null if `file_id` is not defined; else, the file metadata if successfully retrieved and processed.
- */
-async function retrieveAndProcessFile({
-  openai,
-  client,
-  file_id,
-  basename: _basename,
-  unknownType,
-}) {
-  if (!file_id) {
-    return null;
-  }
-
-  let basename = _basename;
-  const processArgs = { openai, file_id, filename: basename, userId: client.req.user.id };
-
-  // If no basename provided, return only the file metadata
-  if (!basename) {
-    return await processOpenAIFile({ ...processArgs, saveFile: true });
-  }
-
-  const fileExt = path.extname(basename);
-  if (client.attachedFileIds?.has(file_id) || client.processedFileIds?.has(file_id)) {
-    return processOpenAIFile({ ...processArgs, updateUsage: true });
-  }
-
-  // Prime both consumers before downloading content; each reuses its request's cached lookup.
-  void getRetentionExpiry(client.req);
-  if (openai.req !== client.req) {
-    void getRetentionExpiry(openai.req);
-  }
-
-  /**
-   * @returns {Promise<Buffer>} The file data buffer.
-   */
-  const getDataBuffer = async () => {
-    const response = await openai.files.content(file_id);
-    const arrayBuffer = await response.arrayBuffer();
-    return Buffer.from(arrayBuffer);
-  };
-
-  let dataBuffer;
-  if (unknownType || !fileExt || imageExtRegex.test(basename)) {
-    try {
-      dataBuffer = await getDataBuffer();
-    } catch (error) {
-      logger.error('Error downloading file from OpenAI:', error);
-      dataBuffer = null;
-    }
-  }
-
-  if (!dataBuffer) {
-    return await processOpenAIFile({ ...processArgs, saveFile: true });
-  }
-
-  // If the filetype is unknown, inspect the file
-  if (dataBuffer && (unknownType || !fileExt)) {
-    const detectedExt = await determineFileType(dataBuffer);
-    const isImageOutput = detectedExt && imageExtRegex.test('.' + detectedExt);
-
-    if (!isImageOutput) {
-      return await processOpenAIFile({ ...processArgs, saveFile: true });
-    }
-
-    return await processOpenAIImageOutput({
-      file_id,
-      req: client.req,
-      buffer: dataBuffer,
-      filename: basename,
-      fileExt: detectedExt,
-    });
-  } else if (dataBuffer && imageExtRegex.test(basename)) {
-    return await processOpenAIImageOutput({
-      file_id,
-      req: client.req,
-      buffer: dataBuffer,
-      filename: basename,
-      fileExt,
-    });
-  } else {
-    logger.debug(`[retrieveAndProcessFile] Non-image file type detected: ${basename}`);
-    return await processOpenAIFile({ ...processArgs, saveFile: true });
-  }
-}
-
-/**
  * Converts a base64 string to a buffer.
  * @param {string} base64String
  * @returns {Buffer<ArrayBufferLike>}
@@ -1848,8 +1440,6 @@ module.exports = {
   uploadImageBuffer,
   sweepExpiredFiles,
   startExpiredFileSweep,
-  processFileUpload,
   processDeleteRequest,
   processAgentFileUpload,
-  retrieveAndProcessFile,
 };

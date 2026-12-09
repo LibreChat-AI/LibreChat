@@ -36,6 +36,9 @@ export interface Tokens {
   get(workspace: string): Promise<string | null>;
 }
 
+/** A reply uses the run's binding, not the workspace's current installation. */
+type Workspace = string | { id: string; access: () => Promise<string | null> };
+
 export interface AppDeps {
   /** The deployment's HTTP client, so proxying and instrumentation are the caller's choice. */
   fetch: PullRequestFetch;
@@ -193,7 +196,7 @@ export interface LinearApp {
   /** One agent session as Linear holds it now. */
   session(workspace: string, id: string): Promise<Reply<Session>>;
   /** Says something into a session; the value is the activity's id. */
-  say(workspace: string, activity: Activity): Promise<Reply<string>>;
+  say(workspace: Workspace, activity: Activity): Promise<Reply<string>>;
   /**
    * Adds pages to a session's "open" links. Setting one also tells Linear the agent has
    * answered, which a new session needs within ten seconds.
@@ -205,7 +208,7 @@ export interface LinearApp {
    * the same one and Linear refuses the copy.
    */
   comment(
-    workspace: string,
+    workspace: Workspace,
     input: { issue: string; body: string; id?: string },
   ): Promise<Reply<string>>;
 }
@@ -377,16 +380,23 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
   }
 
   /** As `ask`, for a workspace: with its held token, unless it is paused or holds none. */
-  async function within(workspace: string, query: string, variables: Data): Promise<Reply<Data>> {
-    if (!isUuid(workspace)) {
+  async function within(
+    workspace: Workspace,
+    query: string,
+    variables: Data,
+  ): Promise<Reply<Data>> {
+    const id = typeof workspace === 'string' ? workspace : workspace.id;
+    if (!isUuid(id)) {
       return fail('invalid');
     }
-    const key = workspace.toLowerCase();
+    const key = id.toLowerCase();
     const until = cooldowns.get(key);
     if (until != null && until > now()) {
       return fail('limited', until - now());
     }
-    const access = await deps.tokens.get(key);
+    const access = await (typeof workspace === 'string'
+      ? deps.tokens.get(key)
+      : workspace.access());
     if (access == null || access.length === 0) {
       return fail('credential');
     }
@@ -563,7 +573,7 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
     };
   }
 
-  async function say(workspace: string, activity: Activity): Promise<Reply<string>> {
+  async function say(workspace: Workspace, activity: Activity): Promise<Reply<string>> {
     const { content } = activity;
     if (activity.ephemeral === true && content.type !== 'thought' && content.type !== 'action') {
       throw new RangeError('Only a thought or an action can be ephemeral');
@@ -618,7 +628,7 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
   }
 
   async function comment(
-    workspace: string,
+    workspace: Workspace,
     input: { issue: string; body: string; id?: string },
   ): Promise<Reply<string>> {
     if (!isUuid(input.issue) || (input.id != null && !isUuid(input.id))) {

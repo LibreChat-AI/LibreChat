@@ -4,8 +4,8 @@ import {
   type FiltersConfig,
 } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { AssistantActionContentInput } from '../protection/adapters/submissions';
-import { extractAssistantActionContent } from '../protection/adapters/submissions';
+import type { ActionContentInput } from '../protection/adapters/submissions';
+import { extractActionContent } from '../protection/adapters/submissions';
 import { contentFilterBlockResponse } from '../middleware/contentFilter';
 import { inspectContentWithTraversal } from '../protection/runtime';
 
@@ -13,7 +13,7 @@ import { inspectContentWithTraversal } from '../protection/runtime';
 export function blockFilteredActionProjection(
   filters: FiltersConfig | undefined,
   res: Response,
-  action: AssistantActionContentInput,
+  action: ActionContentInput,
 ): boolean {
   const needsInspection =
     hasActivePiiFields(filters?.agentInstructions?.pii, ['name', 'description']) ||
@@ -23,7 +23,7 @@ export function blockFilteredActionProjection(
     return false;
   }
   const { finding, traversalError } = inspectContentWithTraversal(
-    () => extractAssistantActionContent(action),
+    () => extractActionContent(action),
     { filters },
   );
   if (finding != null) {

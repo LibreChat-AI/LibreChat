@@ -3,6 +3,7 @@ import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
 import { Button, Sidebar, Spinner, TooltipAnchor } from '@librechat/client';
 import type { PromptGroupListResponse } from 'librechat-data-provider';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useLocalize, useNavScrolling, activateCatalog } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import PromptGroupSkeleton from '../lists/PromptGroupSkeleton';
@@ -39,7 +40,8 @@ export default function GroupSidePanel({
   const workspace = useWorkspace();
   /** Mirrors UnifiedSidebar's panelExpanded: the insights route collapses the
    * panel while the atom stays true, so visibility is atom AND route */
-  const panelVisible = workspace || (sidebarExpanded && !location.pathname.startsWith('/insights'));
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
 
   /** The panel stays mounted while hidden, so only a visible panel releases
    * its catalog ahead of the background warmup schedule */

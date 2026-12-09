@@ -8,7 +8,7 @@ import {
   ContentTypes,
   findMessageById,
   messageCarriesFiles,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
 import {
   isCountLimitError,
@@ -302,13 +302,12 @@ export default function AttachmentRecoveryActions({
   const { getMessages } = useOptionalMessagesOperations();
   const { messageId: contextMessageId, partIndex } = useMessageContext();
 
-  /** An assistants thread keeps its own copy of every attachment upstream, so neither a retry
-   *  nor a local copy leaves them behind; those endpoints offer no fork for the same reason. */
   if (
     chat == null ||
     readOnly ||
     conversation?.subagentThread != null ||
-    isAssistantsEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpointType) ||
     !mayBeAttachmentError(text)
   ) {
     return null;
