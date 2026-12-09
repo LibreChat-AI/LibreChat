@@ -9089,6 +9089,8 @@ describe('AgentClient - titleConvo', () => {
       it('builds the prompt exactly as upstream without the settings', async () => {
         mockReq.config.endpoints = {};
         client.options.agent.additional_instructions = 'Agent context';
+        client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+        client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
 
         const result = await client.buildMessages(history(), 'msg-3', {});
 
@@ -9099,9 +9101,20 @@ describe('AgentClient - titleConvo', () => {
           memoryPayload: client.memoryPayload,
           instructions: client.options.agent.instructions,
           additional_instructions: client.options.agent.additional_instructions,
+          dynamicToolContextMap: client.options.agent.dynamicToolContextMap,
         }).toMatchInlineSnapshot(`
           {
-            "additional_instructions": "Agent context",
+            "additional_instructions": "Agent context
+
+          Passage 7919
+
+          Persistent memory is available across conversations within the current memory scope. Saved memories, if any, are shown below. No entries shown here does not mean memory is unavailable. Use memory tools only if provided; claim a memory was saved or deleted only after the action is confirmed.
+
+          # Existing memory about the user:
+          tea: no",
+            "dynamicToolContextMap": {
+              "web_search": "Conversation Date & Time: ...",
+            },
             "indexTokenCountMap": {
               "0": 5,
               "1": 5,

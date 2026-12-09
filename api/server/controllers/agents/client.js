@@ -25,6 +25,7 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  normalizeAdditionalInstructions,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -2400,7 +2401,7 @@ class AgentClient extends BaseClient {
     /** Normalize instruction fields before applying per-run context. */
     const normalizeInstructions = (agent) => {
       agent.instructions = agent.instructions?.trim() || undefined;
-      agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+      normalizeAdditionalInstructions(agent);
       return agent;
     };
 
@@ -2823,7 +2824,6 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const sharedRunContextParts = [];
     const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
@@ -2840,7 +2840,6 @@ class AgentClient extends BaseClient {
     this.augmentedPrompt = augmentedPrompt;
     if (this.augmentedPrompt) {
       modelBoundFileContexts.add(this.augmentedPrompt);
-      sharedRunContextParts.push(this.augmentedPrompt);
     }
 
     /** Memory context (user preferences/memories). Keyed context (with memory
@@ -2894,7 +2893,6 @@ class AgentClient extends BaseClient {
       return canonicalMemoryCache.get(cacheKey);
     };
 
-    const sharedRunContext = sharedRunContextParts.join('\n\n');
     const memoryAgentEnabled = isMemoryAgentEnabled(this.options.req.config?.memory);
 
     const configuredContextAttachments = this.options.agentContextAttachmentsByAgentId;
@@ -2968,7 +2966,7 @@ class AgentClient extends BaseClient {
       assertLateBoundContent = false,
     ) => {
       normalizeInstructions(agent);
-      const agentRunContextParts = [sharedRunContext];
+      const runContext = { rag: this.augmentedPrompt };
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);
       if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
@@ -2992,13 +2990,11 @@ class AgentClient extends BaseClient {
           agentHasMemory ? partitionMemories?.withKeys : partitionMemories?.withoutKeys,
           { announceEmpty: agentHasMemory || memoryAgentEnabled },
         );
-        if (agentMemoryContext) {
-          agentRunContextParts.push(agentMemoryContext);
-        }
+        runContext.memory = agentMemoryContext;
       }
       if (scopedContext) {
         modelBoundFileContexts.add(scopedContext);
-        agentRunContextParts.push(scopedContext);
+        runContext.agentFiles = scopedContext;
       }
 
       await applyContextToAgent({
@@ -3008,7 +3004,7 @@ class AgentClient extends BaseClient {
         mcpManager,
         resolveMCPConfig,
         user: this.options.req.user,
-        sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
+        runContext,
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
       });
       if (assertLateBoundContent) {
@@ -5594,7 +5590,7 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map(async (agent) => {
             agent.instructions = agent.instructions?.trim() || undefined;
-            agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+            normalizeAdditionalInstructions(agent);
             const scopedContext = resumeScopedContext.get(agent.id);
             await applyContextToAgent({
               agent,
@@ -5603,7 +5599,7 @@ class AgentClient extends BaseClient {
               mcpManager: resumeMcpManager,
               resolveMCPConfig,
               user: this.options.req.user,
-              sharedRunContext: scopedContext ?? '',
+              runContext: { agentFiles: scopedContext },
               ephemeralAgent:
                 agent === this.options.agent ? this.options.req.body.ephemeralAgent : undefined,
             });
@@ -5697,7 +5693,7 @@ class AgentClient extends BaseClient {
               );
               for (const agent of unvalidatedAgents) {
                 agent.instructions = agent.instructions?.trim() || undefined;
-                agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+                normalizeAdditionalInstructions(agent);
                 const scopedContext = lateScopedContext.get(agent.id);
                 await applyContextToAgent({
                   agent,
@@ -5706,7 +5702,7 @@ class AgentClient extends BaseClient {
                   mcpManager: resumeMcpManager,
                   resolveMCPConfig,
                   user: this.options.req.user,
-                  sharedRunContext: scopedContext ?? '',
+                  runContext: { agentFiles: scopedContext },
                 });
                 assertModelBoundContent({
                   onTraversalFailure: reportLocatorTraversalFailure,
