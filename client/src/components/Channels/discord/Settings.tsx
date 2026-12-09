@@ -110,6 +110,12 @@ function Management({
       <p className="text-text-secondary text-sm">{localize('com_ui_discord_dedicated')}</p>
       {enabled && callback && <Callback url={callback} />}
       {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
+      {enabled && query.data?.pages[0]?.setup.oauthCallbackUrl && (
+        <p className="text-sm">
+          {localize('com_ui_discord_portal_redirect')}{' '}
+          <code className="break-all">{query.data.pages[0].setup.oauthCallbackUrl}</code>
+        </p>
+      )}
       {enabled && !form && (
         <Button
           id="discord-add-app"
