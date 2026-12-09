@@ -56,7 +56,7 @@ function History({
     return Array.from(rows);
   }, [history.data]);
   return (
-    <section aria-label={localize('com_ui_chats')}>
+    <section className="text-text-primary" aria-label={localize('com_ui_chats')}>
       {rows.length > 0 && (
         <ul>
           {rows.map(([id, title]) => (

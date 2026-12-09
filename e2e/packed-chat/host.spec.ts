@@ -242,6 +242,27 @@ test('drops cached history and cancels pagination when the account changes', asy
   ]);
 });
 
+test('uses the scoped dark foreground for conversation history', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/?theme=parity');
+  await page.addStyleTag({ content: 'body { color: black; }' });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const scope = page.locator('.librechat');
+  await expect(scope).toHaveClass(/\bdark\b/);
+  await expect(scope).toHaveAttribute('data-theme', 'clickhouse');
+  const color = await scope.evaluate((node) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'rgb(var(--text-primary))';
+    node.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  expect(color).not.toBe('rgb(0, 0, 0)');
+  await expect(page.getByRole('region', { name: 'Conversations' })).toHaveCSS('color', color);
+  await expect(page.getByRole('button', { name: 'First conversation' })).toHaveCSS('color', color);
+});
+
 test('sends from the packed composer and reloads tool and MCP cards from history', async ({
   page,
 }) => {
