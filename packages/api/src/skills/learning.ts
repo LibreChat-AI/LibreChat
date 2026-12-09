@@ -155,11 +155,14 @@ export function resolveSkillLearningRun({
   for (const agent of collectPolicyAgents(agents)) {
     if (agent.skillAuthoringAvailable === true && agent.id) {
       authors.add(agent.id);
-      const scope = scopes.get(agent.id) ?? new Set<string>();
-      for (const skillId of agent.accessibleSkillIds ?? []) {
-        scope.add(skillId.toString());
+      /** A lazy subagent's ids arrive only when it loads, so it has no scope here. */
+      if (agent.accessibleSkillIds != null) {
+        const scope = scopes.get(agent.id) ?? new Set<string>();
+        for (const skillId of agent.accessibleSkillIds) {
+          scope.add(skillId.toString());
+        }
+        scopes.set(agent.id, scope);
       }
-      scopes.set(agent.id, scope);
     }
   }
   if (authors.size === 0) {
@@ -213,19 +216,16 @@ function createDecision({
 }): HookCallback<'PreToolUse'> {
   /**
    * Whether the handler could write this row for the agent: the handler resolves a name inside
-   * the agent's scope, or falls back to the caller's own skill of that name. An unknown agent
-   * gets the union of every scope, so the hook can over-ask but never miss a target.
+   * the agent's scope, or falls back to the caller's own skill of that name. An agent whose scope
+   * is not known here (unattributed, or a lazy subagent) matches every row, so the hook can
+   * over-ask but never miss a target.
    */
   const reachable = (row: SkillLearningTarget, agentId?: string): boolean => {
-    const skillId = row._id.toString();
     if (row.author != null && row.author.toString() === req.user?.id) {
       return true;
     }
     const scope = agentId != null ? scopes.get(agentId) : undefined;
-    if (scope) {
-      return scope.has(skillId);
-    }
-    return [...scopes.values()].some((ids) => ids.has(skillId));
+    return scope == null || scope.has(row._id.toString());
   };
   return async (input) => {
     if (!WRITE_TOOL_SET.has(input.toolName)) {

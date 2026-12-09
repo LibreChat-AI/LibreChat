@@ -138,6 +138,18 @@ describe('skill learning gate', () => {
     expect(await run!.hook(true)(input, new AbortController().signal)).toEqual({});
   });
 
+  it('asks for a lazy subagent whose skill scope is not known yet', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [
+        { id: 'primary', lazySubagentConfigs: [{ id: 'lazy', skillAuthoringAvailable: true }] },
+      ],
+      deps: makeDeps([{ ...reviewSkill, author: 'user_2' }]),
+    });
+    const input = { ...call('skills/style/SKILL.md'), executingAgentId: 'lazy' } as Input;
+    expect((await run!.hook(true)(input, new AbortController().signal)).decision).toBe('ask');
+  });
+
   it('gates a skill-authoring subagent even when the primary agent cannot author', () => {
     const run = resolveSkillLearningRun({
       req: makeReq(),
