@@ -1,0 +1,257 @@
+import mongoose from 'mongoose';
+import { randomBytes } from 'node:crypto';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordInboxStorage } from './inbox';
+
+describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
+  const db = new mongoose.Mongoose();
+  const routingKey = randomBytes(32);
+  let mongo: MongoMemoryServer | MongoMemoryReplSet;
+  const scope = <T>(run: () => Promise<T>, tenantId = 'inbox') =>
+    tenantStorage.run({ tenantId }, run);
+  const input = {
+    applicationId: '123456789012345678',
+    eventId: '123456789012345679',
+    actorId: '123456789012345680',
+    channelId: '123456789012345681',
+    guildId: '123456789012345682',
+    bodyHash: 'ab'.repeat(32),
+    encryptedPayload: 'v3:' + 'cc'.repeat(16) + ':0123',
+  };
+  const make = (now: Date) => ({ ...input, expiresAt: new Date(+now + 60000) });
+  beforeAll(async () => {
+    mongo =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    await db.connect(mongo.getUri(), { autoIndex: false });
+  }, 60000);
+  beforeEach(async () => {
+    await createDiscordInboxModel(db).collection.deleteMany({});
+  });
+  afterAll(async () => {
+    await db.disconnect();
+    await mongo?.stop();
+  });
+
+  it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    const results = await scope(() =>
+      Promise.all([store.submit(item, now), store.submit(item, now)]),
+    );
+    expect(results).toContainEqual({ ok: true, duplicate: false });
+    expect(results).toContainEqual({ ok: true, duplicate: true });
+    const restarted = createDiscordInboxStorage(db, routingKey);
+    await expect(
+      scope(() =>
+        restarted.submit({ ...item, encryptedPayload: 'v3:' + 'ee'.repeat(16) + ':dead' }, now),
+      ),
+    ).resolves.toEqual({ ok: true, duplicate: true });
+    await expect(
+      scope(() => restarted.submit({ ...item, bodyHash: '00'.repeat(32) }, now)),
+    ).resolves.toEqual({ ok: false, code: 'event_conflict' });
+    await expect(scope(() => restarted.submit(item, now), 'other')).resolves.toEqual({
+      ok: false,
+      code: 'event_conflict',
+    });
+    const rows = await createDiscordInboxModel(db).collection.find().toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ state: 'queued', encryptedPayload: item.encryptedPayload });
+    expect(JSON.stringify(rows)).not.toContain(item.actorId);
+  });
+
+  it('isolates actor and channel limits and respects a live capacity reduction', async () => {
+    const now = new Date();
+    const item = make(now);
+    let applicationLimit = 5;
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerApplication: applicationLimit,
+      maxPendingPerActor: 1,
+      maxPendingPerChannel: 1,
+    }));
+    const independent = {
+      ...item,
+      actorId: '606',
+      channelId: '707',
+      eventId: '808',
+    };
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+    await expect(
+      scope(() => store.submit({ ...independent, actorId: item.actorId }, now)),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+    await expect(
+      scope(() => store.submit({ ...independent, channelId: item.channelId }, now)),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+    await expect(scope(() => store.submit(independent, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+    applicationLimit = 1;
+    await expect(
+      scope(() =>
+        store.submit({ ...item, actorId: '909', channelId: '1010', eventId: '1111' }, now),
+      ),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+  });
+
+  it('accepts a burst within all three quotas and rejects plaintext before persistence', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    await expect(
+      scope(() => store.submit({ ...item, encryptedPayload: 'private-token' }, now)),
+    ).rejects.toThrow();
+    const results = await scope(() =>
+      Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          store.submit({ ...item, eventId: String(BigInt(item.eventId) + BigInt(i)) }, now),
+        ),
+      ),
+    );
+    expect(results).toEqual(Array.from({ length: 12 }, () => ({ ok: true, duplicate: false })));
+  });
+
+  it.each(['maxPendingPerApplication', 'maxPendingPerActor', 'maxPendingPerChannel'] as const)(
+    'enforces %s under concurrent delivery and reclaims expired slots',
+    async (limit) => {
+      const now = new Date();
+      const item = make(now);
+      const store = createDiscordInboxStorage(db, routingKey, async () => ({ [limit]: 1 }));
+      const second = { ...item, eventId: '123456789012345683' };
+      const results = await scope(() =>
+        Promise.all([store.submit(item, now), store.submit(second, now)]),
+      );
+      expect(results).toContainEqual({ ok: true, duplicate: false });
+      expect(results).toContainEqual({ ok: false, code: 'capacity' });
+      await createDiscordInboxModel(db).collection.updateOne(
+        { applicationId: item.applicationId, applicationSlot: { $exists: true } },
+        { $set: { expiresAt: new Date(now.getTime() - 1000) } },
+      );
+      await expect(
+        scope(() => store.submit({ ...make(now), eventId: '123456789012345684' }, now)),
+      ).resolves.toEqual({ ok: true, duplicate: false });
+      const row = await createDiscordInboxModel(db).collection.findOne({ state: 'expired' });
+      expect(row).toBeTruthy();
+      expect(row).not.toHaveProperty('encryptedPayload');
+      expect(row).not.toHaveProperty('actorKey');
+      expect(row).not.toHaveProperty('applicationSlot');
+    },
+  );
+
+  it('retries duplicate event lookups until majority-visible and returns busy when visibility lags past the retry budget', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+
+    const model = createDiscordInboxModel(db);
+    const originalFindOne = model.findOne.bind(model);
+    interface HiddenQuery {
+      select: () => HiddenQuery;
+      readConcern: (level: string) => HiddenQuery;
+      read: () => HiddenQuery;
+      lean: () => Promise<null> & { exec: () => Promise<null> };
+    }
+    const readConcerns: string[] = [];
+    const hiddenQuery = (): ReturnType<typeof model.findOne> => {
+      const chain: HiddenQuery = {
+        select: () => chain,
+        readConcern: (level: string) => {
+          readConcerns.push(level);
+          return chain;
+        },
+        read: () => chain,
+        lean: () => Object.assign(Promise.resolve(null), { exec: async () => null }),
+      };
+      return chain as unknown as ReturnType<typeof model.findOne>;
+    };
+
+    // Hide initial lookup plus the first collision retry, then expose the committed row.
+    let remainingHidden = 3;
+    const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
+      if (remainingHidden > 0) {
+        remainingHidden--;
+        return hiddenQuery();
+      }
+      return originalFindOne(...(args as Parameters<typeof model.findOne>));
+    });
+    try {
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: true,
+        duplicate: true,
+      });
+      expect(readConcerns).toEqual(['majority', 'majority', 'majority']);
+
+      // When the winning insert never becomes majority-visible within the retry budget, return busy.
+      remainingHidden = Number.POSITIVE_INFINITY;
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: false,
+        code: 'busy',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('resolves a lagging primary-visible duplicate instead of returning capacity when quota is 1', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerActor: 1,
+    }));
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+
+    const model = createDiscordInboxModel(db);
+    const originalFindOne = model.findOne.bind(model);
+    let remainingHidden = 3;
+    const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
+      const query = originalFindOne(...(args as Parameters<typeof model.findOne>));
+      const originalReadConcern = query.readConcern.bind(query);
+      query.readConcern = ((level: string) => {
+        if (level === 'majority' && remainingHidden > 0) {
+          remainingHidden--;
+          const hidden = {
+            select: () => hidden,
+            readConcern: () => hidden,
+            read: () => hidden,
+            lean: () => Object.assign(Promise.resolve(null), { exec: async () => null }),
+          };
+          return hidden as unknown as typeof query;
+        }
+        return originalReadConcern(level);
+      }) as typeof query.readConcern;
+      return query;
+    });
+    try {
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: true,
+        duplicate: true,
+      });
+      expect(remainingHidden).toBe(0);
+
+      remainingHidden = Number.POSITIVE_INFINITY;
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: false,
+        code: 'busy',
+      });
+      await expect(
+        scope(() => store.submit({ ...item, eventId: '123456789012345699' }, now)),
+      ).resolves.toEqual({ ok: false, code: 'capacity' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

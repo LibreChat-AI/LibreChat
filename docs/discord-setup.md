@@ -1,0 +1,31 @@
+# Connect a Discord server
+
+Use a Discord application dedicated to LibreChat. During command registration, LibreChat must be the only writer to the application's commands. Discord can replace a same-name command between the final check and creation.
+
+Discord channels are off by default. Enabling them makes `/link`, `/status` and `/ask` available together after command registration. An agent answers only in a channel bound to it and only for a user who has linked their account there and still has access to that agent.
+
+1. Enable the agents channel integration and its Discord provider in `librechat.yaml`. Leave `discord.gateway.enabled` and `discord.nativeReviews` off for signed interactions. Configure the same dedicated `DISCORD_SERVICE_TOKEN` of at least 32 characters on LibreChat and its Discord interaction service.
+2. Open **Settings > Account > Discord applications** as a LibreChat installation manager. In the Discord Developer Portal, create an application and add the OAuth redirect URL shown in Settings to its redirect list. On the application's **Bot** page, turn on **Requires OAuth2 Code Grant**. LibreChat checks this setting when it verifies the application and refuses an application without it (`unsupported_installation`), because installation uses the authorization code flow to confirm the installing user's access to the selected server.
+3. Choose **Add Discord application**. Enter the application ID, bot token and client secret from the portal. Save, then open the application's **Slash commands** and select **Register commands**. If Settings names a conflict, follow its Developer Portal instructions and choose Register again.
+4. In the portal, set the Interactions Endpoint URL to the public HTTPS address of the signed interaction service followed by `/discord/<application-id>/interactions`. The service must be reachable for Discord's signature verification challenge.
+5. Choose **Install Discord**, continue to Discord, select the server and authorize the installation. If you cancel, use **Retry** to start a fresh authorization. On return, LibreChat verifies the connected server against your current access. Reloading the result page checks the installation again.
+6. In Settings, verify the server appears under connected Discord servers. Before binding a text channel, give the bot permission to view that channel, including its channel-specific overrides. Binding also requires permission to manage this installation and share the selected LibreChat agent.
+
+A linked user can ask the bound agent a question with `/ask`. The answer is private by default. A user who selects the public option publishes the settled answer to that channel. Tool approvals and requests for additional input open in the user's LibreChat conversation.
+
+## Run the signed interaction service
+
+Run this command from the directory containing the deployment's `librechat.yaml` and environment file. Set `LIBRECHAT_IMAGE_TAG` to a release that includes signed Discord interactions; the default `latest` tag works only once a release includes this feature. To build matching images from a checkout before a release is published, append `-f docker-compose.discord-build.yml` before `--profile`.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.discord.yml --profile discord up -d
+```
+
+The gateway listens on loopback port 3082 by default. Change the host port with `DISCORD_GATEWAY_PORT`. Route HTTPS POST requests for `/discord/<application-id>/interactions` to that port, preserving the raw request body and Discord signature headers. Route `/api/channels/discord/oauth/callback` to the ordinary LibreChat API. Keep control routes, health checks and metrics internal. The signed gateway uses HTTP, with native Discord ingestion and private Discord approvals off.
+
+## Verify the deployment
+
+1. Configure the normal LibreChat `DOMAIN_SERVER`, `DOMAIN_CLIENT`, `JWT_SECRET` and encryption settings (`CREDS_KEY` and `CREDS_IV`). Set the dedicated `DISCORD_SERVICE_TOKEN` (at least 32 characters and distinct from `CHANNEL_SERVICE_TOKEN` if Slack channels are also enabled) on both services. The Compose overlay sets `CHANNEL_PROVIDER=discord` and `LIBRECHAT_INTERNAL_URL` on the gateway.
+2. As the deployment owner, enter the dedicated application's credentials in Settings and configure the OAuth callback and public interaction route in the Developer Portal. Register the commands, install the application into a test server and verify the returned server name after reload.
+3. In the agent builder, bind a text channel that the bot can view. In that channel, run `/link`, accept as the intended LibreChat user in the browser, then press the private **Confirm account** button as the same Discord user.
+4. Run `/status` and verify the linked state. Ask another channel member to confirm the reply is private. Run `/ask` with a harmless prompt and verify one private answer and one new conversation owned by the linked account. Verify a second user cannot read that conversation. Use an explicit public request separately to verify public delivery.

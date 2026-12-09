@@ -1,7 +1,9 @@
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { DiscordTriggerRequest } from '~/channels/discord/ask';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { AssistantConfig } from '~/protection/assistant';
+import { isDiscordAsk, discordAskTitle } from '~/channels/discord/ask';
 import { allowsAssistantSideEffects } from '~/protection/assistant';
 import { getConversationWriteContext } from '~/conversations/save';
 import { publishConversationTitle } from '~/conversations/title';
@@ -21,10 +23,28 @@ export type TitleClient = {
 };
 
 /** The request fields title generation reads: its config, retention and owner. */
-export type TitleRequest = TurnConversationRequest & {
-  config?: TurnConversationRequest['config'] &
-    AssistantConfig & { filters?: FiltersConfig; timeouts?: { titleMs?: number } };
-};
+export type TitleRequest = TurnConversationRequest &
+  DiscordTriggerRequest & {
+    config?: TurnConversationRequest['config'] &
+      AssistantConfig & { filters?: FiltersConfig; timeouts?: { titleMs?: number } };
+  };
+
+export type TitleEnvironment = { TITLE_CONVO?: string };
+
+/** Without a resolved client, only request-wide policy can rule out a title. */
+export function allowsAgentTitle(
+  req: TitleRequest,
+  env?: TitleEnvironment,
+  enabled?: boolean,
+): boolean {
+  if (req.body?.isTemporary) {
+    return false;
+  }
+  if (isDiscordAsk(req)) {
+    return true;
+  }
+  return isEnabled(env?.TITLE_CONVO ?? true) && allowsAssistantSideEffects(req.config, enabled);
+}
 
 export type TitleGeneration = {
   text: string;
@@ -46,17 +66,23 @@ type Logger = {
  * temporary, or the model produced nothing. The title policy (filters) is already applied.
  */
 export async function generateAgentTitle(
-  deps: { logger: Logger; env?: { TITLE_CONVO?: string } },
+  deps: { logger: Logger; env?: TitleEnvironment },
   req: TitleRequest,
   { text, client, immediate = false, signal }: TitleGeneration,
 ): Promise<string | undefined> {
-  if (!isEnabled(deps.env?.TITLE_CONVO ?? true) || typeof client?.titleConvo !== 'function') {
-    return undefined;
+  if (isDiscordAsk(req) && !req.body?.isTemporary) {
+    return (
+      resolveConversationTitle({
+        filters: req.config?.filters,
+        candidate: discordAskTitle(text),
+        fallback: 'Discord question',
+      }) ?? undefined
+    );
   }
-  if (!allowsAssistantSideEffects(req.config, client.options?.titleConvo)) {
-    return undefined;
-  }
-  if (req.body?.isTemporary) {
+  if (
+    typeof client?.titleConvo !== 'function' ||
+    !allowsAgentTitle(req, deps.env, client.options?.titleConvo)
+  ) {
     return undefined;
   }
 
@@ -93,7 +119,7 @@ export async function publishAgentTitle(
   deps: Pick<ConversationMethods, 'saveConvo' | 'getConvo'> & {
     titleCache: Parameters<typeof publishConversationTitle>[0]['titleCache'];
     logger: Logger;
-    env?: { TITLE_CONVO?: string };
+    env?: TitleEnvironment;
   },
   req: TitleRequest,
   {

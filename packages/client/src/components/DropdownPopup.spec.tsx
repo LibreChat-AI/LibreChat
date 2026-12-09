@@ -363,4 +363,28 @@ describe('DropdownPopup', () => {
     fireEvent.keyDown(menu, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
   });
+
+  it('renders dialog-trigger items (hideOnClick:false with ref) as left-aligned buttons matching standard menu items', async () => {
+    const detailsRef = React.createRef<HTMLButtonElement>();
+    render(
+      <DropdownPopup
+        menuId="aligned-menu"
+        isOpen={true}
+        setIsOpen={jest.fn()}
+        trigger={<Ariakit.MenuButton>Actions</Ariakit.MenuButton>}
+        items={[
+          { label: 'Details', hideOnClick: false, ref: detailsRef, onClick: jest.fn() },
+          { label: 'Download', onClick: jest.fn() },
+        ]}
+      />,
+    );
+    const details = await screen.findByRole('menuitem', { name: 'Details' });
+    const download = screen.getByRole('menuitem', { name: 'Download' });
+    expect(details.tagName).toBe('BUTTON');
+    expect(details).toHaveAttribute('type', 'button');
+    expect(detailsRef.current).toBe(details);
+    expect(details).toHaveClass('justify-start', 'text-start', 'font-normal');
+    expect(download).toHaveClass('justify-start', 'text-start', 'font-normal');
+    expect(details).not.toHaveClass('justify-center');
+  });
 });

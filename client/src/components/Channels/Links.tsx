@@ -1,12 +1,17 @@
 import { useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { Alert, Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ChannelIdentityClient, ChannelLinkView } from 'librechat-data-provider';
+import { Button, DiscordIcon, Spinner, TooltipAnchor } from '@librechat/client';
+import type {
+  ChannelIdentityClient,
+  PersonalChannelLink,
+  ChannelLinkView,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import DeleteChannelDialog from '~/components/SidePanel/Agents/DeleteChannelDialog';
 import { useGetAgentByIdQuery } from '~/data-provider';
+import { ErrorCard } from '~/components/ui';
 import { linkErrorKeys } from './Link';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -58,12 +63,24 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
   const links = useQuery(key, () => api.list(), { retry: false, cacheTime: 0 });
   const revoke = useMutation({
     mutationKey: [MutationKeys.channelLinks, principalKey],
-    mutationFn: (link: ChannelLinkView) => api.revoke(link.linkId, link.revision),
+    mutationFn: (link: PersonalChannelLink) => api.revoke(link.linkId, link.revision),
     onSuccess: async (result, link) => {
       if (result.ok) setConfirm((current) => (current === link.linkId ? null : current));
       await queryClient.invalidateQueries(key);
     },
   });
+  function destinationLabel(link: PersonalChannelLink): string {
+    if ('identity' in link)
+      return localize('com_ui_channel_link_slack_ids', {
+        0: link.identity.externalUserId,
+        1: link.identity.teamId,
+      });
+    if (!link.destination) return localize('com_ui_discord_destination_private');
+    return localize('com_ui_discord_destination_names', {
+      0: link.destination.guild,
+      1: link.destination.channel,
+    });
+  }
   const selected = links.data?.find((link) => link.linkId === confirm);
   let revokeError: string | undefined;
   if (revoke.isError) revokeError = localize('com_ui_channel_link_error');
@@ -82,12 +99,10 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
         </div>
       )}
       {links.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
-          <Button type="button" variant="outline" onClick={() => void links.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+        <ErrorCard
+          message={localize('com_ui_channel_link_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void links.refetch() }}
+        />
       )}
       {links.data != null && links.data.length > 0 && (
         <ul className="flex flex-col gap-0.5">
@@ -101,7 +116,13 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
                 render={
                   <span className="relative shrink-0">
                     <span className="bg-surface-fixed flex size-7 items-center justify-center overflow-hidden rounded-md">
-                      <img src="assets/slack.svg" alt="" className="size-4" />
+                      {'provider' in link ? (
+                        <span aria-hidden="true">
+                          <DiscordIcon />
+                        </span>
+                      ) : (
+                        <img src="assets/slack.svg" alt="" className="size-4" />
+                      )}
                     </span>
                     <span
                       className={cn(
@@ -114,13 +135,14 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
               />
               <div className="flex min-w-0 flex-1 flex-col">
                 <span className="text-text-primary truncate text-sm font-medium">
-                  <LinkAgentName agentId={link.identity.agentId} />
+                  {'provider' in link ? (
+                    localize('com_ui_discord_provider')
+                  ) : (
+                    <LinkAgentName agentId={link.identity.agentId} />
+                  )}
                 </span>
                 <span className="text-text-secondary truncate text-xs">
-                  {localize('com_ui_channel_link_slack_ids', {
-                    0: link.identity.externalUserId,
-                    1: link.identity.teamId,
-                  })}
+                  {destinationLabel(link)}
                 </span>
               </div>
               <span role="status" className="sr-only">
@@ -136,9 +158,15 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
                         variant="ghost"
                         size="icon-xs"
                         disabled={revoke.isLoading}
-                        aria-label={localize('com_ui_channel_link_revoke_for', {
-                          0: link.identity.agentId,
-                        })}
+                        aria-label={
+                          'provider' in link
+                            ? localize('com_ui_discord_revoke_for', {
+                                0: link.destination?.channel ?? localize('com_ui_discord_provider'),
+                              })
+                            : localize('com_ui_channel_link_revoke_for', {
+                                0: link.identity.agentId,
+                              })
+                        }
                         onClick={(event) => {
                           actionRef.current = event.currentTarget;
                           revoke.reset();
@@ -173,7 +201,11 @@ function OwnedLinks({ api, principalKey }: { api: ChannelIdentityClient; princip
           else headingRef.current?.focus();
         }}
         title="com_ui_channel_link_revoke_title"
-        description="com_ui_channel_link_revoke_confirm"
+        description={
+          selected && 'provider' in selected
+            ? 'com_ui_discord_revoke_confirm'
+            : 'com_ui_channel_link_revoke_confirm'
+        }
         confirmLabel="com_ui_channel_link_revoke"
       />
     </section>

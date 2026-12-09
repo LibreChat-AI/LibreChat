@@ -1,7 +1,7 @@
 import { Constants, ContentTypes } from 'librechat-data-provider';
-import type { BranchLinks, BranchLinksCarrier, HistoryFilter } from './history';
+import type { ReusedUserMessage, HistoryBranch, HistoryRequest, HistoryFilter } from './history';
+import { indexHistoryRows, loadHistoryRows, walkBranch, prepareHistoryBranch } from './history';
 import { orderConversationBranch, prepareRetainedAnswers } from '~/agents/hitl/answers';
-import { loadHistoryRows, walkBranch } from './history';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), debug: jest.fn(), error: jest.fn(), info: jest.fn() },
@@ -66,28 +66,24 @@ function createStore(rows: Stored[]) {
   return { rows, getMessages, all: (): Stored[] => [...rows] };
 }
 
-/** The links as the request middleware reads them: every row, reduced to the link fields. */
-const readLinks = (rows: Stored[], head: string): BranchLinks => ({
-  user: USER,
-  conversationId: CONVERSATION,
-  parentMessageId: head,
-  rows: rows.map(({ messageId, parentMessageId, isCreatedByUser }) => ({
-    messageId,
-    parentMessageId,
-    isCreatedByUser,
-  })),
-});
+/** The hint built from the pre-admission branch walk. */
+const readLinks = (rows: Stored[], head: string, revision?: string): HistoryBranch | undefined =>
+  prepareHistoryBranch(
+    { user: USER, conversationId: CONVERSATION, parentMessageId: head, revision },
+    walkBranch(rows, head),
+    rows.length,
+  );
 
 const ids = (rows: { messageId: string }[]): string[] => rows.map((row) => row.messageId);
 const sorted = (values: string[]): string[] => [...values].sort();
 const history = (rows: Stored[], head: string): string[] =>
   ids(orderConversationBranch(rows, head));
-const requestOf = (links?: BranchLinks): BranchLinksCarrier => ({ branchLinks: links });
+const requestOf = (historyBranch?: HistoryBranch): HistoryRequest => ({ historyBranch });
 
 const load = (
   store: ReturnType<typeof createStore>,
   head: string | null | undefined,
-  request?: BranchLinksCarrier | null,
+  request?: HistoryRequest | null,
   overrides: { user?: string | null; conversationId?: string } = {},
 ): Promise<Stored[]> =>
   loadHistoryRows({
@@ -124,6 +120,24 @@ describe('walkBranch', () => {
 });
 
 describe('loadHistoryRows', () => {
+  it.each([false, true])(
+    'passes the resolved playground setting (%s) to generation history',
+    async (enabled) => {
+      const getMessages = jest.fn().mockResolvedValue([]);
+      await loadHistoryRows({
+        getMessages,
+        user: USER,
+        conversationId: CONVERSATION,
+        request: { config: { interfaceConfig: { playground: enabled } } },
+      });
+      expect(getMessages).toHaveBeenCalledWith(
+        { user: USER, conversationId: CONVERSATION },
+        SELECT,
+        { enabled },
+      );
+    },
+  );
+
   it('reads the whole conversation when the request carries no links', async () => {
     const store = createStore(branched());
 
@@ -222,7 +236,7 @@ describe('loadHistoryRows', () => {
     expect(ids(rows)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
   });
 
-  it('reads the whole branch of a chain that ends at a missing parent', async () => {
+  it('does not narrow when an absent ancestor could arrive after the link read', async () => {
     const store = createStore([
       stored('a1', 'gone'),
       stored('u2', 'a1', true),
@@ -230,18 +244,20 @@ describe('loadHistoryRows', () => {
       stored('x', 'a1', true),
     ]);
 
-    const rows = await load(store, 'a2', requestOf(readLinks(store.all(), 'a2')));
+    const request = requestOf(readLinks(store.all(), 'a2'));
+    store.rows.push(stored('gone', NO_PARENT));
+    const rows = await load(store, 'a2', request);
 
-    expect(sorted(issuedFilter(store).messageId?.$in ?? [])).toEqual(['a1', 'a2', 'u2']);
+    expect(issuedFilter(store).messageId).toBeUndefined();
     expect(history(rows, 'a2')).toEqual(history(store.all(), 'a2'));
   });
 
-  it('reads the whole branch of a chain that loops', async () => {
+  it('does not narrow a chain that loops', async () => {
     const store = createStore([stored('a', 'b'), stored('b', 'a'), stored('c', 'a')]);
 
     const rows = await load(store, 'b', requestOf(readLinks(store.all(), 'b')));
 
-    expect(sorted(issuedFilter(store).messageId?.$in ?? [])).toEqual(['a', 'b']);
+    expect(issuedFilter(store).messageId).toBeUndefined();
     expect(history(rows, 'b')).toEqual(history(store.all(), 'b'));
   });
 
@@ -270,8 +286,57 @@ describe('loadHistoryRows', () => {
       const rows = await load(store, 'a2b', request);
 
       expect(history(rows, 'a2b')).toEqual(history(store.all(), 'a2b'));
+      expect(store.getMessages).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('uses a branch hint at the same resolved and admitted revision', async () => {
+    const store = createStore(branched());
+    const request = {
+      ...requestOf(readLinks(store.all(), 'a2b', 'r1')),
+      resolvedConversation: { conversationId: CONVERSATION, messageHistoryRevision: 'r1' },
+      observedHistory: { revision: 'r1' },
+    };
+
+    await load(store, 'a2b', request);
+
+    expect(issuedFilter(store).messageId?.$in).toEqual(['a2b', 'u2b', 'a1', 'u1']);
+    expect(store.getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['admitted', 'resolved'])(
+    'does not narrow after a %s revision change',
+    async (changed) => {
+      const store = createStore(branched());
+      const request = {
+        ...requestOf(readLinks(store.all(), 'a2b', 'r1')),
+        resolvedConversation: {
+          conversationId: CONVERSATION,
+          messageHistoryRevision: changed === 'resolved' ? 'r2' : 'r1',
+        },
+        observedHistory: { revision: changed === 'admitted' ? 'r2' : 'r1' },
+      };
+
+      await load(store, 'a2b', request);
+
+      expect(issuedFilter(store).messageId).toBeUndefined();
+      expect(store.getMessages).toHaveBeenCalledTimes(1);
+      expect(request.historyBranch).toBeUndefined();
+    },
+  );
+
+  it('retries the whole history when fresh rows point to a new off-branch ancestor', async () => {
+    const store = createStore(branched());
+    const request = requestOf(readLinks(store.all(), 'a2b'));
+    store.rows.find((row) => row.messageId === 'u2b')!.parentMessageId = 'a2';
+
+    const rows = await load(store, 'a2b', request);
+
+    expect(issuedFilter(store).messageId?.$in).not.toContain('a2');
+    expect(store.getMessages).toHaveBeenCalledTimes(2);
+    expect(store.getMessages.mock.calls[1][0].messageId).toBeUndefined();
+    expect(history(rows, 'a2b')).toEqual(['u1', 'a1', 'u2', 'a2', 'u2b', 'a2b']);
+  });
 
   it.each([
     ['another conversation', { conversationId: 'convo-2' }],
@@ -311,9 +376,33 @@ describe('loadHistoryRows', () => {
 
       await load(store, head, request);
 
-      expect('branchLinks' in request).toBe(false);
+      expect('historyBranch' in request).toBe(false);
     },
   );
+
+  it('includes the reused user outside a narrowed branch without an extra read', async () => {
+    const createdAt = new Date('2026-03-09T20:00:00.000Z');
+    const rows = [
+      ...linear(),
+      { ...stored('reused', 'a1', true), createdAt },
+      ...Array.from({ length: 20 }, (_, i) => stored(`other-${i}`, 'a1', true)),
+    ];
+    const store = createStore(rows);
+    const reused: ReusedUserMessage = { id: 'reused' };
+    const loaded = await loadHistoryRows({
+      getMessages: store.getMessages,
+      user: USER,
+      conversationId: CONVERSATION,
+      parentMessageId: 'a1',
+      request: requestOf(readLinks(rows, 'a1')),
+      reusedUserMessage: reused,
+    });
+    indexHistoryRows(loaded, reused);
+
+    expect(store.getMessages).toHaveBeenCalledTimes(1);
+    expect(issuedFilter(store).messageId).toEqual({ $in: ['a1', 'u1', 'reused'] });
+    expect(reused.createdAt).toBe(createdAt);
+  });
 
   it('returns the rows the reader returned, and an empty list for none', async () => {
     const result = [stored('u1', NO_PARENT, true)];
@@ -387,14 +476,19 @@ describe('loadHistoryRows for the retained-answer scan', () => {
       stored('u1', NO_PARENT, true),
       stored('a1', 'u1', false, [ask('tc-1', 'What should I name the file?', 'notes.md')]),
       stored('u2', 'a1', true),
-      stored('a2', 'u2', false, [summary, { type: ContentTypes.TEXT, text: 'Deployed.' }]),
+      stored('a2', 'u2'),
       stored('u3', 'a2', true),
       stored('a3', 'u3', false, [ask('tc-2', 'Which region?', 'eu-west-sibling')]),
       stored('u3b', 'a2', true),
       stored('a3b', 'u3b', false, [ask('tc-3', 'Which window?', 'last 7 days')]),
     ]);
 
-    const rows = await load(store, 'a3b', requestOf(readLinks(store.all(), 'a3b')));
+    const request = requestOf(readLinks(store.all(), 'a3b'));
+    store.rows.find((row) => row.messageId === 'a2')!.content = [summary];
+    const rows = await load(store, 'a3b', request);
+
+    expect(rows.find((row) => row.messageId === 'a2')?.content).toEqual([summary]);
+    expect(store.getMessages).toHaveBeenCalledTimes(1);
 
     expect(sorted(issuedFilter(store).messageId?.$in ?? [])).toEqual([
       'a1',

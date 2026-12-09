@@ -1,6 +1,10 @@
 import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import { executeWorkspaceTool } from './workspace';
 
 const request = {
@@ -251,7 +255,10 @@ test.each(['EDIT_CONFLICT', 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
     await expect(executeWorkspaceTool({ ...input, fetchImpl })).rejects.toMatchObject({
       upstreamStatus: 409,
       upstreamCode: code,
+      upstreamBody: JSON.stringify({ code }),
+      ...(code === 'WORKSPACE_QUARANTINED' ? { message: WORKSPACE_QUARANTINED_NOTICE } : {}),
     });
+    expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
   },
 );
 
@@ -567,75 +574,108 @@ test.each([
   });
 });
 
-test.each(['completed', 'failed', 'discovery', 'fallback', 'cancelled'])(
-  'records one shared span/outcome for durable %s',
-  async (scenario) => {
-    const tracer = trace.getTracer('librechat.workspace');
-    const original = tracer.startSpan.bind(tracer);
-    const attributes = jest.fn(),
-      end = jest.fn();
-    const start = jest.spyOn(tracer, 'startSpan').mockImplementation((...args) => {
-      const span = original(...args);
-      jest.spyOn(span, 'setAttributes').mockImplementation((value) => {
-        attributes(value);
-        return span;
-      });
-      jest.spyOn(span, 'end').mockImplementation(() => {
-        end();
-      });
+test.each([
+  'completed',
+  'failed',
+  'discovery',
+  'fallback',
+  'cancelled',
+  'sync_rejected',
+  'durable_rejected',
+])('records one shared span/outcome for durable %s', async (scenario) => {
+  const tracer = trace.getTracer('librechat.workspace');
+  const original = tracer.startSpan.bind(tracer);
+  const attributes = jest.fn(),
+    end = jest.fn();
+  const start = jest.spyOn(tracer, 'startSpan').mockImplementation((...args) => {
+    const span = original(...args);
+    jest.spyOn(span, 'setAttributes').mockImplementation((value) => {
+      attributes(value);
       return span;
     });
-    const get = jest.spyOn(trace, 'getTracer').mockReturnValue(tracer);
-    const log = jest.spyOn(logger, 'debug');
-    const fetchImpl = jest.fn();
-    const controller = new AbortController();
-    if (scenario === 'fallback')
-      fetchImpl.mockResolvedValueOnce(json({}, 404)).mockResolvedValueOnce(json(result));
-    else if (scenario === 'discovery') fetchImpl.mockResolvedValueOnce(json({ unsupported: true }));
-    else {
-      fetchImpl.mockResolvedValueOnce(json({ durableWorkspaceRequests: 1 }));
-      if (scenario === 'cancelled')
-        fetchImpl
-          .mockImplementationOnce(async () => {
-            controller.abort();
-            return status('queued');
-          })
-          .mockResolvedValueOnce(status('cancelled'));
-      else
-        fetchImpl.mockResolvedValueOnce(
-          scenario === 'failed'
-            ? json({ requestId, state: 'failed', error: { code: 'EDIT_CONFLICT' } }, 202)
-            : status('completed'),
-        );
-    }
-    try {
-      await executeWorkspaceTool({ ...input, signal: controller.signal, fetchImpl }).catch(
-        () => undefined,
+    jest.spyOn(span, 'end').mockImplementation(() => {
+      end();
+    });
+    return span;
+  });
+  const get = jest.spyOn(trace, 'getTracer').mockReturnValue(tracer);
+  const log = jest.spyOn(logger, 'debug');
+  const fetchImpl = jest.fn();
+  const controller = new AbortController();
+  const rejection = { error: { message: 'é'.repeat(5000) } };
+  const capabilities = { durableWorkspaceRequests: 1 };
+  if (scenario === 'sync_rejected')
+    fetchImpl.mockResolvedValueOnce(json({}, 404)).mockResolvedValueOnce(json(rejection, 403));
+  else if (scenario === 'durable_rejected')
+    fetchImpl.mockResolvedValueOnce(json(capabilities)).mockResolvedValueOnce(json(rejection, 403));
+  else if (scenario === 'fallback')
+    fetchImpl.mockResolvedValueOnce(json({}, 404)).mockResolvedValueOnce(json(result));
+  else if (scenario === 'discovery') fetchImpl.mockResolvedValueOnce(json({ unsupported: true }));
+  else {
+    fetchImpl.mockResolvedValueOnce(json({ durableWorkspaceRequests: 1 }));
+    if (scenario === 'cancelled')
+      fetchImpl
+        .mockImplementationOnce(async () => {
+          controller.abort();
+          return status('queued');
+        })
+        .mockResolvedValueOnce(status('cancelled'));
+    else
+      fetchImpl.mockResolvedValueOnce(
+        scenario === 'failed'
+          ? json({ requestId, state: 'failed', error: { code: 'EDIT_CONFLICT' } }, 202)
+          : status('completed'),
       );
-      expect(start).toHaveBeenCalledTimes(1);
-      expect(end).toHaveBeenCalledTimes(1);
-      const outcomes: Record<string, string> = {
-        discovery: 'invalid',
-        failed: 'rejected',
-        cancelled: 'cancelled',
-      };
-      const expectedOutcome = outcomes[scenario] ?? 'completed';
+  }
+  try {
+    await executeWorkspaceTool({ ...input, signal: controller.signal, fetchImpl }).catch(
+      () => undefined,
+    );
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    const outcomes: Record<string, string> = {
+      discovery: 'invalid',
+      failed: 'rejected',
+      sync_rejected: 'rejected',
+      durable_rejected: 'rejected',
+      cancelled: 'cancelled',
+    };
+    const expectedOutcome = outcomes[scenario] ?? 'completed';
+    expect(attributes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'workspace.outcome': expectedOutcome,
+        'workspace.transport':
+          scenario === 'fallback' || scenario === 'sync_rejected' ? 'synchronous' : 'durable',
+      }),
+    );
+    const bytes = (value: object): number => Buffer.byteLength(JSON.stringify(value));
+    if (scenario === 'fallback' || scenario === 'discovery') {
+      const size = bytes(scenario === 'fallback' ? result : { unsupported: true });
       expect(attributes).toHaveBeenCalledWith(
         expect.objectContaining({
-          'workspace.outcome': expectedOutcome,
-          'workspace.transport': scenario === 'fallback' ? 'synchronous' : 'durable',
+          'workspace.response_bytes_total': size,
+          'workspace.response_bytes_max': size,
         }),
       );
-      expect(
-        log.mock.calls.filter(([message]) => String(message) === '[WorkspaceAdmission] outcome'),
-      ).toHaveLength(1);
-    } finally {
-      start.mockRestore();
-      get.mockRestore();
-      log.mockRestore();
     }
-  },
-);
+    if (scenario === 'sync_rejected' || scenario === 'durable_rejected') {
+      expect(attributes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          'workspace.response_bytes_total':
+            bytes(rejection) + (scenario === 'durable_rejected' ? bytes(capabilities) : 0),
+          'workspace.response_bytes_max': bytes(rejection),
+        }),
+      );
+    }
+    expect(
+      log.mock.calls.filter(([message]) => String(message) === '[WorkspaceAdmission] outcome'),
+    ).toHaveLength(1);
+  } finally {
+    start.mockRestore();
+    get.mockRestore();
+    log.mockRestore();
+  }
+});
 
 test('resuming a completed request does not need a fresh execution reserve', async () => {
   const { requestId: _fresh, ...resumeInput } = input;
@@ -1054,4 +1094,27 @@ test('resuming against an unsupported server never falls back despite a failed 4
     executeWorkspaceTool({ ...resumeInput, resumeRequestId: requestId, fetchImpl }),
   ).rejects.toMatchObject({ reason: 'invalid' });
   expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'DELETE']);
+});
+
+test('a retained interruption keeps its notice and is not retried', async () => {
+  const fetchImpl = jest
+    .fn()
+    .mockResolvedValueOnce(json({ durableWorkspaceRequests: 1 }))
+    .mockResolvedValueOnce(
+      json(
+        {
+          requestId,
+          state: 'failed',
+          error: { code: 'WORKSPACE_INTERRUPTED', message: 'private submitted content' },
+        },
+        202,
+      ),
+    );
+  await expect(executeWorkspaceTool({ ...input, fetchImpl })).rejects.toMatchObject({
+    message: WORKSPACE_INTERRUPTED_NOTICE,
+    upstreamStatus: 422,
+    upstreamCode: 'WORKSPACE_INTERRUPTED',
+    upstreamBody: JSON.stringify({ code: 'WORKSPACE_INTERRUPTED' }),
+  });
+  expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
 });

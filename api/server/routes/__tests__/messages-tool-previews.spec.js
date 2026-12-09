@@ -7,6 +7,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mockDb = { methods: null };
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   ...jest.requireActual('@librechat/api'),
   countTokens: jest.fn().mockResolvedValue(10),
   applyForcedRetention: jest.fn().mockResolvedValue(undefined),

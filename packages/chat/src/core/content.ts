@@ -9,9 +9,10 @@ import type {
   Agents,
   TMessage,
   TConversation,
+  TEditedContent,
+  LocalizedString,
   TEndpointsConfig,
   StoredContentPart,
-  TEditedContent,
 } from 'librechat-data-provider';
 
 /**
@@ -54,7 +55,7 @@ export const createDualMessageContent = (
   primaryConvo: TConversation,
   addedConvo: TConversation,
   endpointsConfig?: TEndpointsConfig,
-  modelSpecs?: { name: string; label?: string }[],
+  modelSpecs?: { name: string; label?: LocalizedString }[],
 ): StoredContentPart[] => {
   // For real agents (agent_id starts with "agent_"), use agent_id directly
   // Otherwise create ephemeral ID from endpoint/model

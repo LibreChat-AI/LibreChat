@@ -49,6 +49,7 @@ function renderSection() {
       <FormProvider {...methods}>
         <form onSubmit={methods.handleSubmit((data) => onSubmit(data))}>
           <BasicInfoSection />
+          <output aria-label="dirty">{String(methods.formState.isDirty)}</output>
           <button type="submit" aria-label="save" />
         </form>
       </FormProvider>
@@ -168,5 +169,14 @@ describe('BasicInfoSection icon upload', () => {
       'src',
       expect.stringMatching(/^data:image\/png;base64,A/),
     );
+  });
+
+  it('marks the form dirty when only the icon changes, so it can be saved', async () => {
+    const { input } = renderSection();
+    expect(screen.getByLabelText('dirty')).toHaveTextContent('false');
+
+    fireEvent.change(input, { target: { files: [rasterFile(1024)] } });
+
+    await waitFor(() => expect(screen.getByLabelText('dirty')).toHaveTextContent('true'));
   });
 });

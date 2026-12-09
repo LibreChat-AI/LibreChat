@@ -640,4 +640,48 @@ describe('Mermaid Artifact expansion', () => {
       expect.arrayContaining(['graph TD\nA-->B', 'graph TD\nC-->D']),
     );
   });
+
+  it('registers artifactProp content without downgrading a strictly newer entry', () => {
+    let state: ArtifactStateSnapshot = {
+      artifacts: null,
+      currentArtifactId: null,
+      visible: false,
+    };
+    const newerArtifact: Artifact = {
+      id: 'tool-artifact-diagram-1',
+      type: 'application/vnd.mermaid',
+      title: 'flow.mmd',
+      content: 'graph TD\nA-->NEW',
+      lastUpdateTime: 200,
+    };
+    const olderArtifact: Artifact = {
+      id: 'tool-artifact-diagram-1',
+      type: 'application/vnd.mermaid',
+      title: 'flow.mmd',
+      content: 'graph TD\nA-->OLD',
+      lastUpdateTime: 100,
+    };
+    render(
+      <RecoilRoot
+        initializeState={(snapshot) => {
+          snapshot.set(store.artifactsState, { [newerArtifact.id]: newerArtifact });
+        }}
+      >
+        <MemoryRouter initialEntries={['/c/conversation-1']}>
+          <MessageContext.Provider
+            value={{ messageId: 'message-1', conversationId: 'conversation-1', isExpanded: true }}
+          >
+            <StateProbe onChange={(next) => (state = next)} />
+            <Mermaid id="diagram-1" artifact={olderArtifact}>
+              {'graph TD\nA-->INLINE'}
+            </Mermaid>
+          </MessageContext.Provider>
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: mockOpenAsArtifactLabel }));
+    expect(state.artifacts?.['tool-artifact-diagram-1']?.content).toBe('graph TD\nA-->NEW');
+    expect(state.currentArtifactId).toBe('tool-artifact-diagram-1');
+  });
 });

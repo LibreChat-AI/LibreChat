@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback, startTransition } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { Outlet } from 'react-router-dom';
 import { useMediaQuery } from '@librechat/client';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import {
   useFileMap,
   useAgentsMap,
@@ -25,12 +26,22 @@ import {
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
 import {
+  sidebarPresentationAtom,
+  resolveSidebarPresentation,
+  resolveConfiguredSidebarPresentation,
+} from '~/store/sidebarPresentation';
+import {
   PromptGroupsProvider,
   AgentsMapContext,
   SetConvoProvider,
   FileMapContext,
   MCPAppsPolicyProvider,
 } from '~/Providers';
+import {
+  sidebarLabelsAtom,
+  resolveSidebarLabels,
+  resolveConfiguredSidebarLabels,
+} from '~/store/sidebarLabels';
 import { ComposerHostProvider, appComposerHost } from '~/Providers/ComposerHostContext';
 import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext';
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
@@ -40,10 +51,13 @@ import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
+import { isWorkspaceRoute } from '~/components/Workspace/presentation';
+import { LeaveHistoryHost } from '~/components/Workspace/Page/guard';
 import AnalyticsConsent from '~/components/System/AnalyticsConsent';
 import useKeyboardShortcuts from '~/hooks/useKeyboardShortcuts';
 import useDrawerDismiss from '~/hooks/Nav/useDrawerDismiss';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import EditorHost from '~/components/Workspace/Editor/Host';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
@@ -81,8 +95,8 @@ function KeyboardShortcutsProvider() {
 }
 
 function RootLayout() {
+  const location = useLocation();
   const [showTerms, setShowTerms] = useState(false);
-  const [bannerHeight, setBannerHeight] = useState(0);
   /** Shared with the drawer so the two agree on the breakpoint-transition frame. */
   const {
     isSmallScreen,
@@ -99,6 +113,8 @@ function RootLayout() {
    *  swipe. Opting in narrows it and gives the strip a dismiss target. */
   const drawerStrip = useRecoilValue(store.mobileDrawerStrip);
   const newChatSwitchToHistory = useRecoilValue(store.newChatSwitchToHistory);
+  const sidebarLabelsPreference = useAtomValue(sidebarLabelsAtom);
+  const sidebarPresentation = useAtomValue(sidebarPresentationAtom);
   const paneRef = useRef<HTMLDivElement>(null);
   /** Keyed off the committed state rather than the scrim's own click, because
    *  the header button, Escape, conversation selection and the bottom bar all
@@ -141,6 +157,29 @@ function RootLayout() {
   const fileMap = useFileMap({ isAuthenticated });
 
   const { data: config, isSuccess: isConfigReady, error: configError } = useGetStartupConfig();
+  const isConfigResolved = isConfigReady || config != null;
+  const configuredPresentation = resolveConfiguredSidebarPresentation(
+    config?.interface?.sidebarPresentation,
+    isConfigResolved,
+  );
+  const configuredLabels = resolveConfiguredSidebarLabels(
+    config?.interface?.sidebarLabels,
+    isConfigResolved,
+  );
+  const resolvedPresentation = resolveSidebarPresentation(
+    sidebarPresentation,
+    configuredPresentation,
+  );
+  /** On a `/workspace/:section` cold load before `/api/config` resolves without a shell
+   *  override, start collapsed in workspace mode rather than mounting a 362px panel only
+   *  to collapse it once config arrives. `Workspace` still waits for config before routing. */
+  const effectivePresentation =
+    !isConfigResolved && configuredPresentation == null && isWorkspaceRoute(location.pathname)
+      ? 'workspace'
+      : resolvedPresentation;
+  const effectiveShowLabels = resolveSidebarLabels(sidebarLabelsPreference, configuredLabels);
+  const workspaceMode = resolvedPresentation === 'workspace';
+  const sidebarConfigSettled = isConfigResolved || configError != null;
   const { data: termsData } = useUserTermsQuery({
     enabled: isAuthenticated && config?.interface?.termsOfService?.modalAcceptance === true,
   });
@@ -183,10 +222,10 @@ function RootLayout() {
         <FileMapContext.Provider value={fileMap}>
           <AgentsMapContext.Provider value={agentsMap}>
             <PromptGroupsProvider>
-              <Banner onHeightChange={setBannerHeight} />
-              <div className="flex" style={{ height: `calc(100dvh - ${bannerHeight}px)` }}>
+              <div className="flex h-dvh flex-col">
+                <Banner />
                 <div
-                  className="relative z-0 flex h-full w-full overflow-hidden"
+                  className="relative z-0 flex min-h-0 w-full flex-1 overflow-hidden"
                   /** Drawer width also defines the uncovered dismiss strip. */
                   style={
                     {
@@ -199,7 +238,13 @@ function RootLayout() {
                   {/* The drawer stops being painted once it is closed and
                       settled, so it needs the same travel window the scrim and
                       the pane's `inert` read. */}
-                  <UnifiedSidebar isSliding={isSliding} switchToHistory={newChatSwitchToHistory} />
+                  <UnifiedSidebar
+                    isSliding={isSliding}
+                    switchToHistory={newChatSwitchToHistory}
+                    showLabels={effectiveShowLabels}
+                    presentation={effectivePresentation}
+                    configSettled={sidebarConfigSettled}
+                  />
                   <div
                     ref={paneRef}
                     data-testid="app-pane"
@@ -219,7 +264,13 @@ function RootLayout() {
                       ready={isConfigReady && configError == null}
                       userId={user?.id}
                     >
-                      <Outlet />
+                      {sidebarConfigSettled &&
+                      workspaceMode &&
+                      /^\/(skills|prompts)\/?$/.test(location.pathname) ? (
+                        <Navigate to={`/workspace/${location.pathname.split('/')[1]}`} replace />
+                      ) : (
+                        <Outlet />
+                      )}
                     </MCPAppsPolicyProvider>
                   </div>
                   {/* Without the strip the scrim exists only for the travel:
@@ -241,7 +292,9 @@ function RootLayout() {
               </div>
             </PromptGroupsProvider>
             <Settings />
+            {effectivePresentation !== 'workspace' && <EditorHost />}
             <KeyboardShortcutsProvider />
+            <LeaveHistoryHost />
             <ReplyNotifications />
             <MessagesRetention />
             <AnalyticsConsent

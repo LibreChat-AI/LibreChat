@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
@@ -14,11 +14,15 @@ import {
   Weight,
   RotateCcw,
 } from 'lucide-react';
-import type { TFile } from 'librechat-data-provider';
-import type { Table } from '@tanstack/react-table';
+import type {
+  FileListFacets,
+  FileListSortBy,
+  FileListSortOrder,
+  TFile,
+} from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common';
+import { fileFilterValue, fileLabel } from './labels';
 import { useLocalize } from '~/hooks';
-import { fileLabel } from './labels';
 
 function Menu({
   title,
@@ -41,12 +45,14 @@ function Menu({
       menuId={id}
       isOpen={open}
       setIsOpen={setOpen}
+      mountByState
       items={items}
       trigger={
         <MenuButton
           aria-label={title}
+          aria-pressed={active}
           disabled={disabled}
-          render={<Button variant={active ? 'secondary' : 'outline'} size="sm" />}
+          render={<Button variant="outline-toggle" size="sm" />}
         >
           {icon}
           <span className="hidden sm:inline">{title}</span>
@@ -56,86 +62,126 @@ function Menu({
   );
 }
 
-export function Controls({ table }: { table: Table<TFile> }) {
+export const Controls = memo(function Controls({
+  data,
+  facets,
+  source,
+  context,
+  onSourceChange,
+  onContextChange,
+  onClearFilters,
+  sortBy,
+  sortOrder,
+  onSortChange,
+}: {
+  data: TFile[];
+  facets?: FileListFacets;
+  source?: string;
+  context?: string;
+  onSourceChange: (value?: string) => void;
+  onContextChange: (value?: string) => void;
+  onClearFilters: () => void;
+  sortBy: FileListSortBy;
+  sortOrder: FileListSortOrder;
+  onSortChange: (sortBy: FileListSortBy, sortOrder: FileListSortOrder) => void;
+}) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
-  const filters = table.getState().columnFilters.filter((filter) => filter.id !== 'filename');
-  const data = table.options.data;
+  const activeFilterCount = (source ? 1 : 0) + (context ? 1 : 0);
+
   const choices = useMemo(() => {
     const collator = new Intl.Collator(i18n.language);
     function choicesFor(group: 'source' | 'context') {
-      return [...new Set(data.map((file) => fileLabel(group, file[group])))]
-        .map((key) => ({ key, label: localize(key) }))
+      const rawValues =
+        group === 'source'
+          ? (facets?.sources ?? data.map((file) => file.source ?? null))
+          : (facets?.contexts ?? data.map((file) => file.context ?? null));
+      const activeValue = group === 'source' ? source : context;
+      const normalized = new Set<string>(rawValues.map((raw) => fileFilterValue(group, raw)));
+      if (activeValue) {
+        normalized.add(activeValue);
+      }
+      return [...normalized]
+        .map((value) => ({ value, label: localize(fileLabel(group, value)) }))
         .sort((a, b) => collator.compare(a.label, b.label));
     }
     return { source: choicesFor('source'), context: choicesFor('context') };
-  }, [data, i18n.language, localize]);
+  }, [data, facets, source, context, i18n.language, localize]);
+
+  const hasChoices = choices.source.length > 0 || choices.context.length > 0;
+
   const options = (id: 'source' | 'context', title: string): MenuItemProps[] => {
-    const column = table.getColumn(id);
+    const current = id === 'source' ? source : context;
+    const setFilter = id === 'source' ? onSourceChange : onContextChange;
     const values = choices[id];
     return [
       {
         id: id + '-group',
         label: title,
-        groupItems: values.map(({ key: value, label }) => {
-          const selected = column?.getFilterValue() === value;
+        groupItems: values.map(({ value, label }) => {
+          const selected = current === value;
           const Icon = id === 'source' ? HardDrive : Tag;
           return {
             id: id + '-' + value,
             label,
             ariaChecked: selected,
             icon: selected ? <Check /> : <Icon />,
-            onClick: () => column?.setFilterValue(selected ? undefined : value),
+            onClick: () => setFilter(selected ? undefined : value),
           };
         }),
       },
     ];
   };
+
   const filterItems = [
     ...options('source', localize('com_files_stored_in')),
-    { separate: true, show: data.length > 0 },
+    { separate: true, show: hasChoices },
     ...options('context', localize('com_files_used_for')),
-    { separate: true, show: data.length > 0 },
+    { separate: true, show: hasChoices },
     {
       label: localize('com_ui_clear_filters'),
       icon: <RotateCcw />,
-      disabled: !filters.length,
-      onClick: () =>
-        table.setColumnFilters((old) => old.filter((filter) => filter.id === 'filename')),
+      disabled: activeFilterCount === 0,
+      onClick: onClearFilters,
     },
   ];
-  const sort = table.getState().sorting[0];
-  const icons: Record<string, React.ReactNode> = {
+
+  const icons: Record<FileListSortBy, React.ReactNode> = {
     updatedAt: <Calendar />,
     filename: <ArrowDownAZ />,
     bytes: <Weight />,
   };
-  const sortItems = [
-    { id: 'updatedAt', desc: true, label: localize('com_ui_sort_newest') },
-    { id: 'updatedAt', desc: false, label: localize('com_ui_sort_oldest') },
-    { id: 'filename', desc: false, label: localize('com_ui_sort_a_z') },
-    { id: 'filename', desc: true, label: localize('com_ui_sort_z_a') },
-    { id: 'bytes', desc: true, label: localize('com_files_largest_first') },
-    { id: 'bytes', desc: false, label: localize('com_files_smallest_first') },
-  ].map(
-    ({ id, desc, label }): MenuItemProps => ({
-      icon: sort?.id === id && sort.desc === desc ? <Check /> : icons[id],
-      id: id + String(desc),
+
+  const sortItems = (
+    [
+      { id: 'updatedAt', order: 'desc', label: localize('com_ui_sort_newest') },
+      { id: 'updatedAt', order: 'asc', label: localize('com_ui_sort_oldest') },
+      { id: 'filename', order: 'asc', label: localize('com_ui_sort_a_z') },
+      { id: 'filename', order: 'desc', label: localize('com_ui_sort_z_a') },
+      { id: 'bytes', order: 'desc', label: localize('com_files_largest_first') },
+      { id: 'bytes', order: 'asc', label: localize('com_files_smallest_first') },
+    ] as const
+  ).map(({ id, order, label }): MenuItemProps => {
+    const checked = sortBy === id && sortOrder === order;
+    return {
+      icon: checked ? <Check /> : icons[id],
+      id: id + order,
       label,
       ariaLabel: label,
-      ariaChecked: sort?.id === id && sort.desc === desc,
+      ariaChecked: checked,
       ariaRole: 'menuitemradio',
-      onClick: () => table.setSorting([{ id, desc }]),
-    }),
-  );
+      onClick: () => onSortChange(id, order),
+    };
+  });
+
   return (
     <>
       <Menu
-        active={filters.length > 0}
-        disabled={!data.length && !filters.length}
+        active={activeFilterCount > 0}
+        disabled={!hasChoices && activeFilterCount === 0}
         title={
-          filters.length
-            ? localize('com_ui_filters_active', { count: filters.length })
+          activeFilterCount
+            ? localize('com_ui_filters_active', { count: activeFilterCount })
             : localize('com_files_filters')
         }
         icon={<ListFilter aria-hidden="true" className="size-4" />}
@@ -152,4 +198,4 @@ export function Controls({ table }: { table: Table<TFile> }) {
       />
     </>
   );
-}
+});

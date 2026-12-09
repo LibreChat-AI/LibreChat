@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
-import { JSX } from 'react/jsx-runtime';
+import type { JSX } from 'react/jsx-runtime';
+import { useMediaQuery } from '~/hooks';
 import { cn } from '~/utils';
 
 /** Last fillStyle written during the current frame. Reset at the start of each frame so a
@@ -122,6 +123,24 @@ class Pixel {
     this.draw();
   }
 
+  /** Renders the pixel at its resting size immediately without stepping through animation frames. */
+  drawSettled() {
+    this.isShimmer = false;
+    this.isReverse = false;
+    this.isIdle = true;
+    this.size = this.maxSize;
+    this.draw();
+  }
+
+  /** Resets the pixel to its cleared resting state. */
+  reset() {
+    this.isShimmer = false;
+    this.isReverse = false;
+    this.isIdle = true;
+    this.counter = 0;
+    this.size = 0;
+  }
+
   private shimmer() {
     if (this.size >= this.maxSize) {
       this.isReverse = true;
@@ -207,9 +226,8 @@ export default function PixelCard({
   const animationRef = useRef<number | undefined>(undefined);
   const timePrevRef = useRef(performance.now());
   const progressRef = useRef<number | undefined>(progress);
-  const reducedMotion = useRef(
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  ).current;
+  const interactionRef = useRef<'appear' | 'disappear' | null>(null);
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
 
   const cfg = VARIANTS[variant];
   const g = gap ?? cfg.gap;
@@ -276,18 +294,71 @@ export default function PixelCard({
 
       updateCanvasOpacity();
       if (idle) {
-        cancelAnimationFrame(animationRef.current!);
+        if (animationRef.current !== undefined) {
+          cancelAnimationFrame(animationRef.current);
+          animationRef.current = undefined;
+        }
       }
     },
     [updateCanvasOpacity],
   );
 
+  /** Paints a single settled snapshot so reduced motion preserves artwork and progress feedback
+   *  without scheduling a continuous 60fps `requestAnimationFrame` shimmer loop. */
+  const drawStatic = useCallback(
+    (method: 'appear' | 'appearWithProgress' | 'disappear') => {
+      if (animationRef.current !== undefined) {
+        cancelAnimationFrame(animationRef.current);
+        animationRef.current = undefined;
+      }
+
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!ctx || !canvas) {
+        return;
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      lastFillStyle = '';
+
+      const pixels = pixelsRef.current;
+      if (method === 'appearWithProgress') {
+        const currentProgress = progressRef.current;
+        for (const p of pixels) {
+          if (currentProgress !== undefined && currentProgress - p.activationThreshold > 0) {
+            p.drawSettled();
+          } else {
+            p.reset();
+          }
+        }
+      } else if (method === 'appear') {
+        for (const p of pixels) {
+          p.drawSettled();
+        }
+      } else {
+        for (const p of pixels) {
+          p.reset();
+        }
+      }
+
+      updateCanvasOpacity();
+    },
+    [updateCanvasOpacity],
+  );
+
   const startAnim = useCallback(
-    (m: keyof Pixel) => {
-      cancelAnimationFrame(animationRef.current!);
+    (m: 'appear' | 'appearWithProgress' | 'disappear') => {
+      if (animationRef.current !== undefined) {
+        cancelAnimationFrame(animationRef.current);
+        animationRef.current = undefined;
+      }
+      if (reducedMotion) {
+        drawStatic(m);
+        return;
+      }
       animationRef.current = requestAnimationFrame(() => animate(m));
     },
-    [animate],
+    [animate, drawStatic, reducedMotion],
   );
 
   const initPixels = useCallback(() => {
@@ -324,6 +395,11 @@ export default function PixelCard({
 
     if (progressRef.current !== undefined) {
       startAnim('appearWithProgress');
+    } else if (interactionRef.current === 'appear') {
+      startAnim('appear');
+    } else if (animationRef.current !== undefined) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = undefined;
     }
   }, [g, palette, s, randomness, reducedMotion, startAnim]);
 
@@ -335,8 +411,9 @@ export default function PixelCard({
   }, [progress, startAnim]);
 
   useEffect(() => {
-    if (progress === undefined) {
-      cancelAnimationFrame(animationRef.current!);
+    if (progress === undefined && animationRef.current !== undefined) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = undefined;
     }
   }, [progress]);
 
@@ -371,18 +448,32 @@ export default function PixelCard({
     return () => {
       obs.disconnect();
       themeObs.disconnect();
-      cancelAnimationFrame(animationRef.current!);
+      if (animationRef.current !== undefined) {
+        cancelAnimationFrame(animationRef.current);
+        animationRef.current = undefined;
+      }
     };
   }, [initPixels, palette]);
 
-  const hoverIn = () => progressRef.current === undefined && startAnim('appear');
-  const hoverOut = () => progressRef.current === undefined && startAnim('disappear');
+  const hoverIn = () => {
+    if (progressRef.current === undefined) {
+      interactionRef.current = 'appear';
+      startAnim('appear');
+    }
+  };
+  const hoverOut = () => {
+    if (progressRef.current === undefined) {
+      interactionRef.current = 'disappear';
+      startAnim('disappear');
+    }
+  };
   const focusIn: React.FocusEventHandler<HTMLDivElement> = (e) => {
     if (
       !disableFocus &&
       !e.currentTarget.contains(e.relatedTarget) &&
       progressRef.current === undefined
     ) {
+      interactionRef.current = 'appear';
       startAnim('appear');
     }
   };
@@ -392,6 +483,7 @@ export default function PixelCard({
       !e.currentTarget.contains(e.relatedTarget) &&
       progressRef.current === undefined
     ) {
+      interactionRef.current = 'disappear';
       startAnim('disappear');
     }
   };
@@ -406,7 +498,7 @@ export default function PixelCard({
     >
       <div
         className={cn(
-          'border-border-light relative isolate grid place-items-center overflow-hidden rounded-lg border shadow-md transition-colors duration-200 ease-[cubic-bezier(0.5,1,0.89,1)] select-none',
+          'border-border-light relative isolate grid place-items-center overflow-hidden rounded-lg border shadow-md transition-colors duration-200 ease-[cubic-bezier(0.5,1,0.89,1)] select-none motion-reduce:transition-none',
           className,
         )}
         style={{

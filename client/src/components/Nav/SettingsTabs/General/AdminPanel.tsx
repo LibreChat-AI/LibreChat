@@ -14,7 +14,9 @@ export default function AdminPanel() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="admin-panel-label">{localize('com_ui_admin_panel')}</Label>
+      <Label variant="row" id="admin-panel-label">
+        {localize('com_ui_admin_panel')}
+      </Label>
       <Button asChild variant="outline" aria-labelledby="admin-panel-label">
         <a href={adminPanelURL} target="_blank" rel="noopener noreferrer">
           {localize('com_ui_open_var', { 0: localize('com_ui_admin_panel') })}

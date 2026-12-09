@@ -1,0 +1,174 @@
+/* Keep label layout independent of the rail's changing width. The content stays
+ * mounted so reversing the preference also reverses the fade without snapping. */
+[data-sidebar-shell] {
+  transition:
+    width var(--sidebar-navigation-duration, 300ms)
+      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
+    min-width var(--sidebar-navigation-duration, 300ms)
+      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
+    max-width var(--sidebar-navigation-duration, 300ms)
+      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+[data-sidebar-panel-fade='open'] {
+  transition: opacity 200ms ease 80ms;
+}
+
+[data-sidebar-panel-fade='closed'] {
+  transition: opacity 150ms ease;
+}
+
+[data-sidebar-labels] {
+  overflow: hidden;
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+[data-sidebar-labels] [data-testid^='nav-panel-'],
+[data-sidebar-labels] [data-testid='new-chat-button'],
+[data-sidebar-labels] [data-testid='nav-agents-marketplace-button'],
+[data-sidebar-labels] [data-testid='open-sidebar-button'],
+[data-sidebar-labels] [data-testid='close-sidebar-button'],
+[data-sidebar-labels] [data-testid='account-usage-button']:not([data-usage-card]) {
+  position: relative;
+  justify-content: flex-start;
+  padding-inline: 0.4375rem;
+  height: 2.25rem;
+  min-height: 2.25rem;
+  padding-block: 0;
+}
+
+/* The usage card and the collapsed ring share one slot. The card holds its labeled
+ * width and is clipped by the rail, so its text never reflows while the width animates;
+ * the slot grows to the card with the rail and both faces fade like the labels. */
+[data-sidebar-labels] [data-sidebar-usage] {
+  display: grid;
+  grid-template-rows: 0fr;
+  min-height: 2.25rem;
+  transition: grid-template-rows var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage] {
+  grid-template-rows: 1fr;
+}
+
+[data-sidebar-usage-card] {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-usage-card] [data-usage-card] {
+  width: calc(var(--sidebar-labeled-width) - 1.0625rem);
+}
+
+[data-sidebar-usage-ring] {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  opacity: 1;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage-ring] {
+  opacity: 0;
+  visibility: hidden;
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage-card] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+[data-sidebar-labels] [data-testid='nav-user'] {
+  width: 100%;
+}
+
+[data-sidebar-brand] {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-navigation-label] {
+  position: absolute;
+  inset-inline-start: 2.5rem;
+  width: 10rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+/* A label that carries a value at the row's end spans the room the icon leaves. */
+[data-sidebar-navigation-label][data-sidebar-label-fill] {
+  width: calc(100% - 2.5rem);
+}
+
+[data-sidebar-labels='true'] [data-sidebar-brand],
+[data-sidebar-labels='true'] [data-sidebar-navigation-label] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+/* Collapsing hides the labeled rail's text at once. The narrowing rail would clip it mid-fade,
+ * and the transition of the style being entered is the one that runs, so only the fade in keeps
+ * its delay and duration. */
+[data-sidebar-labels='false'] [data-sidebar-usage-card],
+[data-sidebar-labels='false'] [data-sidebar-brand],
+[data-sidebar-labels='false'] [data-sidebar-navigation-label] {
+  transition: none;
+}
+
+/* Mobile drawer resting offsets use CSS `transform` (not Tailwind v4's
+ * standalone `translate` property) so inline swipe/settle transforms override
+ * the closed offset cleanly instead of composing additively with it. */
+#mobile-drawer[data-drawer-state='open'] {
+  transform: translate3d(0, 0, 0);
+}
+
+#mobile-drawer[data-drawer-state='closed'] {
+  transform: translate3d(-100%, 0, 0);
+}
+
+#mobile-drawer[data-drawer-state='closed']:where(:dir(rtl), [dir='rtl'], [dir='rtl'] *) {
+  transform: translate3d(100%, 0, 0);
+}
+
+[data-sidebar-shell][data-sidebar-transition='none'],
+[data-sidebar-shell][data-sidebar-transition='none'] [data-sidebar-panel-fade],
+[data-sidebar-panel-fade][data-sidebar-transition='none'],
+[data-sidebar-labels][data-sidebar-transition='none'],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-card],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-ring],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-brand],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-navigation-label] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-shell],
+  [data-sidebar-panel-fade],
+  [data-sidebar-labels],
+  [data-sidebar-usage],
+  [data-sidebar-usage-card],
+  [data-sidebar-usage-ring],
+  [data-sidebar-brand],
+  [data-sidebar-navigation-label] {
+    transition: none;
+  }
+}

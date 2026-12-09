@@ -659,4 +659,19 @@ describe('FileRow', () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it('renders an unconverted SVG as a file container instead of an inline image', () => {
+    const svgFile = createMockFile({
+      file_id: 'svg-file-id',
+      type: 'image/svg+xml',
+      filename: 'logo.svg',
+      preview: undefined,
+      filepath: '/uploads/user123/svg-file-id__logo.svg',
+    });
+
+    renderFileRow(new Map([[svgFile.file_id, svgFile]]));
+
+    expect(screen.queryByTestId('mock-image')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mock-file-container')).toBeInTheDocument();
+  });
 });

@@ -2,7 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import DOMPurify from 'dompurify';
 import * as Ariakit from '@ariakit/react';
-import { act, render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { TooltipAnchor } from './Tooltip';
 
 /** Counts the sanitizers built: the default export is both an instance and their factory. */
@@ -128,6 +128,40 @@ describe('TooltipAnchor', () => {
     });
   });
 
+  describe('virtual focus', () => {
+    test('shows and hides for virtual-focused combobox anchors via aria-activedescendant', async () => {
+      render(
+        <Ariakit.ComboboxProvider defaultOpen>
+          <Ariakit.Combobox aria-label="Search items" />
+          <Ariakit.ComboboxPopover>
+            <TooltipAnchor
+              description="Virtual item"
+              tabIndex={-1}
+              render={<Ariakit.ComboboxItem value="virtual-item" />}
+            >
+              Virtual item
+            </TooltipAnchor>
+            <Ariakit.ComboboxItem value="plain-item">Plain item</Ariakit.ComboboxItem>
+          </Ariakit.ComboboxPopover>
+        </Ariakit.ComboboxProvider>,
+      );
+
+      const combobox = await screen.findByRole('combobox', { name: 'Search items' });
+      const virtualOption = await screen.findByRole('option', { name: 'Virtual item' });
+      act(() => combobox.focus());
+      fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+
+      expect(document.activeElement).toBe(combobox);
+      expect(combobox).toHaveAttribute('aria-activedescendant', virtualOption.id);
+      const tooltip = await screen.findByRole('tooltip');
+      expect(tooltip).toHaveTextContent('Virtual item');
+      expect(tooltip).toHaveAttribute('data-open', 'true');
+
+      fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+      await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    });
+  });
+
   describe('showing and hiding', () => {
     beforeEach(() => {
       jest.useFakeTimers();
@@ -167,6 +201,35 @@ describe('TooltipAnchor', () => {
 
       await settle(600);
       expect(screen.getByRole('tooltip')).toHaveTextContent('Rested');
+    });
+
+    test('stays hidden for hover and keyboard focus while the anchor is not enabled', async () => {
+      render(<TooltipAnchor description="Labeled" aria-label="Labeled" enabled={false} />);
+      const anchor = screen.getByLabelText('Labeled');
+      act(() => {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+      });
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => anchor.focus());
+
+      await settle(800);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    });
+
+    test('drops an open tooltip when the anchor stops being enabled', async () => {
+      const { rerender } = render(<TooltipAnchor description="Labeled" aria-label="Labeled" />);
+      const anchor = screen.getByLabelText('Labeled');
+      act(() => {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+      });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Labeled');
+
+      rerender(<TooltipAnchor description="Labeled" aria-label="Labeled" enabled={false} />);
+      await settle(300);
+      expect(screen.queryByRole('tooltip')).toBeNull();
     });
 
     test('does not show for a pointer that entered, moved once and left at once', async () => {
@@ -237,7 +300,8 @@ describe('TooltipAnchor', () => {
       fireEvent.mouseEnter(one);
       fireEvent.mouseMove(one);
       await settle(600);
-      expect(screen.getByRole('tooltip')).toHaveTextContent('One');
+      const firstTooltip = screen.getByRole('tooltip');
+      expect(firstTooltip).toHaveTextContent('One');
 
       const two = screen.getByLabelText('Two');
       fireEvent.mouseLeave(one);
@@ -246,8 +310,111 @@ describe('TooltipAnchor', () => {
         fireEvent.mouseMove(two);
       });
       await settle(50);
-      const shown = screen.getAllByRole('tooltip').map((tip) => tip.textContent);
-      expect(shown).toContain('Two');
+      const tips = screen.getAllByRole('tooltip');
+      expect(tips).toHaveLength(1);
+      expect(tips[0]).toHaveTextContent('Two');
+    });
+
+    test('opens keyboard-focused tooltips and cold hover tooltips', async () => {
+      render(
+        <TooltipAnchor description="Toggle" aria-label="Toggle" side="right" render={<button />} />,
+      );
+      const anchor = screen.getByLabelText('Toggle');
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => anchor.focus());
+      await settle(50);
+
+      const focusedTip = screen.getByRole('tooltip');
+      expect(focusedTip).toHaveTextContent('Toggle');
+      expect(focusedTip.getAttribute('data-side')).toMatch(/^(top|bottom|left|right)$/);
+
+      fireEvent.keyDown(anchor, { key: 'Escape' });
+      await settle(50);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // Wait past skipTimeout so the subsequent pointer hover is cold.
+      await settle(400);
+      fireEvent.mouseMove(document.body);
+      fireEvent.mouseEnter(anchor);
+      fireEvent.mouseMove(anchor);
+      await settle(600);
+      const coldTip = screen.getByRole('tooltip');
+      expect(coldTip).toHaveTextContent('Toggle');
+    });
+
+    test('unmounts a keyboard-focused tooltip immediately on blur without overlapping the next focused tooltip', async () => {
+      render(
+        <>
+          <TooltipAnchor description="First" aria-label="First" render={<button />} />
+          <TooltipAnchor description="Second" aria-label="Second" render={<button />} />
+        </>,
+      );
+      const first = screen.getByLabelText('First');
+      const second = screen.getByLabelText('Second');
+
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => first.focus());
+      await settle(16);
+      expect(screen.getByRole('tooltip')).toHaveTextContent('First');
+
+      act(() => second.focus());
+      await settle(16);
+      const tips = screen.getAllByRole('tooltip');
+      expect(tips).toHaveLength(1);
+      expect(tips[0]).toHaveTextContent('Second');
+      expect(tips[0]).not.toHaveAttribute('inert');
+      await settle(50);
+    });
+
+    test('sets data-side from actual placement including clipped-edge flips', async () => {
+      const clientWidth = jest
+        .spyOn(document.documentElement, 'clientWidth', 'get')
+        .mockReturnValue(1024);
+      const clientHeight = jest
+        .spyOn(document.documentElement, 'clientHeight', 'get')
+        .mockReturnValue(768);
+      const rectSpy = jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (
+            this.getAttribute('role') === 'tooltip' ||
+            this.querySelector('[role="tooltip"]') != null
+          ) {
+            return new DOMRect(0, 0, 120, 32);
+          }
+          if (this.getAttribute('aria-label') === 'Clipped') {
+            return new DOMRect(400, 4, 40, 32);
+          }
+          return new DOMRect(400, 300, 40, 32);
+        });
+      try {
+        const right = render(<TooltipAnchor description="Right" aria-label="Right" side="right" />);
+        const rightAnchor = screen.getByLabelText('Right');
+        fireEvent.mouseEnter(rightAnchor);
+        fireEvent.mouseMove(rightAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'right');
+        right.unmount();
+
+        const left = render(<TooltipAnchor description="Left" aria-label="Left" side="left" />);
+        const leftAnchor = screen.getByLabelText('Left');
+        fireEvent.mouseEnter(leftAnchor);
+        fireEvent.mouseMove(leftAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'left');
+        left.unmount();
+
+        render(<TooltipAnchor description="Clipped" aria-label="Clipped" side="top" />);
+        const clippedAnchor = screen.getByLabelText('Clipped');
+        fireEvent.mouseEnter(clippedAnchor);
+        fireEvent.mouseMove(clippedAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'bottom');
+      } finally {
+        rectSpy.mockRestore();
+        clientWidth.mockRestore();
+        clientHeight.mockRestore();
+      }
     });
   });
 

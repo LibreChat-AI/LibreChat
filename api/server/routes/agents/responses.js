@@ -21,14 +21,14 @@
  */
 const express = require('express');
 const { logger } = require('@librechat/data-schemas');
-const { createStoredToolContinuation } = require('@librechat/api');
+const { createStoredToolContinuation, admitResponsesOutputProtection } = require('@librechat/api');
 const db = require('~/models');
 const {
   createResponse,
   getResponse,
   listModels,
 } = require('~/server/controllers/agents/responses');
-const { configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
+const { checkBan, configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
 const {
   createBackgroundResponseHandlers,
   authenticateBackgroundResponses,
@@ -52,6 +52,7 @@ const continueTools = createStoredToolContinuation({
 
 router.use(preAuthTenantMiddleware);
 router.use(authenticateBackgroundResponses(requireRemoteAgentAuth));
+router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
@@ -97,7 +98,13 @@ router.use(checkRemoteAgentsFeature);
  *   "usage": { ... }
  * }
  */
-router.post('/', checkAgentPermission, continueTools, background.create);
+router.post(
+  '/',
+  admitResponsesOutputProtection,
+  checkAgentPermission,
+  continueTools,
+  background.create,
+);
 router.post('/:id/cancel', background.cancel);
 
 /**

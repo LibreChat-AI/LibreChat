@@ -151,6 +151,15 @@ serviceAccount:
   # If not set and create is true, a name is generated using the fullname template
   name: ""
 
+# Seconds Kubernetes waits after SIGTERM before it kills the LibreChat container. On SIGTERM
+# LibreChat stops admitting work, waits for in-flight provider streams to drain, then claims and
+# finalizes the remaining runs (promoting their queued steers) and force-exits itself after 60 s.
+# Keep this above that 60 s budget: a pod killed first leaves its runs unclaimed until the stale
+# reap (about 20 minutes with Redis) and loses queued steers without Redis. A preStop hook set in
+# `lifecycle` runs before SIGTERM and counts against this value, so add its duration on top.
+# Set to null to use the Kubernetes default (30 s).
+terminationGracePeriodSeconds: 75
+
 lifecycle: {}
 # # base for adding a custom banner // see https://github.com/LibreChat-AI/LibreChat/pull/3952 for an example
 #   postStart:
@@ -182,6 +191,7 @@ securityContext:
 
 service:
   type: ClusterIP # LoadBalancer, NodePort, ClusterIP
+  loadBalancerClass: ""
   port: 3080
   targetPort: 3080
   containerPort: 3080
@@ -231,7 +241,7 @@ livenessProbe:
     port: 3080
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readyz
     port: 3080
 
 # Additional init containers on the output Deployment definition.

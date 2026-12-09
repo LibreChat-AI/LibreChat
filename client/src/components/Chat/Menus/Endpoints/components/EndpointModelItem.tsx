@@ -1,15 +1,17 @@
 import React, { useMemo } from 'react';
 import { Pin, PinOff } from 'lucide';
-import { MorphIcon } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
 import { CheckCircle2, EarthIcon } from 'lucide-react';
 import { isAgentsEndpoint } from 'librechat-data-provider';
+import { MorphIcon, useImageLoad } from '@librechat/client';
 import type { Endpoint } from '~/common';
-import { resolveProviderIcon } from '~/hooks/Endpoint/useProviderIcon';
+import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import useActiveItem from '../useActiveItem';
+import { getModelName } from '../utils';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -51,13 +53,8 @@ function EndpointModelItemComponent({
 
   const { ref: itemRef, isActive } = useActiveItem<HTMLDivElement>();
 
-  let modelName = modelId;
   const avatarUrl = endpoint?.modelIcons?.[modelId ?? ''] || null;
-
-  // Use custom names if available
-  if (endpoint && modelId && isAgentsEndpoint(endpoint.value) && endpoint.agentNames?.[modelId]) {
-    modelName = endpoint.agentNames[modelId];
-  }
+  const modelName = getModelName(endpoint, modelId) ?? modelId;
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -69,6 +66,8 @@ function EndpointModelItemComponent({
 
   const isAgent = isAgentsEndpoint(endpoint.value);
 
+  const avatarImage = useImageLoad(avatarUrl);
+
   /** A gateway lists models from many makers, so each row shows its own maker's mark. */
   const modelIcon = useMemo(
     () =>
@@ -78,15 +77,26 @@ function EndpointModelItemComponent({
             endpoint.value,
             resolveProviderIcon({ endpoint: endpoint.value, endpointsConfig }),
             modelId,
+            resolveFallbackProvider({ endpoint: endpoint.value, endpointsConfig }),
           ),
     [isAgent, endpoint.value, endpointsConfig, modelId],
   );
 
   const renderAvatar = () => {
-    if (avatarUrl) {
+    if (avatarImage.showImage && avatarImage.src != null) {
+      const label = modelName ?? '';
       return (
         <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full">
-          <img src={avatarUrl} alt={modelName ?? ''} className="h-full w-full object-cover" />
+          <img
+            key={avatarImage.src}
+            ref={avatarImage.imgRef}
+            src={avatarImage.src}
+            alt={label}
+            aria-hidden={label === '' ? true : undefined}
+            className="h-full w-full object-cover"
+            onLoad={avatarImage.onLoad}
+            onError={avatarImage.onError}
+          />
         </div>
       );
     }
@@ -106,46 +116,62 @@ function EndpointModelItemComponent({
   };
 
   return (
-    <MenuItem
-      ref={itemRef}
-      onClick={() => handleSelectModel(endpoint, modelId ?? '')}
-      aria-selected={isSelected || undefined}
-      aria-posinset={posInSet}
-      aria-setsize={setSize}
-      className="group flex w-full cursor-pointer items-center justify-between rounded-lg px-2 text-sm"
-    >
-      <div className="flex w-full min-w-0 items-center gap-2 px-1 py-1">
-        {renderAvatar()}
-        <span className="truncate">{modelName}</span>
-        {isGlobal && <EarthIcon className="text-surface-submit ms-1 size-4" />}
-      </div>
-      <button
-        type="button"
-        tabIndex={isActive ? 0 : -1}
-        onClick={handleFavoriteClick}
-        aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
-        className={cn(
-          'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-          isFavorite
-            ? 'visible'
-            : // Visible by default so it's tappable on touch (no hover to
-              // reveal it); only hidden-until-hover where no pointer is coarse,
-              // so a 2-in-1's touchscreen keeps it beside its hovering trackpad.
-              // A hover-gated child would otherwise make the whole item
-              // hover-dependent, so the first tap only reveals it and a second
-              // tap is needed to select (the iOS double-tap).
-              'no-touch:invisible group-focus-within:visible group-hover:visible group-data-[active-item]:visible',
-        )}
-      >
-        <MorphIcon icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
-      </button>
-      {isSelected && (
-        <>
-          <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-          <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-        </>
-      )}
-    </MenuItem>
+    <OverflowTooltip
+      description={modelName ?? ''}
+      side="top"
+      focusOutline="hidden"
+      tabIndex={-1}
+      render={
+        <MenuItem
+          ref={itemRef}
+          onClick={() => handleSelectModel(endpoint, modelId ?? '')}
+          aria-selected={isSelected || undefined}
+          aria-posinset={posInSet}
+          aria-setsize={setSize}
+          className="group flex w-full cursor-pointer items-center justify-between rounded-lg px-2 text-sm"
+        >
+          <div className="flex w-full min-w-0 items-center gap-2 px-1 py-1">
+            {renderAvatar()}
+            <span
+              data-overflow-target=""
+              dir={isAgentOrAssistant ? 'auto' : 'ltr'}
+              className="min-w-0 truncate"
+            >
+              {modelName}
+            </span>
+            {isGlobal && (
+              <EarthIcon className="text-surface-submit ms-1 size-4 shrink-0" aria-hidden="true" />
+            )}
+          </div>
+          <button
+            type="button"
+            tabIndex={isActive ? 0 : -1}
+            onClick={handleFavoriteClick}
+            aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
+            className={cn(
+              'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+              isFavorite
+                ? 'visible'
+                : // Visible by default so it's tappable on touch (no hover to
+                  // reveal it); only hidden-until-hover where no pointer is coarse,
+                  // so a 2-in-1's touchscreen keeps it beside its hovering trackpad.
+                  // A hover-gated child would otherwise make the whole item
+                  // hover-dependent, so the first tap only reveals it and a second
+                  // tap is needed to select (the iOS double-tap).
+                  'no-touch:invisible group-focus-within:visible group-hover:visible group-data-[active-item]:visible',
+            )}
+          >
+            <MorphIcon icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
+          </button>
+          {isSelected && (
+            <>
+              <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
+              <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
+            </>
+          )}
+        </MenuItem>
+      }
+    />
   );
 }
 

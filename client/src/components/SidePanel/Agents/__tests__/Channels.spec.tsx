@@ -1,10 +1,13 @@
 import React from 'react';
+import axios from 'axios';
+import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, request, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { SLACK_CHANNEL_BOT_SCOPES, SLACK_CHANNEL_BOT_EVENTS } from 'librechat-data-provider';
 import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librechat-data-provider';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
 jest.mock('~/hooks', () => ({
@@ -29,6 +32,9 @@ jest.mock('librechat-data-provider', () => ({
     disableAgentChannel: jest.fn(),
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
+    getDiscordApplications: jest.fn(),
+    getDiscordGuilds: jest.fn(),
+    getDiscordAgentBindings: jest.fn(),
   },
 }));
 const pending: AgentChannel = {
@@ -62,6 +68,7 @@ function renderChannels({
   userId = 'admin-1',
   tenantId = 'tenant-a',
   isAdmin = false,
+  discord = false,
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -74,6 +81,7 @@ function renderChannels({
       userId={userId}
       tenantId={tenantId}
       isAdmin={isAdmin}
+      discord={discord}
     />
   );
   const view = render(
@@ -350,7 +358,21 @@ test('setup is three steps: create the app, add credentials, review and activate
   // The bar starts empty on the first step, then half, then full.
   const bar = within(dialog).getByRole('progressbar', { name: 'com_ui_channels_setup_progress' });
   expect(bar).toHaveAttribute('aria-valuenow', '0');
-  expect(bar.firstElementChild).toHaveClass('transition-all', 'duration-500', 'ease-out');
+  expect(bar.firstElementChild).toHaveClass(
+    'w-full',
+    'origin-left',
+    'dir-rtl:origin-right',
+    'transition-transform',
+    'duration-250',
+    'ease-(--resize-ease)',
+    'motion-reduce:transition-none',
+  );
+  expect(bar.firstElementChild).not.toHaveClass('transition-all');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0)' });
+  const fallbackToggle = within(dialog).getByRole('button', {
+    name: 'com_ui_channels_manifest_fallback',
+  });
+  expect(fallbackToggle.querySelector('svg')).toHaveClass('motion-reduce:transition-none');
   const create = within(dialog).getByRole('link', { name: /com_ui_channels_create_in_slack/ });
   expect(create.getAttribute('href')).toContain(
     'https://api.slack.com/apps?new_app=1&manifest_json=',
@@ -372,6 +394,7 @@ test('setup is three steps: create the app, add credentials, review and activate
   // 2: credentials, which survive going back and forward
   await next(user);
   expect(bar).toHaveAttribute('aria-valuenow', '50');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0.5)' });
   expect(current()).toHaveTextContent('com_ui_channels_step_credentials');
   expect(within(dialog).getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
   // Each field previews the shape of its value before typing.
@@ -591,7 +614,7 @@ test('manifest failure in Manage can retry without hiding connection controls', 
   await screen.findByText('com_ui_channels_manifest_error');
   expect(screen.getByRole('button', { name: 'com_ui_channels_disable' })).toBeEnabled();
   expect(screen.queryByText('private-error')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByLabelText('com_ui_channels_manifest')).toHaveValue(
     JSON.stringify(manifest, null, 2),
   );
@@ -723,9 +746,9 @@ test('list/manifest/activation errors can retry without exposing backend details
     .mockRejectedValueOnce(new Error('private-error'))
     .mockResolvedValue({ ...pending, status: 'active' });
   renderChannels();
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await openConnection(user);
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await screen.findByRole('button', { name: 'com_ui_channels_manifest_fallback' });
   await next(user);
   await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123');
@@ -841,7 +864,7 @@ describe('asynchronous deletion refresh', () => {
     expect(screen.getByRole('button', { name: 'com_ui_channels_manage' })).toBeDisabled();
     await advance(10000);
     expect(dataService.listAgentChannels).toHaveBeenCalledTimes(2);
-    await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     await waitFor(() => expect(dataService.listAgentChannels).toHaveBeenCalledTimes(3));
     await advance(2000);
     await waitFor(() =>
@@ -1969,7 +1992,7 @@ describe('organization workspace connections', () => {
       expect(dataService.createAgentChannel).not.toHaveBeenCalled();
     },
   );
-  test('loading another page keeps the selected picker visible while creation waits', async () => {
+  test('opening the picker loads the remaining bots while creation waits', async () => {
     let finish!: (value: Awaited<ReturnType<typeof dataService.getSlackWorkspaces>>) => void;
     jest.mocked(dataService.getSlackWorkspaces).mockImplementation(async (cursor) => {
       if (cursor)
@@ -1983,16 +2006,81 @@ describe('organization workspace connections', () => {
     await openAdd(user);
     await chooseBot(user);
     const picker = screen.getByRole('combobox', { name: 'com_ui_channels_slack_bot' });
-    const more = screen.getByRole('button', { name: 'com_ui_slack_workspaces_more' });
-    await user.click(more);
+    await user.click(picker);
+    await waitFor(() =>
+      expect(jest.mocked(dataService.getSlackWorkspaces)).toHaveBeenCalledWith('page-2'),
+    );
+    await user.keyboard('{Escape}');
     expect(picker).toBeInTheDocument();
-    expect(picker).toBeDisabled();
-    expect(more).toBeInTheDocument();
-    expect(more).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
     await act(async () => finish({ configured: true, canManage: true, workspaces: [] }));
     await waitFor(() => expect(picker).toBeEnabled());
     expect(picker).toHaveTextContent('com_ui_channels_slack_app_fallback');
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('hides Discord from the channel library when management access is denied', async () => {
+    const forbidden = Object.assign(new axios.AxiosError('Forbidden'), {
+      response: { status: 403 },
+    });
+    jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(forbidden);
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await waitFor(() => expect(dataService.getDiscordApplications).toHaveBeenCalledTimes(1));
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(within(library).getByRole('button', { name: /com_ui_channels_slack/ })).toBeVisible();
+    expect(
+      within(library).queryByRole('button', { name: /com_ui_discord_name/ }),
+    ).not.toBeInTheDocument();
+  });
+  test('shows Discord in the channel library when management access succeeds', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(
+      await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
+    ).toBeVisible();
+  });
+  test('unmounts Radix channel dialogs before handing off from Discord setup recovery to Settings', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
+    jest.mocked(dataService.getDiscordAgentBindings).mockResolvedValue({ bindings: [] });
+    const store = createStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Channels agentId="agent-1" userId="admin-1" tenantId="tenant-a" discord />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    await user.click(await within(library).findByRole('button', { name: /com_ui_discord_name/ }));
+    const recovery = await screen.findByRole('button', { name: 'com_ui_discord_take_me_there' });
+    await user.click(recovery);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
   });
 });

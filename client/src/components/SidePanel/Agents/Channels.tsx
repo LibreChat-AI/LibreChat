@@ -1,7 +1,8 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
+import { X, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { X, Info, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
+import { dataService, MutationKeys, QueryKeys, SettingsTabValues } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -18,15 +19,21 @@ import {
 import type { AgentChannel } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
+import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
+import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import ChannelStatus, { statusColors } from './ChannelStatus';
+import { openSettingsAtom } from '~/components/Nav/Settings';
+import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
+import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { ChannelHeaderIcon } from './ChannelDetails';
 import Loading from '~/components/Channels/Loading';
 import WorkspaceChannel from './WorkspaceChannel';
 import ChannelsDialog from './ChannelsDialog';
+import { ErrorCard } from '~/components/ui';
 import ChannelUsage from './ChannelUsage';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -450,6 +457,7 @@ function Channel({
 
 /** The host controls feature availability and SHARE permission. */
 interface ChannelsProps {
+  discord?: boolean;
   agentId?: string;
   userId: string;
   tenantId?: string;
@@ -461,17 +469,46 @@ export default function Channels(props: ChannelsProps) {
     <OwnedChannels key={JSON.stringify([props.userId, props.tenantId, props.agentId])} {...props} />
   );
 }
-function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsProps) {
+function OwnedChannels({
+  agentId,
+  userId,
+  tenantId,
+  isAdmin = false,
+  discord = false,
+}: ChannelsProps) {
   const localize = useLocalize();
+  /** Full-page presentation; named apart from the Slack workspace state below. */
+  const page = usePagePresentation();
   const queryClient = useQueryClient();
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(true);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const setContentRef = useCallback((element: HTMLDivElement | null) => {
     contentRef.current = element;
     setContentElement(element);
   }, []);
+  const showSettings = useSetAtom(openSettingsAtom);
+  const [handoff, setHandoff] = useState<{
+    epoch: number;
+    trigger: HTMLButtonElement | null;
+  }>({ epoch: 0, trigger: null });
+  useEffect(() => {
+    if (handoff.epoch === 0) return;
+    // Remounting both Radix dialogs via `handoff.epoch` immediately tears down their
+    // capture-phase Escape listeners and scroll locks; yielding one macrotask lets
+    // Radix FocusScope's own setTimeout(0) unmount cleanup drain before Settings opens.
+    const timer = window.setTimeout(() => {
+      restoreFocusRef.current = true;
+      showSettings({
+        tab: SettingsTabValues.ACCOUNT,
+        section: 'connections',
+        trigger: handoff.trigger,
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [handoff, showSettings]);
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
@@ -481,6 +518,22 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
     JSON.stringify([tenantId ?? '_', userId]),
     Boolean(agentId && userId),
   );
+  const discordPrincipal = JSON.stringify([tenantId ?? null, userId]);
+  const discordAccess = useDiscordApplicationsQuery(
+    discordPrincipal,
+    Boolean(discord && agentId && userId),
+  );
+  const canBindDiscord = Boolean(
+    discord && agentId && userId && discordAccess.available && !discordAccess.query.isLoading,
+  );
+  const [botPickerOpen, setBotPickerOpen] = useState(false);
+  useDrainPages({
+    active: botPickerOpen,
+    hasNextPage: workspaces.hasNextPage === true,
+    isFetchingNextPage: workspaces.isFetchingNextPage,
+    isError: workspaces.isError,
+    fetchNextPage: workspaces.fetchNextPage,
+  });
   const workspaceStatus = workspaces.data?.pages[0];
   const availableWorkspaces =
     workspaces.data?.pages
@@ -551,18 +604,29 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
       ? 'com_ui_channels_setup_title'
       : 'com_ui_channels_manage';
   return (
-    <section aria-labelledby={`${id}-heading`} className="mb-3 flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+    <section
+      aria-labelledby={`${id}-heading`}
+      className={page ? 'flex flex-col gap-2 pb-2' : 'mb-3 flex flex-col gap-2'}
+    >
+      <div className={cn('flex items-center justify-between gap-2', page && 'min-h-12 gap-3')}>
+        <div
+          className={
+            page
+              ? 'flex min-w-0 flex-1 items-center gap-1.5 py-2'
+              : 'flex min-w-0 items-center gap-1.5'
+          }
+        >
           <h3
             id={`${id}-heading`}
-            className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
+            className={
+              page
+                ? 'text-text-primary text-sm font-medium'
+                : 'text-text-secondary text-2xs truncate font-medium tracking-wide uppercase'
+            }
           >
             {localize('com_ui_channels_title')}
           </h3>
-          <InfoHoverCard text={localize('com_ui_channels_description')}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
+          <InfoHoverCard text={localize('com_ui_channels_description')} />
         </div>
         <Button
           type="button"
@@ -579,7 +643,9 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         </Button>
       </div>
       {!agentId && (
-        <p className="text-text-secondary text-2xs">{localize('com_ui_channels_save_first')}</p>
+        <p className="text-text-secondary text-2xs leading-snug">
+          {localize('com_ui_channels_save_first')}
+        </p>
       )}
       {agentId && channels.isLoading && (
         <p role="status" className="text-text-secondary text-xs">
@@ -587,12 +653,10 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         </p>
       )}
       {channels.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_channels_list_error')}</Alert>
-          <Button type="button" variant="outline" onClick={() => void channels.refetch()}>
-            {localize('com_ui_channels_retry')}
-          </Button>
-        </div>
+        <ErrorCard
+          message={localize('com_ui_channels_list_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
+        />
       )}
       {channels.data != null && channels.data.length > 0 && (
         <ul className="flex flex-col gap-0.5">
@@ -681,10 +745,16 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         triggerRef={rowDeleteRef}
       />
       <ChannelsDialog
+        key={`library-${handoff.epoch}`}
+        discord={canBindDiscord}
         open={libraryOpen}
         onOpenChange={setLibraryOpen}
-        onSelect={() => {
+        onSelect={(kind) => {
           setLibraryOpen(false);
+          if (kind === 'discord') {
+            setDialog('discord');
+            return;
+          }
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
@@ -692,6 +762,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         }}
       />
       <OGDialog
+        key={`channel-${handoff.epoch}`}
         open={dialog !== null}
         onOpenChange={(open) => {
           if (!open && !create.isLoading) setDialog(null);
@@ -712,7 +783,8 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            triggerRef.current?.focus();
+            if (restoreFocusRef.current) triggerRef.current?.focus();
+            restoreFocusRef.current = true;
           }}
         >
           <div className="flex max-h-[85dvh] flex-col">
@@ -725,7 +797,9 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
               {dialog !== 'add' && selected && <ChannelHeaderIcon channel={selected} />}
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
-                  {localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
+                  {dialog === 'discord'
+                    ? localize('com_ui_discord_channel_link')
+                    : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
                 {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (
                   <p id={`${id}-mode`} className="text-text-secondary text-sm">
@@ -742,20 +816,33 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                   event.preventDefault();
               }}
             >
+              {dialog === 'discord' && agentId && canBindDiscord && (
+                <Binding
+                  agentId={agentId}
+                  principal={discordPrincipal}
+                  portal={contentElement}
+                  openSettings={() => {
+                    restoreFocusRef.current = false;
+                    setLibraryOpen(false);
+                    setDialog(null);
+                    setHandoff((current) => ({
+                      epoch: current.epoch + 1,
+                      trigger: triggerRef.current,
+                    }));
+                  }}
+                />
+              )}
               {dialog === 'add' && (
                 <div className="space-y-4 overflow-y-auto px-6 pb-6">
                   {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
                   {workspaces.isError && (
-                    <Alert variant="error">
-                      <p>{localize('com_ui_channels_workspace_load_error')}</p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => void workspaces.refetch()}
-                      >
-                        {localize('com_ui_retry')}
-                      </Button>
-                    </Alert>
+                    <ErrorCard
+                      message={localize('com_ui_channels_workspace_load_error')}
+                      action={{
+                        label: localize('com_ui_retry'),
+                        onClick: () => void workspaces.refetch(),
+                      }}
+                    />
                   )}
                   {workspaces.isSuccess && useWorkspace && (
                     <div className="space-y-3">
@@ -763,9 +850,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                         <Label htmlFor={`${id}-bot`} className="w-auto">
                           {localize('com_ui_channels_slack_bot')}
                         </Label>
-                        <InfoHoverCard text={localize('com_ui_channels_workspace_identity')}>
-                          <Info className="text-text-tertiary size-4" aria-hidden="true" />
-                        </InfoHoverCard>
+                        <InfoHoverCard text={localize('com_ui_channels_workspace_identity')} />
                       </div>
                       {availableWorkspaces.length === 0 ? (
                         <Alert variant="info">
@@ -801,21 +886,15 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                           variant="field"
                           isCollapsed={false}
                           showCarat
-                          disabled={create.isLoading || workspaces.isFetching}
+                          disabled={
+                            create.isLoading ||
+                            (workspaces.isFetching && !workspaces.isFetchingNextPage)
+                          }
+                          onOpenChange={setBotPickerOpen}
                           optionHeight={52}
                           popoverMaxHeight={300}
                           portalElement={contentElement}
                         />
-                      )}
-                      {workspaces.hasNextPage && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={workspaces.isFetchingNextPage}
-                          onClick={() => void workspaces.fetchNextPage()}
-                        >
-                          {localize('com_ui_slack_workspaces_more')}
-                        </Button>
                       )}
                     </div>
                   )}
@@ -890,7 +969,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                     }
                   />
                 ))}
-              {dialog !== 'add' && !selected && (
+              {dialog !== 'add' && dialog !== 'discord' && !selected && (
                 <p role="status">{localize('com_ui_channels_loading')}</p>
               )}
             </div>

@@ -18,6 +18,10 @@ export {
   requiresAssistantProtection,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
+  rejectBatchedAssistantSteer,
+  assistantBatchJob,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } from './assistant';

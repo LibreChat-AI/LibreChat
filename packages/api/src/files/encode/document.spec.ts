@@ -16,6 +16,7 @@ jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
   getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit: jest.requireActual('~/files/validation').getAnthropicPdfPageLimit,
 }));
 
 /** Mock the utils module */
@@ -151,6 +152,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         configuredLimit,
         undefined,
+        undefined,
       );
     });
 
@@ -178,6 +180,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Buffer),
         expect.any(Number),
         Providers.OPENAI,
+        undefined,
         undefined,
         undefined,
       );
@@ -214,14 +217,17 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         undefined,
         undefined,
+        undefined,
       );
     });
 
     it('should use endpoint-specific config for Anthropic', async () => {
+      const parser = { timeoutMs: 5_000, maxMemoryMiB: 300 };
       const configuredLimit = mbToBytes(20);
       const req = {
         config: {
           fileConfig: {
+            pdfPageCount: parser,
             endpoints: {
               [Providers.ANTHROPIC]: {
                 fileSizeLimit: 20,
@@ -254,6 +260,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.ANTHROPIC,
         configuredLimit,
         undefined,
+        parser,
       );
     });
 
@@ -294,6 +301,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.GOOGLE,
         configuredLimit,
         undefined,
+        undefined,
       );
     });
 
@@ -333,6 +341,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Buffer),
         expect.any(Number),
         Providers.OPENAI,
+        undefined,
         undefined,
         undefined,
       );
@@ -429,6 +438,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(5),
         undefined,
+        undefined,
       );
     });
 
@@ -463,6 +473,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Number),
         Providers.OPENAI,
         mbToBytes(50),
+        undefined,
         undefined,
       );
     });
@@ -504,6 +515,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(10),
         undefined,
+        undefined,
       );
       expect(mockedValidatePdf).toHaveBeenNthCalledWith(
         2,
@@ -511,6 +523,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Number),
         Providers.OPENAI,
         mbToBytes(10),
+        undefined,
         undefined,
       );
     });
@@ -2012,6 +2025,26 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
     );
 
     expect(mockedValidatePdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks an Anthropic reader whose model has a different page limit than the primary's", async () => {
+    const haiku = 'claude-haiku-4-5';
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, _provider, _limit, model) =>
+      model === haiku ? { isValid: false, error: 'over 100 pages' } : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        {
+          provider: Providers.ANTHROPIC,
+          model: 'claude-opus-5-5',
+          recipients: [{ provider: Providers.ANTHROPIC, model_parameters: { model: haiku } }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('PDF validation failed: over 100 pages');
   });
 
   it('does not count subagents, which never read the history, or agents without a provider', async () => {

@@ -1,5 +1,6 @@
 import {
   Constants,
+  getModelLabel,
   EModelEndpoint,
   defaultEndpoints,
   modularEndpoints,
@@ -54,6 +55,8 @@ export const getEntityName = ({
     return isAgent === true ? localize('com_ui_agent') : localize('com_ui_assistant');
   }
 };
+
+export { getModelLabel };
 
 export const getEndpointsFilter = (endpointsConfig: t.TEndpointsConfig) => {
   const filter: Record<string, boolean> = {};
@@ -434,7 +437,7 @@ export function applyModelSpecEphemeralAgent({
  * selection to carry forward, and an empty setup is a fresh start (clearing chats
  * wipes the selection, so a new chat then falls to the soft default). The soft default
  * also wins whenever the selector offers no ephemeral endpoint → model options — unless
- * the setup names a concrete agent/assistant the selector still offers, the one real
+ * the setup names a concrete agent the selector still offers, the one real
  * selection picker-only deployments provide — so lingering endpoint/model residue never
  * strands a new chat on an unselectable endpoint. The legacy first-spec fallback applies
  * only when specs are prioritized (or the model menu is hidden) and no soft default is
@@ -557,6 +560,67 @@ export function getModelSpecPreset(modelSpec?: t.TModelSpec) {
   };
 }
 
+/**
+ * The model spec a saved preset keeps when it is applied: the spec it was saved from,
+ * while that spec is still offered and still serves the preset's endpoint and model
+ * (or agent). Otherwise `null`, so a stale or repointed name never reaches the
+ * selector or the server. Hidden specs are absent from the client list and clear as well.
+ */
+export function resolvePresetSpec(
+  preset: Pick<t.TPreset, 'spec' | 'endpoint' | 'model' | 'agent_id'>,
+  modelSpecs?: t.TModelSpec[],
+): string | null {
+  if (!preset.spec) {
+    return null;
+  }
+  const modelSpec = modelSpecs?.find((spec) => spec.name === preset.spec);
+  const endpoint = resolveModelSpecEndpoint(modelSpec);
+  if (!modelSpec || !endpoint || endpoint !== preset.endpoint || isRetiredEndpoint(endpoint)) {
+    return null;
+  }
+  const target = isAgentsEndpoint(endpoint) ? 'agent_id' : 'model';
+  return (modelSpec.preset[target] || null) === (preset[target] || null) ? modelSpec.name : null;
+}
+
+/**
+ * The preset a user pinned as default, ready to start a new chat from, or `undefined` when
+ * the configured specs decide instead. Only a saved preset counts: the default spec that
+ * `useAppStartup` keeps in the same atom has no `presetId`. While specs are enforced,
+ * prioritized or the model menu is hidden, the pin must carry a spec that is still offered,
+ * so a new chat still always starts on a spec.
+ *
+ * When `agentsMap` is supplied (from a settled agent lookup or complete VIEW catalog), a
+ * saved-agent pin missing from it is confirmed unavailable and rejected. Passing `undefined`
+ * preserves the distinction between an unavailable agent and an unloaded catalog.
+ */
+export function getPinnedNewChatPreset(
+  pinned: t.TPreset | null | undefined,
+  startupConfig?: t.TStartupConfig,
+  agentsMap?: t.TAgentsMap,
+): t.TPreset | undefined {
+  if (
+    !pinned?.presetId ||
+    isRetiredEndpoint(pinned.endpoint) ||
+    isRetiredEndpoint(pinned.endpointType)
+  ) {
+    return;
+  }
+  if (agentsMap != null && isStoredAgentPick(pinned) && agentsMap[pinned.agent_id] == null) {
+    return;
+  }
+  const modelSpecs = startupConfig?.modelSpecs;
+  const spec = resolvePresetSpec(pinned, modelSpecs?.list);
+  const requiresSpec =
+    (modelSpecs?.list?.length ?? 0) > 0 &&
+    (modelSpecs?.enforce === true ||
+      modelSpecs?.prioritize === true ||
+      (startupConfig?.interface?.modelSelect ?? true) !== true);
+  if (requiresSpec && spec == null) {
+    return;
+  }
+  return { ...pinned, spec };
+}
+
 /** Fields set by a model spec that should be cleared when switching to a non-spec conversation. */
 export const specDisplayFieldReset = {
   spec: null as string | null,
@@ -568,7 +632,7 @@ export const specDisplayFieldReset = {
 /**
  * Merges a spec preset base with URL query settings, clearing spec display fields
  * when the query doesn't explicitly set a spec. Prevents spec contamination on
- * agent/assistant share links.
+ * agent share links.
  */
 export function mergeQuerySettingsWithSpec(
   specPreset: t.TPreset | undefined,

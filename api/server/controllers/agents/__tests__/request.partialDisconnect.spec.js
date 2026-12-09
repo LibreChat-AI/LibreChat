@@ -41,6 +41,8 @@ const mockGenerationJobManager = {
 };
 
 jest.mock('@librechat/data-schemas', () => ({
+  withGenerationWrites: jest.requireActual('@librechat/data-schemas').withGenerationWrites,
+  captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
   redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
   tenantStorage: {
@@ -49,7 +51,17 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
+  createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
+  admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
+  bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
+  canSettleScheduleInitialization:
+    jest.requireActual('@librechat/api').canSettleScheduleInitialization,
+  assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
+  partialAssistantFields: (...args) =>
+    jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
   buildGenerationStartedResponse: (...args) =>
@@ -58,6 +70,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
   admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -79,6 +92,7 @@ jest.mock('@librechat/api', () => ({
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   isScheduleFireRequest: jest.fn(() => false),
+  subscriptionGenerationFence: jest.fn(() => undefined),
   createTriggerExecutionContext: jest.fn(() => undefined),
   toMessageTrigger: jest.fn(() => undefined),
   stampMessageTrigger: (_req, message) => message,
@@ -99,16 +113,27 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
   attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
-  shouldPersistCodeWorkspaceInitializationError:
-    jest.requireActual('@librechat/api').shouldPersistCodeWorkspaceInitializationError,
+  canPersistEventFireError: jest.requireActual('@librechat/api').canPersistEventFireError,
+  ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
+  getInitializedAgentJobMetadata:
+    jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
+  shouldPersistEventInitializationError:
+    jest.requireActual('@librechat/api').shouldPersistEventInitializationError,
+  getConversationWriteContext: jest.requireActual('@librechat/api').getConversationWriteContext,
+  isExistingEventProjectTurn: jest.requireActual('@librechat/api').isExistingEventProjectTurn,
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
   getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
   logGenerationStartFailure: jest.requireActual('@librechat/api').logGenerationStartFailure,
   startAgentProjectContextResolution:
     jest.requireActual('@librechat/api').startAgentProjectContextResolution,
+  prepareForegroundAppend: jest.fn(async ({ parent }) => ({ parent })),
+  foregroundAppendRetry: jest.requireActual('@librechat/api').foregroundAppendRetry,
+  isCompletionTurn: jest.requireActual('@librechat/api').isCompletionTurn,
   assertChatProjectInstructions: jest.requireActual('@librechat/api').assertChatProjectInstructions,
   getChatProjectTurnFailure: jest.requireActual('@librechat/api').getChatProjectTurnFailure,
   GenerationJobManager: mockGenerationJobManager,
@@ -124,6 +149,13 @@ jest.mock('@librechat/api', () => ({
     pending: new Map(),
     cleanupStarted: false,
   })),
+  checkHandoffRequest: jest.requireActual('@librechat/api').checkHandoffRequest,
+  beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
+  prepareBoundedSteerTurn: jest.requireActual('@librechat/api').prepareBoundedSteerTurn,
+  sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
+  createHandoffTurn: jest.requireActual('@librechat/api').createHandoffTurn,
+  handoffFailureWriter: (...args) =>
+    jest.requireActual('@librechat/api').handoffFailureWriter(...args),
   createChatFinalization: (...args) =>
     jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),

@@ -44,7 +44,6 @@ jest.mock('@librechat/api', () => ({
   getTransactionsConfig: (...args) => mockGetTransactionsConfig(...args),
   sanitizeMessageForTransmit: jest.fn((msg) => msg),
   buildAbortedResponseMetadata: jest.fn().mockReturnValue(null),
-  withAssistantRun: jest.fn((controller) => controller),
   /** The app's error handler, which answers a stop that failed. */
   ErrorController: jest.requireActual('@librechat/api').ErrorController,
 }));

@@ -1,0 +1,66 @@
+import { channelConfigSchema, DEPLOYMENT_ONLY_CONFIG_PATHS } from '../src/config';
+
+describe('Discord deployment policy', () => {
+  it('preserves the existing channels shape when Discord is absent', () => {
+    expect(channelConfigSchema.parse({ enabled: true })).not.toHaveProperty('discord');
+  });
+
+  it('reserves the entire Discord policy for the operator', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['endpoints.agents.channels.discord']).toBe('operator');
+  });
+
+  it.each([
+    [{}, false, false, false],
+    [{ enabled: false, gateway: { enabled: true }, nativeReviews: true }, false, true, true],
+    [{ enabled: true }, true, false, false],
+    [{ enabled: true, gateway: { enabled: true } }, true, true, false],
+    [{ enabled: true, nativeReviews: true }, true, false, true],
+    [{ enabled: true, gateway: { enabled: true }, nativeReviews: true }, true, true, true],
+  ] as const)('parses the independent opt-ins %j', (discord, enabled, gateway, nativeReviews) => {
+    expect(channelConfigSchema.parse({ discord }).discord).toEqual({
+      enabled,
+      ingress: {
+        maxBodyBytes: 65536,
+        signatureToleranceSeconds: 300,
+        interactionTimeoutMs: 2200,
+        ingressConcurrency: 32,
+        workerPollMs: 1000,
+      },
+      inbox: {
+        leaseMs: 30000,
+        scanLimit: 20,
+        maxPendingPerApplication: 1000,
+        maxPendingPerActor: 20,
+        maxPendingPerChannel: 100,
+        retentionMs: 86400000,
+      },
+      requestTimeoutMs: 10_000,
+      maxResponseBytes: 4_194_304,
+      managementPageSize: 50,
+      personalLookupConcurrency: 2,
+      flowLifetimeMs: 600_000,
+      botPermissions: '0',
+      applicationClaimTtlMs: 60_000,
+      commandRecreationTtlMs: 60_000,
+      gateway: { enabled: gateway },
+      nativeReviews,
+    });
+  });
+
+  it.each([0, 1.5, 17])('rejects invalid personal lookup concurrency %s', (limit) => {
+    expect(
+      channelConfigSchema.safeParse({ discord: { personalLookupConcurrency: limit } }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a deployment override for personal lookup concurrency', () => {
+    expect(
+      channelConfigSchema.parse({ discord: { personalLookupConcurrency: 4 } }).discord,
+    ).toHaveProperty('personalLookupConcurrency', 4);
+  });
+
+  it.each([null, { enabled: 'true' }, { gateway: { ingest: true } }, { botToken: 'invalid' }])(
+    'rejects malformed or unknown deployment settings',
+    (discord) => expect(channelConfigSchema.safeParse({ discord }).success).toBe(false),
+  );
+});

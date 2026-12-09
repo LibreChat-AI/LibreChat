@@ -1,10 +1,12 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { logger, createModels, createMethods } from '@librechat/data-schemas';
+import { logger, createModels, createMethods, fixedOccurrenceToken } from '@librechat/data-schemas';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
 import type { SchedulesServiceDeps } from './service';
 import {
   createSchedulesService,
+  recordExpiredScheduleApproval,
   recordScheduledMCPToolAuthFailure,
   ScheduledMCPReceiptFencedError,
 } from './service';
@@ -38,10 +40,24 @@ jest.mock('../stream/GenerationJobManager', () => ({
     getJobStore: () =>
       mockJobStore && { ...mockJobStore, hasScheduleCleanupObligation: async () => false },
     abortJob: jest.fn(),
+    hasProviderDrainReceipt: jest.fn(async () => true),
     updateMetadata: jest.fn(async () => undefined),
     isRedis: false,
   },
 }));
+
+it('keeps ordinary approval expiry out of the schedule service', async () => {
+  const load = jest.fn();
+  const job: SerializableJobData = {
+    streamId: 'conversation',
+    userId: 'owner',
+    status: 'aborted',
+    createdAt: 1000,
+    syncSent: false,
+  };
+  await recordExpiredScheduleApproval(job.streamId, job, load);
+  expect(load).not.toHaveBeenCalled();
+});
 
 type ActiveRun = {
   scheduleId: string;
@@ -71,6 +87,7 @@ function makeService(
     suspendUserSchedulesForDeletion: jest.fn(async () => undefined),
     restoreUserSchedulesFromDeletion: jest.fn(async () => undefined),
     getActiveRunsForUser,
+    hasFixedScheduleHoldForUser: jest.fn(async () => false),
     countActiveRuns: jest.fn(async () => 0),
     requestRunAbort: jest.fn(async () => true),
     getScheduleRunAbortState: jest.fn(async () => null),
@@ -807,6 +824,7 @@ describe('deleteScheduleForOwner', () => {
       const deleting = jest.fn(async () => []);
       Object.assign(methods, {
         getDeletingSchedules: deleting,
+        getScheduleHoldsForRelease: jest.fn(async () => []),
         markEraseAttempted: jest.fn(async () => undefined),
         getRunsForReconciliation: jest.fn(async () => []),
         getUnbookkeptRuns: jest.fn(async () => []),
@@ -838,6 +856,7 @@ describe('deleteScheduleForOwner', () => {
       const deleting = jest.fn(async () => []);
       Object.assign(service.engineDeps.methods, {
         getDeletingSchedules: deleting,
+        getScheduleHoldsForRelease: jest.fn(async () => []),
         markEraseAttempted: jest.fn(async () => undefined),
         getRunsForReconciliation: jest.fn(async () => []),
         getUnbookkeptRuns: jest.fn(async () => []),
@@ -2302,6 +2321,34 @@ describe('scheduled resume capacity', () => {
     });
   });
 
+  /**
+   * Project policy is enforced by isScheduleLive before the claim and by the resume's
+   * post-claim project fence after it, both of which stop and settle the occurrence. A
+   * conflict here would only answer a bare 409 and leave the run paused.
+   */
+  it('claims a resume whose project was deleted after the policy check', async () => {
+    const { service, methods } = makeResumeService(
+      { takenSlots: [], unslotted: 0 },
+      { scheduleProjectId: 'proj-gone', project: null },
+    );
+
+    await expect(
+      service.claimScheduleResume('s1', '2026-08-17T12:00:00.000Z', {
+        expectedConfigRevision: 3,
+        automatic: true,
+      }),
+    ).resolves.toEqual({
+      capacitySlot: 0,
+      claimToken: 'resume-token',
+      leaseBy: 'resume:resume-token',
+    });
+    expect(methods.markRunResumeClaimed).toHaveBeenCalledWith(
+      's1',
+      new Date('2026-08-17T12:00:00.000Z'),
+      0,
+    );
+  });
+
   it('refuses a resume when the owner lost schedule access before the capacity handoff', async () => {
     const { service, methods } = makeResumeService({ takenSlots: [], unslotted: 0 });
     methods.getRoleByName.mockResolvedValue({ permissions: { SCHEDULES: { USE: false } } });
@@ -2523,6 +2570,85 @@ describe('deleteScheduleForOwner waits for the settle acknowledgement', () => {
     // ...but the run row leaving the active set is the durable acknowledgement, so
     // the delete converges instead of answering a spurious 503.
     await expect(service.deleteScheduleForOwner('s1', 'user-1')).resolves.toBe('deleted');
+  });
+});
+
+describe('fixed schedule hold recovery', () => {
+  const ref = {
+    scheduleId: 's1',
+    scheduledFor: new Date('2026-01-01T00:00:00.000Z'),
+    userId: 'owner',
+    tenantId: 'tenant',
+    conversationId: 'c1',
+  };
+  const fixedScheduleToken = fixedOccurrenceToken(ref);
+  const createdAt = ref.scheduledFor.getTime() + 2;
+  const terminal = {
+    ...ref,
+    fixedScheduleToken,
+    createdAt,
+    status: 'complete',
+    providerDrained: true,
+    providerExecutionId: 'provider',
+  };
+
+  afterEach(() => {
+    mockJobStore = null;
+  });
+
+  it.each([
+    ['no job', null],
+    ['a drained predecessor', { ...terminal, createdAt: createdAt - 1 }],
+    ['a job without fixed identity', { ...terminal, fixedScheduleToken: undefined }],
+    ['pending final persistence', { ...terminal, terminalPersistencePending: true }],
+    ['an exact drained job', terminal],
+  ])('uses the reservation epoch when reconciliation finds %s', async (_case, job) => {
+    const { engineDeps } = makeService(jest.fn(async (_userId: string) => []));
+    const getJob = jest.fn(async () => job);
+    const release = jest.fn(async () => true);
+    const deleteJob = jest.fn(async () => undefined);
+    mockJobStore = { getJob, deleteJob };
+    const row = {
+      scheduleId: ref.scheduleId,
+      scheduledFor: ref.scheduledFor,
+      fixedScheduleTarget: ref.conversationId,
+      jobCreatedAt: new Date(createdAt),
+    } as Awaited<ReturnType<typeof engineDeps.methods.getScheduleHoldsForRelease>>[number];
+    const rows = [{ ...row, jobCreatedAt: undefined }, row];
+    engineDeps.methods.getScheduleHoldsForRelease = jest.fn(async () => rows);
+    engineDeps.methods.markRunsReconciled = jest.fn(async () => undefined);
+    engineDeps.methods.releaseSettledScheduleHold = release;
+    const cutoff = new Date();
+    await engineDeps.reconcileFixedHolds?.(cutoff, 2);
+    expect(engineDeps.methods.getScheduleHoldsForRelease).toHaveBeenCalledWith(cutoff, 2);
+    expect(engineDeps.methods.markRunsReconciled).toHaveBeenCalledWith(rows);
+    expect(getJob).toHaveBeenCalledTimes(1);
+    expect(engineDeps.getTriggerDelivery).not.toHaveBeenCalled();
+    if (job === terminal) {
+      expect(release).toHaveBeenCalledWith(
+        { ...ref, createdAt, providerExecutionId: terminal.providerExecutionId },
+        fixedScheduleToken,
+        true,
+      );
+      expect(deleteJob).toHaveBeenCalledWith(ref.conversationId, createdAt);
+    } else {
+      expect(release).not.toHaveBeenCalled();
+      expect(deleteJob).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not add lookups to ordinary job cleanup', async () => {
+    const { engineDeps } = makeService(jest.fn(async (_userId: string) => []));
+    const getJob = jest.fn(async () => ({ ...terminal, fixedScheduleToken: undefined }));
+    const deleteJob = jest.fn(async () => undefined);
+    engineDeps.methods.releaseSettledScheduleHold = jest.fn();
+    mockJobStore = { getJob, deleteJob };
+    await engineDeps.clearReconciledJob(ref.conversationId, { ...ref, createdAt });
+    expect(getJob).toHaveBeenCalledTimes(1);
+    expect(deleteJob).toHaveBeenCalledTimes(1);
+    expect(engineDeps.getTriggerDelivery).not.toHaveBeenCalled();
+    expect(engineDeps.methods.getScheduleRunAbortState).not.toHaveBeenCalled();
+    expect(engineDeps.methods.releaseSettledScheduleHold).not.toHaveBeenCalled();
   });
 });
 

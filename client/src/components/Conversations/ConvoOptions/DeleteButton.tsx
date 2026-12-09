@@ -1,4 +1,5 @@
 import React, { useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -12,6 +13,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useDeleteConversationMutation } from '~/data-provider';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
@@ -44,6 +46,7 @@ export function DeleteConversationDialog({
   title: string;
 }) {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const navigate = useNavigate();
   const { showToast } = useToastContext();
   const { newConversation } = useNewConvo();
@@ -76,8 +79,12 @@ export function DeleteConversationDialog({
   });
 
   const confirmDelete = useCallback(() => {
-    deleteMutation.mutate({ conversationId, source: 'button' });
-  }, [conversationId, deleteMutation]);
+    const deferred = run(
+      () => deleteMutation.mutate({ conversationId, source: 'button' }),
+      conversationId,
+    );
+    if (deferred) setShowDeleteDialog(false);
+  }, [conversationId, deleteMutation, run, setShowDeleteDialog]);
 
   return (
     <OGDialogContent

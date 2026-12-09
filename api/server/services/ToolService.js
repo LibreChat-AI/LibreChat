@@ -20,11 +20,14 @@ const {
   resolveActionDomains,
   buildWebSearchContext,
   buildImageToolContext,
+  hasOpenAIImageEditTool,
+  hasImageEditResourceTool,
   buildToolClassification,
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
   buildWebSearchDynamicContext,
+  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
@@ -49,6 +52,8 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  loadWorkspaceLifecycleTools,
+  WORKTREE_LIFECYCLE_TOOLS,
   resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
@@ -61,17 +66,18 @@ const {
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
   requiresCodeWorkspaceCapabilities,
+  requiresCodeExecutionCapabilities,
   resolveRunFileCodeExecutionContext,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
   checkToolRolePermission,
   resolveToolRolePermissions,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
   setMissingCodeFilesContext,
+  resolveAgentBuilderTools,
+  AGENT_BUILDER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
   Time,
@@ -145,10 +151,7 @@ const getActiveToolResources = (toolResources, tools) => {
   if (tools.includes(Tools.file_search) && toolResources[EToolResources.file_search] != null) {
     activeResources[EToolResources.file_search] = toolResources[EToolResources.file_search];
   }
-  if (
-    (tools.includes('image_gen_oai') || tools.includes('gemini_image_gen')) &&
-    toolResources[EToolResources.image_edit] != null
-  ) {
+  if (hasImageEditResourceTool(tools) && toolResources[EToolResources.image_edit] != null) {
     activeResources[EToolResources.image_edit] = toolResources[EToolResources.image_edit];
   }
 
@@ -161,6 +164,7 @@ const toolCapabilityGates = {
   [Tools.file_search]: AgentCapabilities.file_search,
   [Tools.execute_code]: AgentCapabilities.execute_code,
   [Tools.web_search]: AgentCapabilities.web_search,
+  ...AGENT_BUILDER_CAPABILITY_GATES,
 };
 
 /**
@@ -425,6 +429,7 @@ async function loadToolDefinitionsWrapper({
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
   signal,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider: suppliedUpstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -487,11 +492,22 @@ async function loadToolDefinitionsWrapper({
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
     getAppConfig,
   });
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
+    enabled: codeExecutionEnabled,
+    context: resolvedCodeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
+    principalId: JSON.stringify([getTenantId(), req.user.id]),
+    codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
+  });
   const hasMCPTools = agent.tools?.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const mcpPermissionContext = createMCPPermissionContext(req);
   const canUseMCP = hasMCPTools ? await mcpPermissionContext.canUseServers(req.user) : true;
 
-  const filteredTools = agent.tools?.filter((tool) => {
+  const isDefinitionToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     }
@@ -517,6 +533,12 @@ async function loadToolDefinitionsWrapper({
       return false;
     }
     return true;
+  };
+  const { tools: filteredTools, agentBuilderEnabled } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isDefinitionToolAllowed,
   });
 
   if (!filteredTools || filteredTools.length === 0) {
@@ -1066,7 +1088,9 @@ async function loadToolDefinitionsWrapper({
 
   if (hasWebSearch) {
     toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(req.turnStartedAt);
+    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
+      getPromptTime(req.config, req),
+    );
   }
 
   /**
@@ -1134,10 +1158,10 @@ async function loadToolDefinitionsWrapper({
 
   const imageFiles = tool_resources?.[EToolResources.image_edit]?.files ?? [];
   if (imageFiles.length > 0) {
-    const hasOaiImageGen = filteredTools.includes('image_gen_oai');
+    const hasOaiImageEdit = hasOpenAIImageEditTool(filteredTools);
     const hasGeminiImageGen = filteredTools.includes('gemini_image_gen');
 
-    if (hasOaiImageGen) {
+    if (hasOaiImageEdit) {
       const toolContext = buildImageToolContext({
         imageFiles,
         toolName: `${EToolResources.image_edit}_oai`,
@@ -1171,20 +1195,14 @@ async function loadToolDefinitionsWrapper({
     toolDefinitions,
     hasDeferredTools,
     deferredToolsEnabled,
+    agentBuilderEnabled,
     mcpToolAliases,
     actionsEnabled,
     primedCodeFiles,
     codeContextEntries,
     oauthActionToolNames,
     codeExecutionContext: resolvedCodeExecutionContext,
-    repositoryInstructionSource: createRepositoryInstructionSource({
-      load: repositoryInstructionLoader,
-      enabled: codeExecutionEnabled,
-      context: resolvedCodeExecutionContext,
-      principalId: JSON.stringify([getTenantId(), req.user.id]),
-      codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-    }),
+    repositoryInstructionSource,
   };
 }
 
@@ -1223,6 +1241,7 @@ async function loadAgentTools({
   codeExecutionContext: providedCodeExecutionContext,
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -1242,6 +1261,7 @@ async function loadAgentTools({
         attachedEnvironmentOptOut,
         accessibleMcpServerNames,
         signal,
+        prefetchRepositoryInstructions,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
       });
@@ -1293,7 +1313,7 @@ async function loadAgentTools({
   const canUseTool = await resolveAgentToolPermissions(req, agent.tools, enabledCapabilities);
 
   let includesWebSearch = false;
-  const _agentTools = agent.tools?.filter((tool) => {
+  const isAgentToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     } else if (tool === Tools.execute_code) {
@@ -1313,6 +1333,12 @@ async function loadAgentTools({
       return false;
     }
     return true;
+  };
+  const { tools: _agentTools } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isAgentToolAllowed,
   });
 
   if (!_agentTools || _agentTools.length === 0) {
@@ -1382,10 +1408,13 @@ async function loadAgentTools({
     getAppConfig,
   });
 
-  const repositoryInstructionSource = createRepositoryInstructionSource({
-    load: repositoryInstructionLoader,
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
     enabled: codeExecutionEnabled,
     context: codeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
     principalId: JSON.stringify([getTenantId(), req.user.id]),
     codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
     getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
@@ -1613,7 +1642,6 @@ async function loadAgentTools({
     }
 
     const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
-    const _allowedDomains = appConfig?.actions?.allowedDomains;
     const _allowedAddresses = appConfig?.actions?.allowedAddresses;
     const tool = await createActionTool({
       userId: req.user.id,
@@ -1627,8 +1655,9 @@ async function loadAgentTools({
       streamId,
       jobCreatedAt,
       unattended,
-      useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 
@@ -1756,14 +1785,7 @@ async function loadToolsForExecution({
   ].filter((name) => toolNames.includes(name));
   const isPTCRequested = ptcToolNames.length > 0;
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
-  const isLegacyExecuteCodeRequested = toolNames.includes(Tools.execute_code);
-  const isWorkspaceSearchRequested = toolNames.includes(SEARCH_WORKSPACE_TOOL_NAME);
-  const isWorkspaceListRequested = toolNames.includes(LIST_WORKSPACE_FILES_TOOL_NAME);
-  const isCodeExecutionToolRequested =
-    isBashToolRequested ||
-    isLegacyExecuteCodeRequested ||
-    isWorkspaceSearchRequested ||
-    isWorkspaceListRequested;
+  const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
   const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
   const isSandboxFileToolRequested = toolNames.some((name) =>
     [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
@@ -1975,6 +1997,20 @@ async function loadToolsForExecution({
     }
   }
 
+  allLoadedTools.push(
+    ...loadWorkspaceLifecycleTools({
+      enabled: codeExecutionEnabled,
+      names: toolNames,
+      registry: toolRegistry,
+      context: codeExecutionContext,
+      authHeaders: () =>
+        codeExecutionAuthHeaders(
+          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
+          codeExecutionContext,
+        ),
+    }),
+  );
+
   const fileAuthoringToolNames = new Set(
     toolRegistry
       ? Array.from(toolRegistry.values())
@@ -1990,6 +2026,7 @@ async function loadToolsForExecution({
     AgentConstants.SKILL_TOOL,
     AgentConstants.READ_FILE,
     ...fileAuthoringToolNames,
+    ...WORKTREE_LIFECYCLE_TOOLS,
   ]);
 
   let ptcOrchestratedToolNames = [];
@@ -2239,8 +2276,9 @@ async function loadActionToolsForExecution({
       requestBuilder,
       name: toolName,
       description: functionSignature.description,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 

@@ -73,6 +73,7 @@ describe('Convos Routes', () => {
     markConvoUnread,
     setConvoFileExclusion,
     getConvoExcludedFiles,
+    changeConvoCodeApprovalMode,
   } = require('~/models');
   const {
     deleteOwnedAgentCheckpoints,
@@ -303,6 +304,46 @@ describe('Convos Routes', () => {
 
       expect(response.status).toBe(400);
       expect(setConvoFileExclusion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:conversationId/code-approval-mode', () => {
+    beforeEach(() => changeConvoCodeApprovalMode.mockReset());
+
+    it('stores the pick on the caller’s own conversation', async () => {
+      changeConvoCodeApprovalMode.mockResolvedValue(true);
+
+      const response = await request(app)
+        .post('/api/convos/ordinary/code-approval-mode')
+        .send({ mode: 'fullAccess' });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ conversationId: 'ordinary', codeApprovalMode: 'fullAccess' });
+      expect(changeConvoCodeApprovalMode).toHaveBeenCalledWith(
+        'test-user-123',
+        'ordinary',
+        'fullAccess',
+      );
+    });
+
+    it('answers not found for a conversation the caller does not own', async () => {
+      changeConvoCodeApprovalMode.mockResolvedValue(false);
+
+      const response = await request(app)
+        .post('/api/convos/someone-elses/code-approval-mode')
+        .send({ mode: 'fullAccess' });
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'Conversation not found', code: 'not_found' });
+    });
+
+    it('refuses an unknown mode before reaching the conversation', async () => {
+      const response = await request(app)
+        .post('/api/convos/ordinary/code-approval-mode')
+        .send({ mode: 'everything' });
+
+      expect(response.status).toBe(400);
+      expect(changeConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
   });
 

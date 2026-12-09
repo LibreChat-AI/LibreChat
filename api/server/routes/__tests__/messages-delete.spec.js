@@ -10,6 +10,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   GenerationJobManager: {
     getCleanupBlockingJobIdsForConversations: jest.fn().mockResolvedValue([]),
@@ -254,7 +255,7 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
 
     expect(response.status).toBe(409);
     expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
-    expect(getConvo).toHaveBeenCalledWith(authenticatedUserId, 'convo-1');
+    expect(getConvo).toHaveBeenCalledWith(authenticatedUserId, 'convo-1', { omitMessages: true });
     expect(acquireResourceLock).not.toHaveBeenCalled();
     expect(deleteMessage).not.toHaveBeenCalled();
   });

@@ -141,6 +141,7 @@ export type TEphemeralAgent = {
 
 export type TPayload = Partial<TMessage> &
   Partial<TEndpointOption> & {
+    isEdited?: boolean;
     isContinued: boolean;
     isRegenerate?: boolean;
     /** Manual context compaction: summarize the branch up to `parentMessageId`
@@ -589,6 +590,16 @@ export type TFileExclusionRequest = {
   excluded: boolean;
 };
 
+/** The code approval mode the owner picks for a saved conversation, run in progress included. */
+export type TCodeApprovalModeRequest = {
+  mode: CodeApprovalMode;
+};
+
+export type TCodeApprovalModeResponse = {
+  conversationId: string;
+  codeApprovalMode: CodeApprovalMode;
+};
+
 export type TForkConvoResponse = {
   conversation: TConversation;
   messages: TMessage[];
@@ -706,6 +717,7 @@ export type TConfig = {
   providerId?: ProviderId;
   version?: string;
   modelDisplayLabel?: string;
+  modelLabels?: Record<string, string>;
   userProvide?: boolean | null;
   userProvideURL?: boolean | null;
   userProvideAccessKeyId?: boolean;
@@ -725,6 +737,8 @@ export type TConfig = {
     /** Approval modes the endpoint policy permits the client to offer. */
     approvalModes?: CodeApprovalMode[];
   };
+  /** `endpoints.agents.promptCache.stableContext`: the server resolves prompt date variables. */
+  stableContext?: boolean;
   /** Effective subagents-per-agent cap served from `endpoints.agents.maxSubagents`. */
   maxSubagents?: number;
   fileSharing?: TAgentsEndpoint['fileSharing'];

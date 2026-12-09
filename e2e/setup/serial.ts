@@ -75,14 +75,20 @@ function alternation(files: string[]): string {
  *
  * `testIgnore`, not `testMatch`, divides the files, so a derived config's top-level `testMatch`
  * still selects what either project runs.
+ *
+ * `exclude` (paths relative to `testDir`) leaves files out of both projects: a project's
+ * `testIgnore` replaces the config's, so this is where a config drops specs that run elsewhere.
  */
 export function serialProjects<T extends { name: string }>(
   project: T,
   testDir: string,
+  exclude: readonly string[] = [],
 ): [T & { testIgnore: RegExp }, T & SerialProject] {
-  const files = alternation(serialSpecs(testDir));
+  const skipped = exclude.map((file) => path.join(testDir, file));
+  const serial = serialSpecs(testDir).filter((file) => !skipped.includes(file));
+  const files = alternation(serial);
   return [
-    { ...project, testIgnore: new RegExp(`^(?:${files})$`) },
+    { ...project, testIgnore: new RegExp(`^(?:${alternation([...serial, ...skipped])})$`) },
     {
       ...project,
       name: `${project.name}-serial`,

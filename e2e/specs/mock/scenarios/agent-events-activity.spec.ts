@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
 import {
   stage,
   review,
@@ -7,30 +6,14 @@ import {
   subscribe,
   latestRuns,
   allowTools,
-  openEvents,
   undoAfterEach,
   setRuntimeEvents,
   listSubscriptions,
   pendingDeliveries,
   restoreRuntimeEvents,
 } from '../events.helpers';
+import { openAgentEventEditor } from '../automations.helpers';
 import { getAccessToken } from '../helpers';
-
-/**
- * The card's menu stays open behind a dialog it opened and closes a moment after a click
- * elsewhere, so the menu button is pressed only while the menu is closed.
- */
-async function choose(page: Page, card: Locator, item: string) {
-  const entry = page.getByRole('menuitem', { name: item });
-  await expect(async () => {
-    if (!(await entry.isVisible())) {
-      await card
-        .getByRole('button', { name: /^Event subscription options/ })
-        .click({ timeout: 2_000 });
-    }
-    await entry.click({ timeout: 2_000 });
-  }).toPass({ timeout: 15_000 });
-}
 
 test.describe("a subscription's activity", () => {
   test.use({ actionTimeout: 15_000 });
@@ -68,24 +51,10 @@ test.describe("a subscription's activity", () => {
       })
       .toEqual(['success']);
 
-    const region = await openEvents(page, staged.agent.name);
-    const card = region.getByTestId('event-card');
-    await choose(page, card, 'Activity');
-    const activity = page.getByRole('dialog', { name: 'What events did' });
-    const entries = activity.getByTestId('event-activity-entry');
-    await expect(entries).toHaveCount(2);
-    await expect(entries.nth(0)).toContainText('Skipped');
-    await expect(entries.nth(0)).toContainText(
-      'A bot caused it, and the subscription leaves bots out.',
-    );
-    await expect(entries.nth(1)).toContainText('Starts a chat');
-    await expect(entries.nth(1).getByRole('link', { name: 'Open the chat' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(activity).toBeHidden();
-
-    /** The test runs a sample through the same rules and starts nothing. */
+    /** Open the subscription in the Automations side panel and run a sample test first. */
+    const editor = await openAgentEventEditor(page, staged.agent.name);
     const before = await pendingDeliveries(subscription.id);
-    await choose(page, card, 'Test with a sample event');
+    await editor.getByRole('button', { name: 'Test with a sample event' }).click();
     const tester = page.getByRole('dialog', { name: 'Test with a sample event' });
     await tester.getByRole('button', { name: 'Test', exact: true }).click();
     const result = tester.getByTestId('event-test-result');
@@ -93,5 +62,25 @@ test.describe("a subscription's activity", () => {
     const [stored] = (await listSubscriptions(request, token, staged.agent.id)).subscriptions;
     await expect(tester.getByTestId('event-test-input')).toHaveText(stored.prompt);
     expect(await pendingDeliveries(subscription.id)).toBe(before);
+    await page.keyboard.press('Escape');
+    await expect(tester).toBeHidden();
+
+    /** Follow View all to the filtered Activity table showing both the skipped and succeeded events. */
+    await editor.getByRole('link', { name: 'View all' }).click();
+    await expect(page).toHaveURL(
+      new RegExp(
+        `/workspace/automations/activity\\?automation=${encodeURIComponent(`event:${subscription.id}`)}`,
+      ),
+    );
+    const activity = page.getByTestId('automations-activity-page');
+    await expect(activity).toBeVisible();
+    const rows = activity.locator('tbody tr');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('Skipped');
+    await expect(rows.nth(0)).toContainText(
+      'A bot caused it, and the subscription leaves bots out.',
+    );
+    await expect(rows.nth(1)).toContainText('Ran');
+    await expect(rows.nth(1).getByRole('link', { name: 'Open chat' })).toBeVisible();
   });
 });

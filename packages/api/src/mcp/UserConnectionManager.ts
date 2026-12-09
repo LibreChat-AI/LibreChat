@@ -193,6 +193,11 @@ export abstract class UserConnectionManager {
     return this.toolConfigGenerations.get(connection);
   }
 
+  /** Whether distributed lease renewal marked this durable connection as superseded. */
+  protected hasLostToolPublicationLease(connection: MCPConnection): boolean {
+    return this.lostToolPublicationLeases.has(connection);
+  }
+
   protected getSuppliedConnectionTarget({
     connectionTarget,
     serverConfig,
@@ -1418,7 +1423,7 @@ export abstract class UserConnectionManager {
   }): Promise<t.ParsedServerConfig> {
     if (
       config.requiresOAuth != null ||
-      (config.apiKey != null && config.oauth == null) ||
+      ((config.apiKey != null || config.obo != null) && config.oauth == null) ||
       !hasRuntimeUrlPlaceholders(config)
     ) {
       return config;

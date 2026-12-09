@@ -18,6 +18,8 @@ export interface Dictation {
   transcribing: boolean;
   /** The composer is free, but a discarded external request still owns STT. */
   startDisabled: boolean;
+  /** Why the selected engine cannot record here, shown on the disabled mic. */
+  unavailable?: string | null;
   elapsed: number;
   start: () => void;
   /** Drop the take and restore whatever draft was there before. */
@@ -204,12 +206,8 @@ export default function useDictation({
       setSettling(false);
     }
   }, []);
-  const { isListening, isLoading, startRecording, stopRecording, abortRecording } = useSpeechToText(
-    setText,
-    onTranscriptionComplete,
-    onTranscriptionSettled,
-    autoSendText,
-  );
+  const { isListening, isLoading, startRecording, stopRecording, abortRecording, unavailable } =
+    useSpeechToText(setText, onTranscriptionComplete, onTranscriptionSettled, autoSendText);
 
   const active = isListening === true;
 
@@ -252,7 +250,7 @@ export default function useDictation({
   const [discarded, setDiscarded] = useState(false);
 
   const start = useCallback(() => {
-    if (disabled || isLoading === true || settling) {
+    if (disabled || unavailable != null || isLoading === true || settling) {
       /* Do not re-arm the canceled take before its late callback arrives. */
       return;
     }
@@ -265,7 +263,7 @@ export default function useDictation({
     setPendingSend(false);
     existingTextRef.current = getValues('text') || '';
     startRecording(takeId);
-  }, [disabled, getValues, isLoading, settling, startRecording]);
+  }, [disabled, getValues, isLoading, settling, startRecording, unavailable]);
 
   /* Only a running take can be stopped. The bar disables stop and send once a
      transcription is in flight, and this hook keeps the same boundary. */
@@ -334,6 +332,7 @@ export default function useDictation({
       active,
       transcribing: !discarded && (isLoading === true || settling),
       startDisabled: disabled || isLoading === true || settling,
+      unavailable,
       elapsed,
       start,
       cancel,
@@ -346,6 +345,7 @@ export default function useDictation({
       disabled,
       isLoading,
       settling,
+      unavailable,
       elapsed,
       start,
       cancel,

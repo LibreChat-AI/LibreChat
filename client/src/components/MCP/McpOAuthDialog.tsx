@@ -76,8 +76,10 @@ export default function McpOAuthDialog({
           {/* Auto-height reveal via grid-template-rows 0fr -> 1fr so the QR slides
            * open smoothly without a hardcoded height, matching MCPToolItem. */}
           <div
+            aria-hidden={!showQR || undefined}
+            inert={!showQR ? '' : undefined}
             className={cn(
-              'grid transition-all duration-(--resize-dur) ease-(--resize-ease) motion-reduce:transition-none',
+              'resize-rows grid motion-reduce:transition-none',
               showQR ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
             )}
           >

@@ -134,6 +134,7 @@ async function loadActionSets(query) {
  * @param {boolean} [params.unattended] - Nobody can follow a sign-in prompt for this run; refuse to ask for one.
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
+ * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
  */
@@ -151,6 +152,7 @@ async function createActionTool({
   unattended,
   useSSRFProtection = false,
   allowedAddresses,
+  maxResponseBytes,
   timeoutMs,
 }) {
   const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
@@ -375,6 +377,7 @@ async function createActionTool({
       }
 
       const response = await preparedExecutor.execute({
+        maxResponseBytes,
         ...ssrfAgents,
         timeout: timeoutMs,
         signal: config?.signal,

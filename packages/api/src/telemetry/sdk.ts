@@ -12,6 +12,7 @@ import type { NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import type { Span, Attributes } from '@opentelemetry/api';
 import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
+import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
 import { attachLogsTransport, detachLogsTransport } from './logs';
 import { registerShutdownTask } from '../app/shutdown';
@@ -425,6 +426,12 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 function markStarted(sdk: NodeSDK, config: TelemetryConfig): void {
   activeSdk = sdk;
   status = 'started';
+  if (
+    config.tracingEnabled &&
+    !process.env.OTEL_METRICS_EXPORTER?.split(',').some((v) => v.trim() === 'none')
+  ) {
+    startMemoryTelemetry();
+  }
   ensureShutdownTaskRegistered();
   if (config.logsEnabled) {
     attachLogsTransport(config);
@@ -493,6 +500,7 @@ async function performShutdownTelemetry(): Promise<void> {
   const sdk = activeSdk;
   try {
     await sdk.shutdown();
+    stopMemoryTelemetry();
     detachLogsTransport();
     activeSdk = undefined;
     status = 'stopped';
@@ -524,6 +532,7 @@ export async function resetTelemetryForTests(): Promise<void> {
       await Promise.resolve(activeSdk.shutdown()).catch(() => undefined);
     }
   } finally {
+    stopMemoryTelemetry();
     detachLogsTransport();
     activeSdk = undefined;
     pendingSdk = undefined;

@@ -4,6 +4,7 @@ import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { FileStorageDeletionObserver } from './dispatch';
 import type { FileDeleteStorage } from './operations';
 import { withFileDeletion, isDefinitiveFileStorageFailure } from './operations';
+import { assertRetainedFileCleanup } from './eligibility';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 const MISSING_STORAGE_CODES = new Set<string | number>([
@@ -103,12 +104,11 @@ export function createDeleteFileWithSecondaryStorage<
   return async (req, file, client) => {
     const hasCodeEnvRef =
       getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined).length > 0;
-    if (
-      (file.embedded === true || hasCodeEnvRef) &&
-      req.config?.fileConfig?.retainedFileCleanup !== true
-    ) {
-      throw new Error('Retained file cleanup requires upgraded readers');
-    }
+    assertRetainedFileCleanup(
+      file.embedded,
+      hasCodeEnvRef,
+      req.config?.fileConfig?.retainedFileCleanup,
+    );
     const deleteStorage = async (
       primaryDeleted: (confirmed?: boolean) => void,
       onOutcomeUnknown: () => void,

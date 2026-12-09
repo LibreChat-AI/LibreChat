@@ -4,6 +4,7 @@ import {
   EModelEndpoint,
   tModelSpecSchema,
   isRetiredEndpoint,
+  resolveLocalizedString,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -66,7 +67,7 @@ export function getModelSpecHandoffTargets(
     if (!spec) continue;
     targets.push({
       id,
-      name: spec.label || spec.name,
+      name: resolveLocalizedString(spec.label) || spec.name,
       provider: spec.preset.endpoint ?? '',
       model: spec.preset.model ?? null,
       avatar: spec.iconURL ? { filepath: spec.iconURL, source: 'local' } : null,
@@ -141,7 +142,7 @@ export async function loadModelSpecHandoff(
   );
   if (!agent) return null;
   agent.id = id;
-  agent.name = spec.label || spec.name;
+  agent.name = resolveLocalizedString(spec.label) || spec.name;
   // A target without a skills setting must not inherit the primary's skills badge.
   agent.skills_enabled ??= false;
   if (Array.isArray(spec.skills) && spec.skills.length > 0) delete agent.skills;

@@ -1,5 +1,6 @@
+import i18n from 'i18next';
 import type { ExtendedFile } from '~/common';
-import { hasIncompleteFiles, normalizeExportFilename } from './files';
+import { formatDate, hasIncompleteFiles, normalizeExportFilename } from './files';
 
 describe('hasIncompleteFiles', () => {
   const createFile = (file_id: string, progress: number): ExtendedFile => ({
@@ -58,5 +59,68 @@ describe('normalizeExportFilename', () => {
     for (const input of inputs) {
       expect(normalizeExportFilename(input)).not.toMatch(/\s/);
     }
+  });
+});
+
+describe('formatDate', () => {
+  const sampleDate = '2026-11-27T12:00:00.000Z';
+
+  it('returns empty string for empty or invalid date strings', () => {
+    expect(formatDate('')).toBe('');
+    expect(formatDate('not-a-date')).toBe('');
+  });
+
+  it('formats dates using an explicit locale for full and compact views', () => {
+    const expectedDeFull = new Intl.DateTimeFormat('de', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date(sampleDate));
+    const expectedFrFull = new Intl.DateTimeFormat('fr', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date(sampleDate));
+    const expectedDeCompact = new Intl.DateTimeFormat('de', {
+      month: 'numeric',
+      day: 'numeric',
+      year: '2-digit',
+    }).format(new Date(sampleDate));
+
+    expect(formatDate(sampleDate, false, 'de')).toBe(expectedDeFull);
+    expect(formatDate(sampleDate, false, 'fr')).toBe(expectedFrFull);
+    expect(formatDate(sampleDate, true, 'de')).toBe(expectedDeCompact);
+  });
+
+  it('uses active i18n language when no explicit locale is provided', () => {
+    const originalResolved = Object.getOwnPropertyDescriptor(i18n, 'resolvedLanguage');
+    Object.defineProperty(i18n, 'resolvedLanguage', {
+      value: 'de',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const expectedDe = new Intl.DateTimeFormat('de', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(new Date(sampleDate));
+      expect(formatDate(sampleDate)).toBe(expectedDe);
+    } finally {
+      if (originalResolved) {
+        Object.defineProperty(i18n, 'resolvedLanguage', originalResolved);
+      } else {
+        Reflect.deleteProperty(i18n, 'resolvedLanguage');
+      }
+    }
+  });
+
+  it('falls back cleanly when given an invalid locale tag', () => {
+    const expectedFallback = new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date(sampleDate));
+    expect(formatDate(sampleDate, false, 'not_a_valid_locale_tag!!!')).toBe(expectedFallback);
   });
 });

@@ -6,6 +6,7 @@ import type {
   TEphemeralAgent,
   ChatTransport,
   ChatTransportRequest,
+  LocalizedLocaleInput,
 } from 'librechat-data-provider';
 import type { NewConversationParams } from '@librechat/chat/react';
 import type { SetStateAction, Dispatch } from 'react';
@@ -99,6 +100,8 @@ export type ChatSettings = {
   resetVisibleArtifacts: () => void;
   /** Whether composer text and attachments are kept as drafts across navigation. */
   saveDrafts: boolean;
+  /** Resolved UI locale candidates for display-only localized config values. */
+  lang?: LocalizedLocaleInput;
   /** Whether new turns are sent as a temporary chat that the server does not retain. */
   isTemporary: boolean;
   /** Turns temporary chat on or off for the next conversation. */

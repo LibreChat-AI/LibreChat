@@ -34,6 +34,25 @@ class MockKeyv<T = string> {
   }
 }
 
+/**
+ * Runs the fake clock until `promise` settles. A flow is observed by a monitor that polls every
+ * two seconds, so a test that waits for one on real timers sleeps through the poll.
+ */
+async function untilSettled<T>(promise: Promise<T>): Promise<T> {
+  let settled = false;
+  const watched = promise.finally(() => {
+    settled = true;
+  });
+  watched.catch(() => undefined);
+  for (let step = 0; !settled; step++) {
+    if (step === 400) {
+      throw new Error('the promise did not settle within 100 s of fake time');
+    }
+    await jest.advanceTimersByTimeAsync(250);
+  }
+  return promise;
+}
+
 describe('FlowStateManager', () => {
   let flowManager: FlowStateManager<string>;
   let store: MockKeyv;
@@ -45,6 +64,7 @@ describe('FlowStateManager', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.clearAllMocks();
   });
 
@@ -261,6 +281,7 @@ describe('FlowStateManager', () => {
     });
 
     it('should handle concurrent flow creation and return same result', async () => {
+      jest.useFakeTimers();
       const flowId = 'test-flow';
       const type = 'test-type';
 
@@ -276,20 +297,23 @@ describe('FlowStateManager', () => {
       });
 
       // Both should resolve to the same result from the first handler
-      const [result1, result2] = await Promise.all([flow1Promise, flow2Promise]);
+      const [result1, result2] = await untilSettled(Promise.all([flow1Promise, flow2Promise]));
 
       expect(result1).toBe('result');
       expect(result2).toBe('result');
     });
 
     it('should return the externally completed result when handler loses completion race', async () => {
+      jest.useFakeTimers();
       const flowId = 'race-flow';
       const type = 'test-type';
 
-      const result = await flowManager.createFlowWithHandler(flowId, type, async () => {
-        await flowManager.completeFlow(flowId, type, 'fresh-result');
-        return 'stale-result';
-      });
+      const result = await untilSettled(
+        flowManager.createFlowWithHandler(flowId, type, async () => {
+          await flowManager.completeFlow(flowId, type, 'fresh-result');
+          return 'stale-result';
+        }),
+      );
 
       expect(result).toBe('fresh-result');
       await expect(flowManager.getFlowState(flowId, type)).resolves.toEqual(
@@ -301,18 +325,22 @@ describe('FlowStateManager', () => {
     });
 
     it('should return the externally completed result when handler loses failure race', async () => {
+      jest.useFakeTimers();
       const flowId = 'failure-race-flow';
       const type = 'test-type';
 
-      const result = await flowManager.createFlowWithHandler(flowId, type, async () => {
-        await flowManager.completeFlow(flowId, type, 'fresh-result');
-        throw new Error('stale failure');
-      });
+      const result = await untilSettled(
+        flowManager.createFlowWithHandler(flowId, type, async () => {
+          await flowManager.completeFlow(flowId, type, 'fresh-result');
+          throw new Error('stale failure');
+        }),
+      );
 
       expect(result).toBe('fresh-result');
     });
 
     it('should re-read completion that wins after its guarded failure write', async () => {
+      jest.useFakeTimers();
       const flowId = 'post-failure-race-flow';
       const type = 'test-type';
       const originalFail = flowManager.failFlowIfCurrent.bind(flowManager);
@@ -322,14 +350,17 @@ describe('FlowStateManager', () => {
         return failureResult;
       });
 
-      const result = await flowManager.createFlowWithHandler(flowId, type, async () => {
-        throw new Error('stale failure');
-      });
+      const result = await untilSettled(
+        flowManager.createFlowWithHandler(flowId, type, async () => {
+          throw new Error('stale failure');
+        }),
+      );
 
       expect(result).toBe('fresh-result');
     });
 
     it('should handle flow timeout correctly', async () => {
+      jest.useFakeTimers();
       const flowId = 'timeout-flow';
       const type = 'test-type';
 
@@ -341,10 +372,11 @@ describe('FlowStateManager', () => {
 
       const flowPromise = shortTtlManager.createFlow(flowId, type);
 
-      await expect(flowPromise).rejects.toThrow('test-type flow timed out');
+      await expect(untilSettled(flowPromise)).rejects.toThrow('test-type flow timed out');
     });
 
     it('should retain a terminal timeout for the remaining storage TTL', async () => {
+      jest.useFakeTimers();
       const flowId = 'retained-timeout-flow';
       const type = 'mcp_oauth';
       const shortTimeoutManager = new FlowStateManager(store as unknown as Keyv, {
@@ -354,7 +386,7 @@ describe('FlowStateManager', () => {
         ci: true,
       });
 
-      await expect(shortTimeoutManager.createFlow(flowId, type)).rejects.toThrow(
+      await expect(untilSettled(shortTimeoutManager.createFlow(flowId, type))).rejects.toThrow(
         'mcp_oauth flow timed out',
       );
 
@@ -368,6 +400,7 @@ describe('FlowStateManager', () => {
     });
 
     it('should maintain flow state consistency under high concurrency', async () => {
+      jest.useFakeTimers();
       const flowId = 'concurrent-flow';
       const type = 'test-type';
 
@@ -383,7 +416,7 @@ describe('FlowStateManager', () => {
       }
 
       // All operations should resolve to the same result
-      const results = await Promise.all(operations);
+      const results = await untilSettled(Promise.all(operations));
       const firstResult = results[0];
       results.forEach((result: string) => {
         expect(result).toBe(firstResult);
@@ -391,6 +424,7 @@ describe('FlowStateManager', () => {
     });
 
     it('should handle race conditions in flow completion', async () => {
+      jest.useFakeTimers();
       const flowId = 'test-flow';
       const type = 'test-type';
 
@@ -398,16 +432,17 @@ describe('FlowStateManager', () => {
       const flowPromise = flowManager.createFlow(flowId, type);
 
       // Increase delay to ensure flow is properly created
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       // Complete the flow
       await flowManager.completeFlow(flowId, type, 'result1');
 
-      const result = await flowPromise;
+      const result = await untilSettled(flowPromise);
       expect(result).toBe('result1');
     }, 15000);
 
     it('should handle concurrent flow monitoring', async () => {
+      jest.useFakeTimers();
       const flowId = 'test-flow';
       const type = 'test-type';
 
@@ -415,32 +450,34 @@ describe('FlowStateManager', () => {
       const flowPromise = flowManager.createFlow(flowId, type);
 
       // Increase delay
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       // Complete the flow
       await flowManager.completeFlow(flowId, type, 'success');
 
-      const result = await flowPromise;
+      const result = await untilSettled(flowPromise);
       expect(result).toBe('success');
     }, 15000);
 
     it('should handle concurrent success and failure attempts', async () => {
+      jest.useFakeTimers();
       const flowId = 'race-flow';
       const type = 'test-type';
 
       const flowPromise = flowManager.createFlow(flowId, type);
 
       // Increase delay
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       // Fail the flow
       await flowManager.failFlow(flowId, type, new Error('failure'));
 
-      await expect(flowPromise).rejects.toThrow('failure');
+      await expect(untilSettled(flowPromise)).rejects.toThrow('failure');
       await expect(flowManager.getFlowState(flowId, type)).resolves.toBeUndefined();
     }, 15000);
 
     it('should retain configured failed flow types for status polling', async () => {
+      jest.useFakeTimers();
       const flowId = 'retained-failure-flow';
       const type = 'mcp_oauth';
       const retainedManager = new FlowStateManager(store as unknown as Keyv, {
@@ -450,10 +487,10 @@ describe('FlowStateManager', () => {
       });
       const flowPromise = retainedManager.createFlow(flowId, type);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       await retainedManager.failFlow(flowId, type, new Error('provider rejected request'));
 
-      await expect(flowPromise).rejects.toThrow('provider rejected request');
+      await expect(untilSettled(flowPromise)).rejects.toThrow('provider rejected request');
       await expect(retainedManager.getFlowState(flowId, type)).resolves.toEqual(
         expect.objectContaining({ status: 'FAILED', error: 'provider rejected request' }),
       );
@@ -511,6 +548,7 @@ describe('FlowStateManager', () => {
     });
 
     it('allows createFlow to find and monitor the pre-stored state', async () => {
+      jest.useFakeTimers();
       // initFlow stores the PENDING state
       await flowManager.initFlow(flowId, type, { preStored: true });
 
@@ -518,10 +556,10 @@ describe('FlowStateManager', () => {
       const flowPromise = flowManager.createFlow(flowId, type);
 
       // Complete the flow so the monitor resolves
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
       await flowManager.completeFlow(flowId, type, 'success');
 
-      const result = await flowPromise;
+      const result = await untilSettled(flowPromise);
       expect(result).toBe('success');
     }, 15000);
 
@@ -545,8 +583,9 @@ describe('FlowStateManager', () => {
   });
 
   it('does not recreate a missing flow when monitoring a published attempt', async () => {
+    jest.useFakeTimers();
     await expect(
-      flowManager.createFlow('deleted-oauth-flow', 'mcp_oauth', {}, undefined, false),
+      untilSettled(flowManager.createFlow('deleted-oauth-flow', 'mcp_oauth', {}, undefined, false)),
     ).rejects.toThrow('mcp_oauth flow not found');
     await expect(
       flowManager.getFlowState('deleted-oauth-flow', 'mcp_oauth'),
@@ -600,6 +639,7 @@ describe('FlowStateManager', () => {
     let tokenStore: MockKeyv<TokenResult>;
 
     beforeEach(() => {
+      jest.useFakeTimers();
       tokenStore = new MockKeyv<TokenResult>();
       tokenFlowManager = new FlowStateManager(tokenStore as unknown as Keyv, {
         ttl: 30000,
@@ -608,6 +648,7 @@ describe('FlowStateManager', () => {
     });
 
     it('serves a completed result without waiting on the monitor interval', async () => {
+      jest.useRealTimers();
       const completedResult: TokenResult = {
         access_token: 'cached_token',
         refresh_token: 'refresh_token',
@@ -645,7 +686,7 @@ describe('FlowStateManager', () => {
       const handlerSpy = jest.fn().mockResolvedValue(freshResult);
 
       await expect(
-        tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy),
+        untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy)),
       ).resolves.toEqual(freshResult);
 
       expect(handlerSpy).toHaveBeenCalledTimes(1);
@@ -655,6 +696,7 @@ describe('FlowStateManager', () => {
     });
 
     it('still reports a retained failure to a later attempt', async () => {
+      jest.useFakeTimers();
       const retainingManager = new FlowStateManager<TokenResult>(tokenStore as unknown as Keyv, {
         ttl: 30000,
         retainedFailureTypes: [type],
@@ -671,13 +713,14 @@ describe('FlowStateManager', () => {
       const handlerSpy = jest.fn();
 
       await expect(
-        retainingManager.createFlowWithHandler(flowId, type, handlerSpy),
+        untilSettled(retainingManager.createFlowWithHandler(flowId, type, handlerSpy)),
       ).rejects.toThrow('earlier attempt failed');
 
       expect(handlerSpy).not.toHaveBeenCalled();
     }, 15000);
 
     it('rejects with FlowStateNotFoundError when the pending flow it joined disappears', async () => {
+      jest.useFakeTimers();
       await tokenStore.set(flowKey, {
         type,
         status: 'PENDING',
@@ -687,10 +730,10 @@ describe('FlowStateManager', () => {
       const handlerSpy = jest.fn();
 
       const joined = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await jest.advanceTimersByTimeAsync(300);
       await tokenFlowManager.deleteFlow(flowId, type);
 
-      await expect(joined).rejects.toBeInstanceOf(FlowStateNotFoundError);
+      await expect(untilSettled(joined)).rejects.toBeInstanceOf(FlowStateNotFoundError);
       await expect(joined).rejects.toThrow('mcp_get_tokens Flow state not found');
       expect(handlerSpy).not.toHaveBeenCalled();
     }, 15000);
@@ -716,6 +759,7 @@ describe('FlowStateManager', () => {
     });
 
     it('leaves the shared flow in place when a joiner aborts', async () => {
+      jest.useFakeTimers();
       await tokenStore.set(flowKey, {
         type,
         status: 'PENDING',
@@ -729,10 +773,10 @@ describe('FlowStateManager', () => {
         jest.fn(),
         controller.signal,
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await jest.advanceTimersByTimeAsync(50);
       controller.abort();
 
-      await expect(joiner).rejects.toThrow('mcp_get_tokens flow aborted');
+      await expect(untilSettled(joiner)).rejects.toThrow('mcp_get_tokens flow aborted');
       await expect(tokenFlowManager.getFlowState(flowId, type)).resolves.toEqual(
         expect.objectContaining({ status: 'PENDING' }),
       );
@@ -740,7 +784,7 @@ describe('FlowStateManager', () => {
       const settled: TokenResult = { access_token: 'settled_token', refresh_token: 'refresh' };
       const otherWaiter = tokenFlowManager.createFlowWithHandler(flowId, type, jest.fn());
       await tokenFlowManager.completeFlow(flowId, type, settled);
-      await expect(otherWaiter).resolves.toEqual(settled);
+      await expect(untilSettled(otherWaiter)).resolves.toEqual(settled);
     }, 15000);
 
     it('should execute handler when existing flow has expired token', async () => {
@@ -767,7 +811,9 @@ describe('FlowStateManager', () => {
       };
       const handlerSpy = jest.fn().mockResolvedValue(newTokenResult);
 
-      const result = await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+      const result = await untilSettled(
+        tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy),
+      );
 
       // Handler should be called because token is expired
       expect(handlerSpy).toHaveBeenCalled();
@@ -800,7 +846,7 @@ describe('FlowStateManager', () => {
       const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
       // Complete the monitored flow
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       const result = await resultPromise;
 
@@ -835,7 +881,7 @@ describe('FlowStateManager', () => {
       const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
       // Wait for flow monitoring
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       const result = await resultPromise;
 
@@ -870,7 +916,7 @@ describe('FlowStateManager', () => {
       const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
       // Wait for flow monitoring
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       const result = await resultPromise;
 
@@ -903,7 +949,9 @@ describe('FlowStateManager', () => {
       };
       const handlerSpy = jest.fn().mockResolvedValue(newTokenResult);
 
-      const result = await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+      const result = await untilSettled(
+        tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy),
+      );
 
       // Handler SHOULD be called - token in seconds format is expired
       expect(handlerSpy).toHaveBeenCalled();
@@ -935,7 +983,7 @@ describe('FlowStateManager', () => {
 
       const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await jest.advanceTimersByTimeAsync(500);
 
       const result = await resultPromise;
 
@@ -961,6 +1009,7 @@ describe('FlowStateManager', () => {
     let tokenStore: MockKeyv<TokenResult>;
 
     beforeEach(() => {
+      jest.useFakeTimers();
       tokenStore = new MockKeyv<TokenResult>();
       tokenFlowManager = new FlowStateManager(tokenStore as unknown as Keyv, {
         ttl: 30000,
@@ -984,7 +1033,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1004,7 +1053,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1024,7 +1073,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1046,7 +1095,7 @@ describe('FlowStateManager', () => {
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
         const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await jest.advanceTimersByTimeAsync(500);
         await resultPromise;
 
         expect(handlerSpy).not.toHaveBeenCalled();
@@ -1069,7 +1118,7 @@ describe('FlowStateManager', () => {
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
         const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await jest.advanceTimersByTimeAsync(500);
         await resultPromise;
 
         expect(handlerSpy).not.toHaveBeenCalled();
@@ -1092,7 +1141,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1112,7 +1161,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1132,7 +1181,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1152,7 +1201,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1174,7 +1223,7 @@ describe('FlowStateManager', () => {
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
         const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await jest.advanceTimersByTimeAsync(500);
         await resultPromise;
 
         expect(handlerSpy).not.toHaveBeenCalled();
@@ -1199,7 +1248,7 @@ describe('FlowStateManager', () => {
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 7200000 });
         const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await jest.advanceTimersByTimeAsync(500);
         await resultPromise;
 
         expect(handlerSpy).not.toHaveBeenCalled();
@@ -1221,7 +1270,7 @@ describe('FlowStateManager', () => {
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 7200000 });
         const resultPromise = tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await jest.advanceTimersByTimeAsync(500);
         await resultPromise;
 
         expect(handlerSpy).not.toHaveBeenCalled();
@@ -1241,7 +1290,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1260,7 +1309,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1300,7 +1349,7 @@ describe('FlowStateManager', () => {
         const handlerSpy = jest
           .fn()
           .mockResolvedValue({ access_token: 'new', expires_at: Date.now() + 3600000 });
-        await tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy);
+        await untilSettled(tokenFlowManager.createFlowWithHandler(flowId, type, handlerSpy));
 
         expect(handlerSpy).toHaveBeenCalled();
       });
@@ -1327,22 +1376,27 @@ describe('FlowStateManager', () => {
       });
 
     it('runs one handler when concurrent attempts replace a failure from the same millisecond', async () => {
+      jest.useFakeTimers();
       const flowId = 'claimed-after-failure';
       /** A replacement created in the same millisecond as the failure shares its `createdAt`. */
       const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
       try {
         await expect(
-          claimingManager.createFlowWithHandler(flowId, type, async () => {
-            throw new Error('earlier attempt failed');
-          }),
+          untilSettled(
+            claimingManager.createFlowWithHandler(flowId, type, async () => {
+              throw new Error('earlier attempt failed');
+            }),
+          ),
         ).rejects.toThrow('earlier attempt failed');
         const first = slowHandler('first');
         const second = slowHandler('second');
 
-        const results = await Promise.all([
-          claimingManager.createFlowWithHandler(flowId, type, first),
-          claimingManager.createFlowWithHandler(flowId, type, second),
-        ]);
+        const results = await untilSettled(
+          Promise.all([
+            claimingManager.createFlowWithHandler(flowId, type, first),
+            claimingManager.createFlowWithHandler(flowId, type, second),
+          ]),
+        );
 
         expect(new Set(results).size).toBe(1);
         expect(first.mock.calls.length + second.mock.calls.length).toBe(1);
@@ -1352,14 +1406,17 @@ describe('FlowStateManager', () => {
     }, 15000);
 
     it('runs one handler when concurrent attempts create the same absent flow', async () => {
+      jest.useFakeTimers();
       const flowId = 'claimed-when-absent';
       const first = slowHandler('first');
       const second = slowHandler('second');
 
-      const results = await Promise.all([
-        claimingManager.createFlowWithHandler(flowId, type, first),
-        claimingManager.createFlowWithHandler(flowId, type, second),
-      ]);
+      const results = await untilSettled(
+        Promise.all([
+          claimingManager.createFlowWithHandler(flowId, type, first),
+          claimingManager.createFlowWithHandler(flowId, type, second),
+        ]),
+      );
 
       expect(new Set(results).size).toBe(1);
       expect(first.mock.calls.length + second.mock.calls.length).toBe(1);

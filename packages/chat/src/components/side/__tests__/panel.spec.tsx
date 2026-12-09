@@ -443,6 +443,39 @@ describe('SideChatPanel', () => {
     ]);
   });
 
+  it('offers no stop, and no send, while a turn that is over is read back', async () => {
+    const loadMessages = jest.fn(async () => [user, reply('response-1', 'It shipped.')]);
+    const { sendMessages, abort, store } = setup({ loadMessages });
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    const stored = [user, reply('response-1', 'It shipped.'), reply('response-2', 'Answered.')];
+    let land: (messages: TMessage[]) => void = () => undefined;
+    loadMessages.mockReturnValue(
+      new Promise<TMessage[]>((resolve) => {
+        land = resolve;
+      }),
+    );
+    /** The server had already run the turn, so its end is read back. */
+    sendMessages.mockResolvedValueOnce({
+      status: 'settled',
+      conversationId,
+      generationProtocolVersion: 2,
+    });
+    fireEvent.change(field(), { target: { value: 'What changed?' } });
+    fireEvent.click(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(loadMessages).toHaveBeenCalledTimes(2));
+    await settle();
+
+    expect(store.get(stopRequestedByConvoId(conversationId))).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop generating' })).not.toBeInTheDocument();
+    fireEvent.change(field(), { target: { value: 'Too soon' } });
+    expect(screen.getByTestId('composer-send-button')).toBeDisabled();
+    expect(abort).not.toHaveBeenCalled();
+
+    await act(async () => land(stored));
+    await waitFor(() => expect(screen.getByTestId('composer-send-button')).toBeEnabled());
+    expect(sendMessages).toHaveBeenCalledTimes(1);
+  });
+
   describe('with a queue of the reader’s behind a run', () => {
     const queued: QueuedMessage = { id: 'queued-1', text: 'And then?', createdAt: 1 };
     /** Sends a turn from the field and returns the message the server would store for it. */

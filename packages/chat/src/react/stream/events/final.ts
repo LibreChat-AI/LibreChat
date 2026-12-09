@@ -165,6 +165,16 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           return;
         }
 
+        if (
+          drafts.settleApproval &&
+          !isTemporary &&
+          isAddedRequest !== true &&
+          isInitialNewConversationSubmission(submission) &&
+          serverConversation?.lastResponseMessageId != null &&
+          serverConversation.lastResponseMessageId === responseMessage?.messageId
+        ) {
+          drafts.settleApproval(submission, serverConversation);
+        }
         if (serverConversation?.isTemporary === true && conversation.conversationId) {
           conversations.remove(conversation.conversationId);
         }

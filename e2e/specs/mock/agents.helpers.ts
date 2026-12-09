@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import type { AgentSubagentsConfig, GraphEdge } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, fetchJson, getAccessToken, requestJson } from './helpers';
+import { readDetachedSubagentSettlement } from './db';
 
 export const AGENT_EDIT_PERMISSION = 2;
 
@@ -169,11 +170,14 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
   await form.locator('label[for="provider"] + button').click();
   await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
 
-  await form.getByRole('combobox', { name: 'Provider' }).click();
+  /** One selector lists each provider with its models, the one the chat header uses. */
+  await form.locator('#provider').click();
   await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
-
-  await form.getByRole('combobox', { name: 'Model' }).click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].model, exact: true }).click();
+  /** A model kept from an earlier pick is announced as selected, so its name carries that. */
+  await page
+    .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })
+    .click();
+  await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
 
   if (clickBackToBuilder) {
     await form.getByRole('button', { name: 'Back to builder' }).click();
@@ -215,4 +219,90 @@ export async function selectAgent(page: Page, name: string): Promise<void> {
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
   await form.getByRole('button', { name: 'Select Agent' }).click();
+}
+
+/** Extracts the active conversation id from a `/c/<id>` page URL, or `null` on `/c/new`. */
+export function conversationIdFromUrl(page: Page): string | null {
+  const match = /^\/c\/([^/?#]+)$/.exec(new URL(page.url()).pathname);
+  if (!match || match[1] === 'new') {
+    return null;
+  }
+  return decodeURIComponent(match[1]);
+}
+
+/** Waits for the browser URL to settle on `/c/<id>` and returns the decoded conversation id. */
+export async function waitForConversationId(page: Page, timeout = 15_000): Promise<string> {
+  await expect(page).toHaveURL(/\/c\/(?!new(?:[/?#]|$))[^/?#]+/, { timeout });
+  const conversationId = conversationIdFromUrl(page);
+  expect(conversationId).not.toBeNull();
+  return conversationId!;
+}
+
+/**
+ * Waits until detached subagent child threads for `parentConversationId`, their
+ * completion wake-up trigger deliveries, and any resulting active generations
+ * have all settled so background MongoDB writes cannot race with subsequent
+ * assertions or later specs sharing the database.
+ */
+export async function waitForDetachedSubagentsToSettle(
+  page: Page,
+  parentConversationId: string | null | undefined,
+  options: { expectedChildren?: number; token?: string; timeout?: number } = {},
+): Promise<void> {
+  if (!parentConversationId) {
+    return;
+  }
+
+  const { expectedChildren = 0, timeout = 60_000 } = options;
+  const token = options.token ?? (await getAccessToken(page));
+
+  await expect
+    .poll(
+      async () => {
+        const settlement = await readDetachedSubagentSettlement(parentConversationId);
+        const childrenReady = settlement.childConversationIds.length >= expectedChildren;
+        if (
+          !childrenReady ||
+          settlement.activeLeaseCount > 0 ||
+          settlement.pendingDeliveryCount > 0
+        ) {
+          return {
+            childrenReady,
+            activeLeaseCount: settlement.activeLeaseCount,
+            pendingDeliveryCount: settlement.pendingDeliveryCount,
+            activeTrackedCount: -1,
+          };
+        }
+
+        // Check active generations after terminal trigger delivery state so a wake-up
+        // run started right before `succeeded` cannot slip past an earlier active check.
+        const active = await fetchJson<{ activeJobIds?: string[] }>(
+          page,
+          '/api/agents/chat/active',
+          token,
+        );
+        const trackedIds = new Set([parentConversationId, ...settlement.childConversationIds]);
+        const activeTrackedCount = (active.activeJobIds ?? []).filter((id) =>
+          trackedIds.has(id),
+        ).length;
+
+        return {
+          childrenReady,
+          activeLeaseCount: settlement.activeLeaseCount,
+          pendingDeliveryCount: settlement.pendingDeliveryCount,
+          activeTrackedCount,
+        };
+      },
+      {
+        message: `Expected detached subagents and wake-up turns for ${parentConversationId} to settle`,
+        timeout,
+        intervals: [250, 500, 1000],
+      },
+    )
+    .toEqual({
+      childrenReady: true,
+      activeLeaseCount: 0,
+      pendingDeliveryCount: 0,
+      activeTrackedCount: 0,
+    });
 }

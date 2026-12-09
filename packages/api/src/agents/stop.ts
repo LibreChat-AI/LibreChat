@@ -1,14 +1,23 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
+import type {
+  ConversationMethods,
+  MessageMethods,
+  FixedScheduleStopTarget,
+} from '@librechat/data-schemas';
 import type { TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
-import type { MessageMethods } from '@librechat/data-schemas';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
-import type { ReplyConversationStore } from '~/conversations/announce';
+import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+import type { ConversationWriteContext } from '~/conversations/save';
 import type { AbortResult } from '~/stream/interfaces/IJobStore';
+import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
 import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/resume';
+import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
+import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
+import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
 import { resolveAbortedTurnPersistence } from './compaction';
@@ -29,6 +38,8 @@ export interface StopGenerationInput {
   user: StopUser;
   /** The epoch the caller expects to stop; a different live epoch is `run_replaced`. */
   generationCreatedAt?: number;
+  /** Server-resolved private identity. Never constructed from public abort parameters. */
+  privateTarget?: FixedScheduleStopTarget;
   /** The agents endpoint config: tool approval decides checkpoint pruning, `checkpointer`
    *  where the paused checkpoint lives. */
   agents?: {
@@ -41,14 +52,19 @@ export interface StopGenerationInput {
 }
 
 export interface StopGenerationDeps {
-  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'abortJob'>;
+  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'abortJob'> &
+    Partial<Pick<typeof GenerationJobManager, 'waitForPrivateStopDrain'>>;
   messages: Pick<
     MessageMethods,
     'saveMessage' | 'getPersistedPrivateTextId' | 'getPrivateMessageTexts'
   > & {
     getMessages: Parameters<typeof resolveAbortedTurnPersistence>[2]['getMessages'];
   };
-  saveConvo: ReplyConversationStore['saveConvo'];
+  getConvo: ConversationMethods['getConvo'];
+  saveConvo: ConversationMethods['saveConvo'];
+  restoreEventProject: (
+    job: Parameters<typeof restoreEventProject>[0],
+  ) => ReturnType<typeof restoreEventProject>;
   /** The paused-checkpoint store: snapshot a legacy namespace's ids, then prune it. */
   checkpoints: {
     capture: typeof captureAgentCheckpointGeneration;
@@ -56,8 +72,14 @@ export interface StopGenerationDeps {
   };
   schedules: Pick<
     SchedulesService,
-    'beginScheduledStop' | 'acknowledgeScheduledStopPersistence' | 'recordScheduleOutcome'
-  >;
+    | 'beginScheduledStop'
+    | 'acknowledgeScheduledStopPersistence'
+    | 'recordScheduleOutcome'
+    | 'beginFixedScheduleStop'
+    | 'bindFixedScheduleStop'
+    | 'acknowledgeFixedScheduleStop'
+  > &
+    Partial<Pick<SchedulesService, 'releaseFixedScheduleStop'>>;
 }
 
 export type StopGenerationResult =
@@ -190,7 +212,7 @@ export async function stopGeneration(
   input: StopGenerationInput,
   deps: StopGenerationDeps,
 ): Promise<StopGenerationResult> {
-  const { streamId, job, user, generationCreatedAt, agents } = input;
+  const { streamId, job, user, generationCreatedAt, agents, privateTarget } = input;
   if (!canStopGeneration(job, user)) {
     logger.warn(`[AgentStream] Unauthorized abort attempt for ${streamId} by user ${user.id}`);
     return { ok: false, error: { code: 'unauthorized' } };
@@ -206,6 +228,7 @@ export async function stopGeneration(
   // (not after) means the LIVE client gets the question too, not just the saved message.
   const initialResolvedAskUserQuestions = job.metadata?.resolvedAskUserQuestions;
   const shouldPruneCheckpoint =
+    privateTarget != null ||
     isHITLEnabled(agents?.toolApproval) ||
     job.metadata?.pendingAction != null ||
     (initialResolvedAskUserQuestions?.length ?? 0) > 0;
@@ -230,8 +253,17 @@ export async function stopGeneration(
   const stopScheduleId = job.metadata?.scheduleId;
   const stopScheduledFor = job.metadata?.scheduledFor;
   const isScheduledStop = stopScheduleId != null && stopScheduledFor != null;
+  const fixed = fixedGeneration(job.metadata, job.createdAt);
+  // A paused Stop must win Mongo admission before an approval can claim it. A
+  // running Stop stamps only after winning the job CAS, so it cannot block a re-pause.
+  let attempt =
+    fixed &&
+    (!privateTarget || privateTarget.actionId
+      ? await deps.schedules.beginFixedScheduleStop(privateTarget ?? fixed)
+      : undefined);
+  if (attempt === false) return { ok: false, error: { code: 'stop_in_progress' } };
   let scheduledStopStamped = false;
-  if (isScheduledStop) {
+  if (!fixed && isScheduledStop) {
     const stopStamp = await deps.schedules.beginScheduledStop({
       scheduleId: stopScheduleId,
       scheduledFor: stopScheduledFor,
@@ -242,8 +274,13 @@ export async function stopGeneration(
     scheduledStopStamped = stopStamp === true;
   }
 
+  let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
+    ...(privateTarget && {
+      expectedProviderExecutionId: privateTarget.providerExecutionId,
+      expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
+    }),
     transformAbortContent: (content, abortJobData) => {
       if (!Array.isArray(content)) {
         return content;
@@ -272,14 +309,56 @@ export async function stopGeneration(
      * That frame can immediately drain a queued follow-up, whose parent must already exist
      * and whose graph must not see a stale HITL checkpoint. Throwing makes the manager
      * publish a conservative reconciliation frame instead of an unsafe normal FINAL. */
-    beforePublish: (pending) =>
-      persistStoppedTurn(pending, {
-        input,
-        deps,
-        shouldPruneCheckpoint,
-        checkpointNamespace,
-        checkpointGeneration,
-      }),
+    beforePublish: async (pending) => {
+      const save = () =>
+        persistFixedOccurrence(
+          pending.jobData ?? undefined,
+          user.id,
+          fixed?.conversationId ?? streamId,
+          () =>
+            withGenerationWrites(() => {
+              const job = pending.jobData;
+              if (job?.providerWritesFenced) {
+                bindGenerationWrites(
+                  {
+                    user: job.userId,
+                    tenantId: job.tenantId,
+                    conversationId: job.conversationId ?? streamId,
+                  },
+                  job.providerWriteEpoch ?? generationWriteEpoch(job.createdAt),
+                );
+              }
+              return persistStoppedTurn(pending, {
+                input,
+                deps,
+                shouldPruneCheckpoint,
+                checkpointNamespace,
+                checkpointGeneration,
+              });
+            }),
+        );
+      if (!fixed) return save();
+      if (privateTarget && !attempt) {
+        attempt = await deps.schedules.beginFixedScheduleStop(privateTarget);
+        if (!attempt) throw new Error('Fixed schedule Stop claim changed');
+      }
+      if (!attempt) return save();
+      const providerExecutionId = pending.jobData?.providerExecutionId;
+      if (
+        pending.jobData?.createdAt !== fixed.createdAt ||
+        pending.jobData.fixedScheduleToken !== job.metadata?.fixedScheduleToken ||
+        !providerExecutionId ||
+        !(await deps.schedules.bindFixedScheduleStop({ ...fixed, attempt, providerExecutionId }))
+      )
+        throw new Error('Fixed schedule Stop generation changed');
+      if (privateTarget) {
+        if (!deps.jobs.waitForPrivateStopDrain)
+          throw new Error('Private Stop drain is unavailable');
+        await deps.jobs.waitForPrivateStopDrain(streamId, fixed.createdAt, providerExecutionId);
+      }
+      await save();
+      fixedPersisted = true;
+    },
   });
 
   // The abort did not land (replaced/still-active/already-settled), so no persistence is in
@@ -293,6 +372,9 @@ export async function stopGeneration(
       scheduledFor: stopScheduledFor,
     });
     scheduledStopStamped = false;
+  }
+  if (privateTarget && attempt && !abortResult.success) {
+    await deps.schedules.releaseFixedScheduleStop?.({ ...privateTarget, attempt });
   }
   if (abortResult.failureReason === 'generation_replaced') {
     return { ok: false, error: { code: 'run_replaced' } };
@@ -357,12 +439,36 @@ export async function stopGeneration(
     });
   }
 
+  const providerExecutionId = abortResult.jobData?.providerExecutionId;
+  const fixedAcknowledged =
+    fixed && attempt && providerExecutionId && fixedPersisted && !abortResult.persistenceFailed
+      ? await deps.schedules.acknowledgeFixedScheduleStop({
+          ...fixed,
+          attempt,
+          providerExecutionId,
+        })
+      : false;
+  let fixedSettled = false;
+  if (fixed && fixedAcknowledged) {
+    fixedSettled = await deps.schedules.recordScheduleOutcome({
+      scheduleId: fixed.scheduleId,
+      scheduledFor: fixed.scheduledFor,
+      streamId,
+      jobCreatedAt: fixed.createdAt,
+      ...(streamId !== fixed.conversationId && { providerExecutionId }),
+      status: 'interrupted',
+      conversationId: fixed.conversationId,
+      error: 'Scheduled run was stopped',
+    });
+  }
+
   // A paused generation has no live provider owner left to report the stop. Persist its
   // scheduled occurrence here, after abortJob's required partial response/checkpoint work
   // AND its acknowledgement above, while running generations continue to settle from
   // their owning request/resume controller. A failed persistence skips settlement so the
   // incomplete run is not terminalized.
   if (
+    !fixed &&
     job.status === 'requires_action' &&
     job.metadata?.scheduleId &&
     !abortResult.persistenceFailed
@@ -383,10 +489,51 @@ export async function stopGeneration(
     ok: true,
     value: {
       streamId,
-      persistenceFailed: abortResult.persistenceFailed === true,
+      persistenceFailed:
+        abortResult.persistenceFailed === true ||
+        (fixed != null && !fixedAcknowledged) ||
+        (privateTarget != null && !fixedSettled),
       ...(abortResult.pendingSteers != null && { pendingSteers: abortResult.pendingSteers }),
     },
   };
+}
+
+/** A subscription Stop may insert only through the original, still-current fire's fence. */
+async function ensureStoppedEventConversation(
+  job: SerializableJobData,
+  ctx: ConversationWriteContext,
+  deps: StopGenerationDeps,
+): Promise<void> {
+  const { conversationId } = job;
+  if (conversationId == null || conversationId === '') {
+    throw new Error('Event automation conversation unavailable');
+  }
+  if (await deps.getConvo(ctx.userId, conversationId)) return;
+  const initialProject = deps.restoreEventProject(job);
+  if (initialProject == null || job.compact === true) {
+    // A job without an authorized insert intent (including a legacy job) can only update.
+    throw new Error('Event automation conversation unavailable');
+  }
+  const runtime = job.mcpRequestBody;
+  const conversation = await deps.saveConvo(
+    { ...ctx, initialProject },
+    {
+      conversationId,
+      endpoint: job.endpoint,
+      model: job.model,
+      agent_id: job.agent_id,
+      codeEnvironmentMode: runtime?.codeEnvironmentMode,
+      codeWorkspaces: runtime?.codeWorkspaces,
+    },
+    {
+      context: `${CONTEXT} - abort event conversation`,
+      appendMessageIds: [],
+      initialAgentId: job.agent_id,
+    },
+  );
+  if (conversation == null || !('conversationId' in conversation)) {
+    throw new Error('Event automation conversation could not be persisted');
+  }
 }
 
 /** The required durable work of a stopped turn, run inside `abortJob` before the FINAL. */
@@ -421,15 +568,33 @@ async function persistStoppedTurn(
   });
   persistenceErrors.push(...plan.persistenceErrors);
 
-  if (jobData?.userMessage?.messageId && jobData?.responseMessageId && plan.writeResponseRow) {
-    const messageContext = {
-      messageHistoryRevision: jobData.messageHistoryRevision,
-      userId: user.id,
-      // Source from the job: the stop request does not carry the original temporary flag.
-      isTemporary: jobData.isTemporary ?? input.isTemporary,
-      expiredAt: jobData.retentionExpiresAt ? new Date(jobData.retentionExpiresAt) : undefined,
-      interfaceConfig: input.interfaceConfig,
-    } as Parameters<MessageMethods['saveMessage']>[0];
+  const messageContext = {
+    messageHistoryRevision: jobData?.messageHistoryRevision,
+    userId: user.id,
+    // Source from the job: the stop request does not carry the original temporary flag.
+    isTemporary: jobData?.isTemporary ?? input.isTemporary,
+    expiredAt: jobData?.retentionExpiresAt ? new Date(jobData?.retentionExpiresAt) : undefined,
+    interfaceConfig: input.interfaceConfig,
+  } satisfies ConversationWriteContext;
+  const needsParent =
+    jobData != null &&
+    isListedChatJob(jobData) &&
+    (jobData.trigger?.subject?.kind === 'subscription' || jobData.eventProject != null);
+  let canWrite = Boolean(
+    jobData?.userMessage?.messageId && jobData.responseMessageId && plan.writeResponseRow,
+  );
+  if (canWrite && needsParent) {
+    try {
+      if (jobData.userId !== user.id || (jobData.tenantId ?? null) !== (user.tenantId ?? null)) {
+        throw new Error('Event automation stop identity mismatch');
+      }
+      await ensureStoppedEventConversation(jobData, messageContext, deps);
+    } catch (error) {
+      persistenceErrors.push(error);
+      canWrite = false;
+    }
+  }
+  if (canWrite && jobData?.userMessage && jobData.responseMessageId) {
     const requestMessage = {
       ...jobData.userMessage,
       conversationId: jobData.conversationId,
@@ -449,6 +614,7 @@ async function persistStoppedTurn(
       iconURL: jobData.iconURL,
       model: jobData.model,
       unfinished: plan.responseUnfinished,
+      ...partialAssistantFields(jobData),
       error: false,
       isCreatedByUser: false,
       ...(Array.isArray(jobData.userSubmittedPaths) &&
@@ -509,7 +675,7 @@ async function persistStoppedTurn(
          stamp, so this is the only place a stopped turn's reply reaches the unseen-reply
          indicator. The two rows just written are handed over directly so the conversation
          write does not reload the message list between Stop and the FINAL event. */
-      await announceStoppedReply({ saveConvo: deps.saveConvo }, {
+      const announced = await announceStoppedReply({ saveConvo: deps.saveConvo }, {
         ctx: messageContext,
         conversationId: jobData.conversationId,
         endpoint: jobData.endpoint,
@@ -521,8 +687,12 @@ async function persistStoppedTurn(
         },
         finalEvent: pending.finalEvent,
         appendMessageIds: [persistedRequestId, persistedResponse._id],
+        noUpsert: needsParent || jobData.fixedScheduleToken != null,
         context: `${CONTEXT} - abort reply stamp`,
       } as Parameters<typeof announceStoppedReply>[1]);
+      if ((needsParent || jobData.fixedScheduleToken != null) && !announced) {
+        throw new Error('Stopped messages could not be recorded on the conversation');
+      }
     } catch (error) {
       persistenceErrors.push(error);
     }
@@ -534,7 +704,7 @@ async function persistStoppedTurn(
   if (shouldPruneCheckpoint) {
     try {
       await deps.checkpoints.remove(
-        streamId,
+        jobData?.fixedScheduleToken ? (jobData.conversationId ?? streamId) : streamId,
         agents?.checkpointer,
         checkpointGeneration,
         checkpointNamespace !== ''

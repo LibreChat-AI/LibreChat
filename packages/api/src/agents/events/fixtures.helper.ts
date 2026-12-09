@@ -280,6 +280,16 @@ export function issue(number = 57): Payload {
   };
 }
 
+/** `X-GitHub-Event: issue_comment`, action `created`, on an issue. */
+export function plainIssueCommentCreated(): Payload {
+  const body = issueCommentCreated();
+  body.issue = issue();
+  set(body, 'comment.created_at', '2026-11-21T10:00:00Z');
+  set(body, 'comment.updated_at', '2026-11-21T10:00:00Z');
+  set(body, 'comment.issue_url', `${API}/repos/example-org/widgets/issues/57`);
+  return set(body, 'comment.html_url', `${HOST}/example-org/widgets/issues/57#issuecomment-3300`);
+}
+
 /** `X-GitHub-Event: issues`, action `opened`, by the issue's own author. */
 export function issueOpened(): Payload {
   return { ...envelope('opened', user()), issue: issue() };

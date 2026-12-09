@@ -30,6 +30,26 @@ import {
 import { createDualMessageContent, withEditedPart } from '../content';
 import { partitionComposerFiles } from '../files';
 
+/**
+ * Prompt prefix as sent in the request payload. With `stableContext` the Agents route
+ * receives the template and resolves it against the conversation start, so the text is
+ * the same on every turn; otherwise the browser resolves it.
+ */
+export function resolvePayloadPromptPrefix({
+  promptPrefix,
+  user,
+  stableContext,
+}: {
+  promptPrefix: string;
+  user?: TUser | null;
+  stableContext?: boolean;
+}): string {
+  if (stableContext === true) {
+    return promptPrefix;
+  }
+  return replaceSpecialVars({ text: promptPrefix, user });
+}
+
 /** What `ask` hands the turn builder once it has decided the send may go ahead. */
 export type BuildTurnInput = {
   text: string;
@@ -147,9 +167,10 @@ export function buildTurn({
   let currentMessages: TMessage[] = overrideMessages ?? cachedMessages ?? [];
 
   if (conversation?.promptPrefix) {
-    conversation.promptPrefix = replaceSpecialVars({
-      text: conversation.promptPrefix,
+    conversation.promptPrefix = resolvePayloadPromptPrefix({
+      promptPrefix: conversation.promptPrefix,
       user,
+      stableContext: endpointsConfig?.[EModelEndpoint.agents]?.stableContext,
     });
   }
 
@@ -212,9 +233,11 @@ export function buildTurn({
       endpoint,
       endpointType,
       overrideConvoId,
+      /** Every endpoint the agents route serves keeps the user message id the
+       *  client anchors its queue on. */
       overrideUserMessageId:
         overrideUserMessageId ??
-        (endpoint === EModelEndpoint.agents && !regenerateShaped && !isContinued
+        (endpoint != null && !regenerateShaped && !isContinued
           ? `${intermediateId}${Constants.COMMON_DIVIDER}0`
           : undefined),
     },

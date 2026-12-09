@@ -9,13 +9,14 @@ import {
   getEndpointField,
   getConfigDefaults,
 } from 'librechat-data-provider';
-import type { TEndpointsConfig, TStartupConfig, Agent } from 'librechat-data-provider';
+import type { TEndpointsConfig, TStartupConfig, ProviderId, Agent } from 'librechat-data-provider';
 import type { AgentCatalogQueryResult } from '~/data-provider/Agents/queries';
 import type { ProviderIconResolution } from './useProviderIcon';
 import type { Endpoint } from '~/common';
+import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useModelCatalog, useGetEndpointsQuery } from '~/data-provider';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
-import { resolveProviderIcon } from './useProviderIcon';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;
@@ -29,15 +30,20 @@ export const createEndpointIcon = (
   endpoint: string,
   { provider, imageURL }: ProviderIconResolution,
   model?: string,
+  fallbackProvider?: ProviderId | null,
 ): React.ReactNode => {
   if (endpoint === EModelEndpoint.agents) {
     return React.createElement(Feather, { size: artSize, className: artClassName });
   }
 
   if (imageURL != null) {
-    return React.createElement('img', {
-      src: imageURL,
-      alt: `${endpoint} Icon`,
+    return React.createElement(ResolvedProviderIcon, {
+      provider,
+      fallbackProvider,
+      imageURL,
+      model,
+      size: artSize,
+      alt: endpoint ? `${endpoint} Icon` : '',
       className: artClassName,
     });
   }
@@ -55,6 +61,7 @@ export const useEndpoints = ({
   agentsQuery,
   endpointsConfig,
   startupConfig,
+  only,
 }: {
   agents?: Agent[] | null;
   agentsQuery?: Pick<
@@ -63,8 +70,11 @@ export const useEndpoints = ({
   >;
   endpointsConfig: TEndpointsConfig;
   startupConfig: TStartupConfig | undefined;
+  /** A host that stores its own endpoint, such as the agent builder, lists exactly these: what
+   *  the chat's model menu hides (`modelSelect`, `addedEndpoints`) does not limit it. */
+  only?: readonly string[];
 }) => {
-  const modelsQuery = useModelCatalog();
+  const modelsQuery = useModelCatalog(undefined, only ? { endpoints: only } : undefined);
   const { data: endpoints = [] } = useGetEndpointsQuery({ select: mapEndpoints });
   const interfaceConfig = startupConfig?.interface ?? defaultInterface;
   const includedEndpoints = useMemo(
@@ -79,6 +89,9 @@ export const useEndpoints = ({
   const showAgentMarketplace = useShowMarketplace();
 
   const filteredEndpoints = useMemo(() => {
+    if (only) {
+      return endpoints.filter((ep) => only.includes(ep));
+    }
     if (!interfaceConfig.modelSelect) {
       return [];
     }
@@ -94,7 +107,7 @@ export const useEndpoints = ({
     }
 
     return result;
-  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect]);
+  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect, only]);
 
   const endpointRequiresUserKey = useCallback(
     (ep: string) => {
@@ -112,6 +125,7 @@ export const useEndpoints = ({
         query?.isLoading ??
         (ep === EModelEndpoint.agents ? agents == null : modelsQuery.data[ep] === undefined);
       const isUnavailable = query?.isError ?? false;
+      const modelLabels = getEndpointField(endpointsConfig, ep, 'modelLabels');
       const hasModels =
         isLoading ||
         isUnavailable ||
@@ -137,7 +151,13 @@ export const useEndpoints = ({
               void query.refetch();
             }
           : undefined,
-        icon: createEndpointIcon(ep, resolveProviderIcon({ endpoint: ep, endpointsConfig })),
+        modelLabels,
+        icon: createEndpointIcon(
+          ep,
+          resolveProviderIcon({ endpoint: ep, endpointsConfig }),
+          undefined,
+          resolveFallbackProvider({ endpoint: ep, endpointsConfig }),
+        ),
       };
 
       if (ep === EModelEndpoint.agents && showAgentMarketplace) {

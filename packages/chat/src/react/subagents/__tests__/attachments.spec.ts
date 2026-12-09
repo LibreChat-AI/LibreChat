@@ -241,4 +241,26 @@ describe('routeNestedAttachments', () => {
     expect(nested.size).toBe(0);
     expect(inDoubt).toEqual([scoped]);
   });
+
+  it('does not treat a superseded duplicate dropped by mapAttachments as unclaimed or in doubt', () => {
+    const content = [
+      toolCall('call_0'),
+      toolCall('call_1'),
+      subagent('agent-call', [toolCall('call_0')]),
+    ];
+    const older = {
+      file_id: 'shared-file',
+      toolCallId: 'call_0',
+      updatedAt: '2024-01-01T00:00:00Z',
+    } as TAttachment;
+    const newer = {
+      file_id: 'shared-file',
+      toolCallId: 'call_1',
+      updatedAt: '2024-01-02T00:00:00Z',
+    } as TAttachment;
+    const { nested, inDoubt } = route(content, [older, newer]);
+
+    expect(nested.size).toBe(0);
+    expect(inDoubt).toEqual([]);
+  });
 });

@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import type { ServerRequest } from '~/types';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -23,7 +24,10 @@ function fixture() {
   app.use(express.json());
   app.use(createChatResumeContext({ jobs, onError: (error) => errors.push(error) }));
   app.post(['/resume', '/'], (req, res) => {
-    res.json(req.body);
+    res.json({
+      ...req.body,
+      approvalSelection: (req as ServerRequest).requestedResumeCodeApprovalMode,
+    });
   });
   return { app, errors };
 }
@@ -59,19 +63,30 @@ it('restores a chat context without changing request or action identity', async 
       streamId: 'conversation',
       createdAt: Date.now(),
       payload: { type: 'ask_user_question', question: { question: 'Choose' } },
-      resumeContext: { endpoint: 'agents', model_parameters: { temperature: 0.3 } },
+      resumeContext: {
+        endpoint: 'agents',
+        codeApprovalMode: 'ask',
+        model_parameters: { temperature: 0.3, resumeCodeApprovalMode: 'acceptEdits' },
+      },
     },
   });
   const { app } = fixture();
   const result = await request(app)
     .post('/resume')
-    .send({ conversationId: 'conversation', actionId: 'action', temperature: 1 })
+    .send({
+      conversationId: 'conversation',
+      actionId: 'action',
+      temperature: 1,
+      resumeCodeApprovalMode: 'fullAccess',
+    })
     .expect(200);
   expect(result.body).toEqual({
     conversationId: 'conversation',
     actionId: 'action',
     endpoint: 'agents',
     temperature: 0.3,
+    codeApprovalMode: 'ask',
+    approvalSelection: 'fullAccess',
   });
 });
 

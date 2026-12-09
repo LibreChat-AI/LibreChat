@@ -96,6 +96,9 @@ module.exports = {
     createFileExclusionReadHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/exclusion.ts',
     ).createFileExclusionReadHandler,
+    createCodeApprovalModeHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/approval.ts',
+    ).createCodeApprovalModeHandler,
     withToolCallPreviews: (_req, result) => result,
     createGeneratedTitleHandler: jest.fn(() => jest.fn()),
     createRenameConversationHandler: jest.fn((deps) => {
@@ -273,6 +276,7 @@ module.exports = {
   dataProvider: (overrides = {}) => ({
     conversationListConfigSchema:
       jest.requireActual('librechat-data-provider').conversationListConfigSchema,
+    CODE_APPROVAL_MODES: jest.requireActual('librechat-data-provider').CODE_APPROVAL_MODES,
     CacheKeys: { GEN_TITLE: 'GEN_TITLE' },
     EModelEndpoint: {
       agents: 'agents',
@@ -306,6 +310,7 @@ module.exports = {
     markConvoUnread: jest.fn(),
     setConvoFileExclusion: jest.fn(),
     getConvoExcludedFiles: jest.fn(),
+    changeConvoCodeApprovalMode: jest.fn(),
     deleteAllSharedLinks: jest.fn(),
     deleteConvoSharedLink: jest.fn(),
     deleteToolCalls: jest.fn(),

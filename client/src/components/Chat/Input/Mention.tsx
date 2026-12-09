@@ -75,6 +75,7 @@ function MentionContent({
       isLoading={isLoading}
       agentsList={agentsList}
       modelsConfig={modelsConfig}
+      endpointsConfig={endpointsConfig}
       onSelectMention={(option) => onSelectMention?.(option)}
       onClose={() => setShowPopover(false)}
     />

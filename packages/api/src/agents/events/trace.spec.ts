@@ -37,7 +37,9 @@ function build(
     subscriptions,
     connections,
     access: async () => 'ok',
+    visible: async (ids) => new Set(ids),
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
+    grantStates: async () => ({}),
     ...(record && { runs: record }),
   });
   const built = express();

@@ -202,7 +202,9 @@ describe('FileRow pasted-text preview', () => {
       />,
     );
 
-    expect(screen.getByText('pasted-text.txt')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'pasted-text.txt' })).toHaveTextContent(
+      'pasted-text.txt',
+    );
     expect(screen.queryByText(file.text ?? '')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Edit pasted text/ })).not.toBeInTheDocument();
   });

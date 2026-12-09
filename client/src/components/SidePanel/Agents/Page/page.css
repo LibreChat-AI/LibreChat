@@ -1,0 +1,133 @@
+/* What the agent editor adds to the shared page layout in Workspace/Page/page.css: the
+ * history pane beside the form, where the page is wide enough for it, and the bar's reach
+ * over that pane. */
+
+[data-workspace]:has([data-agent-page]) {
+  /* The history pane's width where it sits beside the editor, and what the bar reserves
+     for it: nothing below 64rem or for a new agent, where it is not shown. */
+  --agent-preview-width: 18rem;
+  --agent-preview: 0rem;
+  --workspace-aside: var(--agent-preview);
+}
+
+[data-agent-preview] {
+  display: none;
+  min-width: 0;
+  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
+  overflow: hidden;
+}
+
+[data-agent-preview] > * {
+  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
+     The form's columns already end in a gutter, so the pane adds none at its start: the
+     gap before it matches the gap between the form's own columns. */
+  width: var(--agent-preview-width);
+  box-sizing: border-box;
+  padding-block: 1.5rem;
+  padding-inline: 0 var(--page-gutter);
+  transition:
+    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* The history pane sits beside the form from 64rem. */
+@media (min-width: 64rem) {
+  [data-workspace]:has([data-agent-page][data-preview='open']) {
+    --agent-preview: var(--agent-preview-width);
+  }
+
+  [data-agent-page][data-preview='open'] [data-page-panes] {
+    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
+  }
+
+  [data-agent-page][data-preview='open'] [data-agent-preview] {
+    display: block;
+  }
+
+  [data-agent-page][data-preview='closed'] [data-agent-preview] {
+    display: none;
+  }
+
+  /* The history has its own pane here, so the form drops its copy. */
+  [data-agent-page][data-preview='open'] [data-agent-version-inline] {
+    display: none;
+  }
+}
+
+@media (min-width: 80rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 20rem;
+  }
+}
+
+@media (min-width: 99.75rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 22rem;
+  }
+
+  [data-workspace]:has([data-agent-page][data-preview='open']) {
+    --agent-preview: var(--agent-preview-width);
+  }
+
+  [data-agent-page][data-preview='open'] [data-page-panes] {
+    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
+  }
+
+  [data-agent-page][data-preview='open'] [data-agent-preview] {
+    display: block;
+  }
+}
+
+@media (min-width: 120rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 24rem;
+  }
+}
+
+@media (min-width: 140rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 26rem;
+  }
+}
+
+/* The history can be put away wherever it has a pane of its own beside the editor. */
+[data-agent-preview-toggle] {
+  display: none;
+}
+
+@media (min-width: 64rem) {
+  [data-agent-preview-toggle] {
+    display: inline-flex;
+  }
+
+  /* Put away: the pane's column snaps closed immediately while its content resets for the
+     next open slide. Listed after the width rules so it wins at every breakpoint. */
+  [data-workspace]:has([data-agent-page][data-preview='open'][data-history='closed']) {
+    --agent-preview: 0rem;
+  }
+
+  [data-agent-page][data-history='closed'] [data-agent-preview] > * {
+    opacity: 0;
+    transform: translateX(2rem);
+    /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
+    transition: none;
+  }
+
+  [dir='rtl'] [data-agent-page][data-history='closed'] [data-agent-preview] > * {
+    transform: translateX(-2rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-agent-preview] > * {
+    transition: none;
+  }
+}
+
+/* The bar spans the build pane, with the history pane's width as padding on its header, so
+   the actions reach back over that width to end where the history pane ends. */
+@media (min-width: 64rem) {
+  [data-workspace]:has([data-agent-page][data-preview='open']) [data-workspace-actions] {
+    margin-inline-end: calc(-1 * var(--agent-preview));
+  }
+}

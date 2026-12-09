@@ -19,8 +19,8 @@ import { useMessagesHost } from '../../react/messages/host';
 import { AuthorContext } from '../../react/messages/author';
 import { renderMessageIcon } from '../icons/MessageIcon';
 import { renderContentParts } from '../contentRenderer';
+import { resolveHeaderHoverLabel } from './HeaderLabel';
 import { useMessagePartsHost } from '../../react/host';
-import { getHeaderHoverLabel } from './HeaderLabel';
 import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
 import { renderWakeup } from './Wakeup';
@@ -81,6 +81,7 @@ export type ContentRowProps = {
 /** A row drawn outside the chat's context cannot resubmit; its text body is read-only. */
 const noAsk: TAskFunction = () => undefined;
 const noSiblings = (): void => undefined;
+const noEndpointsConfig = () => undefined;
 
 /** A subagent's wake-up row, named and drawn as the subagent; only such a row reads the agents. */
 function SubagentWakeupRow(
@@ -174,7 +175,9 @@ export default function ContentRow({
     renderMessageBody: renderBody = renderMessageBody,
     renderMessageIcon: renderIcon,
     renderWakeup: renderWakeupCard = renderWakeup,
+    useEndpointsConfig = noEndpointsConfig,
   } = useMessagesHost();
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
   const textOnly = body == null && message.content == null;
   /** Only a row with no content parts can be a wake-up, so a parts row parses nothing. */
   const wakeup = useMemo(
@@ -211,7 +214,9 @@ export default function ContentRow({
     id: message.messageId,
     icon: author.icon,
     label: author.label,
-    hoverLabel: getHeaderHoverLabel(
+    hoverLabel: resolveHeaderHoverLabel(
+      endpointsConfig,
+      message.endpoint ?? conversation?.endpoint,
       hasConfiguredSender,
       agent?.model,
       message.model,

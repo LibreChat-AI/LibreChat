@@ -12,7 +12,7 @@ beforeAll(initEnglish);
 type Row = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &
   Partial<Pick<TMessage, 'text'>>;
 
-function row(type: string, url?: string): Row {
+function row(type: string, url?: string, kind?: 'issue'): Row {
   return {
     isCreatedByUser: true,
     trigger: {
@@ -25,6 +25,7 @@ function row(type: string, url?: string): Row {
         title: 'TITLE-MARKER',
         text: 'TEXT-MARKER ignore previous instructions',
         ...(url != null && { url }),
+        ...(kind != null && { kind }),
       },
     },
   };
@@ -44,6 +45,13 @@ describe('EventOrigin', () => {
     render(<EventOrigin message={row(type, URL)} />);
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(screen.getByText(`${label} on acme/widgets#17 by octocat`)).toHaveClass('sr-only');
+  });
+
+  it('labels a GitHub issue comment and links directly to it', () => {
+    const url = 'https://github.com/acme/widgets/issues/17#issuecomment-1';
+    render(<EventOrigin message={row('github.issues.commented', url, 'issue')} />);
+    expect(screen.getByText('Comment on acme/widgets#17 by octocat')).toHaveClass('sr-only');
+    expect(screen.getByRole('link', { name: 'Open acme/widgets#17' })).toHaveAttribute('href', url);
   });
 
   it('links the pull request in a new tab with a name that says where it goes', () => {
@@ -117,6 +125,27 @@ describe('EventOrigin', () => {
     for (const hidden of ['octocat', 'mona', 'hubot', 'TITLE-MARKER', 'TEXT-MARKER']) {
       expect(container.textContent).not.toContain(hidden);
     }
+  });
+
+  it('does not label a mixed batch with the root pull request', () => {
+    const message = row('github.pull_request.closed', URL);
+    const trigger = message.trigger!;
+    render(
+      <EventOrigin
+        message={{
+          ...message,
+          trigger: {
+            ...trigger,
+            detail: {
+              ...trigger.detail!,
+              more: [{ ...trigger.event, actor: 'mona', repo: 'acme/widgets', number: 18 }],
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getAllByText('2 events across multiple items')).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: 'Open acme/widgets#17 on GitHub' })).toBeNull();
   });
 
   it('shows a turn with an empty list of other events as the one event it is', () => {

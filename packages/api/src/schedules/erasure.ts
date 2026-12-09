@@ -13,6 +13,7 @@ import {
   RESUME_HANDOFF_STALE_MS,
 } from './types';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
+import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { registerShutdownTask } from '~/app/shutdown';
 
 const SWEEP_MS = 5 * 60_000;
@@ -51,6 +52,8 @@ export interface ScheduleErasureDeps {
    *  retained jobs it examined, so the sweep can tell an empty outbox from a busy one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
   eraseSettledSchedule?: ScheduleEngineDeps['eraseSettledSchedule'];
+  drainFixedRun?: ScheduleEngineDeps['drainFixedRun'];
+  reconcileFixedHolds?: ScheduleEngineDeps['reconcileFixedHolds'];
   methods: Pick<
     ScheduleMethods,
     | 'getDeletingSchedules'
@@ -62,6 +65,7 @@ export interface ScheduleErasureDeps {
     | 'markRunsReconciled'
     | 'finalizeBookkeeping'
     | 'recordRunOutcome'
+    | 'cancelFixedScheduleRun'
   >;
   /** Job state at a run's conversationId; null = confirmed absent, throw = unknown. */
   getJobStatus: (conversationId: string) => Promise<JobState | null>;
@@ -96,10 +100,18 @@ function jobMatchesRun(job: JobState | null, run: IScheduleRun): boolean {
  * (a terminal identity-matched job, or a confirmed-absent job past the owner-death
  * cutoff), and defer anything fenced by an in-flight abort or resume hand-off.
  */
-async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string): Promise<void> {
+async function settleAbandonedRuns(
+  deps: ScheduleErasureDeps,
+  scheduleId: string,
+  userId: string,
+): Promise<void> {
   const runs = await deps.methods.getActiveRunsForSchedule(scheduleId);
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob || run.fixedScheduleTarget) {
+      await deps.drainFixedRun?.(run, userId);
+      continue;
+    }
     try {
       if (hasAbortInFlight(run, now) || hasResumeHandoffInFlight(run, now)) {
         continue;
@@ -164,6 +176,12 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
         ))
       )
         continue;
+      if (
+        !identity &&
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+      )
+        continue;
       await deps.methods.recordRunOutcome({
         scheduleId: run.scheduleId,
         scheduledFor: run.scheduledFor,
@@ -176,6 +194,7 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
           identity ? readScheduleMCPReceipts(job.state?.scheduleOutcomeError) : [],
         ),
         conversationId: run.conversationId,
+        ...(identity && job.state?.fixedTerminal && { fixedTerminal: job.state.fixedTerminal }),
         autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
       });
     } catch (err) {
@@ -272,6 +291,7 @@ async function settleFromObservedJob(
     ...(terminal === 'interrupted' && job.createdEventEmitted !== true
       ? { clearConversationId: true }
       : { conversationId: run.conversationId }),
+    ...(job.fixedTerminal && { fixedTerminal: job.fixedTerminal }),
     autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
   });
   // AFTER the outcome write, never before: the retained job is the only surviving
@@ -318,6 +338,7 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<number> {
   );
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob) continue; // Never use the foreground job as proof for a private occurrence.
     try {
       // `started` is the capacity-consuming state this pass exists to release. A paused
       // row holds no slot, and its approval-expiry path owns its own durable retry.
@@ -366,6 +387,11 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<number> {
       if (delivery.lastError?.certainty !== 'definite' && !deps.canInferOwnerDeathFromMissingJob) {
         continue;
       }
+      if (
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+      )
+        continue;
       await deps.methods.recordRunOutcome({
         scheduleId: run.scheduleId,
         scheduledFor: run.scheduledFor,
@@ -446,10 +472,16 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
           idle = false;
         });
         if (typeof retained === 'number' && retained > 0) idle = false;
+        await deps
+          .reconcileFixedHolds?.(new Date(Date.now() - STRANDED_RUN_MIN_AGE_MS), SWEEP_BATCH)
+          .catch((error) => {
+            logger.warn('[schedules] fixed hold release deferred:', error);
+            idle = false;
+          });
         const deleting = await deps.methods.getDeletingSchedules(SWEEP_BATCH);
         if (deleting.length > 0) idle = false;
         for (const schedule of deleting) {
-          await settleAbandonedRuns(deps, schedule.id).catch((err) => {
+          await settleAbandonedRuns(deps, schedule.id, String(schedule.user)).catch((err) => {
             logger.warn(`[schedules] abandoned-run pass failed for ${schedule.id}:`, err);
           });
           await (

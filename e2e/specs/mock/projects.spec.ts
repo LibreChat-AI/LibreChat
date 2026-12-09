@@ -178,7 +178,9 @@ test.describe('chat projects', () => {
      *  crossing back from desktop without a reload leaves it on the desktop toggle path. */
     await page.reload();
     await page.getByRole('main').getByRole('button', { name: 'All projects', exact: true }).click();
-    await expect(page.locator('article').filter({ hasText: longName })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"] > div').filter({ hasText: longName }),
+    ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
@@ -193,7 +195,7 @@ test.describe('chat projects', () => {
       .filter({ has: page.getByRole('button', { name: longName, exact: true }) })
       .getByRole('button', { name: 'More options', exact: true })
       .click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(longName);
   });

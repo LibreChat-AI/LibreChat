@@ -61,6 +61,80 @@ function fakeReq(overrides: TestRequestOverrides = {}): ServerRequest {
 }
 
 describe('createEndpointsConfigService', () => {
+  it('keeps scoped results identical to the catalog and reuses request config', async () => {
+    const enabled = process.env.ENDPOINTS;
+    process.env.ENDPOINTS = 'openAI,google,agents,azureOpenAI,custom';
+    try {
+      const defaults = { google: { userProvide: true }, openAI: { userProvide: false } };
+      const deps = createMockDeps({
+        loadCustomEndpointsConfig: undefined,
+        loadDefaultEndpointsConfig: async (_config, selected) =>
+          Object.fromEntries(
+            Object.entries(defaults).filter(([key]) => !selected || key === selected),
+          ),
+      });
+      const req = fakeReq({
+        config: appConfig({
+          endpoints: {
+            azureOpenAI: {
+              groupMap: { first: { models: { sample: { reasoningEfforts: ['low'] } } } },
+            },
+            anthropic: { vertexConfig: { enabled: true } },
+            custom: [
+              {
+                name: 'Ollama',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { default: ['sample'] },
+              },
+              {
+                name: 'ollama',
+                apiKey: 'placeholder',
+                baseURL: 'user_provided',
+                models: { default: ['sample'] },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+              { name: 'Ollama' },
+              {
+                name: 'vertexai',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { fetch: true },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+            ],
+          },
+        }),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const catalog = (await getEndpointsConfig(req)) ?? {};
+      for (const key of [
+        'openAI',
+        'google',
+        'vertexai',
+        'ollama',
+        'Ollama',
+        'azureOpenAI',
+        'anthropic',
+        'missing',
+      ]) {
+        expect(await getEndpointsConfig(req, key)).toEqual(
+          catalog[key] ? { [key]: catalog[key] } : {},
+        );
+      }
+      expect(catalog.ollama).toMatchObject({
+        userProvide: true,
+        userProvideURL: true,
+        customParams: { defaultParamsEndpoint: 'google' },
+      });
+      expect(catalog.azureOpenAI?.modelReasoningEfforts).toEqual({ sample: ['low'] });
+      expect(deps.getAppConfig).not.toHaveBeenCalled();
+    } finally {
+      if (enabled == null) delete process.env.ENDPOINTS;
+      else process.env.ENDPOINTS = enabled;
+    }
+  });
+
   describe('getEndpointsConfig', () => {
     it('merges default and custom endpoints', async () => {
       const deps = createMockDeps({
@@ -233,6 +307,51 @@ describe('createEndpointsConfigService', () => {
         expect(JSON.stringify(result)).not.toContain('private-slack');
       },
     );
+
+    it('tells the client the server resolves prompt variables only with stableContext', async () => {
+      const getConfig = async (promptCache?: { stableContext: boolean }) => {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(
+              appConfig({ endpoints: { [EModelEndpoint.agents]: { promptCache } } }),
+            ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents];
+      };
+
+      expect((await getConfig({ stableContext: true }))?.stableContext).toBe(true);
+      expect(await getConfig({ stableContext: false })).not.toHaveProperty('stableContext');
+    });
+
+    it('projects only the enabled Discord switch for Settings', async () => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest
+          .fn()
+          .mockResolvedValue({ [EModelEndpoint.agents]: { userProvide: false } }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                channels: {
+                  enabled: true,
+                  discord: { enabled: true, personalLookupConcurrency: 8 },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        channels: { enabled: true, discord: { enabled: true } },
+      });
+      expect(JSON.stringify(result)).not.toContain('personalLookupConcurrency');
+    });
 
     it.each([true, false])(
       'exposes file sharing policy to the agent builder when enabled=%s',

@@ -35,5 +35,14 @@ export { createSteerIndexOffsetHandlers } from './offset';
 export type { SteerOffsetState } from './offset';
 export { toSteerFileRef } from './refs';
 export type { SteerRequestUser } from './refs';
-export { promoteDrainedSteers, completePromotedSteerHandoff } from './promotion';
+export {
+  promoteDrainedSteers,
+  promoteInterruptedSteers,
+  completePromotedSteerHandoff,
+} from './promotion';
 export type { SteerPromotionDeps, SteerPromotionInput, SteerPromotionResult } from './promotion';
+export { createOwnedLiveSteerApproval, withLiveSteerGraph } from './owner';
+export { prepareBoundedSteerTurn, sendTurnCompletion } from './turn';
+export type { BoundedSteerHost } from './turn';
+export { createBoundedSteerTransport } from './transport';
+export type { BoundedSteerTransport } from './transport';

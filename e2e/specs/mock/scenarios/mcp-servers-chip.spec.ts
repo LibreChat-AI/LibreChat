@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint } from '../helpers';
 
 /**
@@ -9,7 +9,6 @@ import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint } from '../helpers';
  */
 
 const CHIP_TEST_ID = 'composer-mcp-servers';
-const OPEN_NAME = 'Show all MCP Servers';
 const DIALOG_NAME = 'MCP Servers';
 /** `librechat.e2e.yaml` gives this server a `title` that differs from its key. */
 const SERVER_TITLE = 'E2E Memory';
@@ -35,12 +34,13 @@ async function openMockChat(page: Page) {
 
 /** Opens the palette until its MCP section is listed, so the server catalog has
  *  loaded and an absent chip is absent for its config rather than not yet drawn. */
-async function waitForServers(page: Page) {
+async function waitForServers(page: Page, then?: (palette: Locator) => Promise<void>) {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   await expect(palette.getByRole('columnheader', { name: DIALOG_NAME, exact: true })).toBeVisible({
     timeout: 20000,
   });
+  await then?.(palette);
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
 }
@@ -57,7 +57,7 @@ test.describe('MCP Servers chip', () => {
     await expect(chip).toBeVisible({ timeout: 20000 });
     await expect(chip).toContainText(DIALOG_NAME);
 
-    const open = chip.getByRole('button', { name: OPEN_NAME, exact: true });
+    const open = chip.getByRole('button', { name: DIALOG_NAME, exact: true });
     await open.click();
     const dialog = page.getByRole('dialog', { name: DIALOG_NAME, exact: true });
     await expect(dialog).toBeVisible();
@@ -80,7 +80,11 @@ test.describe('MCP Servers chip', () => {
 
     const chip = page.getByTestId(CHIP_TEST_ID);
     await expect(chip).toBeVisible({ timeout: 20000 });
-    await chip.getByRole('button', { name: 'Unpin', exact: true }).click();
+    await waitForServers(page, async (palette) => {
+      const pin = palette.getByRole('button', { name: 'Pin MCP Servers', exact: true });
+      await pin.click();
+      await expect(pin).toHaveAttribute('aria-pressed', 'false');
+    });
     await expect(chip).toHaveCount(0);
 
     await openMockChat(page);

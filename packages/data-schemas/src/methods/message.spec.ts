@@ -229,6 +229,83 @@ describe('Message Operations', () => {
     },
   );
 
+  it('preserves the published branch when deletion crosses a private insertion', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const rows = await Message.insertMany([
+      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'parent', parentMessageId: 'root' },
+      { ...scope, messageId: 'private', parentMessageId: 'parent', playgroundOrigin: true },
+      { ...scope, messageId: 'child', parentMessageId: 'private' },
+    ]);
+    const link = await mongoose.models.SharedLink.create({
+      ...scope,
+      shareId: uuidv4(),
+      targetMessageId: 'child',
+      messages: [rows[0]._id, rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' });
+    expect(await mongoose.models.SharedLink.findById(link._id)).toMatchObject({
+      messages: [rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+  });
+
+  it.each([false, true])(
+    'inherits the deleted public parent for ordinary shared children (fixed=%s)',
+    async (fixedMessageSet) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+      const rows = await Message.insertMany([
+        { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+        { ...scope, messageId: 'private', parentMessageId: 'root', playgroundOrigin: true },
+        { ...scope, messageId: 'middle', parentMessageId: 'private' },
+        { ...scope, messageId: 'child', parentMessageId: 'middle' },
+      ]);
+      const link = await mongoose.models.SharedLink.create({
+        ...scope,
+        shareId: uuidv4(),
+        targetMessageId: 'child',
+        fixedMessageSet,
+        messages: [rows[0]._id, rows[2]._id, rows[3]._id],
+        publicParents: [{ messageId: 'middle', parentMessageId: 'root' }],
+      });
+      await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'middle' });
+      expect(await mongoose.models.SharedLink.findById(link._id).lean()).toMatchObject({
+        messages: [rows[0]._id, rows[3]._id],
+        publicParents: [{ messageId: 'child', parentMessageId: 'root' }],
+      });
+    },
+  );
+
+  it('keeps deletion retryable for a published insertion that is not materialized', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.agents,
+      playgroundPublication: {
+        operation: 'published',
+        owner: 'writer',
+        until: new Date(),
+        published: true,
+      },
+      playgroundReceipt: {
+        operation: 'published',
+        action: 'insert',
+        messageId: 'manual',
+        target: 'parent',
+        requestId: 'request',
+        base: null,
+      },
+    });
+    const methods = createMessageMethods(mongoose);
+    expect(await methods.deleteMessage({ ...scope, messageId: 'manual' })).toBe(
+      'conversation_busy',
+    );
+    expect(await methods.deleteMessage({ ...scope, messageId: 'absent' })).toBeUndefined();
+  });
+
   it('expires temporary deletion journal entries with the conversation', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const expiredAt = new Date(Date.now() + 86_400_000);
@@ -1080,6 +1157,55 @@ describe('Message Operations', () => {
   });
 
   describe('saveMessage', () => {
+    describe('createdAtOnInsert', () => {
+      const turnStartedAt = new Date('2026-01-02T03:04:05.678Z');
+
+      it('stores the supplied creation time on insert and keeps it on later saves', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true, createdAt: new Date('2020-01-01') },
+          { createdAtOnInsert: turnStartedAt },
+        );
+        const inserted = await Message.findOne({ messageId: 'msg123' }).lean();
+        expect(inserted?.createdAt).toEqual(turnStartedAt);
+        expect(inserted?.updatedAt?.getTime()).toBeGreaterThan(turnStartedAt.getTime());
+
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true, text: 'edited' },
+          { createdAtOnInsert: new Date('2027-01-01T00:00:00.000Z') },
+        );
+        const resaved = await Message.findOne({ messageId: 'msg123' }).lean();
+        expect(resaved?.text).toBe('edited');
+        expect(resaved?.createdAt).toEqual(turnStartedAt);
+      });
+
+      it('applies on the provenance-merging writer', async () => {
+        await saveMessage(
+          mockCtx,
+          {
+            ...mockMessageData,
+            isCreatedByUser: true,
+            content: [{ type: 'text', text: 'Hello' }] as IMessage['content'],
+            userSubmittedPaths: ['/content/0/text'],
+          },
+          { createdAtOnInsert: turnStartedAt },
+        );
+        const stored = await Message.findOne({ messageId: 'msg123' }).lean();
+        expect(stored?.createdAt).toEqual(turnStartedAt);
+      });
+
+      it('applies on the insert-only writer', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { insertOnly: true, createdAtOnInsert: turnStartedAt },
+        );
+        const stored = await Message.findOne({ messageId: 'msg123' }).lean();
+        expect(stored?.createdAt).toEqual(turnStartedAt);
+      });
+    });
+
     it('bounds aggregate App BSON without changing canonical output, even on a later full save', async () => {
       const content = [{ type: 'text', text: 'canonical message' }];
       const attachments = Array.from({ length: 17 }, (_, i) =>
@@ -3946,6 +4072,36 @@ describe('Message Operations', () => {
       expect(messages).toHaveLength(2);
       expect(messages[0].text).toBe('First message');
       expect(messages[1].text).toBe('Second message');
+    });
+
+    it('loads a history longer than the default first batch in one round trip', async () => {
+      /* The driver's first batch holds 101 rows, so every chat longer than that cost an
+         extra getMore round trip even though the whole history is always read. */
+      const conversationId = uuidv4();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Message.collection.insertMany(
+        Array.from({ length: 150 }, (_, i) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: `Message ${i}`,
+          isCreatedByUser: i % 2 === 0,
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const messages = await getMessages({ conversationId, user: 'user123' });
+      await db.command({ profile: 0 });
+      const getMores = await db
+        .collection('system.profile')
+        .countDocuments({ ns: `${db.databaseName}.messages`, op: 'getmore' });
+      await db.collection('system.profile').drop();
+
+      expect(messages).toHaveLength(150);
+      expect(getMores).toBe(0);
     });
   });
 

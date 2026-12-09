@@ -3,11 +3,13 @@ import { presetSettings, getSettingsKeys, applyModelAwareDefaults } from 'librec
 import type { SettingDefinition } from 'librechat-data-provider';
 import type { TModelSelectProps } from '~/common';
 import { componentMapping } from '~/components/SidePanel/Parameters/components';
+import { getModelLabel } from '~/utils';
 
 export default function AnthropicSettings({
   conversation,
   setOption,
   models,
+  modelLabels,
   readonly,
 }: TModelSelectProps) {
   const parameters = useMemo(() => {
@@ -49,7 +51,17 @@ export default function AnthropicSettings({
     };
 
     if (key === 'model') {
-      return <Component key={key} {...props} options={models} />;
+      return (
+        <Component
+          key={key}
+          {...props}
+          options={models}
+          items={models.map((model) => ({
+            label: getModelLabel(modelLabels, model) ?? model,
+            value: model,
+          }))}
+        />
+      );
     }
 
     return <Component key={key} {...props} />;

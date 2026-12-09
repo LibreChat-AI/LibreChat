@@ -16,6 +16,7 @@ jest.mock('@librechat/api', () => ({
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
+  withGenerationWrites: jest.requireActual('@librechat/data-schemas').withGenerationWrites,
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
@@ -198,6 +199,7 @@ describe('agents addTitle', () => {
         expect.objectContaining({
           noUpsert: true,
           appendMessageIds: [],
+          omitMessages: true,
           titleSource: 'generated',
         }),
       );

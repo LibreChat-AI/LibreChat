@@ -1,10 +1,11 @@
-import React from 'react';
+import { useMemo } from 'react';
 import { Feather } from 'lucide-react';
-import { ProviderIcon } from '@librechat/client';
 import { isAgentsEndpoint } from 'librechat-data-provider';
+import { ProviderIcon, useImageLoad } from '@librechat/client';
 import type * as t from 'librechat-data-provider';
+import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { useProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
-import { useProviderIcon } from '~/hooks/Endpoint';
 import { cn, getIconEndpoint } from '~/utils';
 import { isImageURL } from '~/utils/icons';
 
@@ -24,13 +25,37 @@ function AgentAvatar({
   className: string;
   size?: number;
 }) {
-  if (agentName && avatar) {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(agentName ? avatar : null);
+
+  if (agentName && showImage && src != null) {
     return (
-      <img src={avatar} className={entityAvatarClassName} alt={agentName} width="80" height="80" />
+      <img
+        key={src}
+        ref={imgRef}
+        src={src}
+        className={entityAvatarClassName}
+        alt={agentName}
+        width="80"
+        height="80"
+        onLoad={onLoad}
+        onError={onError}
+      />
     );
   }
 
-  return <Feather className={cn(agentName === '' ? 'icon-2xl' : '', className)} size={size} />;
+  if (agentName) {
+    return (
+      <span
+        role="img"
+        aria-label={agentName}
+        className="inline-flex h-full w-full items-center justify-center"
+      >
+        <Feather className={className} size={size} aria-hidden="true" />
+      </span>
+    );
+  }
+
+  return <Feather className={cn('icon-2xl', className)} size={size} aria-hidden="true" />;
 }
 
 export default function ConvoIcon({
@@ -55,13 +80,19 @@ export default function ConvoIcon({
   const name = agent?.name ?? '';
   const avatar = agent?.avatar?.filepath;
   const { provider, imageURL } = useProviderIcon({ endpoint, endpointsConfig, iconURL });
+  const fallbackProvider = useMemo(
+    () =>
+      provider ??
+      (imageURL != null ? resolveFallbackProvider({ endpoint, endpointsConfig, iconURL }) : null),
+    [provider, imageURL, endpoint, endpointsConfig, iconURL],
+  );
 
   if (isImageURL(iconURL)) {
     return (
       <ConvoIconURL
         iconURL={iconURL}
         modelLabel={conversation?.chatGptLabel ?? conversation?.modelLabel ?? ''}
-        provider={provider}
+        provider={fallbackProvider}
         agentAvatar={avatar}
         agentName={name}
         context={context}
@@ -71,6 +102,8 @@ export default function ConvoIcon({
 
   const landing = context === 'landing';
   const className = landing ? 'h-2/3 w-2/3' : '';
+  const artSize = size != null ? Math.round(size * artScale) : undefined;
+
   const renderArt = () => {
     if (isAgent) {
       return (
@@ -79,14 +112,25 @@ export default function ConvoIcon({
     }
 
     if (imageURL != null) {
-      return <img src={imageURL} alt={`${endpoint} Icon`} className={className} />;
+      return (
+        <ResolvedProviderIcon
+          provider={provider}
+          fallbackProvider={fallbackProvider}
+          imageURL={imageURL}
+          model={conversation?.model}
+          size={artSize}
+          className={className}
+          alt={endpoint ? `${endpoint} Icon` : ''}
+        />
+      );
     }
 
     return (
       <ProviderIcon
         provider={provider}
         model={conversation?.model}
-        size={size != null ? Math.round(size * artScale) : undefined}
+        size={artSize}
+        className={className}
       />
     );
   };

@@ -30,7 +30,7 @@ Releases installed before auth became the default have a data volume with no roo
 
 The chart does not detect this case at render time (it cannot tell a fresh install from an unauthenticated volume), so `NOTES.txt` prints a notice on every upgrade with auth enabled.
 
-The ingress is enabled by default. Set `ingress.tls` (a `secretName` and `hosts`) for any non-local install; `helm install` prints a warning for every ingress host that no `ingress.tls` entry covers.
+The ingress is enabled by default. Set `ingress.tls` (a `secretName` and `hosts`) for any non-local install; `helm install` prints a warning for every ingress host that no `ingress.tls` entry covers. When exposing LibreChat through a `LoadBalancer` Service instead (`service.type: LoadBalancer`), set `service.loadBalancerClass` to target a specific load balancer controller (for example, `tailscale` or `io.cilium/l2-announcer`); the field is omitted unless `service.type` is `LoadBalancer` and `service.loadBalancerClass` is non-empty.
 
 ## Setup
 
@@ -53,8 +53,12 @@ bulk Secret reference:
   `valueFrom.secretKeyRef`. Use this mechanism for per-key Secret injection.
 
 Clearing the LibreChat reference does **not** clear the bundled Meilisearch
-reference. With `meilisearch.enabled: true` (the default), also provision the
-Secret named by `meilisearch.auth.existingMasterKeySecret`, which defaults to
+reference. With `meilisearch.enabled: true` (the default), the chart sets
+`MEILI_HOST` and defaults `SEARCH` to `"true"` unless `SEARCH` is already
+defined in `librechat.configEnv` or `global.librechat.env` (keys in
+`global.librechat.existingSecretName` also take precedence over ConfigMap
+values). Also provision the Secret named by
+`meilisearch.auth.existingMasterKeySecret`, which defaults to
 `librechat-credentials-env`. It must contain `MEILI_MASTER_KEY`, and LibreChat's
 `MEILI_MASTER_KEY` must match it. If you rename that Secret, update
 `meilisearch.auth.existingMasterKeySecret` as well. Injecting a key into the
@@ -118,6 +122,22 @@ also register this LibreChat callback URL with your identity provider:
 ```text
 https://<librechat-domain>/api/admin/oauth/openid/callback
 ```
+
+## Graceful shutdown
+
+On SIGTERM, LibreChat marks itself not ready (`/readyz` returns 503), stops
+accepting connections, waits for in-flight provider streams to drain, then
+claims and finalizes the remaining runs and promotes their queued steers. It
+force-exits after 60 seconds whatever is left.
+
+`terminationGracePeriodSeconds` (default `75`) must stay above that budget. If
+Kubernetes kills the pod first, its runs are not claimed at shutdown: with
+Redis another replica recovers them only after the stale reap (about 20
+minutes), and without Redis queued steers are lost. A preStop hook configured
+through `lifecycle` runs before SIGTERM and counts against the same grace
+period, so add its duration on top. Setting the value to `null` falls back to
+the Kubernetes default of 30 seconds, and the chart notes print a warning for
+anything at or below 60.
 
 ## Generation protocol compatibility
 
@@ -190,3 +210,25 @@ analytics endpoints, or embedded frames.
 The chart does not set CSP at the ingress layer: the policy carries a nonce that
 has to be freshly generated for each HTML response and matched against the
 `<script>` tags in that same response, which only the app can do.
+
+## RAG API ServiceAccount
+
+The `librechat-rag-api` subchart leaves `serviceAccountName` unset on the RAG API
+Deployment by default so upgrades do not modify existing pods or create extra
+resources. To attach workload identity (such as EKS Pod Identity, IRSA, or GKE
+Workload Identity) to the RAG API pod, configure `serviceAccount` under
+`librechat-rag-api` (or at the root when deploying `helm/librechat-rag-api`
+standalone):
+
+```yaml
+librechat-rag-api:
+  enabled: true
+  serviceAccount:
+    create: true
+    automount: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/rag-api
+    # Optional: override the generated <release>-librechat-rag-api name, or set
+    # create: false with name: <existing-sa> to bind an existing ServiceAccount.
+    name: ""
+```

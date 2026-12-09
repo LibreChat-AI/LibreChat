@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
+import { useStore } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { submissionByIndex } from '@librechat/chat/react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import type {
   DraftServices,
@@ -38,6 +40,7 @@ import {
 } from '~/data-provider';
 import { transferFileSearchPreference, withFileSearchPreference } from '~/hooks/Files/search';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
+import { recoverDraftApproval, settleDraftApproval } from '~/utils/draftApproval';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import { updateAttachmentCaches } from './useAttachmentHandler';
@@ -89,6 +92,7 @@ export default function useEventServices({
   setConversation,
 }: EventServicesParams): EventServices {
   const queryClient = useQueryClient();
+  const jotai = useStore();
   const getConversation = useGetConversation(runIndex);
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -99,6 +103,15 @@ export default function useEventServices({
   const { mutate: reconcileCodeDecision } =
     useReconcileConversationCodeEnvironmentMutation(setConversation);
 
+  const drafts = useMemo<DraftServices>(
+    () => ({
+      ...appDraftServices,
+      recoverApproval: (submission, id) =>
+        recoverDraftApproval(queryClient, submission, id, jotai.get(submissionByIndex(runIndex))),
+      settleApproval: (submission, record) => settleDraftApproval(queryClient, submission, record),
+    }),
+    [queryClient, jotai, runIndex],
+  );
   const conversations = useMemo(() => createConversationCache(queryClient), [queryClient]);
   const navigation = useMemo<NavigationServices>(
     () => ({
@@ -155,13 +168,13 @@ export default function useEventServices({
     () => ({
       conversations,
       titles: appTitleServices,
-      drafts: appDraftServices,
+      drafts,
       navigation,
       focus,
       templates,
       files,
       logger,
     }),
-    [conversations, navigation, focus, templates, files],
+    [conversations, drafts, navigation, focus, templates, files],
   );
 }

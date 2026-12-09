@@ -80,6 +80,31 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     },
   );
 
+  it.each([false, true])(
+    'loads a saved agent provider only for a reasoning override (%s)',
+    async (override) => {
+      const provider = 'ClaudeProxy';
+      mockGetEndpointsConfig.mockImplementation(async (_req, name) =>
+        name === provider ? { [provider]: { customParams: { reasoningFormat: 'disabled' } } } : {},
+      );
+      mockAgentBuildOptions.mockReturnValueOnce({
+        agent: Promise.resolve({ provider, model: 'fixture-model' }),
+        model_parameters: {},
+      });
+      const req = createReq({
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'fixture-agent',
+        ...(override && { reasoningOverride: { key: 'reasoning_effort', value: 'low' } }),
+      });
+      const next = jest.fn();
+      await buildEndpointOption(req, createRes(), next);
+      expect(mockGetEndpointsConfig.mock.calls.map(([, name]) => name)).toEqual(
+        override ? [EModelEndpoint.agents, provider] : [EModelEndpoint.agents],
+      );
+      expect(next).toHaveBeenCalledTimes(override ? 0 : 1);
+    },
+  );
+
   it('should pass defaultParamsEndpoint to parseCompactConvo and preserve maxOutputTokens', async () => {
     mockGetEndpointsConfig.mockResolvedValue({
       AnthropicClaude: {

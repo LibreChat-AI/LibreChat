@@ -79,9 +79,12 @@ export async function loadDefaultInterface({
 
   const loadedInterface: AppConfig['interfaceConfig'] = removeNullishValues({
     // UI elements - use schema defaults
+    sidebarLabels: interfaceConfig?.sidebarLabels,
+    sidebarPresentation: interfaceConfig?.sidebarPresentation,
     modelSelect:
       interfaceConfig?.modelSelect ??
       (hasModelSpecs ? includesAddedEndpoints : defaults.modelSelect),
+    playground: interfaceConfig?.playground ?? defaults.playground,
     runningChatRename: interfaceConfig?.runningChatRename ?? defaults.runningChatRename,
     codeHighlightThrottleMs:
       interfaceConfig?.codeHighlightThrottleMs ?? defaults.codeHighlightThrottleMs,
@@ -110,6 +113,7 @@ export async function loadDefaultInterface({
     feedback: interfaceConfig?.feedback ?? defaults.feedback,
     currency: interfaceConfig?.currency ?? defaults.currency,
     theme: interfaceConfig?.theme,
+    logo: interfaceConfig?.logo,
     steerArmConfirmationTimeoutMs:
       interfaceConfig?.steerArmConfirmationTimeoutMs ?? defaults.steerArmConfirmationTimeoutMs,
     queuedTurnReconciliationTimeoutMs:

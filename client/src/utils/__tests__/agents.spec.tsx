@@ -89,36 +89,6 @@ describe('Agent Utilities', () => {
       expect(featherIcon).toBeInTheDocument();
       expect(featherIcon).toHaveAttribute('data-stroke-width', '1.5');
     });
-
-    it('should apply different size classes', () => {
-      const agent = {
-        id: '1',
-        name: 'Test Agent',
-        avatar: '/test-avatar.png',
-      } as unknown as t.Agent;
-
-      const { rerender } = render(<div>{renderAgentAvatar(agent, { size: 'sm' })}</div>);
-      expect(screen.getByAltText('Test Agent avatar')).toHaveClass('h-12', 'w-12');
-
-      rerender(<div>{renderAgentAvatar(agent, { size: 'lg' })}</div>);
-      expect(screen.getByAltText('Test Agent avatar')).toHaveClass('h-20', 'w-20');
-
-      rerender(<div>{renderAgentAvatar(agent, { size: 'xl' })}</div>);
-      expect(screen.getByAltText('Test Agent avatar')).toHaveClass('h-24', 'w-24');
-    });
-
-    it('should apply custom className', () => {
-      const agent = {
-        id: '1',
-        name: 'Test Agent',
-        avatar: '/test-avatar.png',
-      } as unknown as t.Agent;
-
-      render(<div>{renderAgentAvatar(agent, { className: 'custom-class' })}</div>);
-
-      const container = screen.getByAltText('Test Agent avatar').parentElement;
-      expect(container).toHaveClass('custom-class');
-    });
   });
 
   // Tests for hardcoded category functions removed - now using database-driven categories

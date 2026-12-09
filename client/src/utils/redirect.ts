@@ -1,4 +1,5 @@
-import { readTwoFactorSetupToken } from 'librechat-data-provider';
+import { z } from 'zod';
+import { channelSnowflakeSchema, readTwoFactorSetupToken } from 'librechat-data-provider';
 
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
@@ -91,6 +92,11 @@ export function isRequiredTwoFactorSetupRoute(): boolean {
   return pathname.endsWith(SETUP_PATH_SUFFIX) && !!readTwoFactorSetupToken();
 }
 
+/** Whether the current page is a login route, so its `redirect_to` param is already in place. */
+export function isLoginRoute(): boolean {
+  return LOGIN_PATH_RE.test(window.location.pathname);
+}
+
 /** Validates that a redirect target is a safe relative path (not an absolute or protocol-relative URL) */
 export function isSafeRedirect(url: string): boolean {
   if (hasControlChar(url)) {
@@ -113,6 +119,8 @@ export function isSafeRedirect(url: string): boolean {
 export function getPostLoginRedirect(searchParams: URLSearchParams): string | null {
   const target = peekPostLoginRedirect(searchParams);
   dropStoredRedirect();
+  const install = readPendingInstall();
+  if (target && isInstallResume(target) && !install) return null;
   return target;
 }
 
@@ -159,5 +167,64 @@ export function withBasePath(path: string): string {
 export function persistRedirectToSession(value: string): void {
   if (isSafeRedirect(value)) {
     writeStoredRedirect(value);
+  }
+}
+
+const resumePath = '/channels/discord/install/resume';
+const storageKey = 'discord-install-return';
+export function isInstallResume(path: string): boolean {
+  return path.startsWith(resumePath + '?');
+}
+type Identity = { id: string; tenantId?: string };
+
+export function installDestination(search: string) {
+  const params = new URLSearchParams(search);
+  const app = channelSnowflakeSchema.safeParse(params.get('applicationId'));
+  const guild = params.get('installationId');
+  if (!app.success || (guild !== null && !z.uuid().safeParse(guild).success)) return null;
+  const input = { applicationId: app.data, ...(guild ? { installationId: guild } : {}) };
+  const path = resumePath + '?' + new URLSearchParams(input);
+  if (!isSafeRedirect(path) || search !== path.slice(resumePath.length)) return null;
+  return { input, path };
+}
+
+const pending = z.tuple([z.string(), z.string(), z.string().nullable(), z.number().int()]);
+
+export function rememberInstall(path: string, user: Identity, expiresAt: number): boolean {
+  if (!isInstallResume(path) || !installDestination(path.slice(resumePath.length))) return false;
+  try {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    sessionStorage.setItem(
+      storageKey,
+      JSON.stringify([path, user.id, user.tenantId ?? null, expiresAt]),
+    );
+    sessionStorage.setItem(SESSION_KEY, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readPendingInstall(): z.infer<typeof pending> | undefined {
+  try {
+    const saved = sessionStorage.getItem(storageKey);
+    if (!saved) return;
+    const record = pending.safeParse(JSON.parse(saved));
+    if (record.success && Date.now() < record.data[3]) return record.data;
+    sessionStorage.removeItem(storageKey);
+  } catch {
+    // Unavailable storage cannot resume an installation.
+  }
+}
+
+export function takeInstall(path: string, user: Identity): number | undefined {
+  try {
+    const record = readPendingInstall();
+    sessionStorage.removeItem(storageKey);
+    if (!record) return;
+    const [target, id, tenant, expiresAt] = record;
+    if (target === path && id === user.id && tenant === (user.tenantId ?? null)) return expiresAt;
+  } catch {
+    return undefined;
   }
 }

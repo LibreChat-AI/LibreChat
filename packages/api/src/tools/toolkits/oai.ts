@@ -1,4 +1,10 @@
+import { EImageOutputType } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { Dispatcher } from 'undici';
+import type FormData from 'form-data';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 
 /** Default descriptions for image generation tool  */
 const DEFAULT_IMAGE_GEN_DESCRIPTION =
@@ -89,6 +95,59 @@ const imageQualitySchema: ExtendedJsonSchema = {
     : 'The quality of the image. One of auto (default), high, medium, or low.',
 };
 
+export const resolveImageOutputFormat = (
+  background: string | null | undefined,
+  outputFormat: string | null | undefined,
+  onFallback?: () => void,
+): string => {
+  const normalized = outputFormat?.trim().toLowerCase() || EImageOutputType.PNG;
+  if (
+    background?.trim().toLowerCase() === 'transparent' &&
+    normalized !== EImageOutputType.PNG &&
+    normalized !== EImageOutputType.WEBP
+  ) {
+    onFallback?.();
+    return EImageOutputType.PNG;
+  }
+  return normalized;
+};
+
+export const appendImageEditOptions = (
+  formData: FormData,
+  options: {
+    background?: string | null;
+    configuredOutputFormat?: string | null;
+    quality?: string | null;
+    size?: string | null;
+    onFallback?: () => void;
+  },
+): string => {
+  const background = options.background?.trim().toLowerCase() || 'auto';
+  const quality = options.quality?.trim() || 'auto';
+  const size = options.size?.trim() || 'auto';
+  const outputFormat = resolveImageOutputFormat(
+    background,
+    options.configuredOutputFormat,
+    options.onFallback,
+  );
+
+  if (background !== 'auto') {
+    formData.append('background', background);
+  }
+  formData.append('output_format', outputFormat);
+  formData.append('quality', quality);
+  formData.append('size', size);
+
+  return outputFormat;
+};
+
+const imageBackgroundSchema: ExtendedJsonSchema = {
+  type: 'string',
+  enum: ['transparent', 'opaque', 'auto'],
+  description:
+    'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format defaults to PNG unless PNG or WebP is configured.',
+};
+
 const imageGenOaiJsonSchema: ExtendedJsonSchema = {
   type: 'object',
   properties: {
@@ -96,12 +155,7 @@ const imageGenOaiJsonSchema: ExtendedJsonSchema = {
       type: 'string',
       description: getImageGenPromptDescription(),
     },
-    background: {
-      type: 'string',
-      enum: ['transparent', 'opaque', 'auto'],
-      description:
-        'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format should be png or webp.',
-    },
+    background: imageBackgroundSchema,
     quality: imageQualitySchema,
     size: {
       type: 'string',
@@ -131,6 +185,7 @@ Guidelines:
       type: 'string',
       description: getImageEditPromptDescription(),
     },
+    background: imageBackgroundSchema,
     quality: imageQualitySchema,
     size: {
       type: 'string',
@@ -183,4 +238,26 @@ export function getImageData(
   response?: { data?: Array<{ b64_json?: string | null }> | null } | null,
 ): string | undefined {
   return response?.data?.[0]?.b64_json ?? undefined;
+}
+
+export type ImageGenDispatcherFactory = (options: DispatcherTimeoutOptions) => Dispatcher;
+
+export type ImageGenClientOptions = {
+  timeout: number;
+  fetchOptions: { dispatcher: Dispatcher };
+};
+
+/** OpenAI client options for `image_gen_oai`, bounded by `timeouts.imageGenerationMs`. */
+export function getImageGenClientOptions(
+  appConfig: Pick<AppConfig, 'timeouts'> | null | undefined,
+  getDispatcher: ImageGenDispatcherFactory,
+): ImageGenClientOptions {
+  const timeout = getOutboundTimeoutMs(appConfig, 'imageGenerationMs');
+  /** undici's default 300 s headers/body timeouts would otherwise end a longer request first */
+  return {
+    timeout,
+    fetchOptions: {
+      dispatcher: getDispatcher({ headersTimeout: timeout, bodyTimeout: timeout }),
+    },
+  };
 }

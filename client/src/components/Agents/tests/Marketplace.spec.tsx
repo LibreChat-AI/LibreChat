@@ -13,39 +13,44 @@ const mockCategories = [
   { value: 'productivity', label: 'Productivity', description: 'Get things done' },
 ];
 
-const mockLocalize = jest.fn((key: string, options?: { count?: number; category?: string }) => {
-  const translations: Record<string, string> = {
-    com_ui_back: 'Back',
-    com_ui_forward: 'Forward',
-    com_nav_toggle_nav: 'Open sidebar',
-    com_agents_marketplace: 'Agent Marketplace',
-    com_agents_filter_mine: 'Only Agents I created',
-    com_agents_my_agents: 'My agents',
-    com_agents_sort_label: 'Sort by',
-    com_agents_sort_newest: 'Newest first',
-    com_agents_sort_oldest: 'Oldest first',
-    com_agents_sort_popular: 'Popular',
-    com_agents_sort_author: 'By creator name',
-    com_agents_top_picks: 'Top Picks',
-    com_agents_recommended: 'Our recommended agents',
-    com_agents_all: 'All Agents',
-    com_agents_all_category: 'All',
-    com_agents_all_description: 'Browse all shared agents across all categories',
-    com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
-    com_agents_empty_state_heading: 'No agents found',
-    com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
-    com_agents_search_empty_heading: 'No search results',
-    com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
-    com_agents_category_tabs_label: 'Agent Categories',
-    com_agents_category_tab_label: `${options?.category ?? ''} category`,
-    com_agents_loading: 'Loading...',
-    com_agents_no_more_results: "You've reached the end of the results",
-    com_agents_search_aria: 'Search agents',
-    com_agents_search_instructions: 'Type to search agents by name or description',
-    com_agents_clear_search: 'Clear search',
-  };
-  return translations[key] || key;
-});
+const mockLocalize = jest.fn(
+  (key: string, options?: { count?: number; category?: string; query?: string }) => {
+    const translations: Record<string, string> = {
+      com_ui_back: 'Back',
+      com_ui_forward: 'Forward',
+      com_nav_toggle_nav: 'Open sidebar',
+      com_agents_marketplace: 'Agent Marketplace',
+      com_agents_filter_mine: 'Only Agents I created',
+      com_agents_my_agents: 'My agents',
+      com_agents_sort_label: 'Sort by',
+      com_agents_sort_newest: 'Newest first',
+      com_agents_sort_oldest: 'Oldest first',
+      com_agents_sort_popular: 'Popular',
+      com_agents_sort_author: 'By creator name',
+      com_agents_top_picks: 'Top Picks',
+      com_agents_recommended: 'Our recommended agents',
+      com_agents_all: 'All Agents',
+      com_agents_all_category: 'All',
+      com_agents_all_description: 'Browse all shared agents across all categories',
+      com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
+      com_agents_empty_state_heading: 'No agents found',
+      com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
+      com_agents_search_empty_heading: 'No search results',
+      com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
+      com_agents_category_tabs_label: 'Agent Categories',
+      com_agents_category_tab_label: `${options?.category ?? ''} category`,
+      com_agents_loading: 'Loading...',
+      com_agents_no_more_results: "You've reached the end of the results",
+      com_agents_search_aria: 'Search agents',
+      com_agents_search_instructions: 'Type to search agents by name or description',
+      com_agents_clear_search: 'Clear search',
+      com_ui_no_results_found: 'No results found',
+      com_ui_clear_search: 'Clear search',
+      com_agents_search_no_results: `No agents found for "${options?.query ?? ''}"`,
+    };
+    return translations[key] || key;
+  },
+);
 
 let mockAppTitle: string | undefined;
 let mockHasAccess = true;
@@ -139,7 +144,7 @@ const LocationDisplay = () => {
 };
 
 const renderMarketplace = (
-  initialEntry = '/agents/productivity',
+  initialEntry = '/workspace/marketplace/productivity',
   agents: t.Agent[] = [agent('one')],
 ) => {
   marketplace.mockResolvedValue(response(agents));
@@ -151,8 +156,8 @@ const renderMarketplace = (
       <MemoryRouter initialEntries={[initialEntry]}>
         <LocationDisplay />
         <Routes>
-          <Route path="/agents" element={<Marketplace />} />
-          <Route path="/agents/:category" element={<Marketplace />} />
+          <Route path="/workspace/marketplace" element={<Marketplace />} />
+          <Route path="/workspace/marketplace/:category" element={<Marketplace />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -193,7 +198,7 @@ describe('Marketplace controls and agent results', () => {
   it('shows the newly sorted results after changing the sort control', async () => {
     const first = agent('one', 'Alpha');
     const second = agent('two', 'Beta');
-    renderMarketplace('/agents/productivity?mine=1', [first, second]);
+    renderMarketplace('/workspace/marketplace/productivity?mine=1', [first, second]);
     await screen.findByRole('list');
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Alpha',
@@ -213,17 +218,17 @@ describe('Marketplace controls and agent results', () => {
   });
 
   it('preserves the selected route when changing sort', async () => {
-    renderMarketplace('/agents/all?q=invoice');
+    renderMarketplace('/workspace/marketplace/all?q=invoice');
 
     fireEvent.click(screen.getByTestId('agent-sort-dropdown'));
     fireEvent.click(await screen.findByText('Popular'));
 
     await waitFor(() => {
-      expect(currentUrl()).toBe('/agents/all?q=invoice&sort=popular');
+      expect(currentUrl()).toBe('/workspace/marketplace/all?q=invoice&sort=popular');
     });
   });
   it('applies rapid category changes immediately without locking the filters', async () => {
-    renderMarketplace('/agents/all');
+    renderMarketplace('/workspace/marketplace/all');
     await screen.findByRole('list');
     fireEvent.click(screen.getByRole('tab', { name: /Productivity/ }));
     expect(screen.getByRole('tab', { name: /Productivity/ })).toHaveAttribute(
@@ -231,7 +236,7 @@ describe('Marketplace controls and agent results', () => {
       'true',
     );
     fireEvent.click(screen.getByRole('tab', { name: /^All category/ }));
-    expect(currentUrl()).toBe('/agents/all');
+    expect(currentUrl()).toBe('/workspace/marketplace/all');
     expect(screen.getByRole('tab', { name: /^All category/ })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -240,17 +245,17 @@ describe('Marketplace controls and agent results', () => {
   });
 
   it('preserves search and mine filters while switching categories', async () => {
-    renderMarketplace('/agents/all?q=invoice&mine=1');
+    renderMarketplace('/workspace/marketplace/all?q=invoice&mine=1');
 
     fireEvent.click(screen.getByRole('tab', { name: /Productivity/ }));
 
     await waitFor(() => {
-      expect(currentUrl()).toBe('/agents/productivity?q=invoice&mine=1');
+      expect(currentUrl()).toBe('/workspace/marketplace/productivity?q=invoice&mine=1');
     });
   });
 
   it('uses the category empty state for mine results outside all', async () => {
-    renderMarketplace('/agents/productivity?mine=1', []);
+    renderMarketplace('/workspace/marketplace/productivity?mine=1', []);
 
     expect(
       await screen.findByRole('status', { name: 'No agents found in the Productivity category' }),
@@ -258,7 +263,7 @@ describe('Marketplace controls and agent results', () => {
   });
 
   it('uses the account-wide mine empty state only on all', async () => {
-    renderMarketplace('/agents/all?mine=1', []);
+    renderMarketplace('/workspace/marketplace/all?mine=1', []);
 
     expect(
       await screen.findByRole('status', { name: "You haven't created any Agents yet" }),
@@ -267,7 +272,10 @@ describe('Marketplace controls and agent results', () => {
 
   it('filters the rendered results when the mine button is toggled', async () => {
     const owned = agent('owned', 'Owned Agent');
-    renderMarketplace('/agents/productivity', [owned, agent('other', 'Other Agent')]);
+    renderMarketplace('/workspace/marketplace/productivity', [
+      owned,
+      agent('other', 'Other Agent'),
+    ]);
     await screen.findByText('Other Agent');
     marketplace.mockResolvedValue(response([owned]));
 
@@ -276,7 +284,7 @@ describe('Marketplace controls and agent results', () => {
       'aria-pressed',
       'true',
     );
-    expect(currentUrl()).toBe('/agents/productivity?mine=1');
+    expect(currentUrl()).toBe('/workspace/marketplace/productivity?mine=1');
     await waitFor(() => {
       expect(screen.queryByText('Other Agent')).not.toBeInTheDocument();
       expect(screen.getByText('Owned Agent')).toBeInTheDocument();
@@ -284,18 +292,24 @@ describe('Marketplace controls and agent results', () => {
   });
 
   it('announces search emptiness instead of claiming no owned agents', async () => {
-    renderMarketplace('/agents/productivity?q=invoice&mine=1', []);
-    const status = await screen.findByRole('status', { name: 'No search results' });
-    expect(status).toHaveAccessibleName(status.textContent ?? '');
+    renderMarketplace('/workspace/marketplace/productivity?q=invoice&mine=1', []);
+    const status = await screen.findByRole('status', { name: 'No results found' });
+    expect(status).toHaveTextContent('No agents found for "invoice"');
     expect(screen.queryByText("You haven't created any Agents yet")).not.toBeInTheDocument();
   });
 
+  it('clears an empty search from the no-results state', async () => {
+    renderMarketplace('/workspace/marketplace/all?q=invoice', []);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }));
+    expect(currentUrl()).toBe('/workspace/marketplace/all');
+  });
+
   it('restores sort and mine state through browser history without dropping search', async () => {
-    renderMarketplace('/agents/all?q=invoice');
+    renderMarketplace('/workspace/marketplace/all?q=invoice');
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(await screen.findByRole('option', { name: 'Popular' }));
     fireEvent.click(screen.getByRole('button', { name: 'My agents' }));
-    expect(currentUrl()).toBe('/agents/all?q=invoice&sort=popular&mine=1');
+    expect(currentUrl()).toBe('/workspace/marketplace/all?q=invoice&sort=popular&mine=1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.getByRole('button', { name: 'My agents' })).toHaveAttribute(

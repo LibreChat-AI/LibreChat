@@ -38,6 +38,7 @@
     "ban-user": "node config/ban-user.js",
     "delete-user": "node config/delete-user.js",
     "recover-skill-upload": "npm run recover-skill-upload --workspace api --",
+    "recover-file-embeddings": "npm run recover-file-embeddings --workspace api --",
     "reset-meili-sync": "node config/reset-meili-sync.js",
     "create-error-convo": "node config/create-error-convo.js",
     "update-banner": "node config/update-banner.js",
@@ -236,6 +237,10 @@
     "minimatch@10": {
       "brace-expansion": "^5.0.8"
     },
+    "cross-spawn@7": "^7.1.0",
+    "websocket-driver": "^0.8.2",
+    "terser": "^5.51.3",
+    "follow-redirects": "^1.16.2",
     "@xmldom/xmldom": "^0.8.15",
     "@humanfs/node": "^0.16.8",
     "qs": "^6.16.1",
@@ -272,45 +277,45 @@
     "hono": "^4.13.18",
     "@hono/node-server": "^2.1.8",
     "monaco-editor": {
-      "dompurify": "3.4.17"
+      "dompurify": "3.5.1"
     },
     "test-exclude": {
       ".": "^8.0.0",
-      "glob": "^14.0.3",
-      "minimatch": "^11.0.3"
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
     },
     "@jest/reporters@30": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.6"
     },
     "jest-config@30": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.6"
     },
     "jest-runtime@30": {
-      "glob": "^14.0.3"
+      "glob": "^14.0.6"
     },
     "rimraf": {
-      "glob": "^14.0.4"
+      "glob": "^14.0.6"
     },
     "workbox-build": {
-      "glob": "^14.0.4"
+      "glob": "^14.0.6"
     },
     "eslint-plugin-sonarjs": {
-      "minimatch": "^11.0.5"
+      "minimatch": "^11.0.8"
     },
     "@typescript-eslint/typescript-estree@8": {
-      "minimatch": "^11.0.3"
+      "minimatch": "^11.0.8"
     },
     "nodemon": {
-      "minimatch": "^11.0.5"
+      "minimatch": "^11.0.8"
     },
     "@stryker-mutator/core": {
-      "minimatch": "^11.0.5"
+      "minimatch": "^11.0.8"
     },
     "typed-rest-client": {
       "qs": "^6.16.1"
     },
     "js-yaml": "^4.3.2",
-    "ws": "^8.21.0",
+    "ws": "^8.23.0",
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/propagator-jaeger": "^2.10.0",
     "protobufjs": "^7.6.5",

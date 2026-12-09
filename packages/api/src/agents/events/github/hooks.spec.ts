@@ -267,6 +267,14 @@ describe('what a token connection needs webhooks for', () => {
 });
 
 describe('reconciling a token connection webhooks', () => {
+  it('uses one issue_comment webhook event for both kinds of comments', () => {
+    expect(eventsOf(['github.issues.commented'])).toEqual(['issue_comment']);
+    expect(eventsOf(['github.issue_comment.created', 'github.issues.commented'])).toEqual([
+      'issue_comment',
+    ]);
+    expect(eventsOf(['github.unknown.created', '__proto__'])).toEqual([]);
+  });
+
   it('delivers every event a watch can receive where a subscription lets its agent follow', () => {
     const watched = wantedHooks([
       {

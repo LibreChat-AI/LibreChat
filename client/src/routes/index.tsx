@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, Outlet } from 'react-router-dom';
+import { createBrowserRouter, matchRoutes, Navigate, Outlet } from 'react-router-dom';
 import {
   Login,
   VerifyEmail,
@@ -12,6 +12,8 @@ import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
+import { stage } from '~/components/Events/pending';
+import MemoriesRedirect from './MemoriesRedirect';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -20,6 +22,7 @@ import dashboardRoutes from './Dashboard';
 import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
+import Moved from './Moved';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -31,12 +34,17 @@ const AuthLayout = () => (
 );
 
 const loadInlinePromptsView = () =>
-  importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
+  importWithRecovery(() => import('./Prompts')).then((m) => ({
     Component: m.default,
   }));
 
 const loadSkillsView = () =>
-  importWithRecovery(() => import('~/components/Skills/layouts/SkillsView')).then((m) => ({
+  importWithRecovery(() => import('./Skills')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadWorkspace = () =>
+  importWithRecovery(() => import('~/components/Workspace/Workspace')).then((m) => ({
     Component: m.default,
   }));
 
@@ -84,6 +92,15 @@ const loadMarketplace = () =>
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
+const eventsConnectPath = 'events/connect/:provider?';
+if (window.location.search || window.location.hash) {
+  const [match] =
+    matchRoutes([{ path: eventsConnectPath }], window.location.pathname, baseHref) ?? [];
+  if (match != null) {
+    stage(match.params.provider);
+  }
+}
+
 export const router = createBrowserRouter(
   [
     {
@@ -92,13 +109,27 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
-      path: 'events/connect/:provider?',
+      path: eventsConnectPath,
       lazy: loadEventsConnect,
       errorElement: <RouteErrorBoundary />,
     },
     {
       path: 'events',
       lazy: loadEventsRedirect,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'channels/discord/install/resume?',
+      lazy: () =>
+        importWithRecovery(() => import('./DiscordInstall')).then((m) => ({
+          Component: m.default,
+        })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'channels/discord/result',
+      lazy: () =>
+        importWithRecovery(() => import('./DiscordResult')).then((m) => ({ Component: m.default })),
       errorElement: <RouteErrorBoundary />,
     },
     {
@@ -193,13 +224,44 @@ export const router = createBrowserRouter(
                   lazy: loadSearch,
                 },
                 {
+                  path: 'workspace/projects',
+                  lazy: loadProjectsView,
+                },
+                {
+                  path: 'workspace/projects/:projectId',
+                  lazy: loadProjectWorkspace,
+                },
+                {
+                  path: 'workspace/insights',
+                  lazy: loadInsightsView,
+                },
+                {
+                  path: 'workspace/automations/activity',
+                  lazy: loadAutomations,
+                },
+                {
+                  path: 'workspace/marketplace',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/marketplace/:category',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/memories',
+                  element: <MemoriesRedirect />,
+                },
+                {
+                  path: 'workspace/:section',
+                  lazy: loadWorkspace,
+                },
+                {
                   path: 'prompts',
                   element: <Navigate to="/c/new" replace={true} />,
                 },
                 {
-                  /** Prompts are created from a dialog, so there is no "new" page to land on */
                   path: 'prompts/new',
-                  element: <Navigate to="/c/new" replace={true} />,
+                  lazy: loadInlinePromptsView,
                 },
                 {
                   path: 'prompts/:promptId',
@@ -211,11 +273,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'insights',
-                  lazy: loadInsightsView,
+                  element: <Moved to="/workspace/insights" />,
                 },
                 {
                   path: 'automations',
-                  lazy: loadAutomations,
+                  element: <Moved to="/workspace/automations/activity" />,
                 },
                 {
                   path: 'skills/new',
@@ -231,19 +293,19 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'projects',
-                  lazy: loadProjectsView,
+                  element: <Moved to="/workspace/projects" />,
                 },
                 {
                   path: 'projects/:projectId',
-                  lazy: loadProjectWorkspace,
+                  element: <Moved to="/workspace/projects/:projectId" />,
                 },
                 {
                   path: 'agents',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace" />,
                 },
                 {
                   path: 'agents/:category',
-                  lazy: loadMarketplace,
+                  element: <Moved to="/workspace/marketplace/:category" />,
                 },
               ],
             },

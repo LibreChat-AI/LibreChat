@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
@@ -141,7 +142,9 @@ describe('message mutation policy for durable subagent threads', () => {
     }
     expect(responses[2].body.code).toBe('agent_history_locked');
     expect(db.getConvo).toHaveBeenCalledTimes(5);
-    expect(db.getConvo).toHaveBeenCalledWith('owner-user', 'child-conversation');
+    expect(db.getConvo).toHaveBeenCalledWith('owner-user', 'child-conversation', {
+      omitMessages: true,
+    });
     const store = require('~/server/services/Endpoints/agents/subagentThreadStore');
     expect(store.isThreadActiveForOwner).toHaveBeenCalledWith(
       'owner-user',

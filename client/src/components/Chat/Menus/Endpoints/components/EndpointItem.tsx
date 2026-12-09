@@ -72,13 +72,20 @@ const SettingsButton = ({
       <span
         aria-hidden="true"
         className={cn(
-          'grid overflow-hidden transition-all duration-150 ease-out',
-          'grid-cols-[0fr] opacity-0',
-          'group-hover/button:grid-cols-[1fr] group-hover/button:opacity-100',
-          'group-focus-visible/button:grid-cols-[1fr] group-focus-visible/button:opacity-100',
+          'duration-theme-fast transition-grid-cols grid grid-cols-[0fr] overflow-hidden ease-out motion-reduce:transition-none',
+          'no-touch:group-hover/button:grid-cols-[1fr]',
+          'group-focus-visible/button:grid-cols-[1fr]',
         )}
       >
-        <span className="min-w-0 truncate pe-0.5">{text}</span>
+        <span
+          className={cn(
+            'duration-theme-fast min-w-0 truncate pe-0.5 opacity-0 transition-opacity ease-out motion-reduce:transition-none',
+            'no-touch:group-hover/button:opacity-100',
+            'group-focus-visible/button:opacity-100',
+          )}
+        >
+          {text}
+        </span>
       </span>
     </button>
   );
@@ -288,7 +295,9 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
           {endpoint.icon}
         </div>
       )}
-      <span className="truncate text-start">{endpoint.label}</span>
+      <span dir="auto" className="min-w-0 truncate">
+        {endpoint.label}
+      </span>
     </div>
   );
 

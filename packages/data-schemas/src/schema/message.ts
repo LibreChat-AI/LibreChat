@@ -4,6 +4,7 @@ import { agentFadingContextDefinition } from './fading';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -93,6 +94,10 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: Boolean,
       default: false,
     },
+    playgroundEdge: { type: String, select: false },
+    playgroundSequence: { type: Number, select: false },
+    playgroundTurn: { type: String, select: false },
+    playgroundOrigin: { type: Boolean },
     checkpointReservation: {
       type: new Schema({ token: String, scope: String, until: Date }, { _id: false }),
       select: false,
@@ -235,13 +240,17 @@ const messageSchema: Schema<IMessage> = new Schema(
             sha: String,
             branch: String,
             labels: { type: [String], default: undefined },
-            /** The other events a turn answers at once, each about the same pull request. */
+            /** Members about another item carry its identity; others inherit the root's. */
             more: {
               type: [
                 {
                   _id: false,
                   type: { type: String, required: true },
                   occurredAt: { type: Date, required: true },
+                  repo: String,
+                  number: Number,
+                  kind: { type: String, enum: ['issue'] },
+                  item: String,
                   actor: { type: String, required: true },
                   bot: Boolean,
                   url: String,
@@ -453,6 +462,9 @@ messageSchema.index({
  */
 messageSchema.index({ conversationId: 1, user: 1, createdAt: 1, _id: 1 });
 
+/** Bounds direct-child lookups when an interactive send follows an automatic wake-up. */
+messageSchema.index({ conversationId: 1, user: 1, parentMessageId: 1 });
+
 /**
  * Serves the cursor-paginated message read when sorted by `updatedAt`, the
  * default of `GET /api/messages`; the `createdAt` sort uses the index above.
@@ -480,5 +492,8 @@ messageSchema.index(
 
 // index for MeiliSearch sync operations
 messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+// Tenant and owner are equality prefixes of the session event page.
+messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });
 
 export default messageSchema;

@@ -29,7 +29,7 @@ export default function ProviderKeys() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="provider-api-keys-label">
+      <Label variant="row" id="provider-api-keys-label">
         {localize('com_ui_settings_label_provider_api_keys')}
       </Label>
       <OGDialog open={open} onOpenChange={setOpen}>
@@ -52,7 +52,7 @@ export default function ProviderKeys() {
               <InfoHoverCard text={localize('com_ui_provider_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          <div className="divide-border-light divide-y">
+          <div>
             {endpoints.map((endpoint) => (
               <ProviderKeyRow
                 key={endpoint}

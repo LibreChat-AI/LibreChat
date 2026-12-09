@@ -903,6 +903,35 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
     });
   });
 
+  it('defers a busy subscription continuation before checking its balance', async () => {
+    const envelope = createContinueEnvelope();
+    envelope.event.source = { type: 'subscription', id: 'subscription-1' };
+    const fetcher = fetchMock(async () => response({}));
+    const skipForBalance = jest.fn(async () => true);
+    const busy = new AgentTriggerExecutionError('The conversation is busy.', {
+      mode: 'continue',
+      certainty: 'definite',
+      retryable: true,
+      deferWithoutAttempt: true,
+      code: 'WATCH_CONVERSATION_BUSY',
+      status: 409,
+    });
+    const host = createAgentTriggerExecutionHost(
+      deps(fetcher, {
+        skipForBalance,
+        prepareContinue: async () => {
+          throw busy;
+        },
+      }),
+    );
+    await expect(host.dispatch(envelope)).rejects.toMatchObject({
+      code: 'WATCH_CONVERSATION_BUSY',
+      deferWithoutAttempt: true,
+    });
+    expect(skipForBalance).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'forwards prepared coding mode %s without trusting the event payload',
     async (mode) => {
@@ -933,6 +962,48 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       if (mode === undefined) expect(body).not.toHaveProperty('codeApprovalMode');
     },
   );
+
+  it("posts a model-only chat's turn to the admission route with the frozen run as its body", async () => {
+    const fetcher = fetchMock(async () =>
+      response({ streamId: 'conversation-1', conversationId: 'conversation-1', status: 'started' }),
+    );
+    const host = createAgentTriggerExecutionHost(
+      deps(fetcher, {
+        prepareContinue: async () => ({
+          status: 'ready',
+          input: 'queued words',
+          parentMessageId: 'response-1',
+          ephemeral: {
+            endpoint: 'My Endpoint',
+            body: {
+              model: 'gpt-5',
+              endpointType: 'custom',
+              ephemeralAgent: { web_search: true },
+              text: 'not the turn',
+            },
+          },
+        }),
+      }),
+    );
+
+    await host.dispatch(createContinueEnvelope());
+
+    const [input, init] = fetcher.mock.calls[0];
+    /** The trigger token is valid only on the agents admission path; the body's
+     * endpoint selects the model. */
+    expect(String(input)).toBe('http://127.0.0.1:3080/api/agents/chat/agents');
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
+      text: 'queued words',
+      endpoint: 'My Endpoint',
+      endpointType: 'custom',
+      model: 'gpt-5',
+      ephemeralAgent: { web_search: true },
+      parentMessageId: 'response-1',
+      conversationId: 'conversation-1',
+    });
+    expect(body).not.toHaveProperty('agent_id');
+  });
 
   it('carries a prepared queued-turn payload and settles it after admission', async () => {
     const envelope = createContinueEnvelope();

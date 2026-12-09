@@ -590,12 +590,6 @@
  */
 
 /**
- * @exports StreamContentData
- * @typedef {import('librechat-data-provider').StreamContentData} StreamContentData
- * @memberof typedefs
- */
-
-/**
  * @exports ActionRequest
  * @typedef {import('librechat-data-provider').ActionRequest} ActionRequest
  * @memberof typedefs
@@ -983,7 +977,6 @@
  * @property {Object} [content[].image_file] - The image file content, present if type is 'image_file'.
  * @property {string} content[].image_file.file_id - The File ID of the image in the message content.
  * @property {string[]} [file_ids] - Optional list of File IDs for the message.
- * @property {string|null} [assistant_id] - If applicable, the ID of the assistant that authored this message.
  * @property {string|null} [run_id] - If applicable, the ID of the run associated with the authoring of this message.
  * @property {Object} [metadata] - Optional metadata for the message, a map of key-value pairs.
  * @memberof typedefs

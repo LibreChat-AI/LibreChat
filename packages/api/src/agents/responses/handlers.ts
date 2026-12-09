@@ -21,6 +21,7 @@ import type {
   ResponseStatus,
   Usage,
 } from './types';
+import type { McpServerNameResolveContext } from '../mcpIdentity';
 import { writeGuarded } from '~/utils/events';
 
 /* =============================================================================
@@ -54,6 +55,8 @@ export interface ResponseTracker {
   accumulatedReasoningText: string;
   /** Accumulated function call arguments by call_id */
   accumulatedArguments: Map<string, string>;
+  /** Server-resolved MCP server names by call_id for canonical persistence */
+  mcpServerNames: Map<string, string>;
   /** Token usage */
   usage: {
     inputTokens: number;
@@ -83,6 +86,7 @@ export function createResponseTracker(): ResponseTracker {
     accumulatedText: '',
     accumulatedReasoningText: '',
     accumulatedArguments: new Map(),
+    mcpServerNames: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -289,6 +293,10 @@ export interface StreamHandlerConfig {
    * which leaves that request's event stream untouched.
    */
   clientToolNames?: ReadonlySet<string>;
+  /** Per-agent tool contexts used to resolve live MCP server identities for persistence. */
+  agentToolContexts?: Map<string, McpServerNameResolveContext | undefined>;
+  /** Primary agent ID fallback when run-step metadata omits an explicit agent ID. */
+  defaultAgentId?: string;
 }
 
 /**

@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import { useState, useSyncExternalStore } from 'react';
+import * as Ariakit from '@ariakit/react';
 import { ForkOptions } from 'librechat-data-provider';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { ForkConversation, ForkPreferences } from '../../../react/messages/host';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
@@ -53,6 +54,27 @@ function ForkHost({
   return <MessagesHostProvider host={messagesHost}>{children}</MessagesHostProvider>;
 }
 
+/** The row lives in the message menu: its panel opens beside it. */
+function InMenu({ children }: { children: ReactNode }) {
+  const store = Ariakit.useMenuStore({ defaultOpen: true });
+  return (
+    <Ariakit.MenuProvider store={store}>
+      <Ariakit.Menu aria-label="More options" portal={false}>
+        {children}
+      </Ariakit.Menu>
+    </Ariakit.MenuProvider>
+  );
+}
+
+const panel = async () => within(await screen.findByRole('menu', { name: 'Fork' }));
+
+const openMenu = () => fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }));
+
+const openFork = async () => {
+  openMenu();
+  await screen.findByRole('menu', { name: 'Fork' });
+};
+
 describe('Fork', () => {
   const forkConversation = jest.fn<ReturnType<ForkConversation>, Parameters<ForkConversation>>();
 
@@ -70,17 +92,19 @@ describe('Fork', () => {
         forkConversation={forkConversation}
         defaults={{ rememberOption: true, option: ForkOptions.TARGET_LEVEL, splitAtTarget: true }}
       >
-        <Fork
-          messageId="user-1"
-          conversationId="convo-1"
-          forkingSupported={true}
-          getLatestMessageId={() => latestMessageId}
-        />
+        <InMenu>
+          <Fork
+            messageId="user-1"
+            conversationId="convo-1"
+            forkingSupported={true}
+            getLatestMessageId={() => latestMessageId}
+          />
+        </InMenu>
       </ForkHost>,
     );
 
     latestMessageId = 'assistant-3';
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
+    openMenu();
 
     expect(forkConversation).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -95,15 +119,17 @@ describe('Fork', () => {
   it('copies without files only when that box is checked for this fork', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'More options' }));
+    await openFork();
+    fireEvent.click(await (await panel()).findByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Leave out files' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Visible' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+    fireEvent.click((await panel()).getByRole('button', { name: 'Fork' }));
 
     expect(forkConversation).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -118,19 +144,21 @@ describe('Fork', () => {
   it('shows and sends the "From here on" scope when it is the stored preference', async () => {
     render(
       <ForkHost forkConversation={forkConversation} defaults={{ splitAtTarget: true }}>
-        <Fork
-          messageId="assistant-1"
-          conversationId="convo-1"
-          forkingSupported={true}
-          getLatestMessageId={() => 'assistant-9'}
-        />
+        <InMenu>
+          <Fork
+            messageId="assistant-1"
+            conversationId="convo-1"
+            forkingSupported={true}
+            getLatestMessageId={() => 'assistant-9'}
+          />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
+    await openFork();
     const after = await screen.findByRole('radio', { name: 'From here on' });
     expect(after).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+    fireEvent.click((await panel()).getByRole('button', { name: 'Fork' }));
 
     expect(forkConversation).toHaveBeenLastCalledWith(
       expect.objectContaining({ splitAtTarget: true, latestMessageId: 'assistant-9' }),
@@ -141,12 +169,14 @@ describe('Fork', () => {
   it('keeps the advanced options collapsed until asked for', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    const toggle = await screen.findByRole('button', { name: 'More options' });
+    await openFork();
+    const toggle = await (await panel()).findByRole('button', { name: 'More options' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('checkbox', { name: 'Leave out files' })).toBeNull();
     fireEvent.click(toggle);
@@ -156,12 +186,14 @@ describe('Fork', () => {
   it('opens the extra options on a collapsing region, turning the chevron with it', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    const toggle = await screen.findByRole('button', { name: 'More options' });
+    await openFork();
+    const toggle = await (await panel()).findByRole('button', { name: 'More options' });
     const chevron = toggle.querySelector('svg');
     const region = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
 
@@ -208,15 +240,17 @@ describe('Fork', () => {
     });
     render(
       <MessagesHostProvider host={host}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </MessagesHostProvider>,
     );
 
     act(() => setStored(ForkOptions.DIRECT_PATH));
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'More options' }));
+    await openFork();
+    fireEvent.click(await (await panel()).findByRole('button', { name: 'More options' }));
     expect(screen.getByRole('radio', { name: 'Visible' })).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'Fork' }));
+    fireEvent.click((await panel()).getByRole('button', { name: 'Fork' }));
 
     expect(forkConversation).toHaveBeenLastCalledWith(
       expect.objectContaining({ option: ForkOptions.DIRECT_PATH }),
@@ -227,12 +261,14 @@ describe('Fork', () => {
   it('keeps files by default', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Fork' }));
+    await openFork();
+    fireEvent.click(await (await panel()).findByRole('button', { name: 'Fork' }));
 
     const calls = forkConversation.mock.calls;
     expect(calls[calls.length - 1]?.[0]).not.toHaveProperty('excludeFiles');
@@ -241,12 +277,14 @@ describe('Fork', () => {
   it('reports progress, success and a rate-limited failure through toasts', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Fork Menu' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Fork' }));
+    await openFork();
+    fireEvent.click(await (await panel()).findByRole('button', { name: 'Fork' }));
     expect(mockShowToast).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: 'Forking conversation...' }),
     );
@@ -273,11 +311,34 @@ describe('Fork', () => {
   });
 
   it('renders nothing where the host cannot fork', () => {
-    const { container } = render(
+    render(
       <ForkHost forkConversation={null}>
-        <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
       </ForkHost>,
     );
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole('menuitem', { name: 'Fork' })).toBeNull();
+  });
+
+  it('uses the shared menu surface and keeps collapsed checkbox inputs clipped inside the reveal', async () => {
+    render(
+      <ForkHost forkConversation={forkConversation}>
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
+      </ForkHost>,
+    );
+
+    await openFork();
+    const forkPanel = await screen.findByRole('menu', { name: 'Fork' });
+    expect(forkPanel).toHaveClass('popover-ui', 'pointer-events-auto');
+    expect(forkPanel).not.toHaveClass('rounded-theme-popover');
+
+    const moreToggle = within(forkPanel).getByRole('button', { name: 'More options' });
+    const moreRegion = document.getElementById(moreToggle.getAttribute('aria-controls') ?? '');
+    expect(moreRegion).toHaveClass('transition-grid-rows');
+    expect(moreRegion).not.toHaveClass('transition-all');
+    expect(moreRegion?.firstElementChild).toHaveClass('relative', 'min-h-0', 'overflow-hidden');
   });
 });

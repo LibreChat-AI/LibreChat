@@ -1,4 +1,5 @@
 export const COLLAPSED_WIDTH = 52;
+export const LABELED_WIDTH = 224;
 export const EXPANDED_MIN = 362;
 
 /**
@@ -29,8 +30,8 @@ export const EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
  */
 export const SIDEBAR_TRANSITION = `transform ${TRANSITION_MS}ms ${EASING}`;
 
-/** The optional strip setting can change while the drawer is open. */
-export const MOBILE_DRAWER_TRANSITION = `${SIDEBAR_TRANSITION}, width ${TRANSITION_MS}ms ${EASING}`;
+/** Transform-only drawer transition so width pins and strip changes never animate layout. */
+export const MOBILE_DRAWER_TRANSITION = SIDEBAR_TRANSITION;
 
 /**
  * The mobile drawer is opaque and full-screen, so it sits above the chat.

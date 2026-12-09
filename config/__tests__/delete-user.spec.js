@@ -58,6 +58,7 @@ jest.mock('@librechat/data-schemas', () => ({
   createModels: () => new Proxy({}, { get: (_target, prop) => mockModelFor(prop) }),
   createMethods: (_mongoose, deps) => ({ ...mockMethods, ...deps.toolFavorites }),
   createToolFavoriteMethods: () => mockMongoFavorites,
+  createFixedScheduleHold: () => ({ claim: jest.fn() }),
   runAsSystem: (operation) => operation(),
   tenantStorage: mockTenantStorage,
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
@@ -344,7 +345,10 @@ describe('Delete user CLI', () => {
   });
 
   it('erases account data through the shared cascade before committing the user', async () => {
-    const userConfig = { endpoints: { agents: { checkpointer: { ttl: 60 } } } };
+    const userConfig = {
+      endpoints: { agents: { checkpointer: { ttl: 60 } } },
+      fileConfig: { retainedFileCleanup: true },
+    };
     mockGetAppConfig.mockImplementation(async (options) => (options?.baseOnly ? {} : userConfig));
 
     expect(await runCli()).toBe(0);
@@ -361,6 +365,8 @@ describe('Delete user CLI', () => {
       userId: USER_ID,
       tenantId: 'tenant-1',
       checkpointer: { ttl: 60 },
+      fileConfig: userConfig.fileConfig,
+      ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
       keepTransactions: true,
       deletionAttemptId: mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][2],
     });

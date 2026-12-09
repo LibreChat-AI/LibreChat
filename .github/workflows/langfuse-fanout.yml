@@ -6,7 +6,12 @@ on:
     paths:
       - '.github/workflows/langfuse-fanout.yml'
       - 'otel/langfuse-fanout/**'
+      - 'packages/api/src/langfuse/**'
+      - 'package-lock.json'
       - '!**.md'
+
+env:
+  COLLECTOR_IMAGE: otel/opentelemetry-collector-contrib:0.123.0
 
 permissions:
   contents: read
@@ -45,6 +50,19 @@ jobs:
           go test ./...
           go vet ./...
 
+      - name: Check collector tenant isolation
+        working-directory: otel/langfuse-fanout
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/collector-isolation.test" ./cmd/langfuse-fanout
+          install -m 644 otelcol.yaml "$RUNNER_TEMP/otelcol.yaml"
+          # Run the collector and both synthetic receivers on loopback only.
+          docker run --rm --network none --tmpfs /tmp --workdir /verification/cmd/langfuse-fanout \
+            --mount "type=bind,src=$RUNNER_TEMP/collector-isolation.test,dst=/verification/collector-isolation.test,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/otelcol.yaml,dst=/verification/otelcol.yaml,readonly" \
+            --env LANGFUSE_TEST_COLLECTOR=/otelcol-contrib \
+            --entrypoint /verification/collector-isolation.test \
+            "$COLLECTOR_IMAGE" -test.run '^TestCollectorTenantIsolation$' -test.v
+
       - name: Build runtime image
         run: docker build --pull -f otel/langfuse-fanout/Dockerfile -t langfuse-fanout:test .
 
@@ -56,3 +74,23 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/langfuse-fanout.test,dst=/verification/langfuse-fanout.test,readonly" \
             --entrypoint /verification/langfuse-fanout.test \
             langfuse-fanout:test -test.v
+
+      - name: Set up Node for the SDK wire fixture
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: npm
+
+      - name: Prepare the installed SDK wire fixture
+        run: |
+          npm ci
+          npm run build:data-provider
+          npm run build:data-schemas
+
+      - name: Check SDK masking at both Collector destinations
+        working-directory: otel/langfuse-fanout
+        run: |
+          container=$(docker create "$COLLECTOR_IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/otelcol-contrib" "$RUNNER_TEMP/otelcol-contrib"
+          LANGFUSE_TEST_SDK_COLLECTOR="$RUNNER_TEMP/otelcol-contrib" go test ./cmd/langfuse-fanout -run '^TestCollectorSDKPrivacy$' -count=1 -v

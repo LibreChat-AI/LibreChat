@@ -62,6 +62,7 @@ export default function createPayload(submission: t.TSubmission) {
     isRegenerate: compact === true ? undefined : isRegenerate,
     ...(compact === true && { compact: true }),
     editedContent,
+    ...(isEdited && { isEdited: true }),
     conversationId,
     isContinued: !!(isEdited && isContinued),
     ephemeralAgent,

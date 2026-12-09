@@ -1,15 +1,9 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import SkillsView from '../SkillsView';
 
 const mockUseHasAccess = jest.fn((..._args: unknown[]) => true);
-const mockUseMediaQuery = jest.fn((_query: string) => false);
-const mockGetSkillByIdQuery = jest.fn(() => ({
-  isLoading: false,
-  isError: false,
-  data: null as { _id: string; name: string } | null,
-}));
 
 jest.mock('librechat-data-provider', () => ({
   PermissionTypes: { SKILLS: 'skills' },
@@ -18,13 +12,6 @@ jest.mock('librechat-data-provider', () => ({
 
 jest.mock('@librechat/client', () => ({
   Spinner: () => <div data-testid="spinner" />,
-  useMediaQuery: (query: string) => mockUseMediaQuery(query),
-  useRemScale: () => 1,
-}));
-
-jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
-  __esModule: true,
-  default: () => <div data-testid="open-sidebar" />,
 }));
 
 jest.mock('~/hooks', () => ({
@@ -36,84 +23,64 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  useGetSkillByIdQuery: () => mockGetSkillByIdQuery(),
-}));
+function Where() {
+  const location = useLocation();
+  return <output data-testid="where">{`${location.pathname}${location.search}`}</output>;
+}
 
-jest.mock('~/components/Skills/forms', () => ({
-  CreateSkillForm: () => <div data-testid="create-skill-form" />,
-  SkillForm: () => <div data-testid="skill-form" />,
-}));
-
-jest.mock(
-  '~/components/Skills/display/SkillFileViewer',
-  () =>
-    ({ skill, relativePath }: { skill?: { name: string }; relativePath: string }) => (
-      <div data-testid="skill-file-viewer">{`${skill?.name}:${relativePath}`}</div>
-    ),
-);
-jest.mock('~/components/Skills/display/SkillDetail', () => () => (
-  <div data-testid="skill-detail" />
-));
-jest.mock('~/components/Skills/display/SkillState', () => ({ title }: { title: string }) => (
-  <div>{title}</div>
-));
+function mount(path: string, route: string, presentation: 'workspace' | 'panel' = 'panel') {
+  const router = createMemoryRouter(
+    [
+      {
+        path: route,
+        element: (
+          <>
+            <SkillsView workspace={presentation === 'workspace'} />
+            <Where />
+          </>
+        ),
+      },
+      { path: '*', element: <Where /> },
+    ],
+    { initialEntries: [path] },
+  );
+  return render(<RouterProvider router={router} />);
+}
 
 describe('SkillsView', () => {
   beforeEach(() => {
     mockUseHasAccess.mockReset();
     mockUseHasAccess.mockReturnValue(true);
-    mockUseMediaQuery.mockReset();
-    mockUseMediaQuery.mockReturnValue(false);
-    mockGetSkillByIdQuery.mockReset();
-    mockGetSkillByIdQuery.mockReturnValue({ isLoading: false, isError: false, data: null });
   });
 
-  it('renders the create skill form for /skills/new', () => {
-    const router = createMemoryRouter([{ path: '/skills/new', element: <SkillsView /> }], {
-      initialEntries: ['/skills/new'],
-    });
-
-    render(<RouterProvider router={router} />);
-
-    expect(screen.getByTestId('create-skill-form')).toBeInTheDocument();
+  it('opens /skills/new in the editor dialog over a new chat', () => {
+    mount('/skills/new', '/skills/new');
+    expect(screen.getByTestId('where')).toHaveTextContent('/c/new?skill=new');
   });
 
-  it('passes the loaded skill and selected nested file to the live viewer', () => {
-    mockGetSkillByIdQuery.mockReturnValue({
-      isLoading: false,
-      isError: false,
-      data: { _id: 'skill-id', name: 'stored skill' },
-    });
-    const router = createMemoryRouter([{ path: '/skills/:skillId', element: <SkillsView /> }], {
-      initialEntries: ['/skills/skill-id?file=references%2Fqueries.md'],
-    });
+  it('opens a skill, its file and the old edit link in the editor dialog', () => {
+    mount('/skills/skill-id?file=a.md', '/skills/:skillId');
+    expect(screen.getByTestId('where')).toHaveTextContent('/c/new?skill=skill-id&file=a.md');
+    mount('/skills/other/edit', '/skills/:skillId/edit');
+    expect(screen.getAllByTestId('where').at(-1)).toHaveTextContent('/c/new?skill=other');
+  });
 
-    render(<RouterProvider router={router} />);
-
-    expect(screen.getByTestId('skill-file-viewer')).toHaveTextContent(
-      'stored skill:references/queries.md',
+  it('sends a person without create access away from /skills/new', () => {
+    mockUseHasAccess.mockImplementation(
+      (args) => (args as { permission: string }).permission !== 'create',
     );
+    mount('/skills/new', '/skills/new');
+    expect(screen.getByTestId('where')).toHaveTextContent('/skills');
+    expect(screen.getByTestId('where')).not.toHaveTextContent('skill=new');
   });
 
-  it('renders the sidebar toggle on small screens', () => {
-    mockUseMediaQuery.mockReturnValue(true);
-    const router = createMemoryRouter([{ path: '/skills', element: <SkillsView /> }], {
-      initialEntries: ['/skills'],
-    });
-
-    render(<RouterProvider router={router} />);
-
-    expect(screen.getByTestId('open-sidebar')).toBeInTheDocument();
+  it('hands an old link to the workspace section when the page presentation is on', () => {
+    mount('/skills/skill-id?file=a.md', '/skills/:skillId', 'workspace');
+    expect(screen.getByTestId('where')).toHaveTextContent('/workspace/skills');
   });
 
-  it('does not render the sidebar toggle on large screens', () => {
-    const router = createMemoryRouter([{ path: '/skills', element: <SkillsView /> }], {
-      initialEntries: ['/skills'],
-    });
-
-    render(<RouterProvider router={router} />);
-
-    expect(screen.queryByTestId('open-sidebar')).not.toBeInTheDocument();
+  it('sends /skills to a new chat, where the sidebar lists the skills', () => {
+    mount('/skills', '/skills');
+    expect(screen.getByTestId('where')).toHaveTextContent('/c/new');
   });
 });

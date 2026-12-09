@@ -5,10 +5,15 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
+import type { PropsWithChildren } from 'react';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
+import {
+  MessagesHostProvider,
+  PlaygroundEditingContext,
+  PlaygroundGapProvider,
+} from '../../../react/messages/host';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
-import { MessagesHostProvider } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import HoverButtons from '../HoverButtons';
@@ -44,6 +49,8 @@ function renderButtons(
   readOnly = false,
   message = answer,
   displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
+  wrapper?: React.ComponentType<PropsWithChildren>,
+  isLast = true,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -51,7 +58,7 @@ function renderButtons(
       <MessagesHostProvider host={createMessagesHost(overrides)}>
         <HoverButtons
           index={0}
-          isLast={true}
+          isLast={isLast}
           isEditing={false}
           message={message}
           conversation={displayed}
@@ -64,6 +71,7 @@ function renderButtons(
         />
       </MessagesHostProvider>
     </ChatContext.Provider>,
+    { wrapper },
   );
 }
 
@@ -74,6 +82,111 @@ const deleteItem = () => {
 };
 
 describe('HoverButtons', () => {
+  it('protects the editor and refreshes generation controls after a parent role correction', () => {
+    let rows = [question, answer];
+    const getMessages = () => rows;
+    let toggle: (active: boolean) => void;
+    function Wrapper({ children }: PropsWithChildren) {
+      const [active, setActive] = useState(false);
+      toggle = setActive;
+      return (
+        <PlaygroundEditingContext.Provider value={active}>
+          <PlaygroundGapProvider value={active ? () => null : undefined}>
+            {children}
+          </PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { useGetMessages: () => getMessages, renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Wrapper,
+    );
+    const regenerate = () => screen.queryByTestId('regenerate-generation-button');
+    expect(regenerate()).toBeEnabled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    act(() => toggle(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rows = [{ ...question, isCreatedByUser: false }, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeNull();
+    act(() => toggle(true));
+    rows = [question, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeEnabled();
+    expect(deleteItem()).toBeEnabled();
+  });
+
+  it('offers delete in the row, behind the same confirmation, while playground is open', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    renderButtons({ renderDeleteDialog }, false, false, answer, conversation, Playground);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it('hides the row delete while a playground draft is open', () => {
+    function Editing({ children }: PropsWithChildren) {
+      return (
+        <PlaygroundEditingContext.Provider value={true}>
+          <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Editing,
+    );
+    expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+  });
+
+  it('keeps row actions visible on earlier turns in playground, while normal chat keeps hover reveal', () => {
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    const { unmount } = renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      Playground,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+      expect(screen.getByRole('button', { name })).not.toHaveClass('no-touch:opacity-0');
+    }
+    unmount();
+
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      undefined,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('no-touch:opacity-0');
+    }
+  });
+
   it('disables a summarized ancestor but allows a later turn on the path', () => {
     const checkpoint = { ...answer, summary: 'Saved context' };
     const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
@@ -116,6 +229,16 @@ describe('HoverButtons', () => {
     act(() => update([question, checkpoint]));
     expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('draws Delete message as a plain menu row in the destructive ink, without a tooltip', () => {
+    renderButtons({ renderDeleteDialog: () => null });
+    const remove = deleteItem();
+    expect(remove).toHaveClass('text-text-destructive');
+    expect(remove.className).not.toMatch(/bg-surface-destructive|destructive-soft/);
+    fireEvent.mouseEnter(remove);
+    fireEvent.focus(remove);
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
   it('opens the host confirmation only after an explicit click', () => {

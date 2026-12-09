@@ -15,6 +15,7 @@ const mockAgentQuery = jest.fn((agentId: string) =>
 );
 jest.mock('~/data-provider', () => ({
   useGetAgentByIdQuery: (agentId: string) => mockAgentQuery(agentId),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 const pending: ChannelLinkView = {
   identity: {
@@ -103,6 +104,61 @@ test('missing ticket cannot issue any link API calls', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_channel_link_invalid');
   expect(api.preview).not.toHaveBeenCalled();
   expect(api.accept).not.toHaveBeenCalled();
+});
+
+test('renders only the centered loading view while initial preview is pending and stays mounted on refetch', async () => {
+  let resolvePreview!: (value: Awaited<ReturnType<ChannelIdentityClient['preview']>>) => void;
+  api.preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+  );
+  window.history.replaceState({}, '', '/channels/link#private-ticket');
+  const { client } = renderPage(
+    <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+  await waitFor(() => expect(window.location.hash).toBe(''));
+
+  await act(async () => {
+    resolvePreview({ ok: true, value: pending });
+  });
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+
+  api.preview.mockImplementationOnce(() => new Promise(() => {}));
+  act(() => {
+    void client.invalidateQueries([QueryKeys.channelLinkTicket]);
+  });
+  await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+});
+
+test('does not stick on the loading view when preview is disabled or principalKey is empty', () => {
+  api.preview.mockImplementation(() => new Promise(() => {}));
+  const disabled = renderPage(
+    <Link
+      api={api}
+      accountLabel="Account A"
+      principalKey="tenant:user-a"
+      ticket="ticket"
+      enabled={false}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  disabled.unmount();
+
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="" ticket="ticket" />);
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(api.preview).not.toHaveBeenCalled();
 });
 
 test('personal revocation requires confirmation and uses exact link revision', async () => {
@@ -448,4 +504,67 @@ test('shows a list error with retry instead of an empty linked-account state', a
   await screen.findByRole('alert');
   expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
   expect(screen.queryByText('com_ui_channel_link_empty')).not.toBeInTheDocument();
+});
+
+test('shows only the private Discord label before consent and directs the user to confirm in Discord', async () => {
+  const user = userEvent.setup();
+  const ticket = 'discord.' + 'x'.repeat(43);
+  const value = {
+    provider: 'discord' as const,
+    revision: 'revision',
+    expiresAtMs: Date.now() + 60000,
+    accountLabel: 'Verification code ABCD0123',
+    state: 'pending' as const,
+  };
+  api.preview.mockResolvedValue({ ok: true, value });
+  api.accept.mockImplementation(async () => {
+    const accepted = { ok: true as const, value: { ...value, state: 'accepted' as const } };
+    api.preview.mockResolvedValue(accepted);
+    return accepted;
+  });
+  renderPage(
+    <Link
+      api={api}
+      ticket={ticket}
+      principalKey="secret-user"
+      agentLabel="Private agent"
+      accountLabel="secret@example.test"
+    />,
+  );
+  await screen.findByText('Verification code ABCD0123');
+  expect(screen.getByText('com_ui_discord_consent_disclosure')).toBeVisible();
+  expect(screen.queryByText('secret@example.test')).not.toBeInTheDocument();
+  expect(screen.queryByText('Private agent')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_details')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'com_ui_channel_link_accept' }));
+  expect(await screen.findByText('com_ui_discord_consent_confirm')).toBeVisible();
+  expect(api.accept).toHaveBeenCalledWith({ ticket, expectedRevision: 'revision' });
+});
+
+test('directs an invalid Discord ticket back to Discord', async () => {
+  api.preview.mockResolvedValue({ ok: false, error: { code: 'invalid_ticket' } });
+  renderPage(
+    <Link api={api} ticket={'discord.' + 'x'.repeat(43)} principalKey="user" accountLabel="User" />,
+  );
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
+});
+
+test('keeps an unavailable Discord destination revocable without exposing its identifiers', async () => {
+  const user = userEvent.setup();
+  const link = {
+    provider: 'discord' as const,
+    linkId: 'discord.opaque',
+    revision: 'fence',
+    state: 'unavailable' as const,
+  };
+  api.list.mockResolvedValue([link]);
+  renderPage(<Links api={api} principalKey="owner" />);
+  expect(await screen.findByText('com_ui_discord_destination_private')).toBeVisible();
+  expect(screen.queryByText(link.linkId)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /com_ui_discord_revoke_for/ }));
+  await user.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_channel_link_revoke' }),
+  );
+  expect(api.revoke).toHaveBeenCalledWith(link.linkId, link.revision);
 });

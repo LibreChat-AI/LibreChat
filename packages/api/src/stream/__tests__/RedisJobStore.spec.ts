@@ -32,8 +32,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function jobHashFromCreationCall(call: unknown[]): Record<string, string> {
   const keyCount = Number(call[1]);
-  // JOB_CREATE_LUA receives thirteen scalar arguments before its HSET pairs.
-  const fields = call.slice(15 + keyCount);
+  // JOB_CREATE_LUA receives fourteen scalar arguments before its HSET pairs.
+  const fields = call.slice(16 + keyCount);
   const hash = Object.fromEntries(
     Array.from({ length: fields.length / 2 }, (_, index) => [
       String(fields[index * 2]),
@@ -634,6 +634,33 @@ describe('RedisJobStore', () => {
 
     await expect(store.getJob('stream-detached-terminal')).resolves.toMatchObject({
       agentEventDetachedTerminalEvidence: evidence,
+    });
+  });
+
+  it('round-trips the exact prompt anchor on a different job facade', async () => {
+    const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+    const evalJobCreation = jest
+      .fn()
+      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+    const store = new RedisJobStore({
+      isCluster: true,
+      eval: evalJobCreation,
+      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+      sadd: jest.fn().mockResolvedValue(1),
+      srem: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(1),
+    } as unknown as Cluster);
+
+    await store.createJob('stream-anchor', 'user-1', 'conversation-1', undefined, {
+      conversationCreatedAt,
+    });
+
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const peer = new GenerationJobManagerClass();
+    peer.configure({ jobStore: store, eventTransport: new InMemoryEventTransport() });
+    await expect(peer.getJob('stream-anchor')).resolves.toMatchObject({
+      metadata: { conversationCreatedAt },
     });
   });
 

@@ -20,6 +20,7 @@ import { hideTrashedMessageFiles } from './messageFiles';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
+import { applySharedParents } from './shareParents';
 import { buildIndexWithRetry } from '~/utils/retry';
 import { holdFiles, holdScope } from './fileHolds';
 import logger from '~/config/winston';
@@ -31,6 +32,40 @@ class ShareServiceError extends Error {
     this.name = 'ShareServiceError';
     this.code = code;
   }
+}
+
+/**
+ * A shared read is two queries, and a playground insert can move edges between them. The reload
+ * is a bound on an internal race, not a deployment lever: a window lasts milliseconds, so a few
+ * attempts settle it, and the bound only stops a livelock (as the `attempt < 2` bound in the
+ * playground history read does). Fork and file-backfill reads run without request config, so a
+ * configurable value would not reach every caller.
+ */
+const SHARE_SETTLE_ATTEMPTS = 5;
+
+/** Reloads a share until its version holds across the read of its messages. A writer can fence
+ *  a share that was unfenced when loaded, so every share is rechecked. */
+async function loadSettledShare<T extends { _id?: unknown; __v?: number }>(
+  SharedLink: Model<t.ISharedLink>,
+  load: () => Promise<T | null>,
+): Promise<T | null> {
+  for (let attempt = 0; attempt < SHARE_SETTLE_ATTEMPTS; attempt++) {
+    const share = await load();
+    if (!share) {
+      return null;
+    }
+    const current = await SharedLink.findOne({ _id: share._id }).select('__v').lean();
+    if (!current) {
+      return null;
+    }
+    if (current.__v === share.__v) {
+      return share;
+    }
+  }
+  throw new ShareServiceError(
+    'Shared history is changing. Please retry.',
+    'SHARE_REVISION_MISMATCH',
+  );
 }
 
 const EXPECTED_SHARE_REJECTION_CODES = new Set(['TARGET_MESSAGE_NOT_FOUND', 'NO_MESSAGES']);
@@ -794,6 +829,7 @@ function anonymizeMessages(
         anonymizeMessageId(message.parentMessageId || ''),
       conversationId: newConvoId,
       sender: message.sender,
+      ...(message.playgroundOrigin === true && { playgroundOrigin: true }),
       text:
         message.isCreatedByUser === false
           ? stripMessageUIResourceMarkers(message.text, message.error)
@@ -1278,22 +1314,27 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ? SharedLink.findOne({ _id: shareObjectId, ...activeExpirationFilter<t.ISharedLink>() })
         : SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() });
 
-      const share = (await query
-        .populate({
-          path: 'messages',
-          select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
-        })
-        .select(includeSpec ? '+spec' : '')
-        .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
+      const share = await loadSettledShare(
+        SharedLink,
+        () =>
+          query
+            .clone()
+            .populate({
+              path: 'messages',
+              select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
+            })
+            .select(includeSpec ? '+spec' : '')
+            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      );
 
       if (!share?.conversationId) {
         return null;
       }
 
       /** Filtered messages based on targetMessageId if present (branch-specific sharing) */
-      let messagesToShare: t.IMessage[] = share.messages;
+      let messagesToShare: t.IMessage[] = applySharedParents(share.messages, share.publicParents);
       if (share.targetMessageId && !share.fixedMessageSet) {
-        messagesToShare = getMessagesUpToTarget(share.messages, share.targetMessageId);
+        messagesToShare = getMessagesUpToTarget(messagesToShare, share.targetMessageId);
       }
 
       // Keep anonymous ids consistent within a response without retaining a
@@ -1617,7 +1658,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           .select('-_id -__v -user')
           .lean() as Promise<t.ISharedLink | null>,
         Conversation.findOne({ conversationId, user })
-          .select('title spec +messageDeletionInProgress -_id')
+          .select(
+            'title spec messageHistoryRevision +messageDeletionInProgress +playgroundPublication +playgroundSequence -_id',
+          )
           .lean(),
       ]);
 
@@ -1638,7 +1681,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         );
       }
 
-      if (conversation.messageDeletionInProgress) {
+      if (conversation.messageDeletionInProgress || conversation.playgroundPublication) {
         throw new ShareServiceError(
           'Shared history is changing. Please retry.',
           'SHARE_REVISION_MISMATCH',
@@ -1693,6 +1736,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           shareId,
           conversationId,
           messages: conversationMessages,
+          ...(conversation.playgroundSequence && {
+            playgroundFence: conversation.playgroundSequence,
+          }),
           title,
           spec: conversation.spec || undefined,
           user,
@@ -1703,6 +1749,22 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         },
         key,
       );
+
+      const stable = await Conversation.exists({
+        user,
+        conversationId,
+        messageHistoryRevision: conversation.messageHistoryRevision ?? null,
+        playgroundSequence: conversation.playgroundSequence ?? null,
+        messageDeletionInProgress: null,
+        playgroundPublication: null,
+      });
+      if (!stable) {
+        await SharedLink.deleteOne({ _id: created._id, shareId });
+        throw new ShareServiceError(
+          'Shared history is changing. Please retry.',
+          'SHARE_REVISION_MISMATCH',
+        );
+      }
 
       if (await hasActiveRival(SharedLink, created, key)) {
         await SharedLink.deleteOne({ _id: created._id });
@@ -1811,9 +1873,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const Conversation = mongoose.models.Conversation as Model<t.IConversation>;
       const key = { conversationId: share.conversationId, user };
       const conversation = await Conversation.findOne(key)
-        .select('spec +messageDeletionInProgress -_id')
+        .select('spec +messageDeletionInProgress +playgroundPublication -_id')
         .lean();
-      if (conversation?.messageDeletionInProgress) {
+      if (conversation?.messageDeletionInProgress || conversation?.playgroundPublication) {
         throw new ShareServiceError(
           'Shared history is changing. Please retry.',
           'SHARE_REVISION_MISMATCH',
@@ -1871,6 +1933,8 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       // update can't keep serving stale file ids that the update dropped.
       const unset = {
         fixedMessageSet: 1,
+        publicParents: 1,
+        playgroundSnapshot: 1,
         ...(expiredAt === null ? { expiredAt: 1 } : {}),
         ...(snapshotFiles ? {} : { fileSnapshots: 1 }),
         ...(spec ? {} : { spec: 1 }),
@@ -2028,18 +2092,22 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   ): Promise<t.SharedFileSnapshot | t.SharedFileSnapshot[] | null> {
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
-      const share = (await SharedLink.findOne({
-        shareId,
-        ...activeExpirationFilter<t.ISharedLink>(),
-      })
-        .populate({ path: 'messages', select: '-_id -__v -user' })
-        .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
+      const share = await loadSettledShare(
+        SharedLink,
+        () =>
+          SharedLink.findOne({
+            shareId,
+            ...activeExpirationFilter<t.ISharedLink>(),
+          })
+            .populate({ path: 'messages', select: '-_id -__v -user' })
+            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      );
 
       if (!share) {
         return null;
       }
 
-      let messages: t.IMessage[] = share.messages ?? [];
+      let messages: t.IMessage[] = applySharedParents(share.messages ?? [], share.publicParents);
       if (share.targetMessageId && !share.fixedMessageSet) {
         messages = getMessagesUpToTarget(messages, share.targetMessageId);
       }

@@ -83,8 +83,8 @@ test.describe('plural labels', () => {
       .last()
       .getByRole('button', { name: 'More options' })
       .click();
-    await page.getByRole('menuitemcheckbox', { name: 'Needs improvement' }).click();
-    const other = page.getByRole('button', { name: 'Other issue', exact: true });
+    await page.getByRole('menuitem', { name: 'Needs improvement' }).click();
+    const other = page.getByRole('menuitem', { name: 'Other issue', exact: true });
     await expect(other).toBeVisible();
     await expect(page.getByText(/com_ui_feedback_tag/)).toHaveCount(0);
 

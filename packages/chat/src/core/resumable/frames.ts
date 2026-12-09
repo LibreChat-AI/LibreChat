@@ -19,6 +19,7 @@ import { isInitialNewConversation, buildCreatedInitialResponse } from './message
 import { isOAuthStepEvent, nameStepResponse } from './events';
 import { reconcileGenerationLifecycle } from './reconcile';
 import { ABORT_SWEEP_STATUSES } from '../steer/chips';
+import { recordCompactionStep } from './compaction';
 import { settleFinalSteers } from './steers';
 import { handleSync } from './sync';
 
@@ -239,6 +240,9 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
 
     if (event.type === 'step') {
       const data = event.data as StepEvent;
+      if (data.event === StepEvents.ON_RUN_STEP) {
+        recordCompactionStep(ctx, data.data);
+      }
       if (
         data.event === StepEvents.ON_MESSAGE_DELTA ||
         data.event === StepEvents.ON_REASONING_DELTA
