@@ -84,6 +84,10 @@ export interface BrowseListingsParams {
   cursor?: string;
   shared?: boolean;
   mine?: boolean;
+  /** `marketplace.browse.maxSharedIds`; defaults to `LISTING_SHARED_ID_CAP`. */
+  maxSharedIds?: number;
+  /** `marketplace.browse.maxSearchCandidates`; defaults to `LISTING_SEARCH_CANDIDATES`. */
+  maxSearchCandidates?: number;
 }
 
 export type BrowseListingsResult =
@@ -184,7 +188,8 @@ function atOrBeforePosition(pos: Position): Record<string, unknown> {
   return {
     $or: [
       { 'stats.installs': { $gt: pos.k } },
-      { 'stats.installs': pos.k, _id: { $lte: new Types.ObjectId(pos.id) } },
+      /** The walk is id-descending within a count, so the larger ids are behind the cursor. */
+      { 'stats.installs': pos.k, _id: { $gte: new Types.ObjectId(pos.id) } },
     ],
   };
 }
@@ -263,17 +268,15 @@ export function createListingBrowseMethods(
       .lean<ListingRow[]>();
 
   /** The caller's viewable listing ids, newest created first, capped. */
-  async function viewableIds(principals: Principal[]) {
+  async function viewableIds(principals: Principal[], cap: number) {
     const found = await deps.findAccessibleResources(
       principals,
       ResourceType.LISTING,
       PermissionBits.VIEW,
     );
-    const truncated = found.length > LISTING_SHARED_ID_CAP;
+    const truncated = found.length > cap;
     const ids = truncated
-      ? [...found]
-          .sort((a, b) => (a.toString() < b.toString() ? 1 : -1))
-          .slice(0, LISTING_SHARED_ID_CAP)
+      ? [...found].sort((a, b) => (a.toString() < b.toString() ? 1 : -1)).slice(0, cap)
       : found;
     return { ids, truncated };
   }
@@ -334,7 +337,7 @@ export function createListingBrowseMethods(
 
     const published = { state: 'published', ...filters };
     const order: WalkOrder = sort === 'popular' ? 'popular' : 'newest';
-    const size = search ? LISTING_SEARCH_CANDIDATES : limit + 1;
+    const size = search ? (params.maxSearchCandidates ?? LISTING_SEARCH_CANDIDATES) : limit + 1;
     const branchA = (pos?: Position | null) =>
       params.shared
         ? Promise.resolve([] as ListingRow[])
@@ -346,7 +349,7 @@ export function createListingBrowseMethods(
 
     const [rowsA, shared] = await Promise.all([
       branchA(search ? null : cursor?.a),
-      viewableIds(principals),
+      viewableIds(principals, params.maxSharedIds ?? LISTING_SHARED_ID_CAP),
     ]);
     const rowsB =
       shared.ids.length === 0
@@ -407,6 +410,8 @@ export function createListingBrowseMethods(
         .find(
           {
             ...published,
+            /** "Shared with me" never lists the caller's own listings, here as in Branch B. */
+            ...(params.shared && { ownerId: { $ne: owner } }),
             updatedAt: { $gte: new Date(cursor.at - RISE_MARGIN_MS) },
             $and: [
               atOrBeforePosition(furthest),
