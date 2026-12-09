@@ -1,12 +1,20 @@
-import { useId, useRef, useEffect, useState } from 'react';
+import { useId, useRef, useMemo, useEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { ChevronDown, ShieldEllipsis } from 'lucide-react';
 import { useForm, useWatch, Controller } from 'react-hook-form';
-import { Permissions, SystemRoles } from 'librechat-data-provider';
+import {
+  ShareScope,
+  Permissions,
+  SystemRoles,
+  getShareScopes,
+  isShareScopeType,
+  getSharingConflicts,
+} from 'librechat-data-provider';
 import {
   Alert,
   Input,
   Label,
+  Chip,
   Button,
   Switch,
   OGDialog,
@@ -25,8 +33,8 @@ import {
   OGDialogDescription,
   AlertDialogDescription,
 } from '@librechat/client';
+import type { Control, UseFormSetValue } from 'react-hook-form';
 import type { PermissionTypes } from 'librechat-data-provider';
-import type { Control } from 'react-hook-form';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize, useAuthContext, useRoleSelector } from '~/hooks';
 
@@ -53,6 +61,9 @@ export interface AdminSettingsDialogProps {
     /** When it flips true the dialog closes itself */
     isSuccess?: boolean;
   };
+  /** Adds the sharing section (people, groups and roles, everyone) in place of per-bit switches;
+   *  the value is the master switch label. Only for the resource types that carry share scopes. */
+  sharing?: TranslationKeys;
   /** Localization key for the screen-reader description of the dialog */
   descriptionKey?: TranslationKeys;
   /** Custom trigger element. If not provided, uses default button with icon and text */
@@ -95,12 +106,150 @@ const LabelController: React.FC<LabelControllerProps> = ({ id, control, permissi
   </div>
 );
 
+const scopeRows = [
+  {
+    scope: ShareScope.PEOPLE,
+    permission: Permissions.SHARE,
+    labelKey: 'com_ui_admin_share_people',
+    badgeKey: 'com_ui_admin_share_people_badge',
+    warningKey: 'com_ui_admin_share_people_warning',
+  },
+  {
+    scope: ShareScope.GROUPS,
+    permission: Permissions.SHARE_GROUPS,
+    labelKey: 'com_ui_admin_share_groups',
+    badgeKey: 'com_ui_admin_share_groups_badge',
+    warningKey: 'com_ui_admin_share_groups_warning',
+  },
+  {
+    scope: ShareScope.EVERYONE,
+    permission: Permissions.SHARE_PUBLIC,
+    labelKey: 'com_ui_admin_share_everyone',
+    subtitleKey: 'com_ui_admin_share_everyone_subtitle',
+  },
+] as const;
+
+type SharingSectionProps = {
+  idPrefix: string;
+  label: string;
+  control: Control<FormValues, unknown, FormValues>;
+  setValue: UseFormSetValue<FormValues>;
+  /** The scopes the loaded role has on while a lookup they need is off */
+  conflicts: ReadonlySet<ShareScope>;
+};
+
+const SharingSection: React.FC<SharingSectionProps> = ({
+  idPrefix,
+  label,
+  control,
+  setValue,
+  conflicts,
+}) => {
+  const localize = useLocalize();
+  const values = useWatch({
+    control,
+    name: [Permissions.SHARE, Permissions.SHARE_GROUPS, Permissions.SHARE_PUBLIC],
+  });
+  const enabled = values.some(Boolean);
+  const masterId = `${idPrefix}-share`;
+
+  /** Sharing has no bit of its own: it is on when any scope is, so off clears every scope and on
+   *  starts with the people scope. */
+  const handleMaster = (checked: boolean) => {
+    const options = { shouldDirty: true };
+    setValue(Permissions.SHARE, checked, options);
+    setValue(Permissions.SHARE_GROUPS, false, options);
+    setValue(Permissions.SHARE_PUBLIC, false, options);
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="border-border-light bg-surface-secondary rounded-xl border">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <div className="min-w-0">
+            <Label
+              htmlFor={masterId}
+              className="w-auto cursor-pointer text-sm font-medium break-normal select-none"
+            >
+              {label}
+            </Label>
+            <p id={`${masterId}-hint`} className="text-text-secondary text-xs">
+              {localize('com_ui_admin_share_master_hint')}
+            </p>
+          </div>
+          <Switch
+            id={masterId}
+            checked={enabled}
+            onCheckedChange={handleMaster}
+            aria-describedby={`${masterId}-hint`}
+          />
+        </div>
+        <div
+          role="group"
+          aria-label={label}
+          className="border-border-light mx-4 ms-6 mb-3 divide-y border-s ps-4"
+        >
+          {scopeRows.map((row) => {
+            const id = `${idPrefix}-${row.permission}`;
+            const text = localize(row.labelKey);
+            const warn = conflicts.has(row.scope);
+            return (
+              <div key={row.permission} className="border-border-light py-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <Label
+                      htmlFor={id}
+                      className="w-auto cursor-pointer text-sm font-medium break-normal select-none"
+                    >
+                      {text}
+                    </Label>
+                    {'badgeKey' in row && (
+                      <Chip tone="success" aria-hidden="true">
+                        {localize(row.badgeKey)}
+                      </Chip>
+                    )}
+                    {'subtitleKey' in row && (
+                      <p className="text-text-secondary text-xs">{localize(row.subtitleKey)}</p>
+                    )}
+                  </div>
+                  <Controller
+                    name={row.permission}
+                    control={control}
+                    render={({ field }) => (
+                      <Switch
+                        id={id}
+                        checked={field.value ?? false}
+                        onCheckedChange={field.onChange}
+                        disabled={!enabled}
+                        aria-label={text}
+                      />
+                    )}
+                  />
+                </div>
+                {warn && values[scopeRows.indexOf(row)] === true && 'warningKey' in row && (
+                  <Alert variant="warning" className="mt-2">
+                    <p>{localize(row.warningKey)}</p>
+                  </Alert>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <Alert variant="info" role="note">
+        <p>{localize('com_ui_admin_share_notice')}</p>
+      </Alert>
+    </div>
+  );
+};
+
 const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   permissionType,
   sectionKey,
   permissions,
   menuId,
   mutation,
+  sharing,
   descriptionKey,
   trigger,
   iconOnly = false,
@@ -126,13 +275,46 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
     isSelectedCustomRole,
     isCustomRoleLoading,
     isCustomRoleError,
-    defaultValues,
+    defaultValues: roleValues,
+    pickerPermissions,
     roleDropdownItems,
   } = useRoleSelector(permissionType);
+
+  const hasSharing = sharing != null && isShareScopeType(permissionType);
+  /** A role stored before SHARE_GROUPS existed inherits it from SHARE, so read scopes through
+   *  the shared helper rather than the raw flags. */
+  const defaultValues = useMemo(() => {
+    if (!hasSharing) {
+      return roleValues;
+    }
+    const scopes = getShareScopes(roleValues);
+    return {
+      ...roleValues,
+      [Permissions.SHARE]: scopes[ShareScope.PEOPLE],
+      [Permissions.SHARE_GROUPS]: scopes[ShareScope.GROUPS],
+      [Permissions.SHARE_PUBLIC]: scopes[ShareScope.EVERYONE],
+    };
+  }, [hasSharing, roleValues]);
+
+  const conflicts = useMemo(
+    () =>
+      new Set(
+        hasSharing
+          ? getSharingConflicts({
+              [permissionType]: roleValues,
+              PEOPLE_PICKER: pickerPermissions,
+            })
+              .filter((conflict) => conflict.permissionType === permissionType)
+              .map((conflict) => conflict.scope)
+          : [],
+      ),
+    [hasSharing, permissionType, roleValues, pickerPermissions],
+  );
 
   const {
     reset,
     control,
+    setValue,
     handleSubmit,
     formState: { isSubmitting },
   } = useForm<FormValues>({
@@ -307,9 +489,23 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
                   </div>
                 ))}
               </div>
+              {hasSharing && (
+                <SharingSection
+                  idPrefix={idPrefix}
+                  label={localize(sharing)}
+                  control={control}
+                  setValue={setValue}
+                  conflicts={conflicts}
+                />
+              )}
             </div>
 
-            <OGDialogFooter className="bg-transparent px-4 py-4 sm:px-6">
+            <OGDialogFooter className="items-center bg-transparent px-4 py-4 sm:px-6">
+              {hasSharing && (
+                <span className="text-text-secondary text-sm sm:me-auto">
+                  {localize('com_ui_admin_share_applies', { role: selectedRole })}
+                </span>
+              )}
               <Button
                 type="submit"
                 variant="submit"

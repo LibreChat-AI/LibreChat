@@ -30,7 +30,6 @@ import {
 } from '~/hooks';
 import { computeShareChanges, dedupeNewShares, principalKey } from './shareChanges';
 import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
-import PeoplePickerAdminSettings from './PeoplePickerAdminSettings';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
@@ -493,7 +492,6 @@ export default function GenericGrantAccessDialog({
         <div className="border-border-light bg-surface-dialog shrink-0 rounded-b-2xl border-t">
           <OGDialogFooter className="gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap">
-              <PeoplePickerAdminSettings />
               {resourceId && resourceUrl && (
                 <TooltipAnchor
                   description={

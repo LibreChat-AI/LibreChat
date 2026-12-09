@@ -180,3 +180,72 @@ describe('AdminSettingsDialog admin lockout guard', () => {
     });
   });
 });
+
+describe('AdminSettingsDialog sharing section', () => {
+  const sharingRoles = (picker: Record<string, boolean>) => ({
+    USER: {
+      name: 'USER',
+      permissions: {
+        AGENTS: { USE: true, CREATE: true, SHARE: true, SHARE_GROUPS: true, SHARE_PUBLIC: true },
+        PEOPLE_PICKER: picker,
+      },
+    },
+  });
+
+  const renderSharing = async (picker: Record<string, boolean>) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const auth = {
+      user: { id: 'admin-id', role: 'ADMIN' },
+      roles: sharingRoles(picker),
+      isAuthenticated: true,
+    } as unknown as React.ContextType<typeof AuthContext>;
+    render(
+      <QueryClientProvider client={client}>
+        <RecoilRoot>
+          <AuthContext.Provider value={auth}>
+            <AdminSettingsDialog
+              permissionType={PermissionTypes.AGENTS}
+              sectionKey="com_ui_agents"
+              permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_agents_allow_use' }]}
+              menuId="agent-role-dropdown"
+              sharing="com_ui_agents_allow_share"
+              mutation={{ mutate: mockMutate, isLoading: false }}
+            />
+          </AuthContext.Provider>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Admin Settings' }));
+    });
+  };
+
+  beforeEach(() => {
+    mockMutate.mockReset();
+    jest.mocked(dataService.listRoles).mockResolvedValue({
+      roles: [{ name: 'USER' }, { name: 'ADMIN' }],
+      total: 2,
+      limit: 50,
+    });
+  });
+
+  it('clears every scope in the saved payload when the master switch is turned off', async () => {
+    await renderSharing({ VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true });
+
+    await toggle('Allow sharing Agents');
+    await save();
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      roleName: 'USER',
+      updates: expect.objectContaining({ SHARE: false, SHARE_GROUPS: false, SHARE_PUBLIC: false }),
+    });
+  });
+
+  it('warns on a scope that is on while its lookup is off', async () => {
+    await renderSharing({ VIEW_USERS: false, VIEW_GROUPS: true, VIEW_ROLES: true });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "This won't work until viewing users is on. Saving turns it on.",
+    );
+  });
+});
