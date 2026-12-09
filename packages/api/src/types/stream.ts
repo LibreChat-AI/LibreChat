@@ -13,9 +13,9 @@ import type {
 } from '../agents/triggers/types';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
-import type { TurnContextPin } from '~/agents/turnContext';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';

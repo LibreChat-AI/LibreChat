@@ -1,5 +1,7 @@
+import { isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { ContextAgent } from '../systemParts';
+import { agentHasInlineMemoryTools, formatMemoryContext } from '../memory';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
@@ -57,6 +59,49 @@ export interface ContextSource {
     agent: TurnContextAgent,
   ) => string;
 }
+
+/** The request fields a send-time snapshot reads. */
+export interface SnapshotRequest {
+  config?: { memory?: Parameters<typeof isMemoryAgentEnabled>[0] } | null;
+}
+
+/**
+ * Samples the primary agent's sources when the user sends a message.
+ * @param memories - the primary agent's formatted memories; undefined while unavailable
+ */
+export function createSendSnapshot({
+  agent,
+  req,
+  memories,
+}: {
+  agent: TurnContextAgent;
+  req: SnapshotRequest;
+  memories?: { withKeys?: string; withoutKeys?: string } | null;
+}): SendSnapshot {
+  return {
+    agent,
+    memory:
+      memories != null
+        ? formatMemoryContext(
+            agentHasInlineMemoryTools(agent) ? memories.withKeys : memories.withoutKeys,
+            {
+              announceEmpty:
+                agentHasInlineMemoryTools(agent) || isMemoryAgentEnabled(req.config?.memory),
+            },
+          )
+        : undefined,
+  };
+}
+
+/** System prompt parts the anchor owns for an agent whose context is ledgered. */
+export const LEDGER_PART_KEYS: readonly string[] = [
+  ContextPartKeys.memoryGuard,
+  ContextPartKeys.artifacts,
+  ContextPartKeys.skills,
+  ContextPartKeys.project,
+  ContextPartKeys.memory,
+  ContextPartKeys.rag,
+];
 
 function contributedPart(key: string) {
   return ({ agent }: SendSnapshot): Array<[string, string]> => {

@@ -2,18 +2,19 @@ import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { MemoryScope } from 'librechat-data-provider';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
+import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from '../promptCache';
-import type { TurnContextMessage } from './anchor';
 import type { AgentRunContext } from '../context';
-import type { TurnContextPin } from './resume';
+import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
-import { applyTurnContext, applyTurnMemoryToAgent } from './anchor';
+import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
 import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
-import { planTurnContext } from './ledger';
-import { findSummarySegment } from '../contextUpdates';
 import { isStableContextEnabled } from '../promptCache';
+import { findSummarySegment } from '../contextUpdates';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { createSendSnapshot } from './registry';
+import { planTurnContext } from './ledger';
 
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
@@ -39,10 +40,7 @@ type RunAgent = TurnContextAgent & { memory_scope?: MemoryScope };
 
 /** The database methods the turn context uses. */
 export interface TurnContextDb {
-  getConvoContextAnchor?: (
-    user: string,
-    conversationId: string,
-  ) => Promise<readonly ContextEntry[] | null | undefined>;
+  getConvoContextAnchor?: GetConvoContextAnchor;
   setConvoContextAnchor: (input: {
     user: string;
     conversationId: string;
@@ -85,38 +83,6 @@ export function withContextAnchorRead<T extends { omitMessages?: boolean }>(
   return isStableContextEnabled(config)
     ? ({ ...options, contextAnchor: true } as T & { contextAnchor: boolean })
     : options;
-}
-
-/**
- * The anchor of the conversation's first context segment; null when none is stored or
- * `promptCache.stableContext` is off. Uses the conversation the ingress already read.
- */
-export async function readConversationAnchor({
-  req,
-  conversationId,
-  db,
-}: {
-  req: TurnContextRequest;
-  conversationId?: string;
-  db: Pick<TurnContextDb, 'getConvoContextAnchor'>;
-}): Promise<readonly ContextEntry[] | null> {
-  if (!isStableContextEnabled(req.config)) {
-    return null;
-  }
-  const resolved = req.resolvedConversation;
-  if (resolved === null) {
-    return null;
-  }
-  /** Other ingress steps (the subagent thread guard, project context) may have read the
-   *  conversation without the private anchor field; an absent key means "not loaded". */
-  if (resolved !== undefined && 'contextAnchor' in resolved) {
-    return resolved.contextAnchor ?? null;
-  }
-  const userId = req.user?.id;
-  if (!userId || !conversationId || typeof db.getConvoContextAnchor !== 'function') {
-    return null;
-  }
-  return (await db.getConvoContextAnchor(userId, conversationId)) ?? null;
 }
 
 interface TurnContextParams {
@@ -172,7 +138,10 @@ async function planTurn({
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
   const [conversationAnchor, memories] = await Promise.all([
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
-      logger.warn('[turnContext] Failed to read the context anchor; the prompt stays live', error);
+      logger.warn(
+        '[turnContext] Failed to read the context anchor; the prompt stays live',
+        getSafeErrorMetadata(error),
+      );
       return undefined;
     }),
     memoriesPromise,
@@ -324,7 +293,7 @@ export async function storePendingContextAnchor({
           });
     return stored ? undefined : pending;
   } catch (error) {
-    logger.error('[turnContext] Failed to store the context anchor', error);
+    logger.error('[turnContext] Failed to store the context anchor', getSafeErrorMetadata(error));
     return pending;
   }
 }

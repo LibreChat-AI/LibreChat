@@ -3,12 +3,12 @@ import type { ContextEntry } from './registry';
 import {
   scopeRunContext,
   prepareTurnContext,
-  readConversationAnchor,
   withContextAnchorSelect,
   withContextAnchorRead,
   storePendingContextAnchor,
 } from './prepare';
 import { applyResumedTurnContext, prepareResumedTurnContext } from './resume';
+import { readConversationAnchor } from './anchor';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];

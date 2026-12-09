@@ -3,8 +3,6 @@ import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { PromptCacheConfig } from '../agents/promptCache';
-import { isStableContextEnabled } from '../agents/promptCache';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
@@ -44,7 +42,7 @@ export interface HistoryBranch {
 
 /** The server-owned part of a request the history read consumes. */
 export interface HistoryRequest {
-  config?: { interfaceConfig?: { playground?: boolean } } & PromptCacheConfig;
+  config?: { interfaceConfig?: { playground?: boolean } };
   user?: { id?: string };
   resolvedConversation?: { conversationId?: string; messageHistoryRevision?: string } | null;
   observedHistory?: { revision?: string };
@@ -248,6 +246,7 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId,
   request,
   reusedUserMessage,
+  turnContext = false,
 }: {
   getMessages: (
     filter: HistoryFilter,
@@ -259,6 +258,8 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId?: string | null;
   request?: HistoryRequest | null;
   reusedUserMessage?: ReusedUserMessage;
+  /** Reads the turn context fields too (`promptCache.stableContext`). */
+  turnContext?: boolean;
 }): Promise<T[]> {
   const user = fallback ?? request?.user?.id;
   const branch = request?.historyBranch;
@@ -269,7 +270,7 @@ export async function loadHistoryRows<T extends StoredRow>({
     if (reusedUserMessage != null && user) {
       const rows = await getMessages(
         { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
-        isStableContextEnabled(request?.config)
+        turnContext
           ? 'messageId isCreatedByUser createdAt contextUpdates'
           : 'messageId isCreatedByUser createdAt',
       );
@@ -279,9 +280,7 @@ export async function loadHistoryRows<T extends StoredRow>({
   }
   const options = requestHistoryOptions(request);
   const filter = { conversationId, user };
-  const select = isStableContextEnabled(request?.config)
-    ? HISTORY_SELECT + TURN_CONTEXT_SELECT
-    : HISTORY_SELECT;
+  const select = turnContext ? HISTORY_SELECT + TURN_CONTEXT_SELECT : HISTORY_SELECT;
   const read = async (query: HistoryFilter): Promise<T[]> =>
     (await (options ? getMessages(query, select, options) : getMessages(query, select))) ?? [];
   if (

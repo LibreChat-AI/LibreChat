@@ -1,5 +1,5 @@
 export type { TurnContext, TurnContextDb } from './prepare';
-export type { TurnContextPin } from './resume';
+export type { TurnContextPin } from './pin';
 export {
   scopeRunContext,
   prepareTurnContext,

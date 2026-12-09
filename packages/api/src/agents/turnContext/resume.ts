@@ -1,15 +1,15 @@
 import { logger } from '@librechat/data-schemas';
+import type { PendingContextAnchor, TurnContextDb, TurnContextRequest } from './prepare';
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ContextEntry, TurnContextAgent } from './registry';
-import type { PendingContextAnchor, TurnContextDb, TurnContextRequest } from './prepare';
 import type { TurnContextMessage } from './anchor';
+import type { TurnContextPin } from './pin';
+import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
-import { applyTurnContext, readEntries, renderAnchor } from './anchor';
 import { isStableContextEnabled } from '../promptCache';
-import { readConversationAnchor } from './prepare';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
-type RunAgent = TurnContextAgent;
 
 /** The request fields a resume reads, with the filters of the content inspection. */
 export interface ResumeRequest extends TurnContextRequest {
@@ -27,18 +27,9 @@ export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor'> {
   ) => Promise<Pick<TurnContextMessage, 'contextAnchor'>[] | null | undefined>;
 }
 
-/** What a HITL pause keeps of the turn context, so the resumed run renders the same system prompt. */
-export interface TurnContextPin {
-  /** The message whose summary the segment starts after; null for the conversation. */
-  messageId: string | null;
-  /** The anchor itself while this turn's segment may not be stored yet. */
-  anchor?: ContextEntry[];
-  withheld: string[];
-}
-
 /** The pinned context of a paused turn, read back for its resumed run. */
 export interface ResumedTurnContext {
-  agent: RunAgent;
+  agent: TurnContextAgent;
   block: string;
   memoryTexts: string[];
   pending?: PendingContextAnchor;
@@ -48,9 +39,10 @@ export interface ResumedTurnContext {
  * Reads the anchor a paused turn rendered its system prompt from, as the pause pinned it on the
  * job: from the pin itself when the turn opened the segment, else from the conversation the
  * resume already read or the summary message (at most one read). Memory switched off at the pause
- * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone.
+ * stays withheld. Undefined, leaving the prompt live, without a pin or when the anchor is gone;
+ * synchronously without the setting.
  */
-export async function prepareResumedTurnContext({
+export function prepareResumedTurnContext({
   req,
   agent,
   conversationId,
@@ -58,15 +50,33 @@ export async function prepareResumedTurnContext({
   db,
 }: {
   req: ResumeRequest;
-  agent: RunAgent | null | undefined;
+  agent: TurnContextAgent | null | undefined;
   conversationId?: string;
   pin?: TurnContextPin | null;
   db: ResumeDb;
-}): Promise<ResumedTurnContext | undefined> {
+}): Promise<ResumedTurnContext | undefined> | undefined {
   const userId = req.user?.id;
   if (agent == null || pin == null || !userId || !isStableContextEnabled(req.config)) {
     return undefined;
   }
+  return readPinnedContext({ req, agent, conversationId, pin, db, userId });
+}
+
+async function readPinnedContext({
+  req,
+  agent,
+  conversationId,
+  pin,
+  db,
+  userId,
+}: {
+  req: ResumeRequest;
+  agent: TurnContextAgent;
+  conversationId?: string;
+  pin: TurnContextPin;
+  db: ResumeDb;
+  userId: string;
+}): Promise<ResumedTurnContext | undefined> {
   try {
     let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
     if (anchor == null && pin.messageId == null) {
@@ -96,7 +106,7 @@ export async function prepareResumedTurnContext({
   } catch (error) {
     logger.warn(
       '[turnContext] Failed to read the paused turn context; the prompt stays live',
-      error,
+      getSafeErrorMetadata(error),
     );
     return undefined;
   }

@@ -5653,7 +5653,7 @@ class AgentClient extends BaseClient {
       );
       /** The resumed run continues the paused turn: same anchor, not the live state. */
       this.pendingContextAnchor = applyResumedTurnContext(
-        await resumedTurnContext,
+        resumedTurnContext == null ? undefined : await resumedTurnContext,
         this.options.req,
         reportLocatorTraversalFailure,
       );
