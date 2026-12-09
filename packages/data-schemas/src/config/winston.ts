@@ -10,6 +10,7 @@ import {
 } from './parsers';
 import { appendLogContext, attachRequestContext } from './requestLogContext';
 import { getLogDirectory, logLevels, resolveConsoleLevel } from './utils';
+import { allowsLogWrite } from './protectedLogs';
 
 const { NODE_ENV, DEBUG_LOGGING, CONSOLE_JSON, DEBUG_CONSOLE, LOG_TO_FILE } = process.env;
 
@@ -138,5 +139,25 @@ const logger: winston.Logger = winston.createLogger({
   levels: logLevels,
   transports,
 });
+
+// Check at submission, before Winston can queue a raw record and drain it under another request.
+const write = logger.write.bind(logger);
+type WriteCallback = (error?: Error | null) => void;
+logger.write = (
+  record: object,
+  encoding?: BufferEncoding | WriteCallback,
+  callback?: WriteCallback,
+) => {
+  if (allowsLogWrite()) {
+    return typeof encoding === 'string'
+      ? write(record, encoding, callback)
+      : write(record, encoding);
+  }
+  const done = typeof encoding === 'function' ? encoding : callback;
+  if (done != null) {
+    queueMicrotask(() => done(null));
+  }
+  return true;
+};
 
 export default logger;

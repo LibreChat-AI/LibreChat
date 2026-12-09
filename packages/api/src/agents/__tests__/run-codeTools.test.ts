@@ -26,6 +26,7 @@ import { createRun } from '~/agents/run';
 
 jest.mock('winston', () => ({
   createLogger: jest.fn(() => ({
+    write: jest.fn(),
     debug: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),

@@ -16,6 +16,7 @@ const mockIngress = jest.fn((req, _res, next) => {
 });
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 const mockConfigMiddleware = jest.fn((req, _res, next) => {
+  req.config = {};
   if (req.headers['x-test-private'] === 'yes') {
     req.config = { filters: { messages: { pii: { action: 'redact' } } } };
   }
@@ -23,6 +24,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     warn: jest.fn(),
