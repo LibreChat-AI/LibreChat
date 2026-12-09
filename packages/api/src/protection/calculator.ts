@@ -1,7 +1,5 @@
-import {
-  DEFAULT_PII_REDACTION_MAX_CHARACTERS,
-  toolTextProtectionSchema,
-} from 'librechat-data-provider';
+import { randomUUID } from 'node:crypto';
+import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import {
   Calculator,
   CalculatorToolName,
@@ -9,6 +7,12 @@ import {
   ToolResultProtectionError,
   TOOL_RESULT_PROTECTION_VERSION,
 } from '@librechat/agents';
+import {
+  decideDestinationWrite,
+  destinationPolicyVersion,
+  DEFAULT_PII_REDACTION_MAX_CHARACTERS,
+  toolTextProtectionSchema,
+} from 'librechat-data-provider';
 import type {
   AgentInputs,
   CallerCapabilityProjectionSnapshot,
@@ -19,31 +23,53 @@ import type {
   ToolResultProtection,
 } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { TCustomConfig } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { createPatternContentInspector } from './detectors/pattern';
 import { runOutsideTracing } from '~/utils/tracing';
 
 type Policy = NonNullable<NonNullable<TCustomConfig['outputProtection']>['toolText']>;
-const compiled = new WeakMap<Policy, ToolResultProtection>();
+type Compiled = {
+  timeoutMs: number;
+  maxCharacters: number;
+  detector: ReturnType<typeof createPatternContentInspector>;
+};
+const compiled = new WeakMap<Policy, Compiled>();
 
-export function createCalculatorProtection(config: Policy): ToolResultProtection {
-  if (TOOL_RESULT_PROTECTION_VERSION !== 1) throw new ToolResultProtectionError('incompatible');
+type Authority = { runId: string; tenantId?: string };
+
+function compile(config: Policy): Compiled {
   const previous = compiled.get(config);
   if (previous != null) return previous;
   const parsed = toolTextProtectionSchema.safeParse(config);
   if (!parsed.success) throw new ToolResultProtectionError('incompatible');
   const { timeoutMs, maxCharacters = DEFAULT_PII_REDACTION_MAX_CHARACTERS } = parsed.data;
-  let detector: ReturnType<typeof createPatternContentInspector>;
   try {
-    detector = createPatternContentInspector(parsed.data, { linearTime: true });
+    const policy = {
+      timeoutMs,
+      maxCharacters,
+      detector: createPatternContentInspector(parsed.data, { linearTime: true }),
+    };
+    compiled.set(config, policy);
+    return policy;
   } catch {
     throw new ToolResultProtectionError('unavailable');
   }
+}
+
+export function createCalculatorProtection(
+  config: Policy,
+  { runId, tenantId }: Authority,
+): ToolResultProtection {
+  if (TOOL_RESULT_PROTECTION_VERSION !== 1) throw new ToolResultProtectionError('incompatible');
+  if (tenantId === SYSTEM_TENANT_ID || isReservedTenantId(tenantId)) {
+    throw new ToolResultProtectionError('blocked');
+  }
+  const { detector, timeoutMs, maxCharacters } = compile(config);
   // The SDK budgets both copies of the text and its inspection bookkeeping.
   const maxAttemptBytes = maxCharacters * 16 + 65_536;
-  const policy: ToolResultProtection = {
+  return {
     version: 1,
     toolNames: [CalculatorToolName],
     timeoutMs,
@@ -51,8 +77,16 @@ export function createCalculatorProtection(config: Policy): ToolResultProtection
     maxBufferedBytes: Math.max(8_388_608, maxAttemptBytes),
     classify: (text) =>
       /^[[{<]/u.test(text.trimStart()) || /[`\p{Cc}]/u.test(text) ? 'unsupported' : 'prose',
-    inspect({ content, target, signal }) {
+    inspect({ content, target, signal, toolName, toolCallId }) {
       if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
+      if (
+        toolName !== CalculatorToolName ||
+        !toolCallId ||
+        content === '' ||
+        target.outcome !== 'success'
+      ) {
+        return { version: 1, ok: false, error: { code: 'unsupported' } };
+      }
       if (content.length > maxCharacters) {
         return { version: 1, ok: false, error: { code: 'overflow' } };
       }
@@ -64,13 +98,32 @@ export function createCalculatorProtection(config: Policy): ToolResultProtection
         treatment: 'inspect_only',
         text: content,
       });
-      return finding != null
-        ? { version: 1, ok: false, error: { code: 'blocked' } }
-        : { version: 1, ok: true, value: { content, replacements: 0, categories: [] } };
+      if (finding != null) return { version: 1, ok: false, error: { code: 'blocked' } };
+      if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
+      const current = tenantStorage.getStore()?.tenantId;
+      if (current === SYSTEM_TENANT_ID || isReservedTenantId(current)) {
+        return { version: 1, ok: false, error: { code: 'blocked' } };
+      }
+      // The evidence belongs to this inspection, not a reusable tool-call ID.
+      const binding = { tenantId: tenantId || '_', scopeId: runId, writeId: randomUUID() };
+      const write: DestinationWrite = {
+        destination: 'tool_result',
+        scope: 'run',
+        source: 'tool_result',
+        payload: 'canonical_text',
+        binding,
+      };
+      const decision = decideDestinationWrite(write, {
+        ...write,
+        binding: { ...binding, tenantId: current || '_' },
+        version: destinationPolicyVersion,
+        proof: 'clean',
+      });
+      return decision.ok
+        ? { version: 1, ok: true, value: { content, replacements: 0, categories: [] } }
+        : { version: 1, ok: false, error: { code: 'blocked' } };
     },
   };
-  compiled.set(config, policy);
-  return policy;
 }
 
 function isTextOnly(content: BaseMessage['content']): boolean {
@@ -224,7 +277,8 @@ export function protectCalculatorHandler(
         }
         const content = await invokeProtectedCalculator(loadedTools[0], call.args.input);
         if (active.aborted) throw new ToolResultProtectionError('cancelled');
-        if (blocked(call, req, content)) {
+        // The SDK skips inspection for empty strings. Do not hand one off as success.
+        if (content === '' || blocked(call, req, content)) {
           throw new ToolResultProtectionError('blocked');
         }
         batch.resolve([{ toolCallId: call.id, status: 'success', content }]);

@@ -2767,7 +2767,13 @@ export async function createRun({
     hitlCapable = false;
     steering = undefined;
   }
-  const toolProtection = toolText == null ? undefined : createCalculatorProtection(toolText);
+  const toolProtection =
+    toolText == null
+      ? undefined
+      : createCalculatorProtection(toolText, {
+          runId: resolvedRunId,
+          tenantId: tenantId ?? user?.tenantId,
+        });
   if (
     output !== undefined &&
     toolText == null &&
