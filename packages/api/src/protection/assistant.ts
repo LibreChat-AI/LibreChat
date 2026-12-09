@@ -32,6 +32,7 @@ import type {
 import type { AIMessage, BaseMessage } from '@librechat/agents/langchain/messages';
 import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { FinalEvent, FinalMessageFields } from '~/types/events';
 import type { GenerationJob, ResumeState } from '~/types/stream';
 import type { loadStrictAppConfig } from '~/app/strict';
 import { createPatternContentInspector } from './detectors/pattern';
@@ -742,6 +743,68 @@ export function projectAssistantPendingAction(
   return toClientPendingAction(job.metadata.pendingAction);
 }
 
+function projectFinalMessage(
+  message: FinalMessageFields | null | undefined,
+): FinalMessageFields | null | undefined {
+  if (message == null) return message;
+  return {
+    messageId: message.messageId,
+    parentMessageId: message.parentMessageId,
+    conversationId: message.conversationId,
+    text: message.text,
+    isCreatedByUser: message.isCreatedByUser,
+    unfinished: message.unfinished,
+    ...(typeof message.privacyRevision === 'string' && {
+      privacyRevision: message.privacyRevision,
+    }),
+  };
+}
+
+/** Only primary reply content can inherit the assistant text decision. */
+function projectAssistantFinal(
+  event: FinalEvent & { generationProtocolVersion?: number },
+): FinalEvent & { generationProtocolVersion?: number } {
+  const reply = event.responseMessage;
+  const response = projectFinalMessage(reply);
+  if (reply && response) {
+    response.content = reply.content?.map((part) => {
+      if (
+        part != null &&
+        typeof part === 'object' &&
+        'type' in part &&
+        part.type === 'text' &&
+        'text' in part
+      ) {
+        return { type: 'text', text: part.text };
+      }
+      // The existing guard checks fixed notices and denies unsupported parts.
+      return part;
+    });
+    response.error = reply.error ? true : undefined;
+    const reason = reply.finish_reason;
+    if (
+      reason === Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON ||
+      reason === Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON
+    ) {
+      response.finish_reason = reason;
+    }
+  }
+  return {
+    final: true,
+    generationProtocolVersion: event.generationProtocolVersion,
+    generationCreatedAt: event.generationCreatedAt,
+    terminalStatus: event.terminalStatus,
+    reconcile: event.reconcile,
+    reconcileReason: event.reconcileReason,
+    aborted: event.aborted,
+    earlyAbort: event.earlyAbort,
+    conversation: event.conversation && { conversationId: event.conversation.conversationId },
+    requestMessage: projectFinalMessage(event.requestMessage),
+    responseMessage: response,
+    ...(event.error && { error: { message: withheldNotice } }),
+  };
+}
+
 /** Uncertified streams can deliver control frames and a checked FINAL, not producer events. */
 export function projectAssistantReplayEvent(
   req: { config?: AssistantConfig; user?: Owner },
@@ -750,6 +813,7 @@ export function projectAssistantReplayEvent(
 ): object | null {
   if (req.config?.config?.outputProtection?.assistantText == null && !requiresReplay(job))
     return event;
+  if ('final' in event && event.final === true) return projectAssistantFinal(event as FinalEvent);
   if ('error' in event && !('event' in event) && !('final' in event)) {
     return {
       error: withheldNotice,

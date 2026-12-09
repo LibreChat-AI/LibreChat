@@ -586,6 +586,57 @@ describe('SSE stream tenant isolation', () => {
     );
 
     it.each([false, true])(
+      'projects only the checked reply from legacy FINALs (protected=%s)',
+      async (enabled) => {
+        mockLoadPlainAppConfig.mockResolvedValueOnce(
+          enabled
+            ? {
+                config: {
+                  outputProtection: {
+                    version: 1,
+                    assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+                  },
+                },
+              }
+            : {},
+        );
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'stream-123',
+          metadata: { userId: 'user-123' },
+          status: 'complete',
+          createdAt: 1000,
+        });
+        const secret = 'synthetic auxiliary payload';
+        mockGenerationJobManager.subscribeWithResume.mockImplementation((_id, _write, done) => ({
+          subscription: {
+            activate: () =>
+              done({
+                final: true,
+                conversation: { conversationId: 'stream-123', title: secret },
+                title: secret,
+                runMessages: [{ text: secret }],
+                responseMessage: {
+                  messageId: 'reply',
+                  content: [{ type: 'text', text: 'Approved reply', auxiliary: secret }],
+                  attachments: [{ text: secret }],
+                  metadata: { value: secret },
+                },
+              }),
+            unsubscribe: jest.fn(),
+          },
+          resumeState: null,
+          pendingEvents: [],
+        }));
+        const res = await request(app).get('/agents/chat/stream/stream-123?resume=true');
+        expect(res.status).toBe(200);
+        expect(res.text).toContain('Approved reply');
+        expect(res.text).toContain('"messageId":"reply"');
+        if (enabled) expect(res.text).not.toContain(secret);
+        else expect(res.text).toContain(secret);
+      },
+    );
+
+    it.each([false, true])(
       'projects retained legacy errors when protection is enabled (%s)',
       async (enabled) => {
         const legacyError = 'synthetic retained provider secret';
