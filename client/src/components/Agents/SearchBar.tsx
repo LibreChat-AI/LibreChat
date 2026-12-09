@@ -15,6 +15,8 @@ interface SearchBarProps {
    * its own, so the caller owns sizing (e.g. `max-w-[420px]` in a toolbar row).
    */
   className?: string;
+  /** Placeholder and accessible name; defaults to the agents copy. */
+  label?: string;
 }
 
 /**
@@ -24,7 +26,7 @@ interface SearchBarProps {
  * Includes proper ARIA attributes for accessibility and visual indicators.
  * Uses 300ms debounce delay to prevent excessive API calls during typing.
  */
-const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }) => {
+const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '', label }) => {
   const localize = useLocalize();
   const [searchTerm, setSearchTerm] = useState(value);
   const [syncedValue, setSyncedValue] = useState(value);
@@ -74,7 +76,7 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
     <div className={`relative w-full ${className}`} role="search">
       <FilterInput
         inputId="agent-search"
-        label={localize('com_agents_search_aria')}
+        label={label ?? localize('com_agents_search_aria')}
         type="text"
         ref={inputRef}
         value={searchTerm}
