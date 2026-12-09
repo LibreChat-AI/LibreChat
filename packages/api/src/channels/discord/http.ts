@@ -7,7 +7,7 @@ import {
   configureDiscordApplicationSchema,
   tenantIdSchema,
 } from 'librechat-data-provider';
-import type { DiscordBrowserSessionStorage } from '@librechat/data-schemas';
+import type { DiscordBrowserSession, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { DiscordManagementService, DiscordManagementPrincipal } from './service';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -55,7 +55,7 @@ const openidSession = z.object({
     }),
   }),
 });
-function readOpenID(req: Request) {
+export function readOpenID(req: Request): DiscordBrowserSession | null {
   const parsed = openidSession.safeParse(req);
   if (!parsed.success) return null;
   const {
@@ -116,6 +116,8 @@ export function createDiscordManagementHandlers(deps: {
   clientBaseUrl: string;
   /** Defaults to true; only cleanup handlers that never start OAuth may skip it. */
   requireTrustedUrls?: boolean;
+  /** Finishes a callback that belongs to an account-link proof; false when the state is not one. */
+  link?: (req: Request, res: Response) => Promise<boolean>;
   logError: (metadata: SafeErrorMetadata) => void;
 }): DiscordManagementHandlers {
   if (!deps.sessionSecret) throw new TypeError('Discord OAuth requires a session signing secret');
@@ -425,6 +427,7 @@ export function createDiscordManagementHandlers(deps: {
         res.redirect(landing(false, code));
       };
       try {
+        if (await deps.link?.(req, res)) return;
         const input = callbackSchema.safeParse(req.query);
         const current = input.success ? claims(req, digest(input.data.state)) : null;
         if (!input.success || !current) {

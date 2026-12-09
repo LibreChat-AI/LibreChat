@@ -46,12 +46,6 @@ export function discordAccountLabel(name: string | null | undefined, ticketHash:
   }
   return copy.verification + ' ' + ticketHash.slice(0, 8).toUpperCase();
 }
-export function discordConsentLabel(label: string): string {
-  return label
-    .replace(/[\\*`_~|>[\]()]/g, '\\$&')
-    .replace(/@/g, '@\u200b')
-    .replace(/</g, '\\<');
-}
 export function discordWebOrigin(base: string): URL | null {
   try {
     const url = new URL(base);
@@ -68,7 +62,7 @@ export function createDiscordCommandService(deps: {
   consent: ReturnType<typeof createDiscordConsentStorage>;
   current: (event: AdmittedInteraction) => Promise<DiscordConsentAuthority | null>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
-  settings: () => Promise<{ ticketLifetimeMs: number; linkLifetimeMs: number }>;
+  settings: () => Promise<{ ticketLifetimeMs: number }>;
   key: Buffer;
   webBase: string;
   now?: () => number;
@@ -93,40 +87,9 @@ export function createDiscordCommandService(deps: {
     if (command === 'status')
       return { content: current?.state === 'active' && allowed ? copy.linked : copy.notLinked };
     const settings = await deps.settings();
-    if (command === 'confirm') {
-      if (
-        !event.reference ||
-        !allowed ||
-        !current ||
-        !['active', 'accepted'].includes(current.state)
-      )
-        return { content: copy.expired };
-      const result = await deps.consent.confirm(destination, fence, {
-        referenceHash: digest(event.reference),
-        revision: current.revision,
-        expiresAt: new Date(now() + settings.linkLifetimeMs),
-      });
-      return { content: result ? copy.linked : copy.expired };
-    }
+    // The Discord-side confirmation button was replaced by an identity proof in the browser.
+    if (command === 'confirm') return { content: copy.expired };
     if (allowed && current?.state === 'active') return { content: copy.linked };
-    if (allowed && current?.state === 'accepted' && current.label) {
-      return {
-        content: copy.confirmPrompt + ' ' + discordConsentLabel(current.label),
-        components: [
-          {
-            type: 1,
-            components: [
-              {
-                type: 2,
-                style: 1,
-                label: copy.confirm,
-                custom_id: discordConsentReference(deps.key, 'button', current.ticketHash),
-              },
-            ],
-          },
-        ],
-      };
-    }
     const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
     const token = discordConsentReference(
@@ -134,10 +97,13 @@ export function createDiscordCommandService(deps: {
       'browser',
       event.applicationId + '/' + event.eventId,
     );
+    // A newer /link replaces a ticket the browser accepted but never proved.
     const ticket = await deps.consent.issue(destination, fence, {
       linkId: randomUUID(),
       ticketHash: digest(token),
       expiresAt: new Date(now() + settings.ticketLifetimeMs),
+      actorHandle: event.actorHandle,
+      replace: true,
     });
     if (!ticket || ticket.state !== 'pending') return { content: copy.expired };
     const target = new URL('channels/link', url.href.endsWith('/') ? url : url.href + '/');

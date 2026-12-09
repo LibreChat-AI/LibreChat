@@ -182,6 +182,7 @@ export {
 } from './channels/discord/normalize';
 export type { DiscordChannels, DiscordRegistration } from './channels/discord/normalize';
 export * from './channels/discord/browser';
+export * from './channels/discord/linkHttp';
 export * from './channels/discord/personal';
 export * from './channels/discord/keys';
 export * from './channels/workspaces';

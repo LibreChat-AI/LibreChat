@@ -1,45 +1,125 @@
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import { appURL } from '../../../setup/authenticate';
 import { expect, test } from '../fixtures';
 
-test('consent discloses only the private account label and requires a separate Discord confirmation', async ({
-  page,
-  baseURL,
-}) => {
-  if (!baseURL) throw new Error('Public app URL required');
-  const ticket = 'discord.' + 'x'.repeat(43);
-  const revision = '4c5f9871-563f-465a-9630-e9c9b5b4b1f1';
-  const label = 'Verification code ABCD0123';
-  let state = 'pending';
-  await page.route('**/api/channels/links/**', async (route) => {
-    const request = route.request();
-    expect(request.postDataJSON().ticket).toBe(ticket);
-    if (new URL(request.url()).pathname.endsWith('/accept')) {
-      expect(request.postDataJSON().revision).toBe(revision);
-      state = 'accepted';
-    }
-    await route.fulfill({
-      json: {
-        ok: true,
-        value: {
-          provider: 'discord',
-          accountLabel: label,
-          state,
-          revision,
-          expiresAtMs: Date.now() + 60000,
-        },
-      },
+const ticket = 'discord.' + 'x'.repeat(43);
+const revision = '4c5f9871-563f-465a-9630-e9c9b5b4b1f1';
+const label = 'Verification code ABCD0123';
+const authorize =
+  'https://discord.com/oauth2/authorize?client_id=123456789012345678&response_type=code&scope=identify&state=' +
+  's'.repeat(43) +
+  '&code_challenge=' +
+  'c'.repeat(43) +
+  '&code_challenge_method=S256';
+const shot = (name: string) =>
+  process.env.E2E_CHANNEL_VISUAL_PREFIX
+    ? { path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-${name}.png` }
+    : undefined;
+
+async function axe(page: Page) {
+  const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(result.violations.map((violation) => violation.id)).toEqual([]);
+}
+
+// Scenario ids are written out so tooling that searches for a literal id finds them.
+for (const viewport of [
+  {
+    name: 'desktop',
+    width: 1280,
+    height: 860,
+    redirect: '@scenario:discord-link-oauth-redirect-desktop',
+    result: '@scenario:discord-link-result-desktop',
+  },
+  {
+    name: 'mobile',
+    width: 390,
+    height: 844,
+    redirect: '@scenario:discord-link-oauth-redirect-mobile',
+    result: '@scenario:discord-link-result-mobile',
+  },
+]) {
+  test.describe(viewport.name, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test(`consent shows where the link applies and hands off to Discord OAuth ${viewport.redirect}`, async ({
+      page,
+      baseURL,
+    }) => {
+      if (!baseURL) throw new Error('Public app URL required');
+      let state = 'pending';
+      await page.route('**/api/channels/links/**', async (route) => {
+        const request = route.request();
+        expect(request.postDataJSON().ticket).toBe(ticket);
+        const accept = new URL(request.url()).pathname.endsWith('/accept');
+        if (accept) {
+          expect(request.postDataJSON().revision).toBe(revision);
+          state = 'accepted';
+        }
+        await route.fulfill({
+          json: {
+            ok: true,
+            value: {
+              provider: 'discord',
+              accountLabel: label,
+              state,
+              revision,
+              expiresAtMs: Date.now() + 60000,
+              scopeType: 'channel',
+              authMode: 'oauth',
+              workspaceName: 'Example Guild',
+              channelName: 'support',
+              actorHandle: 'sam_01',
+              ...(accept && { nextStep: 'oauth_redirect', redirectUrl: authorize }),
+            },
+          },
+        });
+      });
+      let discord: string | undefined;
+      await page.route('https://discord.com/**', async (route) => {
+        discord = route.request().url();
+        await route.fulfill({ contentType: 'text/html', body: '<title>Discord</title>' });
+      });
+      await page.goto(appURL(baseURL, 'channels/link') + '#' + ticket);
+      await expect(page.getByText(label)).toBeVisible();
+      expect(page.url()).not.toContain(ticket);
+      await expect(page.getByText('Example Guild / #support')).toBeVisible();
+      await expect(page.getByText('sam_01')).toBeVisible();
+      await expect(page.getByText('Verify with Discord')).toBeVisible();
+      await expect(page.getByText(/select Confirm account|run \/link here/)).toHaveCount(0);
+      await axe(page);
+      const preview = shot(`preview-${viewport.name}`);
+      if (preview) await page.screenshot(preview);
+      await page.getByRole('button', { name: 'Verify and link', exact: true }).click();
+      await page.waitForURL((url) => url.hostname === 'discord.com');
+      expect(discord).toBe(authorize);
+    });
+
+    test(`the link result explains success and an account mismatch ${viewport.result}`, async ({
+      page,
+      baseURL,
+    }) => {
+      if (!baseURL) throw new Error('Public app URL required');
+      await page.goto(appURL(baseURL, 'channels/link/result') + '?provider=discord&result=linked');
+      const linked = page.getByRole('heading', { name: 'Discord account linked' });
+      await expect(linked).toBeFocused();
+      await expect(page.getByRole('status')).toHaveText(
+        'Your Discord account is linked. You can return to Discord.',
+      );
+      await axe(page);
+      const success = shot(`result-linked-${viewport.name}`);
+      if (success) await page.screenshot(success);
+      await page.goto(
+        appURL(baseURL, 'channels/link/result') + '?provider=discord&error=identity_mismatch',
+      );
+      await expect(page.getByRole('heading', { name: 'Discord account not linked' })).toBeFocused();
+      await expect(page.getByRole('alert')).toContainText(
+        'The Discord account you are signed in to in this browser is not the one that ran /link.',
+      );
+      await expect(page.getByRole('link', { name: 'Go to LibreChat' })).toBeVisible();
+      await axe(page);
+      const mismatch = shot(`result-mismatch-${viewport.name}`);
+      if (mismatch) await page.screenshot(mismatch);
     });
   });
-  await page.goto(appURL(baseURL, 'channels/link') + '#' + ticket);
-  await expect(page.getByText(label)).toBeVisible();
-  expect(page.url()).not.toContain(ticket);
-  await expect(
-    page.getByText('Discord will show the account label below privately so you can confirm it.'),
-  ).toBeVisible();
-  if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
-    await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-preview.png' });
-  await page.getByRole('button', { name: 'Link account', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('select Confirm account');
-  if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
-    await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-accepted.png' });
-});
+}

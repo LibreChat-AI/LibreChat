@@ -140,6 +140,14 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
+      path: 'channels/link/result',
+      lazy: () =>
+        importWithRecovery(() => import('./ChannelLinkResult')).then((m) => ({
+          Component: m.default,
+        })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: 'share/:shareId',
       element: <ShareEntry />,
       errorElement: <RouteErrorBoundary />,

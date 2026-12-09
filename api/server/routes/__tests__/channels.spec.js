@@ -151,11 +151,13 @@ it('requires browser authentication and same-origin checks before link acceptanc
   const denied = await request(app).post('/channels/links/accept').expect(401);
   expect(denied.status).toBe(401);
   await request(app).post('/channels/links/accept').set('x-test-owner', 'yes').expect(403);
+  mockLimited.length = 0;
   await request(app)
     .post('/channels/links/accept')
     .set('x-test-owner', 'yes')
     .set('Origin', 'https://fixture.example')
     .expect(200, { handler: 'identity.accept' });
+  expect(mockLimited).toEqual(['writes']);
 });
 
 it('requires feature policy and Agent SHARE for management routes', async () => {

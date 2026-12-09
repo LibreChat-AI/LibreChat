@@ -34,6 +34,7 @@ module.exports = createDiscordManagementRuntime({
   isPrincipalActive: db.isAgentTriggerPrincipalActive,
   hasCapability,
   sessionSecret: process.env.JWT_SECRET,
+  link: require('./DiscordControl').link.callback,
   publicBaseUrl: process.env.DOMAIN_SERVER,
   clientBaseUrl: process.env.DOMAIN_CLIENT,
   fetch: createProxyAwareFetch(),
