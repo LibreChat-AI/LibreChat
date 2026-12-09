@@ -81,13 +81,13 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
 );
 
 listingVersionSchema.index({ tenantId: 1, listingId: 1, version: 1 }, { unique: true });
-/** The moderation queue, oldest first. */
-listingVersionSchema.index({ tenantId: 1, 'review.state': 1, createdAt: 1 });
+/** The moderation queue, oldest first; `_id` breaks ties so the page sort is served by the index. */
+listingVersionSchema.index({ tenantId: 1, 'review.state': 1, createdAt: 1, _id: 1 });
 /** The daily version cap: one user's submissions since a time. */
 listingVersionSchema.index({ tenantId: 1, submittedBy: 1, createdAt: 1 });
 /** Approvals interrupted between the version and listing writes, so the queue can offer them again. */
 listingVersionSchema.index(
-  { tenantId: 1, 'review.landing': 1, createdAt: 1 },
+  { tenantId: 1, 'review.landing': 1, createdAt: 1, _id: 1 },
   { partialFilterExpression: { 'review.landing': true } },
 );
 
