@@ -36,6 +36,10 @@ export interface ListingReadDeps extends ListingBrowseMethods {
   hasCapability: HasCapabilityFn;
 }
 
+/** The browse limits of the request's resolved marketplace config. */
+const browseConfig = (req: MarketplaceRequest) =>
+  getMarketplaceConfig(req.config?.config?.marketplace).browse;
+
 const iso = (date?: Date | string): string | undefined =>
   date ? new Date(date).toISOString() : undefined;
 
@@ -134,7 +138,8 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           cursor: queryString(req.query.cursor),
           shared: flag(req.query.shared),
           mine: flag(req.query.mine),
-          ...getMarketplaceConfig(req.config?.config?.marketplace).browse,
+          maxSharedIds: browseConfig(req).maxSharedIds,
+          maxSearchCandidates: browseConfig(req).maxSearchCandidates,
         });
         if (!result.ok) {
           sendFailure(res, result.error.code);
@@ -156,11 +161,15 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
       const req = request as MarketplaceRequest;
       try {
         const user = req.user as CapabilityUser;
-        const result = await deps.getListingDetail(req.params.slug, {
-          userId: user.id,
-          principals: () => principalsOf(req),
-          canManage: () => deps.hasCapability(user, SystemCapabilities.MANAGE_MARKETPLACE),
-        });
+        const result = await deps.getListingDetail(
+          req.params.slug,
+          {
+            userId: user.id,
+            principals: () => principalsOf(req),
+            canManage: () => deps.hasCapability(user, SystemCapabilities.MANAGE_MARKETPLACE),
+          },
+          { maxVersions: browseConfig(req).maxVersions },
+        );
         if (!result.ok) {
           sendFailure(res, ListingErrorCodes.NOT_FOUND);
           return;
@@ -176,7 +185,7 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
       const req = request as MarketplaceRequest;
       try {
         const user = req.user as CapabilityUser;
-        const rows = await deps.getPromotedListings();
+        const rows = await deps.getPromotedListings({ max: browseConfig(req).maxPromoted });
         const body: TPromotedListings = { items: await toSummaries(deps, rows, user.id) };
         res.json(body);
       } catch (error) {
