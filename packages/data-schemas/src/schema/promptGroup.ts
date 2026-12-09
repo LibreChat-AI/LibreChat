@@ -87,6 +87,17 @@ const promptGroupSchema: Schema<IPromptGroupDocument> = new Schema<IPromptGroupD
         return this.source === PromptGroupSources.langfuse;
       },
     },
+    /** Set on a Marketplace copy; `disabled` is a takedown that the runtime honors. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     tenantId: {
       type: String,
       index: true,

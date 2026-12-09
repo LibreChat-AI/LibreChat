@@ -21,6 +21,7 @@ import { getTenantId, scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantCo
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { untrackInstalls } from './installs';
 import logger from '~/config/winston';
 
 export interface PromptDeps {
@@ -149,6 +150,8 @@ export interface PromptMethods {
   getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]>;
   getPrompt(filter: Record<string, unknown>): Promise<IPromptRecord | null>;
   getPromptGroup(filter: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+  /** The ids among `ids` that are prompt groups, in one query. Ids that are not valid ids are absent. */
+  getExistingPromptGroupIds(ids: string[]): Promise<string[]>;
   getOwnedPromptGroupIds(author: string, readPrimary?: boolean): Promise<Types.ObjectId[]>;
   getPromptGroupAccessContext(params: { userId: string; role?: string }): Promise<{
     accessibleIds: Types.ObjectId[];
@@ -193,6 +196,8 @@ export function createPromptMethods(
   /** A listing keeps its versions when its source goes, but can no longer cut new ones. A failure propagates so the caller retries before the ACL retry keys go. */
   async function detachPromptListings(ids: Array<string | Types.ObjectId>): Promise<void> {
     await detachListingSources(ResourceType.PROMPTGROUP, ids);
+    /** Installed copies deleted here no longer count toward their listing. */
+    await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, ids);
   }
 
   /**
@@ -744,6 +749,16 @@ export function createPromptMethods(
     return group;
   }
 
+  async function getExistingPromptGroupIds(ids: string[]): Promise<string[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
+    const found = await PromptGroup.find({ _id: { $in: valid } }, { _id: 1 }).lean();
+    return found.map((group) => group._id.toString());
+  }
+
   /**
    * Returns the _id values of all prompt groups authored by the given user.
    * Used by the "Shared Prompts" and "My Prompts" filters to distinguish
@@ -1002,6 +1017,7 @@ export function createPromptMethods(
       .lean();
 
     if (remainingPrompts.length === 0) {
+      await detachPromptListings([groupId]);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
@@ -1168,6 +1184,7 @@ export function createPromptMethods(
     getPrompts,
     getPrompt,
     getPromptGroup,
+    getExistingPromptGroupIds,
     getOwnedPromptGroupIds,
     getPromptGroupAccessContext,
     invalidatePromptGroupAccessContext,
