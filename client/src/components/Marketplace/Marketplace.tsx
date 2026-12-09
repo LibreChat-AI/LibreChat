@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Users, UserRound, ArrowDownWideNarrow } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
 import { Alert, Button, Dropdown, EmptyState, Skeleton } from '@librechat/client';
+import { Users, UserRound, ClipboardCheck, ArrowDownWideNarrow } from 'lucide-react';
 import type { ListingKind, ListingSort, TListingSummary } from 'librechat-data-provider';
 import type React from 'react';
-import { useListingsInfiniteQuery, usePromotedListingsQuery } from '~/data-provider';
+import {
+  useGetStartupConfig,
+  useListingsInfiniteQuery,
+  usePromotedListingsQuery,
+} from '~/data-provider';
+import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { useDocumentTitle, useLocalize } from '~/hooks';
 import SearchBar from '~/components/Agents/SearchBar';
@@ -45,6 +50,7 @@ export default function Marketplace() {
   const localize = useLocalize();
   const [params, setParams] = useSearchParams();
   const [seen, setSeen] = useState<string[]>([]);
+  const { data: config } = useGetStartupConfig();
   useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
 
   const q = params.get('q') ?? '';
@@ -191,6 +197,14 @@ export default function Marketplace() {
             <UserRound className="size-3.5 shrink-0" aria-hidden="true" />
             {localize('com_marketplace_mine')}
           </Button>
+          {config?.marketplaceModerator === true && (
+            <Button asChild variant="outline" size="compact">
+              <Link to={MARKETPLACE_REVIEW_PATH}>
+                <ClipboardCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                {localize('com_marketplace_review')}
+              </Link>
+            </Button>
+          )}
         </div>
         <div
           role="group"

@@ -53,6 +53,10 @@ jest.mock('~/components/Sharing', () => ({
     <button disabled={disabled} aria-label="Share listing" />
   ),
 }));
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: { marketplaceModerator: false } }),
+}));
 jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({

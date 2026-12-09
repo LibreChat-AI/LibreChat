@@ -12,7 +12,14 @@ const GROUPS: Array<{ id: CapabilityRow['group']; title: TranslationKeys }> = [
 ];
 
 /** What an approved version can do, grouped; hosts and the OAuth host sit together. */
-export default function Capabilities({ capabilities }: { capabilities: ListingCapability[] }) {
+export default function Capabilities({
+  capabilities,
+  added = [],
+}: {
+  capabilities: ListingCapability[];
+  /** Capabilities the approved version did not have; each is marked as new. */
+  added?: ListingCapability[];
+}) {
   const localize = useLocalize();
   const rows = describeCapabilities(capabilities);
   if (rows.length === 0) {
@@ -29,6 +36,11 @@ export default function Capabilities({ capabilities }: { capabilities: ListingCa
               {group.map((row) => (
                 <li key={row.id} className="break-words">
                   {localize(row.key, { 0: row.value ?? '' })}
+                  {added.includes(row.id as ListingCapability) && (
+                    <span className="bg-surface-tertiary text-text-primary ms-2 rounded-full px-2 py-0.5 text-xs">
+                      {localize('com_marketplace_cap_new')}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

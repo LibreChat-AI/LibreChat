@@ -5,6 +5,7 @@ export const INSIGHTS_PATH = '/workspace/insights';
 export const ACTIVITY_PATH = '/workspace/automations/activity';
 export const MARKETPLACE_PATH = '/workspace/marketplace';
 export const MARKETPLACE_V2_PATH = `${MARKETPLACE_PATH}/v2`;
+export const MARKETPLACE_REVIEW_PATH = `${MARKETPLACE_V2_PATH}/review`;
 
 /** Whether a pathname is the page at `path` or one beneath it. */
 export function isPagePath(pathname: string, path: string): boolean {
