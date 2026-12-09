@@ -1,11 +1,16 @@
-import { logger } from '@librechat/data-schemas';
-import type { AppConfig } from '@librechat/data-schemas';
+import { feedbackSchema, isRetiredEndpoint } from 'librechat-data-provider';
+import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import type { AppConfig, IMessage } from '@librechat/data-schemas';
+import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import type { LangfuseScoreDestination } from './destinations';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
 import { allowsProtectedTrace } from '~/protection/telemetry';
+import { resolveStrictAppConfig } from '~/app/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
 import { redirectPolicyFor } from './utils';
+import { traceIdForMessage } from './trace';
 
 export type LangfuseFeedback = {
   rating?: 'thumbsUp' | 'thumbsDown';
@@ -79,7 +84,8 @@ async function dispatchScore(
   scoreId: string,
   method: 'POST' | 'DELETE',
   body: string | undefined,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  rejectRedirects: boolean,
 ): Promise<number | undefined> {
   const url = `${destination.baseUrl}/api/public/scores`;
   const response = await fetch(method === 'POST' ? url : `${url}/${encodeURIComponent(scoreId)}`, {
@@ -90,7 +96,7 @@ async function dispatchScore(
       ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
     }),
     body,
-    ...redirectPolicyFor(destination.headers),
+    ...(rejectRedirects ? { redirect: 'error' } : redirectPolicyFor(destination.headers)),
   });
   // The body is not part of the score contract. Release it without reading or logging it.
   void response.body?.cancel().catch(() => {});
@@ -150,28 +156,42 @@ function buildScorePayload({
   };
 }
 
-export async function sendFeedbackScore({
-  traceId,
-  scoreId: requestedScoreId,
-  scoreTimestamp,
-  signal,
-  assertActive,
-  sampled,
-  destinationIds,
-  feedback,
-  metadata = {},
-  observationId,
-  appConfig,
-  centralTraceExportEnabled,
-  isTemporary,
-}: SendFeedbackScoreParams): Promise<void> {
+function allowsFeedbackScore(
+  appConfig: AppConfig | undefined,
+  isTemporary: boolean | null | undefined,
+  traceId: string,
+): boolean {
+  return (
+    isLangfuseTraceAllowed(appConfig, isTemporary) &&
+    (appConfig?.filters?.feedback?.pii == null || allowsProtectedTrace(undefined, traceId))
+  );
+}
+
+export function sendFeedbackScore(params: SendFeedbackScoreParams): Promise<void> {
+  return sendScore(params);
+}
+
+async function sendScore(
+  {
+    traceId,
+    scoreId: requestedScoreId,
+    scoreTimestamp,
+    signal,
+    assertActive,
+    sampled,
+    destinationIds,
+    feedback,
+    metadata = {},
+    observationId,
+    appConfig,
+    centralTraceExportEnabled,
+    isTemporary,
+  }: SendFeedbackScoreParams,
+  rejectRedirects = false,
+): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (
-    !traceId ||
-    !isLangfuseTraceAllowed(appConfig, isTemporary) ||
-    (appConfig?.filters?.feedback?.pii != null && !allowsProtectedTrace(undefined, traceId))
-  ) {
+  if (!traceId || !allowsFeedbackScore(appConfig, isTemporary, traceId)) {
     return;
   }
 
@@ -202,7 +222,9 @@ export async function sendFeedbackScore({
   const method = payload ? 'POST' : 'DELETE';
   const body = payload ? JSON.stringify(payload) : undefined;
   const results = await Promise.allSettled(
-    destinations.map((destination) => dispatchScore(destination, scoreId, method, body, signal)),
+    destinations.map((destination) =>
+      dispatchScore(destination, scoreId, method, body, signal, rejectRedirects),
+    ),
   );
   const failures: string[] = [];
 
@@ -225,5 +247,113 @@ export async function sendFeedbackScore({
 
   if (failures.length > 0) {
     throw new Error(failures.join('; '));
+  }
+}
+
+type BrowserFeedbackMessage = Pick<
+  IMessage,
+  | 'messageId'
+  | 'parentMessageId'
+  | 'conversationId'
+  | 'endpoint'
+  | 'sender'
+  | 'isCreatedByUser'
+  | 'isUserSubmitted'
+  | 'isTemporary'
+  | 'expiredAt'
+  | 'tokenCount'
+  | 'langfuseSampled'
+  | 'langfuseRunId'
+  | 'langfuseDestinationIds'
+  | 'langfuseCentralTraceExportEnabled'
+> & { feedback?: LangfuseFeedback | IMessage['feedback'] | null };
+
+/** Best-effort export of saved feedback; neither policy denial nor sink failure changes the local write. */
+export async function exportBrowserFeedback(
+  req: { user?: AppConfigUserLike | null; config?: AppConfig },
+  message: BrowserFeedbackMessage,
+  read: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>,
+  retentionDeadline?: Date,
+): Promise<void> {
+  const user = req.user;
+  const {
+    langfuseSampled: sampled,
+    langfuseDestinationIds: destinationIds,
+    langfuseCentralTraceExportEnabled: centralTraceExportEnabled,
+    isTemporary,
+    expiredAt,
+  } = message;
+  // Legacy rows without a routing record cannot borrow today's route.
+  if (
+    !user?.id ||
+    !req.config ||
+    message.isCreatedByUser !== false ||
+    message.isUserSubmitted === true ||
+    isRetiredEndpoint(message.endpoint) ||
+    sampled !== true ||
+    !destinationIds?.length ||
+    typeof centralTraceExportEnabled !== 'boolean'
+  ) {
+    return;
+  }
+  const expired = () => {
+    const now = Date.now();
+    return (
+      (expiredAt != null && !(expiredAt.getTime() > now)) ||
+      (retentionDeadline != null && !(retentionDeadline.getTime() > now))
+    );
+  };
+  try {
+    if (expired()) return;
+    const tenantId = getTenantId();
+    if (
+      tenantId === SYSTEM_TENANT_ID ||
+      (user.tenantId != null && user.tenantId !== tenantId) ||
+      (process.env.TENANT_ISOLATION_STRICT === 'true' && !tenantId)
+    ) {
+      return;
+    }
+    const feedback = message.feedback == null ? null : feedbackSchema.safeParse(message.feedback);
+    if (feedback?.success === false) return;
+    const traceId = traceIdForMessage(message.langfuseRunId ?? message.messageId);
+    const temporary = isTemporary || retentionDeadline != null;
+    if (!allowsFeedbackScore(req.config, temporary, traceId)) return;
+    // The ordinary config middleware can fall back; only a strict read can permit export.
+    const appConfig = await resolveStrictAppConfig(
+      (options) => read({ ...options, skipRuntimeAugmentation: true }),
+      user,
+    );
+    if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
+      return;
+    }
+    await sendScore(
+      {
+        traceId,
+        sampled,
+        destinationIds,
+        centralTraceExportEnabled,
+        isTemporary: temporary,
+        appConfig,
+        assertActive: () => {
+          if (expired()) throw new Error('Feedback source expired');
+        },
+        feedback: feedback?.data,
+        metadata: {
+          messageId: message.messageId,
+          parentMessageId: message.parentMessageId,
+          conversationId: message.conversationId,
+          sessionId: message.conversationId,
+          userId: user.id,
+          tenantId,
+          endpoint: message.endpoint,
+          sender: message.sender,
+          isCreatedByUser: message.isCreatedByUser,
+          tokenCount: message.tokenCount,
+        },
+      },
+      true,
+    );
+  } catch (error) {
+    logger.warn('[langfuse] Browser feedback export failed', getSafeErrorMetadata(error));
   }
 }
