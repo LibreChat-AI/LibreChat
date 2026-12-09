@@ -1,4 +1,9 @@
-import { ShareScope, getShareScopes, resolveSharingUpdate } from './sharing';
+import {
+  ShareScope,
+  getShareScopes,
+  resolveSharingUpdate,
+  getSharingPreconditions,
+} from './sharing';
 import { Permissions, PermissionTypes } from './permissions';
 
 const lookupsOff = {
@@ -83,5 +88,31 @@ describe('getShareScopes', () => {
       [ShareScope.GROUPS]: true,
       [ShareScope.EVERYONE]: false,
     });
+  });
+});
+
+describe('getSharingPreconditions', () => {
+  it('ties turning a lookup off to the scope bits it was checked against', () => {
+    const expected = getSharingPreconditions(
+      { [PermissionTypes.AGENTS]: { [Permissions.SHARE]: false } },
+      { [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: false } },
+    );
+
+    expect(expected[`${PermissionTypes.AGENTS}.${Permissions.SHARE}`]).toBe(false);
+    expect(expected[`${PermissionTypes.AGENTS}.${Permissions.SHARE_GROUPS}`]).toBeNull();
+  });
+
+  it('ties turning a scope on to the lookups it needs being on', () => {
+    expect(
+      getSharingPreconditions(
+        {},
+        {
+          [PermissionTypes.SKILLS]: {
+            [Permissions.SHARE]: true,
+            [Permissions.SHARE_GROUPS]: false,
+          },
+        },
+      ),
+    ).toEqual({ [`${PermissionTypes.PEOPLE_PICKER}.${Permissions.VIEW_USERS}`]: true });
   });
 });

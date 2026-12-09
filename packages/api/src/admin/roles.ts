@@ -5,6 +5,7 @@ import {
   PermissionTypes,
   resolveSharingUpdate,
   partialWithoutDefaults,
+  getSharingPreconditions,
 } from 'librechat-data-provider';
 import {
   logger,
@@ -1592,7 +1593,11 @@ export interface RolePermissionsUpdateDeps {
     name: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the update has
@@ -1646,7 +1651,6 @@ export function createRolePermissionsUpdateHandler(
         config.permissionType
       ] as Record<string, boolean | undefined> | undefined;
       const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
-      const nextPermissions = { ...currentPermissions, ...parsedUpdates };
       const flags = booleanFlags(parsedUpdates) ?? {};
       const resolved = resolveSharingUpdate(
         { ...permissions, [config.permissionType]: currentPermissions },
@@ -1674,11 +1678,25 @@ export function createRolePermissionsUpdateHandler(
       }
       /** A type still stored only at the legacy top level seeds `permissions` with its flags. */
       const seed = permissions[config.permissionType] ? undefined : booleanFlags(legacyPermissions);
-      const updatedRole = await setRolePermissions(roleName, config.permissionType, flags, {
+      const written = resolved.value[config.permissionType] ?? flags;
+      const expected = getSharingPreconditions(
+        { ...permissions, [config.permissionType]: currentPermissions },
+        resolved.value,
+      );
+      const guarded = Object.keys(expected).length > 0;
+      const updatedRole = await setRolePermissions(roleName, config.permissionType, written, {
         ...roleIdentity(role),
         ...(seed ? { seed } : {}),
+        ...(guarded ? { expected } : {}),
       });
       if (!updatedRole) {
+        /** A guarded write that matched nothing lost a race with another sharing change. */
+        if (guarded && (await getRoleByName(roleName))) {
+          return res.status(409).send({
+            code: 'ROLE_PERMISSIONS_CHANGED',
+            message: 'The role changed while saving; reload it and try again',
+          });
+        }
         return res.status(404).send({ message: 'Role not found' });
       }
 
@@ -1688,7 +1706,7 @@ export function createRolePermissionsUpdateHandler(
           ...(lookups ? { [PermissionTypes.PEOPLE_PICKER]: currentLookups } : {}),
         },
         {
-          [config.permissionType]: nextPermissions,
+          [config.permissionType]: { ...currentPermissions, ...written },
           ...(lookups
             ? { [PermissionTypes.PEOPLE_PICKER]: { ...currentLookups, ...lookups } }
             : {}),

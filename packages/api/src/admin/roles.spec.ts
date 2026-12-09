@@ -3039,7 +3039,7 @@ describe('createRolePermissionsUpdateHandler', () => {
     );
   });
 
-  it('turns on the people picker lookup a sharing scope needs before the scope itself', async () => {
+  it('turns on the lookups a scope needs before the scope, and SHARE alone still covers groups', async () => {
     const { deps, handler } = setup(
       mockRole({
         name: 'USER',
@@ -3055,9 +3055,29 @@ describe('createRolePermissionsUpdateHandler', () => {
 
     expect(status).toHaveBeenCalledWith(200);
     expect(deps.setRolePermissions.mock.calls.map(([, type, flags]) => [type, flags])).toEqual([
-      ['PEOPLE_PICKER', { VIEW_USERS: true }],
-      ['PROMPTS', { SHARE: true }],
+      ['PEOPLE_PICKER', { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true }],
+      ['PROMPTS', { SHARE: true, SHARE_GROUPS: true }],
     ]);
+  });
+
+  it('answers 409 when another sharing change landed between the read and the write', async () => {
+    const role = mockRole({
+      name: 'USER',
+      permissions: {
+        PROMPTS: { SHARE: false },
+        PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true },
+      },
+    } as Partial<IRole>);
+    const { deps, handler } = setup(role);
+    deps.setRolePermissions.mockResolvedValue(null);
+    const { req, res, status, send } = createSendReqRes({ SHARE: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(409);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ROLE_PERMISSIONS_CHANGED' }),
+    );
   });
 
   it('skips the audit entry when nothing changed', async () => {

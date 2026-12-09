@@ -124,7 +124,11 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   markRoleMigration: (
     roleName: string,
@@ -497,14 +501,24 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ): Promise<IRole | null> {
     const set: Record<string, boolean> = {};
     for (const [flag, value] of Object.entries(flags)) {
       set[`permissions.${permissionType}.${flag}`] = value;
     }
     const Role = mongoose.models.Role;
-    const filter = roleDocumentFilter(roleName, 'setRolePermissions', options?.id);
+    const filter: FilterQuery<IRole> = {
+      ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
+    };
+    /** Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`: absent). */
+    for (const [field, value] of Object.entries(options?.expected ?? {})) {
+      filter[`permissions.${field}`] = value === null ? { $exists: false } : value;
+    }
     const path = `permissions.${permissionType}`;
     if (options?.seed) {
       await Role.updateOne(

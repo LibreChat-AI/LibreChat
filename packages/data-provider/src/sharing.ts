@@ -98,6 +98,66 @@ export function getSharingConflicts(permissions: RolePermissions | undefined): S
   return conflicts;
 }
 
+/**
+ * A client that knows only the combined SHARE bit (an older admin panel, or the roles API used
+ * directly) sends SHARE without SHARE_GROUPS; SHARE_GROUPS follows it there, as SHARE alone used
+ * to cover groups and roles.
+ */
+function withLegacyShare(
+  update: Record<string, Record<string, boolean>>,
+): Record<string, Record<string, boolean>> {
+  const next = { ...update };
+  for (const [type, flags] of Object.entries(update)) {
+    if (
+      isShareScopeType(type) &&
+      typeof flags[Permissions.SHARE] === 'boolean' &&
+      flags[Permissions.SHARE_GROUPS] === undefined
+    ) {
+      next[type] = { ...flags, [Permissions.SHARE_GROUPS]: flags[Permissions.SHARE] };
+    }
+  }
+  return next;
+}
+
+/**
+ * The stored values a sharing decision on this update was made against, as
+ * `"<permissionType>.<flag>"` paths (`null` for a field that was absent). Writing the update only
+ * while the role still holds them keeps two concurrent updates from together leaving a scope on
+ * without its lookup: turning a lookup off depends on the scope bits read, and a scope the update
+ * turns on depends on the lookups it needs being on.
+ */
+export function getSharingPreconditions(
+  current: RolePermissions | undefined,
+  update: Record<string, Record<string, boolean>>,
+): Record<string, boolean | null> {
+  const expected: Record<string, boolean | null> = {};
+  const pickerUpdate = update[PermissionTypes.PEOPLE_PICKER] ?? {};
+  if (Object.values(pickerUpdate).some((value) => value === false)) {
+    for (const type of SHARE_SCOPE_TYPES) {
+      for (const flag of [Permissions.SHARE, Permissions.SHARE_GROUPS]) {
+        expected[`${type}.${flag}`] = current?.[type]?.[flag] ?? null;
+      }
+    }
+  }
+  for (const type of SHARE_SCOPE_TYPES) {
+    if (!update[type]) {
+      continue;
+    }
+    const before = getShareScopes(current?.[type]);
+    const after = getShareScopes({ ...current?.[type], ...update[type] });
+    for (const scope of Object.values(ShareScope)) {
+      const turnsOn = update[type][shareScopeBits[scope]] === true || !before[scope];
+      if (!after[scope] || !turnsOn) {
+        continue;
+      }
+      for (const lookup of shareScopeLookups[scope]) {
+        expected[`${PermissionTypes.PEOPLE_PICKER}.${lookup}`] = true;
+      }
+    }
+  }
+  return expected;
+}
+
 export type SharingUpdateResult =
   | { ok: true; value: Record<string, Record<string, boolean>> }
   | {
@@ -113,8 +173,9 @@ export type SharingUpdateResult =
  */
 export function resolveSharingUpdate(
   current: RolePermissions | undefined,
-  update: Record<string, Record<string, boolean>>,
+  requested: Record<string, Record<string, boolean>>,
 ): SharingUpdateResult {
+  const update = withLegacyShare(requested);
   const pickerUpdate = update[PermissionTypes.PEOPLE_PICKER] ?? {};
   const merged: RolePermissions = { ...current };
   for (const [type, flags] of Object.entries(update)) {
