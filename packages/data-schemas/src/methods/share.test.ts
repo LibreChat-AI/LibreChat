@@ -3332,7 +3332,6 @@ describe('Share Methods', () => {
     });
 
     test('should handle NO_PARENT constant correctly', async () => {
-      const { Constants } = await import('librechat-data-provider');
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
