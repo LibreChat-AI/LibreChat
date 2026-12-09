@@ -61,12 +61,17 @@ const mockConversations = jest.fn(
   }),
 );
 
+const granted = {
+  data: { access: true, scopes: ['all', 'agents'] },
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  refetch: jest.fn(),
+};
+const mockAccess = jest.fn((): Record<string, unknown> => granted);
+
 jest.mock('~/data-provider', () => ({
-  useInsightsAccessQuery: () => ({
-    data: { access: true, scopes: ['all', 'agents'] },
-    isLoading: false,
-    isError: false,
-  }),
+  useInsightsAccessQuery: () => mockAccess(),
   useInsightsQuery: (params: TInsightsParams) => mockInsightsQuery(params),
   useInsightsConversationsQuery: () => mockConversations(),
 }));
@@ -100,6 +105,26 @@ describe('Insights side panel', () => {
   beforeEach(() => {
     mockInsightsQuery.mockReset();
     mockInsightsQuery.mockImplementation(() => loaded);
+    mockAccess.mockImplementation(() => granted);
+  });
+
+  it('offers a retry when the access lookup fails, rather than calling it a refusal', () => {
+    mockAccess.mockImplementation(() => ({ ...granted, data: undefined, isError: true }));
+    renderPanel();
+
+    expect(screen.getByText('com_insights_load_error')).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
+  });
+
+  it('says a refresh failed even when the last figures held no activity', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      isError: true,
+      data: { ...insights, summary: quiet, previous: quiet, churnedUsers: [] },
+    }));
+    renderPanel();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
   });
 
   it('shows the whole deployment, then narrows to the agent picked in the scope picker', async () => {

@@ -137,8 +137,36 @@ export default function Insights() {
 
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
 
+  /** A failed refresh keeps the last figures, and says so above whatever they show. */
+  const refreshError =
+    insights.isError && !insights.isFetching ? (
+      <Alert variant="error" className={cn('mb-3 items-center', panel && 'mx-3')}>
+        <span className="flex flex-wrap items-center justify-between gap-2">
+          {localize('com_insights_refresh_error')}
+          <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        </span>
+      </Alert>
+    ) : null;
+
   const renderContent = () => {
-    if (access.isError || (access.data && scopes.length === 0)) {
+    /** A lookup that failed is not a refusal: it says so and can be retried. */
+    if (access.isError) {
+      return (
+        <RetryableError
+          title={localize('com_insights_load_error')}
+          onRetry={() => void access.refetch()}
+          isRetrying={access.isFetching}
+          labels={{
+            retry: localize('com_agents_error_retry'),
+            retrying: localize('com_agents_error_retrying'),
+            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
+          }}
+        />
+      );
+    }
+    if (access.data && scopes.length === 0) {
       return (
         <EmptyState
           icon={LockKeyhole}
@@ -171,11 +199,14 @@ export default function Insights() {
       summary.totalMessages === 0 && summary.totalConversations === 0;
     if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
       return (
-        <EmptyState
-          icon={BarChart3}
-          title={localize('com_insights_empty_period')}
-          description={localize('com_insights_empty_period_detail')}
-        />
+        <>
+          {refreshError}
+          <EmptyState
+            icon={BarChart3}
+            title={localize('com_insights_empty_period')}
+            description={localize('com_insights_empty_period_detail')}
+          />
+        </>
       );
     }
     /** While a new period or scope loads, the last one stays in place but recedes, so it is
@@ -187,17 +218,7 @@ export default function Insights() {
           insights.isPreviousData && 'opacity-50',
         )}
       >
-        {/* A failed refresh keeps the last figures, and says so above them. */}
-        {insights.isError && !insights.isFetching && (
-          <Alert variant="error" className={cn('mb-3 items-center', panel && 'mx-3')}>
-            <span className="flex flex-wrap items-center justify-between gap-2">
-              {localize('com_insights_refresh_error')}
-              <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
-                {localize('com_ui_retry')}
-              </Button>
-            </span>
-          </Alert>
-        )}
+        {refreshError}
         <Dashboard data={data} params={params} locale={locale} narrow={narrow} panel={panel} />
       </div>
     );
