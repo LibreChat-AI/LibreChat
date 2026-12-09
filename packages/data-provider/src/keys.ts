@@ -181,6 +181,7 @@ export const DynamicQueryKeys = {
 export enum MutationKeys {
   resumeFixedSchedule = 'resumeFixedSchedule',
   stopFixedSchedule = 'stopFixedSchedule',
+  discordGuildInstall = 'discordGuildInstall',
   trashFile = 'trashFile',
   restoreFile = 'restoreFile',
   purgeFile = 'purgeFile',
