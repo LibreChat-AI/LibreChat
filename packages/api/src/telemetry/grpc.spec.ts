@@ -1,9 +1,13 @@
 import { trace } from '@opentelemetry/api';
-import { logger } from '@librechat/data-schemas';
+import { FileSources } from 'librechat-data-provider';
 import { Server, ServerCredentials } from '@grpc/grpc-js';
+import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { sendUnaryData, ServerUnaryCall, ServiceDefinition } from '@grpc/grpc-js';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { Request, Response } from 'express';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
+import { protectChatTelemetry } from '../protection/telemetry';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -21,6 +25,55 @@ const EXPORTER_ENV_KEYS = [
   'OTEL_METRICS_EXPORTER',
   'OTEL_NODE_RESOURCE_DETECTORS',
 ] as const;
+
+const ordinary: AppConfig = { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png' };
+const audit: AppConfig = {
+  ...ordinary,
+  filters: { messages: { pii: { action: 'audit' } } },
+};
+
+function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () => Promise<void>) {
+  const req = Object.assign({} as Request & { config?: AppConfig }, {
+    method: 'POST',
+    user: { tenantId },
+    body: { route: 'do-not-modify', control: 'do-not-modify-either' },
+  });
+  const middleware = protectChatTelemetry(async (_req, _res, next) => {
+    await Promise.resolve();
+    if (config instanceof Error) {
+      logger.error(config);
+      return next(config);
+    }
+    req.config = config;
+    next();
+  });
+  return tenantStorage.run(
+    { tenantId },
+    () =>
+      new Promise<void>((resolve, reject) => {
+        void middleware(req, {} as Response, async (error?: unknown) => {
+          try {
+            expect(req.body).toEqual({ route: 'do-not-modify', control: 'do-not-modify-either' });
+            if (error) {
+              logger.error('config error', { error, tenantId: 'tenant-b', proof: 'allowlisted' });
+            }
+            await emit();
+            resolve();
+          } catch (failure) {
+            reject(failure);
+          }
+        });
+      }),
+  );
+}
+
+function emitCanary(value: string): void {
+  trace.getTracer('librechat.grpc.spec').startSpan(`${value}-span`).end();
+  logger.child({ tenantId: 'tenant-b' }).error(`${value}-log`, {
+    proof: 'allowlisted',
+    destination: 'central',
+  });
+}
 
 type ExportHandler = (
   call: ServerUnaryCall<Buffer, Buffer>,
@@ -119,6 +172,24 @@ describe('OTLP/gRPC export', () => {
       span.end();
     });
 
+    // Queue raw writes to prove the gate runs in the submitter's context, not during drain.
+    logger.cork();
+    try {
+      await Promise.all([
+        chat('tenant-a', audit, async () => {
+          await runAsSystem(async () => emitCanary('protected-audit'));
+        }),
+        chat('tenant-b', ordinary, async () => emitCanary('ordinary-b')),
+      ]);
+      await chat('tenant-a', undefined, async () => emitCanary('protected-missing-config'));
+      await chat('tenant-a', new Error('protected-config-failure'), async () =>
+        emitCanary('protected-error-handler'),
+      );
+      await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
+    } finally {
+      logger.uncork();
+    }
+
     await shutdownTelemetry();
   });
 
@@ -177,6 +248,24 @@ describe('OTLP/gRPC export', () => {
     expect(traces.includes(BUILD_COMMIT)).toBe(true);
     expect(logs.includes('librechat.config.digest')).toBe(true);
     expect(logs.includes(CONFIG_DIGEST)).toBe(true);
+  });
+
+  it('does not serialize protected, audit-only, or unresolved writes, without starving another tenant or a retry', () => {
+    const logs = Buffer.concat(receivedLogs);
+    const spans = Buffer.concat(receivedTraces);
+    for (const canary of [
+      'protected-audit',
+      'protected-missing-config',
+      'protected-config-failure',
+      'protected-error-handler',
+    ]) {
+      expect(logs.includes(canary)).toBe(false);
+      expect(spans.includes(canary)).toBe(false);
+    }
+    for (const canary of ['ordinary-b', 'recovered-a']) {
+      expect(logs.includes(`${canary}-log`)).toBe(true);
+      expect(spans.includes(`${canary}-span`)).toBe(true);
+    }
   });
 
   it('exports spans over gRPC', () => {

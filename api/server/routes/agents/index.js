@@ -33,7 +33,7 @@ const {
   rejectFixedStreamReference,
   rejectBatchedAssistantSteer,
 } = require('@librechat/api');
-const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
+const { createSseStreamTelemetry, protectChatTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
 const {
   uaParser,
@@ -157,11 +157,11 @@ const privateTextIngress = createPrivateTextIngress({
   getLegacyPii: (req) => req.config?.messageFilter?.pii,
   getKey: () => process.env.CREDS_KEY ?? '',
 });
-const chatConfigMiddleware = strictConfigMiddleware;
+const chatConfigMiddleware = protectChatTelemetry(strictConfigMiddleware);
 router.use(
   '/chat',
   rejectPrivateScheduleStream,
-  unless((req) => !isPreDenialTextSubmission(req), strictConfigMiddleware),
+  unless((req) => !isPreDenialTextSubmission(req), chatConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
 router.use(checkBan);

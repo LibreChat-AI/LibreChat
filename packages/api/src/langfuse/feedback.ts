@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { LangfuseScoreDestination } from './destinations';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
+import { allowsProtectedTrace } from '~/protection/telemetry';
 import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
 import { redirectPolicyFor } from './utils';
@@ -166,7 +167,11 @@ export async function sendFeedbackScore({
 }: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (!traceId || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+  if (
+    !traceId ||
+    !isLangfuseTraceAllowed(appConfig, isTemporary) ||
+    (appConfig?.filters?.feedback?.pii != null && !allowsProtectedTrace(undefined, traceId))
+  ) {
     return;
   }
 
