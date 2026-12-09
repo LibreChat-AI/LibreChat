@@ -1,7 +1,7 @@
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import { MCPManager } from '~/mcp/MCPManager';
 import { sortNames } from '~/agents/promptCache';
+import { MCPManager } from '~/mcp/MCPManager';
 
 /**
  * The instructions of the named MCP servers, in server-name order, read as the MCP manager reads

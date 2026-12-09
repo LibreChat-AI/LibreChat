@@ -9,8 +9,8 @@ import {
   compareContextKeys,
   collectLiveContext,
 } from './registry';
-import { findToolResets, isToolGroupKey, planTools } from './tools';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
+import { findToolResets, isToolGroupKey, planTools } from './tools';
 import { summarySegmentAt } from '../contextUpdates';
 import { ContextPartKeys } from '../systemParts';
 

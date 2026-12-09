@@ -1,6 +1,6 @@
+import { getHiddenMCPServerNames, getMCPServerInstructions } from './instructions';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { MCPManager } from '~/mcp/MCPManager';
-import { getHiddenMCPServerNames, getMCPServerInstructions } from './instructions';
 
 jest.mock('~/mcp/registry/MCPServersRegistry', () => ({
   MCPServersRegistry: { getInstance: jest.fn() },

@@ -2,9 +2,9 @@ import { Tools, ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { TOptions } from 'i18next';
+import { getFailedLines, getLiveActivity, getStandardToolCall } from '../activity';
 import { firstErrorLine } from '../../../../core/parts/output';
 import { getToolMeta } from '../../../../core/parts/outcome';
-import { getFailedLines, getLiveActivity, getStandardToolCall } from '../activity';
 
 const localize = (key: TranslationKeys, values?: TOptions): string =>
   key === 'com_ui_failed_subject' ? `Failed: ${String(values?.[0])}` : key;
