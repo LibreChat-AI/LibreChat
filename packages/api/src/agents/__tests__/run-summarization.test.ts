@@ -2650,6 +2650,7 @@ describe('Azure deployment alias', () => {
       'test-openai-key',
       {
         modelOptions: { model: 'gpt-5.6' },
+        promptCacheKeyEnabled: true,
       },
       EModelEndpoint.openAI,
     );

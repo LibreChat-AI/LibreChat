@@ -1361,47 +1361,33 @@ export function getOpenAILLMConfig({
   const takesEffort = reasoningEfforts != null || takesReasoningEffort(llmConfig.model);
 
   /**
-   * Prompt caching, first-party OpenAI and Azure only. A gateway or custom OpenAI-compatible
-   * endpoint shares the request shape but not the caching contract, so it keeps whatever it is
-   * configured with.
-   */
-  /**
-   * `promptCacheKey.
-   */
-  if (firstPartyEndpoint && promptCacheKeyEnabled === false) {
-    delete llmConfig.promptCacheKey;
-    /**
-     * And the wire spelling: `addParams` runs after the sanitizer above, so an administrator's
-     * raw `prompt_cache_key` is sitting in the request kwargs by now, and Responses forwards
-     * them verbatim.
-     */
-    delete modelKwargs.prompt_cache_key;
-  }
-  /**
-   * Both spellings count as an administrator's decision.
+   * Prompt caching, first-party OpenAI and Azure only: a gateway or custom endpoint shares the
+   * request shape but not the caching contract, so it keeps whatever it is configured with.
+   *
+   * `getOpenAILLMConfig` decides whether a synthesized key is allowed, not what it is: the key
+   * hashes instructions and tool schemas assembled later, so `createRun` reads the marker and
+   * writes `promptCacheKey`. Synthesis is opt-in (`promptCacheKey: true`) and withheld whenever an
+   * administrator already settled the key, pinned through `addParams` (either spelling) or
+   * removed through `dropParams`.
    */
   const promptCacheKeyPinned =
     typeof llmConfig.promptCacheKey === 'string' ||
     typeof modelKwargs.prompt_cache_key === 'string';
   const promptCacheKeyDropped = isPromptCacheLeverDropped(PROMPT_CACHE_KEY_LEVER, dropParams);
-  /**
-   * Moved onto the constructor field, not left where it landed.
-   */
+  /** Moved onto the constructor field so LangChain's own `promptCacheKey` write cannot erase it. */
   /** A whole-`modelKwargs` drop discards the raw controls too, so they are not promoted past it. */
   const kwargsDropped = dropParams?.includes('modelKwargs') === true;
   if (firstPartyEndpoint && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
     llmConfig.promptCacheKey = modelKwargs.prompt_cache_key;
     delete modelKwargs.prompt_cache_key;
   }
-  /**
-   * A host-only control that no request body accepts.
-   */
+  /** A host-only control no request body accepts: a model group's own scope, lifted out of the kwargs. */
   const groupPromptCacheScope =
     typeof modelKwargs.promptCacheScope === 'string' ? modelKwargs.promptCacheScope : undefined;
   delete modelKwargs.promptCacheScope;
   if (
     firstPartyEndpoint &&
-    promptCacheKeyEnabled !== false &&
+    promptCacheKeyEnabled === true &&
     !promptCacheKeyPinned &&
     !promptCacheKeyDropped
   ) {
@@ -1412,17 +1398,16 @@ export function getOpenAILLMConfig({
     }
   }
   /**
-   * The wire spelling drops it too. `dropParams.
+   * `dropParams: ['prompt_cache_retention']` is the spelling OpenAI's documentation uses; without
+   * reading it here the constructor field would still be set and billed retention sent.
    */
   const promptCacheRetentionDropped = isPromptCacheLeverDropped(
     PROMPT_CACHE_RETENTION_LEVER,
     dropParams,
   );
   /**
-   * The endpoint value is a default, not an override.
-   */
-  /**
-   * Moved onto the constructor field for the same reason the pinned key is.
+   * The endpoint value is a default, not an override, and a raw `prompt_cache_retention` from
+   * `addParams` moves onto the constructor field for the same reason the pinned key does.
    */
   if (
     firstPartyEndpoint &&

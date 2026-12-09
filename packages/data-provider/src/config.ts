@@ -1074,12 +1074,16 @@ export const baseEndpointSchema = z.object({
   /** Maximum characters allowed in a single tool result before truncation. */
   maxToolResultChars: z.number().positive().optional(),
   /**
-   * Prompt caching on first-party OpenAI and Azure OpenAI. Ignored elsewhere: a gateway or
-   * custom OpenAI-compatible endpoint shares the request shape but not the caching contract.
+   * Send a deterministic `prompt_cache_key` derived from the agent's stable prefix (instructions,
+   * tools, delegation and handoff tools, output format, API mode) on first-party OpenAI and Azure
+   * OpenAI. Ignored elsewhere: a gateway or custom endpoint shares the request shape but not the
+   * caching contract. Disabled unless set to `true`.
    */
   promptCacheKey: z.boolean().optional(),
   /**
-   * What that key partitions by.
+   * What the key partitions by. `user` (default) keeps one cache accounting per user, like the
+   * `user` field; `shared` drops the user so everyone running the same agent reuses one prefix, at
+   * the cost of shared accounting. Keys never span tenants.
    */
   promptCacheScope: z.union([z.literal('user'), z.literal('shared')]).optional(),
   /**

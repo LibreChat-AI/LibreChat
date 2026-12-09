@@ -2563,6 +2563,7 @@ describe('getOpenAILLMConfig prompt cache key policy', () => {
       apiKey: 'test-api-key',
       streaming: true,
       endpoint: EModelEndpoint.openAI,
+      promptCacheKeyEnabled: true,
       modelOptions: { model: 'gpt-5.6' },
       ...overrides,
     }).llmConfig as Record<string, unknown>;
@@ -2575,7 +2576,7 @@ describe('getOpenAILLMConfig prompt cache key policy', () => {
   });
 
   it.each([
-    ['the endpoint turns the key off', { promptCacheKeyEnabled: false }],
+    ['the endpoint does not enable the key', { promptCacheKeyEnabled: undefined }],
     ['an administrator pinned a key', { addParams: { prompt_cache_key: 'pinned' } }],
     ['an administrator dropped the key', { dropParams: ['prompt_cache_key'] }],
   ])('leaves the key alone when %s', (_label, overrides) => {

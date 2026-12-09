@@ -34,7 +34,6 @@ describe('getOpenAIConfig - Backward Compatibility', () => {
           model: 'gpt-5-nano',
           useResponsesApi: true,
           firstPartyEndpoint: true,
-          promptCacheKeyEnabled: true,
           user: 'some-user',
           apiKey: 'sk-proj-somekey',
           reasoning: {
@@ -168,7 +167,6 @@ describe('getOpenAIConfig - Backward Compatibility', () => {
           model: 'gpt-5',
           useResponsesApi: true,
           firstPartyEndpoint: true,
-          promptCacheKeyEnabled: true,
           user: 'some_user_id',
           apiKey: 'some_azure_key',
           reasoning: {

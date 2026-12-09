@@ -332,7 +332,7 @@ describe('initializeOpenAI, prompt-cache levers', () => {
     const config = params.req.config as { endpoints: Record<string, unknown> };
     config.endpoints = {
       all: { promptCacheScope: 'shared', promptCacheRetention: '24h' },
-      [EModelEndpoint.openAI]: { promptCacheScope: 'user', promptCacheKey: false },
+      [EModelEndpoint.openAI]: { promptCacheScope: 'user', promptCacheKey: true },
     };
 
     try {
@@ -347,7 +347,7 @@ describe('initializeOpenAI, prompt-cache levers', () => {
       promptCacheRetention?: string;
     };
     expect(options.promptCacheScope).toBe('user');
-    expect(options.promptCacheKeyEnabled).toBe(false);
+    expect(options.promptCacheKeyEnabled).toBe(true);
     /** Unset on the endpoint, so the deployment-wide default still applies. */
     expect(options.promptCacheRetention).toBe('24h');
   });

@@ -1517,8 +1517,8 @@ endpoints:
   #   # yields a new key, so nothing needs invalidating, and models before GPT-5.6 get
   #   # a stable key to route cache lookups on. What varies per conversation stays out,
   #   # so a new chat reuses the prefix the last one wrote.
-  #   # Enabled by default; set false to send no key at all.
-  #   promptCacheKey: true
+  #   # Disabled unless set to true.
+  #   # promptCacheKey: true
   #   # What that key partitions by. `user` (the default) gives every user their own
   #   # cache accounting, matching the per-user split the `user` field already
   #   # produces. `shared` drops the user from the key so everyone running the same
