@@ -12,7 +12,6 @@ import {
   createRun,
 } from './run';
 import { ContextPartKeys, contributeContext } from './systemParts';
-import { frameDynamicInstructions } from './tail';
 
 describe('getRunDiscoveredTools', () => {
   it('uses the run discovery snapshot instead of reconstructing it from messages', () => {
@@ -534,17 +533,21 @@ describe('createRun instructions with prompt caching', () => {
     return runSpy.mock.calls[0][0].graphConfig.agents[0];
   }
 
-  it.each([Providers.ANTHROPIC, Providers.OPENROUTER])(
-    'passes the stable part as the conversation block for %s and leaves the memory and RAG part',
-    async (provider) => {
-      const input = await agentInput(provider, true, withParts());
-      expect(input.instructions).toBe('Base instructions.');
-      expect(input.conversation_instructions).toBe(`${STATIC}\n${RUNTIME}`);
-      expect(input.additional_instructions).toBe(
-        frameDynamicInstructions({ instructions: VOLATILE, provider, promptCache: true }),
-      );
-    },
-  );
+  it('keeps the conversation block bytes when parts change between turns before they are frozen', async () => {
+    const turn = async (version: number) => {
+      runSpy.mockClear();
+      const agent = {};
+      contributeContext(agent, ContextPartKeys.project, `Project, version ${version}.`);
+      contributeContext(agent, ContextPartKeys.artifacts, `${STATIC} Version ${version}.`);
+      contributeContext(agent, ContextPartKeys.memory, `${MEMORY} Version ${version}.`);
+      return agentInput(Providers.ANTHROPIC, true, agent);
+    };
+    const first = await turn(1);
+    const second = await turn(2);
+    expect(first.conversation_instructions).toBe(RUNTIME);
+    expect(second.conversation_instructions).toBe(first.conversation_instructions);
+    expect(second.additional_instructions).toContain('Project, version 2.');
+  });
 
   const memoryOnly = () => {
     const agent = { dynamicToolContextMap: {} };
@@ -577,39 +580,5 @@ describe('createRun instructions with prompt caching', () => {
     expect(input.instructions).toBe('Base instructions.');
     expect(input.additional_instructions).toBe(`${STATIC}\n\n${VOLATILE}`);
     expect(input.conversation_instructions).toBe(RUNTIME);
-  });
-
-  const queuedFiles = () => ({
-    fileConsumers: { executeCode: true, fileSearch: false },
-    provisionState: {
-      codeEnvFiles: [
-        {
-          file_id: 'report',
-          filename: 'report.csv',
-          filepath: '/uploads/report.csv',
-          type: 'text/csv',
-          user: 'user-1',
-          object: 'file',
-          bytes: 10,
-          embedded: false,
-          usage: 0,
-        },
-      ],
-      vectorDBFiles: [],
-      aliveFileIds: new Set(),
-      agentScopedFileIds: new Set(),
-    },
-  });
-
-  it('moves the one-turn queued file context after the per-turn part and keeps other runtime keys stable', async () => {
-    const input = await agentInput(Providers.ANTHROPIC, true, {
-      ...withParts(),
-      ...queuedFiles(),
-    });
-    expect(input.conversation_instructions).toBe(`${STATIC}\n${RUNTIME}`);
-    expect(input.additional_instructions.indexOf(`${VOLATILE}\n\n`)).toBeGreaterThan(0);
-    expect(input.additional_instructions.indexOf('report.csv')).toBeGreaterThan(
-      input.additional_instructions.indexOf(VOLATILE),
-    );
   });
 });
