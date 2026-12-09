@@ -11,13 +11,15 @@ import fr from '@librechat/chat/locales/fr.json' with { type: 'json' };
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
-
+import type { ChatLifecycle } from '../../core/lifecycle';
 import type { ChatRenderers } from './renderers';
+import { ChatLifecycleProvider } from '../../react/lifecycle';
 import { MessagePartsHostProvider } from '../../react/host';
 import { createRendererHost } from './renderers';
 
 export type ChatRootProps = {
   children: ReactNode;
+  lifecycle?: ChatLifecycle;
   /** An optional React Query v4 client. Otherwise this root owns a private cache. */
   queryClient?: QueryClient;
   /** Cards rendered for server tool results and recognized UI resources. */
@@ -26,7 +28,13 @@ export type ChatRootProps = {
 };
 
 /** Owns the state, translations, drag surface and portals of one embedded chat. */
-export function ChatRoot({ children, theme, queryClient, renderers }: ChatRootProps): ReactElement {
+export function ChatRoot({
+  children,
+  theme,
+  queryClient,
+  renderers,
+  lifecycle,
+}: ChatRootProps): ReactElement {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [resources] = useState(() => {
     const i18n = createInstance();
@@ -46,6 +54,7 @@ export function ChatRoot({ children, theme, queryClient, renderers }: ChatRootPr
           resources={resources}
           theme={theme}
           queryClient={queryClient}
+          lifecycle={lifecycle}
           renderers={renderers}
         >
           {children}
@@ -59,6 +68,7 @@ function Scope({
   root,
   resources,
   queryClient,
+  lifecycle,
   renderers,
   theme,
   children,
@@ -87,11 +97,13 @@ function Scope({
               themeDefinition={theme?.definition}
             >
               <PortalProvider container={root}>
-                {host ? (
-                  <MessagePartsHostProvider host={host}>{children}</MessagePartsHostProvider>
-                ) : (
-                  children
-                )}
+                <ChatLifecycleProvider value={lifecycle}>
+                  {host ? (
+                    <MessagePartsHostProvider host={host}>{children}</MessagePartsHostProvider>
+                  ) : (
+                    children
+                  )}
+                </ChatLifecycleProvider>
               </PortalProvider>
             </ThemeProvider>
           </I18nextProvider>

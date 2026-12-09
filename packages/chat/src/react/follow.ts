@@ -15,6 +15,7 @@ import type {
   EventApplierEffect,
   GenerationProtocolVersion,
 } from '../core';
+import type { ChatLifecycle } from '../core/lifecycle';
 import {
   Chat,
   MAX_RETRIES,
@@ -40,6 +41,7 @@ import {
   supportsGenerationProtocolV2,
   getPredecessorMismatchStartResponse,
 } from '../core';
+import { notifyLifecycle, useChatLifecycle } from './lifecycle';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
 
@@ -376,6 +378,7 @@ export function useFollowChat({
   onIdle,
 }: FollowChatOptions): FollowedChat {
   const queryClient = useQueryClient();
+  const lifecycle = useChatLifecycle();
   const host = useRef({
     transport,
     loadMessages,
@@ -385,6 +388,7 @@ export function useFollowChat({
     beside,
     onEvent,
     onFinish,
+    lifecycle,
     onWithdrawn,
     onGeneration,
     onRunEnd,
@@ -402,6 +406,7 @@ export function useFollowChat({
     beside,
     onEvent,
     onFinish,
+    lifecycle,
     onWithdrawn,
     onGeneration,
     onRunEnd,
@@ -713,6 +718,13 @@ export function useFollowChat({
     };
     const chat = new Chat({
       id,
+      lifecycle: {
+        onSubmit: (event) => host.current.lifecycle?.onSubmit?.(event),
+        onRegenerate: (event) => host.current.lifecycle?.onRegenerate?.(event),
+        onStop: (event) => host.current.lifecycle?.onStop?.(event),
+        onReplySettled: (event) => host.current.lifecycle?.onReplySettled?.(event),
+        onConversationCreated: (event) => host.current.lifecycle?.onConversationCreated?.(event),
+      } satisfies ChatLifecycle,
       state: new ReactQueryChatState({ queryClient, key: id }),
       /** Read on every call, so a transport rebuilt for a refreshed token is the one used. */
       transport: {
@@ -1167,6 +1179,7 @@ export function useFollowChat({
         }
         loaded = true;
         setLoad({ id, attempt, state: 'ready' });
+        notifyLifecycle(host.current.lifecycle?.onConversationOpened, { conversationId: id });
         /**
          * A run the caller signalled during the read had nothing to attach to until now. With the
          * status unknown the attachment asks again, and reports or retries its own failure.

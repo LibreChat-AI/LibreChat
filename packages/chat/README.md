@@ -544,6 +544,16 @@ another origin must allow these requests and headers from the host origin.
 - `ChatRoot.theme` maps the host's appearance to LibreChat theme roles. `ChatRoot.queryClient`
   optionally accepts a React Query v4 client; otherwise the root uses a private cache.
 
+- `ChatRoot.lifecycle` observes submit source, reply settlement, successful copy, regenerate, stop,
+  and conversation open or creation. Callbacks receive identifiers and outcomes, not credentials,
+  message text, or analytics configuration.
+
+Browser tools currently use LibreChat's Responses API: declare a client function, wait for a
+server-returned call, and submit `function_call_output` tied to the prior response and call IDs.
+The chat generation protocol has no browser-tool pause yet. Its equivalent needs a distinct,
+server-declared pause and an authenticated result submission bound to the pending generation and
+call. A custom renderer alone does not authorize browser execution.
+
 ### Full chat migration
 
 - **Session and requests:** wire the package's authenticated reads into a standalone session, and move the

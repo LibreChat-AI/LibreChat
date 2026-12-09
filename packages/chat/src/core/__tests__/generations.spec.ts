@@ -2206,7 +2206,8 @@ describe('Chat sync snapshots and resume conflicts', () => {
   });
 
   it('(7) a sync snapshot names the conversation a chat started under new adopts', async () => {
-    const h = createHarness({ id: 'new' });
+    const onConversationCreated = jest.fn();
+    const h = createHarness({ id: 'new', lifecycle: { onConversationCreated } });
     const stream = createStream({ streamId: createdUnder, generationCreatedAt: 700 });
     h.transport.reconnectToStream.mockResolvedValueOnce(stream);
     h.chat.resumeStream({ streamId: createdUnder }).then(
@@ -2217,6 +2218,7 @@ describe('Chat sync snapshots and resume conflicts', () => {
     stream.push(snapshot({ conversationId: createdUnder }));
     stream.push(finalEvent());
     await flush();
+    expect(onConversationCreated.mock.calls).toEqual([[{ conversationId: createdUnder }]]);
 
     attach(h, createStream({ streamId: createdUnder, generationCreatedAt: 800 }));
     send(h);
@@ -4683,4 +4685,32 @@ describe('Chat answers in flight and what ends their claim', () => {
 
     expect(h.transport.reconnectToStream).not.toHaveBeenCalled();
   });
+});
+
+it('reports discrete lifecycle actions without letting observer errors interrupt chat', async () => {
+  const onSubmit = jest.fn(() => {
+    throw new Error('observer');
+  });
+  const onRegenerate = jest.fn();
+  const onReplySettled = jest.fn();
+  const onStop = jest.fn();
+  const report = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const h = createHarness({ lifecycle: { onSubmit, onRegenerate, onReplySettled, onStop } });
+  const first = createStream({ streamId: 'convo-1', generationCreatedAt: 1 });
+  attach(h, first);
+  const sent = h.chat.sendMessage({ parts: [{ type: 'text', text: 'Hi' }], source: 'starter' });
+  first.push(finalEvent());
+  await sent;
+  expect(onSubmit).toHaveBeenCalledWith({ conversationId: 'convo-1', source: 'starter' });
+  expect(onReplySettled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+  const second = createStream({ streamId: 'convo-1', generationCreatedAt: 2 });
+  attach(h, second);
+  const regenerated = h.chat.regenerate({ messageId: 'response-1' });
+  await flush();
+  await h.chat.stop();
+  await regenerated;
+  expect(onRegenerate).toHaveBeenCalledWith({ conversationId: 'convo-1', messageId: 'response-1' });
+  expect(onStop).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'stopped' }));
+  expect(onReplySettled).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'aborted' }));
+  expect(report).toHaveBeenCalled();
 });
