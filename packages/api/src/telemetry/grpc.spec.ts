@@ -172,13 +172,13 @@ async function fixedReplay(): Promise<void> {
     const refs = createFixedPauseReferences({ key, registry, store });
     const token = await refs.issue('stream', ref, { ...ref, actionId, createdAt });
     if (!token) throw new Error('Missing fixed stream reference');
-    const req = {
+    const req = Object.assign({} as Request, {
       method: 'GET',
       originalUrl: `/api/agents/chat/fixed/stream/${ref.conversationId}`,
       headers: { [FIXED_STREAM_HEADER]: token },
       params: { conversationId: ref.conversationId },
       user: { id: ref.userId, tenantId: ref.tenantId },
-    } as Request;
+    });
     await new Promise<void>((resolve, reject) => {
       void protectChatReplayTelemetry(req, res as unknown as Response, () => {
         void Promise.resolve(handler(req, res as unknown as Response, reject)).then(
