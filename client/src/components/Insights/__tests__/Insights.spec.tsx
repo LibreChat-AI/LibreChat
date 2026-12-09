@@ -80,7 +80,6 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values?.count != null ? `${key}:${values.count}` : key,
   useAuthContext: () => ({ user: { id: 'admin', role: 'ADMIN' } }),
-  useDocumentTitle: () => undefined,
 }));
 
 jest.mock('react-i18next', () => ({
@@ -106,6 +105,20 @@ describe('Insights side panel', () => {
     mockInsightsQuery.mockReset();
     mockInsightsQuery.mockImplementation(() => loaded);
     mockAccess.mockImplementation(() => granted);
+  });
+
+  it('calls a refused access lookup a refusal, and leaves the chat its tab title', () => {
+    document.title = 'My chat';
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      data: undefined,
+      isError: true,
+      error: { response: { status: 403 } },
+    }));
+    renderPanel();
+
+    expect(screen.getByText('com_insights_no_access')).toBeInTheDocument();
+    expect(document.title).toBe('My chat');
   });
 
   it('offers a retry when the access lookup fails, rather than calling it a refusal', () => {

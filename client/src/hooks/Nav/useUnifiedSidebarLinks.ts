@@ -59,6 +59,7 @@ export default function useUnifiedSidebarLinks() {
   const insightsFeatureEnabled = insightsAvailable(startupConfig, user?.role);
   const {
     data: insightsAccess,
+    error: insightsAccessError,
     isLoading: isInsightsAccessLoading,
     isError: isInsightsAccessError,
   } = useInsightsAccessQuery(user?.id, {
@@ -114,10 +115,13 @@ export default function useUnifiedSidebarLinks() {
         ]
       : [conversationLink];
 
-    /** Only an answer that grants nothing removes the section; a failed lookup keeps it, and
-     *  Insights itself offers the retry. */
+    /** An answer that grants nothing, or a 403 or 404, removes the section; any other failed
+     *  lookup keeps it, and Insights itself offers the retry. */
+    const status = (insightsAccessError as { response?: { status?: number } } | null)?.response
+      ?.status;
     const refused =
-      !isInsightsAccessLoading && !isInsightsAccessError && insightsAccess?.access !== true;
+      !isInsightsAccessLoading &&
+      (isInsightsAccessError ? status === 403 || status === 404 : insightsAccess?.access !== true);
     if (!insightsFeatureEnabled || refused) {
       return [...leading, ...sideNavLinks];
     }
@@ -141,6 +145,7 @@ export default function useUnifiedSidebarLinks() {
     insightsFeatureEnabled,
     isInsightsAccessLoading,
     isInsightsAccessError,
+    insightsAccessError,
     sideNavLinks,
     presentation,
   ]);

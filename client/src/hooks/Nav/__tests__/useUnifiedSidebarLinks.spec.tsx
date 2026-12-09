@@ -15,13 +15,18 @@ jest.mock('recoil', () => ({
 jest.mock('librechat-data-provider/react-query', () => ({
   useUserKeyQuery: () => ({ data: { expiresAt: undefined } }),
 }));
-let mockAccessFails = false;
+let mockAccessStatus: number | null = null;
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: {} }),
   /** The server grants whoever the client asks for, so the link shows what the client asks. */
   useInsightsAccessQuery: (_userId: string, config?: { enabled?: boolean }) =>
-    mockAccessFails
-      ? { data: undefined, isLoading: false, isError: true }
+    mockAccessStatus != null
+      ? {
+          data: undefined,
+          error: { response: { status: mockAccessStatus } },
+          isLoading: false,
+          isError: true,
+        }
       : {
           data: config?.enabled ? { access: true, scopes: ['agents'] } : undefined,
           isLoading: false,
@@ -123,11 +128,13 @@ describe('Insights sidebar link', () => {
     expect(ids()).not.toContain('insights');
   });
 
-  it('keeps the section when the access lookup fails, so Insights can offer a retry', () => {
+  it('keeps the section when the access lookup fails, but not when it is refused', () => {
     mockRole = 'ADMIN';
-    mockAccessFails = true;
+    mockAccessStatus = 500;
     expect(ids()).toContain('insights');
-    mockAccessFails = false;
+    mockAccessStatus = 403;
+    expect(ids()).not.toContain('insights');
+    mockAccessStatus = null;
   });
 
   it('stays off for everyone else until ENABLE_INSIGHTS is on', () => {

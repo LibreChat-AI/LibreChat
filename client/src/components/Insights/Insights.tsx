@@ -5,19 +5,19 @@ import { BarChart3, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
-import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { insightsFiltersAtom, useInsightsParams } from './state';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
+import { useAuthContext, useLocalize } from '~/hooks';
 import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
+import { cn, setDocumentTitle } from '~/utils';
 import Conversations from './Conversations';
 import Activity from './Activity';
 import Quality from './Quality';
 import People from './People';
 import Rhythm from './Rhythm';
-import { cn } from '~/utils';
 import Tiles from './Tiles';
 
 const responseStatus = (error: unknown) =>
@@ -125,7 +125,13 @@ export default function Insights() {
   /** A phone and the side panel get short labels and the compact heatmap. */
   const narrow = panel || mobile;
 
-  useDocumentTitle(`${localize('com_insights_title')} | LibreChat`);
+  /** The page names the tab; beside the chat, the conversation keeps its own title. */
+  const title = `${localize('com_insights_title')} | LibreChat`;
+  useEffect(() => {
+    if (workspace) {
+      setDocumentTitle(title, true);
+    }
+  }, [title, workspace]);
 
   /** An agent picked earlier and since deleted or taken away answers 403; the widest scope the
    *  viewer holds takes its place, rather than a refusal no control can leave. */
@@ -151,8 +157,9 @@ export default function Insights() {
     ) : null;
 
   const renderContent = () => {
-    /** A lookup that failed is not a refusal: it says so and can be retried. */
-    if (access.isError) {
+    const accessStatus = responseStatus(access.error);
+    /** A lookup that failed is not a refusal: it says so and can be retried. A 403 or 404 is. */
+    if (access.isError && accessStatus !== 403 && accessStatus !== 404) {
       return (
         <RetryableError
           title={localize('com_insights_load_error')}
@@ -166,7 +173,7 @@ export default function Insights() {
         />
       );
     }
-    if (access.data && scopes.length === 0) {
+    if (access.isError || (access.data && scopes.length === 0)) {
       return (
         <EmptyState
           icon={LockKeyhole}
