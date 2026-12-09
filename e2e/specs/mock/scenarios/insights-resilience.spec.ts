@@ -1,4 +1,8 @@
-import type { TInsightsResponse, TStartupConfig } from 'librechat-data-provider';
+import type {
+  TStartupConfig,
+  TInsightsResponse,
+  TInsightsConversationsResponse,
+} from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures';
 
@@ -15,22 +19,41 @@ async function enableInsightsConfig(page: Page): Promise<void> {
   await page.route('**/api/insights/access', async (route) => {
     await route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ access: true }),
+      body: JSON.stringify({ access: true, scopes: ['agents'] }),
     });
   });
 }
 
+const quiet = {
+  totalUsers: 0,
+  totalConversations: 0,
+  totalMessages: 0,
+  totalTokens: 0,
+  totalCost: null,
+  newUsers: null,
+};
+
 function buildResiliencePayload(): TInsightsResponse {
-  const threeDaysAhead = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
   return {
+    scope: 'agents',
     agents: [{ id: 'agent-1', name: 'Alpha Analyst' }],
+    range: { from: '2026-11-27T00:00:00.000Z', to: '2026-12-04T00:00:00.000Z', bucket: 'day' },
     summary: {
       totalConversations: 1_300_000,
       totalUsers: 1_000_000,
       totalMessages: 98_800_000,
       totalTokens: 12_300_000_000,
+      totalCost: null,
+      newUsers: null,
     },
-    daily: [
+    previous: quiet,
+    previousTimeline: [],
+    models: [],
+    endpoints: [],
+    topAgents: [],
+    heatmap: [],
+    quality: { responses: 0, errors: 0, positive: 0, negative: 0 },
+    timeline: [
       { date: '', conversations: 10, users: 4, messages: 20, totalTokens: 400 },
       { date: 'not-a-date', conversations: 25, users: 8, messages: 50, totalTokens: 900 },
       { date: '2026-02-30', conversations: 15, users: 6, messages: 30, totalTokens: 600 },
@@ -65,39 +88,68 @@ function buildResiliencePayload(): TInsightsResponse {
         lastSeen: '2019-06-15T12:00:00.000Z',
       },
     ],
-    latest: {
-      conversations: [
-        {
-          conversationId: 'convo-invalid',
-          agentId: 'agent-1',
-          agentName: 'Alpha Analyst Long Enterprise Support Agent Name',
-          date: '',
-          userId: 'user-1',
-          name: 'Aleksandra Wisniewska-Kowalczyk',
-          email: 'bartholomew.fitzgerald@northwindindustriesholdings.example.com',
-          firstMessage:
-            'https://example.com/workspaces/northwind/projects/2026-q3-launch/diagnostics/unbreakable-identifier-string-for-wrap-verification',
-          messages: 1_234_567,
-          totalTokens: 987_654_321,
-        },
-        {
-          conversationId: 'convo-future',
-          agentId: 'agent-1',
-          agentName: 'Alpha Analyst',
-          date: threeDaysAhead,
-          userId: 'user-3',
-          name: 'Legacy Historical User',
-          email: 'legacy@example.com',
-          firstMessage: 'Bounded future timestamp check',
-          messages: 3,
-          totalTokens: 120,
-        },
-      ],
-      page: 1,
-      pageSize: 10,
-      pages: 1,
-    },
   };
+}
+
+function buildConversationsPayload(): TInsightsConversationsResponse {
+  const threeDaysAhead = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    conversations: [
+      {
+        conversationId: 'convo-invalid',
+        title: '',
+        endpoint: 'agents',
+        model: '',
+        agentId: 'agent-1',
+        agentName: 'Alpha Analyst Long Enterprise Support Agent Name',
+        date: '',
+        userId: 'user-1',
+        name: 'Aleksandra Wisniewska-Kowalczyk',
+        email: 'bartholomew.fitzgerald@northwindindustriesholdings.example.com',
+        firstMessage:
+          'https://example.com/workspaces/northwind/projects/2026-q3-launch/diagnostics/unbreakable-identifier-string-for-wrap-verification',
+        messages: 1_234_567,
+        totalTokens: 987_654_321,
+      },
+      {
+        conversationId: 'convo-future',
+        title: '',
+        endpoint: 'agents',
+        model: '',
+        agentId: 'agent-1',
+        agentName: 'Alpha Analyst',
+        date: threeDaysAhead,
+        userId: 'user-3',
+        name: 'Legacy Historical User',
+        email: 'legacy@example.com',
+        firstMessage: 'Bounded future timestamp check',
+        messages: 3,
+        totalTokens: 120,
+      },
+    ],
+    page: 1,
+    pageSize: 10,
+    pages: 1,
+    total: 2,
+  };
+}
+
+async function routeInsights(page: Page): Promise<void> {
+  await page.route('**/api/insights?*', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(buildResiliencePayload()),
+    });
+  });
+}
+
+async function routeConversations(page: Page): Promise<void> {
+  await page.route('**/api/insights/conversations?*', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(buildConversationsPayload()),
+    });
+  });
 }
 
 test.describe('Insights resilience, pagination, tables, and sparkline', () => {
@@ -108,12 +160,8 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
     await enableInsightsConfig(page);
-    await page.route('**/api/insights?*', async (route) => {
-      await route.fulfill({
-        contentType: 'application/json',
-        body: JSON.stringify(buildResiliencePayload()),
-      });
-    });
+    await routeInsights(page);
+    await routeConversations(page);
 
     await page.goto('/insights');
     await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
@@ -158,32 +206,26 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
     const requestedPages: number[] = [];
 
     await page.route('**/api/insights?*', async (route) => {
+      const base = buildResiliencePayload();
+      const payload = mode === 'empty-zero' ? { ...base, topUsers: [], churnedUsers: [] } : base;
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify(payload) });
+    });
+    await page.route('**/api/insights/conversations?*', async (route) => {
       const url = new URL(route.request().url());
       const requestedPage = Number(url.searchParams.get('page') ?? '1');
       if (mode === 'shrinking-pages') {
         requestedPages.push(requestedPage);
       }
-      const base = buildResiliencePayload();
-      let payload: TInsightsResponse;
+      const base = buildConversationsPayload();
+      let payload: TInsightsConversationsResponse;
 
       if (mode === 'empty-zero') {
-        payload = {
-          ...base,
-          topUsers: [],
-          churnedUsers: [],
-          latest: { conversations: [], page: 1, pageSize: 10, pages: 0 },
-        };
+        payload = { conversations: [], page: 1, pageSize: 10, pages: 0, total: 0 };
       } else if (requestedPage >= 3) {
         shrunk = true;
-        payload = {
-          ...base,
-          latest: { conversations: [], page: requestedPage, pageSize: 10, pages: 1 },
-        };
+        payload = { ...base, conversations: [], page: requestedPage, pages: 1 };
       } else {
-        payload = {
-          ...base,
-          latest: { ...base.latest, page: requestedPage, pages: shrunk ? 1 : 3 },
-        };
+        payload = { ...base, page: requestedPage, pages: shrunk ? 1 : 3 };
       }
 
       await route.fulfill({
@@ -221,12 +263,8 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
     page,
   }) => {
     await enableInsightsConfig(page);
-    await page.route('**/api/insights?*', async (route) => {
-      await route.fulfill({
-        contentType: 'application/json',
-        body: JSON.stringify(buildResiliencePayload()),
-      });
-    });
+    await routeInsights(page);
+    await routeConversations(page);
 
     await page.setViewportSize({ width: 320, height: 568 });
     await page.goto('/insights');

@@ -4382,6 +4382,19 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
+    /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
+     *  that opens it to everyone with agent access, as it was before. The object form keeps that
+     *  switch as `enabled` and sets how many rows each ranking returns. */
+    insights: z
+      .union([
+        z.boolean(),
+        z.object({
+          enabled: z.boolean().optional(),
+          /** Rows in each ranking: models, agents, top and quiet people. */
+          limit: z.number().int().min(1).max(50).optional(),
+        }),
+      ])
+      .optional(),
     currency: z
       .object({
         code: z.string(),
@@ -4646,6 +4659,7 @@ export const interfaceSchema = z
     sessionRail: true,
     sessionRailAutoOpen: true,
     feedback: true,
+    insights: true,
     peoplePicker: {
       users: true,
       groups: true,

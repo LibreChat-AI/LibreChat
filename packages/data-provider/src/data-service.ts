@@ -60,6 +60,13 @@ import type {
   DiscordGuildSummary,
 } from './types/discord';
 import type {
+  TInsightsParams,
+  TInsightsResponse,
+  TInsightsAccessResponse,
+  TInsightsConversationsParams,
+  TInsightsConversationsResponse,
+} from './types/insights';
+import type {
   ChannelIdentityClient,
   ChannelIdentityResult,
   PersonalChannelLink,
@@ -85,7 +92,6 @@ import type {
   DeadLetterParams,
   DeadLetterPage,
 } from './types/dead';
-import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
@@ -430,7 +436,7 @@ export const channelIdentityClient: ChannelIdentityClient = {
     ),
 };
 
-export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
+function insightsQuery(params: TInsightsConversationsParams): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (Array.isArray(value)) {
@@ -439,8 +445,18 @@ export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResp
       query.set(key, String(value));
     }
   }
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return request.get(`${endpoints.insights()}${suffix}`);
+  const suffix = query.toString();
+  return suffix ? `?${suffix}` : '';
+}
+
+export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
+  return request.get(`${endpoints.insights()}${insightsQuery(params)}`);
+}
+
+export function getInsightsConversations(
+  params: TInsightsConversationsParams = {},
+): Promise<TInsightsConversationsResponse> {
+  return request.get(`${endpoints.insightsConversations()}${insightsQuery(params)}`);
 }
 
 export function getInsightsAccess(): Promise<TInsightsAccessResponse> {
