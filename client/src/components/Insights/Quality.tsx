@@ -1,6 +1,6 @@
 import type { TInsightsResponse } from 'librechat-data-provider';
-import { change, percent } from './format';
 import { useLocalize } from '~/hooks';
+import { percent } from './format';
 import { cn } from '~/utils';
 import Card from './Card';
 
@@ -38,17 +38,11 @@ function Row({
   );
 }
 
-/** How the responses landed: the feedback people left, the ones that failed, and how long
- *  conversations run. */
+/** How the responses landed: the feedback people left and the ones that failed. */
 export default function Quality({ data, locale }: { data: TInsightsResponse; locale: string }) {
   const localize = useLocalize();
   const { responses, errors, positive, negative } = data.quality;
   const rated = positive + negative;
-  const depth = (summary: TInsightsResponse['summary']) =>
-    summary.totalConversations > 0 ? summary.totalMessages / summary.totalConversations : 0;
-  const current = depth(data.summary);
-  const delta = change(current, depth(data.previous));
-  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
 
   return (
     <Card
@@ -70,21 +64,6 @@ export default function Quality({ data, locale }: { data: TInsightsResponse; loc
           note={localize('com_insights_errors_of', { count: errors, total: responses })}
           tone="bad"
         />
-        <li>
-          <div className="flex items-baseline justify-between gap-3 text-sm">
-            <span className="text-text-primary font-medium">{localize('com_insights_depth')}</span>
-            <span className="text-text-primary font-semibold tabular-nums">
-              {current > 0 ? number.format(current) : '–'}
-            </span>
-          </div>
-          <p className="text-text-secondary mt-1.5 text-xs">
-            {delta == null
-              ? localize('com_insights_depth_definition')
-              : localize('com_insights_depth_change', {
-                  value: number.format(depth(data.previous)),
-                })}
-          </p>
-        </li>
       </ul>
     </Card>
   );

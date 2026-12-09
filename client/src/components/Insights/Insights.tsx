@@ -7,11 +7,11 @@ import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider
 import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { insightsFiltersAtom, useInsightsParams } from './state';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
-import { insightsFiltersAtom, useInsightsParams } from './state';
 import Conversations from './Conversations';
 import Activity from './Activity';
 import Quality from './Quality';
