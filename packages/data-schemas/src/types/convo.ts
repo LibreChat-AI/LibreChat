@@ -7,7 +7,7 @@ import type {
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
 import type { ManagedLane } from '~/methods/restoreAdmission';
-import type { IContextEntry } from './message';
+import type { IContextEntry } from './context';
 
 export const MAX_AGENT_EVENT_ACTOR_SKILLS = 64;
 export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;

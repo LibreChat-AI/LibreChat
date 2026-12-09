@@ -3068,6 +3068,7 @@ export function createMessageMethods(
     anchor: IContextEntry[];
   }): Promise<boolean> {
     const Message = mongoose.models.Message as Model<IMessage>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
     const result = await Message.updateOne(
       { messageId, user, contextAnchor: { $exists: false } },
       { $set: { contextAnchor: anchor } },

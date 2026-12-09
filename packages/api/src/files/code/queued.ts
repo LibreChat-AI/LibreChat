@@ -215,8 +215,9 @@ export function prepareQueuedCodeFileContext(
   userId?: string,
   useAdvertisedNames = false,
 ): void {
-  const key = QUEUED_CODE_FILES_CONTEXT_KEY;
-  if (agent.dynamicToolContextMap) delete agent.dynamicToolContextMap[key];
+  if (agent.dynamicToolContextMap) {
+    delete agent.dynamicToolContextMap[QUEUED_CODE_FILES_CONTEXT_KEY];
+  }
   if (agent.fileConsumers?.executeCode !== true || !agent.provisionState) return;
   const uploads = planCodeFileUploads({
     context: agent,
@@ -241,7 +242,7 @@ export function prepareQueuedCodeFileContext(
   }
   if (!context) return;
   agent.dynamicToolContextMap ??= {};
-  agent.dynamicToolContextMap[key] =
+  agent.dynamicToolContextMap[QUEUED_CODE_FILES_CONTEXT_KEY] =
     `${context}\nFiles are staged at these paths on demand for code execution. ` +
     'You can read or edit them even when their extracted text is already in context.';
 }
