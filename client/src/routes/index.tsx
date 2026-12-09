@@ -48,9 +48,11 @@ const loadWorkspace = () =>
     Component: m.default,
   }));
 
-const loadInsightsView = () =>
+/** Insights is a sidebar section, so its page is the workspace's; the old address opens the
+ *  page, or the panel beside the chat. */
+const loadInsightsRedirect = () =>
   importWithRecovery(() => import('~/components/Insights')).then((m) => ({
-    Component: m.default,
+    Component: m.InsightsRedirect,
   }));
 
 const loadProjectsView = () =>
@@ -232,10 +234,6 @@ export const router = createBrowserRouter(
                   lazy: loadProjectWorkspace,
                 },
                 {
-                  path: 'workspace/insights',
-                  lazy: loadInsightsView,
-                },
-                {
                   path: 'workspace/automations/activity',
                   lazy: loadAutomations,
                 },
@@ -273,7 +271,7 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'insights',
-                  element: <Moved to="/workspace/insights" />,
+                  lazy: loadInsightsRedirect,
                 },
                 {
                   path: 'automations',

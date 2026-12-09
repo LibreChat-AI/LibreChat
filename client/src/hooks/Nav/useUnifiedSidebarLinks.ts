@@ -14,7 +14,6 @@ import {
 } from '~/store/sidebarPresentation';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
-import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { insightsAvailable } from '~/components/Insights/available';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
@@ -28,6 +27,7 @@ const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Cha
 const WorkspaceAgents = lazyWithRecovery(() => import('~/components/Workspace/Agents'));
 /** One component for both presentations: tiles on its page, a compact list in the panel. */
 const ProjectsPanel = lazyWithRecovery(() => import('~/components/Projects/ProjectsView'));
+const Insights = lazyWithRecovery(() => import('~/components/Insights'));
 const workspaceTitles: Record<string, NavLink['title']> = {
   agents: 'com_ui_agents',
 };
@@ -57,11 +57,10 @@ export default function useUnifiedSidebarLinks() {
   );
   const presentation = resolveSidebarPresentation(presentationPreference, configuredPresentation);
   const insightsFeatureEnabled = insightsAvailable(startupConfig, user?.role);
-  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
     user?.id,
     {
-      enabled: !!user && insightsFeatureEnabled && !isInsightsRoute,
+      enabled: !!user && insightsFeatureEnabled,
     },
   );
 
@@ -114,10 +113,7 @@ export default function useUnifiedSidebarLinks() {
         ]
       : [conversationLink];
 
-    if (
-      !insightsFeatureEnabled ||
-      (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
-    ) {
+    if (!insightsFeatureEnabled || (!isInsightsAccessLoading && insightsAccess?.access !== true)) {
       return [...leading, ...sideNavLinks];
     }
 
@@ -126,13 +122,8 @@ export default function useUnifiedSidebarLinks() {
       label: '',
       icon: BarChart3,
       id: 'insights',
-      disabled: !isInsightsRoute && isInsightsAccessLoading,
-      navigates: true,
-      onClick: () => {
-        if (!isPagePath(location.pathname, INSIGHTS_PATH)) {
-          navigate(INSIGHTS_PATH);
-        }
-      },
+      disabled: isInsightsAccessLoading,
+      Component: Insights,
     };
     const mcpIndex = sideNavLinks.findIndex((link) => link.id === 'mcp-builder');
     const nextLinks = [...sideNavLinks];
@@ -144,9 +135,6 @@ export default function useUnifiedSidebarLinks() {
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,
-    isInsightsRoute,
-    location.pathname,
-    navigate,
     sideNavLinks,
     presentation,
   ]);

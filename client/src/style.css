@@ -599,6 +599,14 @@ html {
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
+/* Scrolls without drawing a bar, for a page whose edge fades already say there is more. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @utility resize-rows {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);
