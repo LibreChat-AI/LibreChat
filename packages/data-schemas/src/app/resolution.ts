@@ -2992,9 +2992,8 @@ function mergeLayers(
  * Configs merge in precedence order (`compareConfigPrecedence`): Base first, then ascending
  * priority, then role < group < user, then document identity; the last layer wins. Each
  * config's `overrides` is deep-merged into the base config in that order. A stored web search
- * key is dropped when a layer other than its own decides the URL it is sent to, the Azure model
- * lists name only models the merged groups serve
- * are turned off (`withServedAzureModels`). What AppService derives from the parts layers wrote
+ * key is dropped when a layer other than its own decides its destination. Azure lists retain
+ * only models the merged groups serve (`withServedAzureModels`). What AppService derives from the parts layers wrote
  * is derived again (`rederiveMergedConfig`): custom endpoint parameters (with
  * `expandCustomEndpoint`), the agents endpoint's memory capability, and with `rederiveEndpoints`
  * the Azure groups and Vertex AI.
