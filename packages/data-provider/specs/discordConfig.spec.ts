@@ -20,6 +20,8 @@ describe('Discord deployment policy', () => {
     expect(channelConfigSchema.parse({ discord }).discord).toEqual({
       enabled,
       inbox: {
+        leaseMs: 30000,
+        scanLimit: 20,
         maxPendingPerApplication: 1000,
         maxPendingPerActor: 20,
         maxPendingPerChannel: 100,

@@ -6,6 +6,7 @@ import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { digest } from '../channelProtocol';
+import { readServerTime } from './clock';
 import { tenant } from './authority';
 
 export interface DiscordInboxSubmission {
@@ -19,6 +20,10 @@ export interface DiscordInboxSubmission {
   expiresAt: Date;
 }
 
+export const discordInboxCiphertext: z.ZodType<string> = z
+  .string()
+  .max(65536)
+  .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/);
 const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
@@ -27,10 +32,7 @@ const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   actorId: channelSnowflakeSchema,
   /** Digest of the authenticated Discord request body, independent of encryption randomness. */
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
-  encryptedPayload: z
-    .string()
-    .max(65536)
-    .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/),
+  encryptedPayload: discordInboxCiphertext,
   expiresAt: z.date(),
 });
 
@@ -41,14 +43,18 @@ type Outcome =
       code: 'capacity' | 'event_conflict' | 'expired' | 'busy';
     };
 
-const release = {
+export const discordInboxRelease = {
   encryptedPayload: '',
+  encryptedReply: '',
+  leaseId: '',
+  leaseUntil: '',
+  availableAt: '',
   actorKey: '',
   channelKey: '',
   applicationSlot: '',
   actorSlot: '',
   channelSlot: '',
-};
+} as const;
 
 function free(used: number[], limit: number): number | undefined {
   if (used.length >= limit) return;
@@ -94,18 +100,24 @@ export function createDiscordInboxStorage(
       const channelKey = hash({ ...scope, channel: parsed.channelId, guild: parsed.guildId });
       const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
-      const previous = async (): Promise<Outcome | null> => {
-        const row = await model
+      const readOwn = () =>
+        model
           .findOne(key)
           .select('+fingerprint state expiresAt')
           .readConcern('majority')
           .read('primary')
           .lean();
+      const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
+      const evaluate = (
+        row: { fingerprint?: string; state: string; expiresAt: Date } | null,
+      ): Outcome | null => {
         if (!row) return null;
         if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
-        if (row.state === 'expired' || row.expiresAt <= now) return { ok: false, code: 'expired' };
+        if (row.state === 'expired' || row.expiresAt <= databaseNow)
+          return { ok: false, code: 'expired' };
         return { ok: true, duplicate: true };
       };
+      const previous = async (): Promise<Outcome | null> => evaluate(await readOwn());
       const resolveEventCollision = async (): Promise<Outcome> => {
         // On a lagging multi-member replica set, a duplicate-key error can arrive before the
         // winning insert is majority-committed. Retry bounded majority reads before returning
@@ -132,16 +144,16 @@ export function createDiscordInboxStorage(
         }
         return { ok: false, code: 'busy' };
       };
-      const stored = await previous();
+      const stored = evaluate(initialRow);
       if (stored) return stored;
       await model.updateMany(
         {
           ...scope,
-          state: { $in: ['queued', 'processing'] },
-          expiresAt: { $lte: now },
+          state: { $in: ['queued', 'processing', 'reply'] },
+          expiresAt: { $lte: databaseNow },
           applicationSlot: { $exists: true },
         },
-        { $set: { state: 'expired' }, $unset: release },
+        { $set: { state: 'expired' }, $unset: discordInboxRelease },
       );
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
