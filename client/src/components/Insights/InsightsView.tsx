@@ -1175,7 +1175,9 @@ export default function InsightsView() {
                   locale={locale}
                 />
               )}
-              {!latest.data && latest.isError && (
+              {/* A failed refresh keeps the last rows on screen, so the failure shows beside
+                them as well as in their place. */}
+              {latest.isError && (
                 <Panel className="flex items-center gap-2">
                   <AlertCircle className="text-status-error size-4" />
                   <span className="text-sm">{localize('com_insights_load_error')}</span>
