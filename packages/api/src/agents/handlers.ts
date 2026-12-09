@@ -164,6 +164,7 @@ import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
@@ -3127,6 +3128,22 @@ function hiddenSkillAuthoringDenied(
   return errorResult(tc, `Skill "${skillName}" cannot be authored by the model`);
 }
 
+/**
+ * A temporary chat never changes durable state, so the model's skill writes are refused there the
+ * way its memory writes are. Reads are untouched.
+ */
+function temporaryAuthoringDenied(
+  tc: ToolCallRequest,
+  req?: ServerRequest,
+): ToolExecuteResult | null {
+  return isTemporaryTurn(req)
+    ? errorResult(
+        tc,
+        'Skills cannot be created or edited in a temporary chat. Ask the user to continue in a regular chat.',
+      )
+    : null;
+}
+
 function mergeAccessibleSkillIds(
   base: Record<string, unknown> | undefined,
   loaded: Record<string, unknown> | undefined,
@@ -4454,6 +4471,10 @@ async function handleCreateFileCall(
     });
   }
 
+  const temporaryDenied = temporaryAuthoringDenied(tc, req);
+  if (temporaryDenied) {
+    return temporaryDenied;
+  }
   const parsed = parseSkillAuthoringPath(args.path);
   if (typeof parsed === 'string') {
     return errorResult(tc, parsed);
@@ -4568,6 +4589,10 @@ async function handleEditFileCall(
     });
   }
 
+  const temporaryDenied = temporaryAuthoringDenied(tc, req);
+  if (temporaryDenied) {
+    return temporaryDenied;
+  }
   const parsed = parseSkillAuthoringPath(args.path);
   if (typeof parsed === 'string') {
     return errorResult(tc, parsed);
