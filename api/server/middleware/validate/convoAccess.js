@@ -1,4 +1,4 @@
-const { isEnabled } = require('@librechat/api');
+const { isEnabled, withContextAnchorSelect } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { Constants, ViolationTypes, Time } = require('librechat-data-provider');
 const denyRequest = require('~/server/middleware/denyRequest');
@@ -30,7 +30,7 @@ const getConversationId = (body) => {
  * @param {function} next - Express next middleware function.
  * @throws {Error} Throws an error if the user doesn't have access to the conversation.
  */
-const validateConvoAccess = async (req, res, next) => {
+const checkConvoAccess = async (req, res, next, select) => {
   const namespace = ViolationTypes.CONVO_ACCESS;
   const cache = getLogStores(namespace);
 
@@ -61,7 +61,7 @@ const validateConvoAccess = async (req, res, next) => {
     /** One read serves the subagent guard, agent initialization, and the first save via
      *  `req.resolvedConversation`. `messages` is the only unbounded field and no consumer
      *  reads it, so it stays excluded — ownership is not yet known at this point. */
-    const conversation = await searchConversation(conversationId, '-messages');
+    const conversation = await searchConversation(conversationId, select);
 
     if (!conversation) {
       req.resolvedConversation = null;
@@ -95,4 +95,11 @@ const validateConvoAccess = async (req, res, next) => {
   }
 };
 
+const validateConvoAccess = (req, res, next) => checkConvoAccess(req, res, next, '-messages');
+
+/** Chat ingress: the turn context anchor is read with the conversation, not in a read of its own. */
+const validateChatConvoAccess = (req, res, next) =>
+  checkConvoAccess(req, res, next, withContextAnchorSelect(req.config, '-messages'));
+
 module.exports = validateConvoAccess;
+module.exports.validateChatConvoAccess = validateChatConvoAccess;

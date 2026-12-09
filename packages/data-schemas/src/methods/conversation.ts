@@ -28,6 +28,7 @@ import type {
   FileExclusionResult,
   IChatProjectDocument,
   IActiveSubagentThreadLease,
+  IContextEntry,
   IConversation,
   IMessage,
   ISharedLink,
@@ -114,6 +115,9 @@ const LANE_PRIVATE_FIELDS = [
   'codeRestoreCommit',
   'codeRestoredLane',
 ] as const;
+
+/** Written only by `setConvoContextAnchor`; may hold memory text. */
+const CONTEXT_PRIVATE_FIELDS = ['contextAnchor'] as const;
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -410,6 +414,8 @@ type SaveConversationContext = {
 type ConversationProjection = {
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
+  /** Also read the turn context anchor (`select: false`). */
+  contextAnchor?: boolean;
 };
 
 export interface ConversationMethods {
@@ -525,6 +531,18 @@ export interface ConversationMethods {
     user: string,
     conversationId: string,
   ): Promise<Omit<NonNullable<IConversation['laneGit']>, 'seq'> | null>;
+  /** The anchor of the user's conversation's first context segment, or null when none is stored. */
+  getConvoContextAnchor(user: string, conversationId: string): Promise<IContextEntry[] | null>;
+  /**
+   * Stores the anchor of the conversation's first context segment. A stored anchor is never
+   * replaced: concurrent first turns cannot move one in use.
+   * @returns whether the conversation now holds an anchor; false while it does not exist
+   */
+  setConvoContextAnchor(input: {
+    user: string;
+    conversationId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean>;
   getConvosLaneGit(
     user: string,
     conversationIds: string[],
@@ -968,10 +986,14 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne(
-        { user, conversationId },
-        options?.omitMessages ? { messages: 0 } : undefined,
-      ).lean<IConversation>();
+      let projection: string | { messages: 0 } | undefined = options?.omitMessages
+        ? { messages: 0 }
+        : undefined;
+      /** A `select: false` field needs the string form; without it the query stays as before. */
+      if (options?.contextAnchor) {
+        projection = `${options.omitMessages ? '-messages ' : ''}+contextAnchor`;
+      }
+      return await Conversation.findOne({ user, conversationId }, projection).lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2627,6 +2649,7 @@ export function createConversationMethods(
        * carries a copy of the list would put back what another tab just changed. */
       delete update.excludedFiles;
       stripFields(update, LANE_PRIVATE_FIELDS);
+      stripFields(update, CONTEXT_PRIVATE_FIELDS);
       /** Ordinary saves may seed a decision, but only an explicit move may replace it. */
       const decisionOnInsert = {
         ...(convo.codeEnvironmentMode != null && {
@@ -2663,6 +2686,7 @@ export function createConversationMethods(
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
+      stripFields(unsetFields, CONTEXT_PRIVATE_FIELDS);
       delete unsetFields.codeEnvironmentRevision;
       delete unsetFields.codeApprovalModeChangedAt;
       delete unsetFields.codeEnvironmentMode;
@@ -3728,6 +3752,46 @@ export function createConversationMethods(
     return false;
   }
 
+  async function getConvoContextAnchor(
+    user: string,
+    conversationId: string,
+  ): Promise<IContextEntry[] | null> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const stored = await Conversation.findOne({ user, conversationId })
+      .select('contextAnchor')
+      .lean<Pick<IConversation, 'contextAnchor'> | null>();
+    return stored?.contextAnchor ?? null;
+  }
+
+  async function setConvoContextAnchor({
+    user,
+    conversationId,
+    anchor,
+  }: {
+    user: string;
+    conversationId: string;
+    anchor: IContextEntry[];
+  }): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    /** Server-written once per segment, not a turn write: no schedule claim or generation fence. */
+    const result = await withoutMeiliIndexing(
+      Conversation.updateOne(
+        { user, conversationId, contextAnchor: { $exists: false } },
+        { $set: { contextAnchor: anchor } },
+        { timestamps: false },
+      ),
+    );
+    if (result.modifiedCount === 1) {
+      return true;
+    }
+    const anchored = await Conversation.exists({
+      user,
+      conversationId,
+      contextAnchor: { $exists: true },
+    });
+    return anchored != null;
+  }
+
   /** The last reported lane state, or null when the conversation has none or is not the owner's. */
   async function getConvoLaneGit(
     user: string,
@@ -3989,6 +4053,7 @@ export function createConversationMethods(
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
+        stripFields(sanitized, CONTEXT_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
         stripFields(sanitized, [
@@ -5279,6 +5344,8 @@ export function createConversationMethods(
     reserveConvoLaneGitSeq,
     setConvoLaneGit,
     getConvoLaneGit,
+    getConvoContextAnchor,
+    setConvoContextAnchor,
     getConvosLaneGit,
     getConvoLaneContext,
     readScheduleRetryCodeEnvironmentDecision,

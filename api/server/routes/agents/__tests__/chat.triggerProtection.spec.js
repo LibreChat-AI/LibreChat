@@ -40,6 +40,7 @@ jest.mock('~/server/middleware', () => ({
   messageIpLimiter: mockPass,
   messageUserLimiter: mockPass,
   validateConvoAccess: mockPass,
+  validateChatConvoAccess: mockPass,
   canAccessAgentFromBody: () => mockPass,
   buildEndpointOption: jest.fn((...args) => mockPass(...args)),
 }));

@@ -25,6 +25,7 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 jest.mock('~/server/middleware', () => ({
   moderateText: (...args) => mockPass(...args),
   validateConvoAccess: (...args) => mockPass(...args),
+  validateChatConvoAccess: (...args) => mockPass(...args),
   buildEndpointOption: (...args) => mockPass(...args),
   canAccessAgentFromBody: () => mockPass,
 }));

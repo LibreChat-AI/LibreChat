@@ -18,7 +18,7 @@ const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data
 const {
   moderateText,
   // validateModel,
-  validateConvoAccess,
+  validateChatConvoAccess,
   buildEndpointOption,
   canAccessAgentFromBody,
 } = require('~/server/middleware');
@@ -74,7 +74,7 @@ router.use(
 router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
-router.use(validateConvoAccess);
+router.use(validateChatConvoAccess);
 router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
 router.use(

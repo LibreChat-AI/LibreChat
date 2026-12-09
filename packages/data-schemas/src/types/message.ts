@@ -6,6 +6,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 import type { IAgentEventActorContextMeta } from './convo';
+import type { IContextEntry } from './context';
 
 export type SubagentTaskControlAction =
   | 'steer'
@@ -103,6 +104,10 @@ export interface IMessage extends Document {
   privateText?: string;
   privacyRevision?: string;
   privateTextTokens?: string[];
+  /** Server-written context changes announced with this user message. */
+  contextUpdates?: IContextEntry[];
+  /** Server-written anchor of the segment that starts after this message's summary. */
+  contextAnchor?: IContextEntry[];
   isCreatedByUser: boolean;
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted?: boolean;

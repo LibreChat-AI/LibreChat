@@ -11,6 +11,7 @@ import type {
   SteerQueueItem,
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import {
   JobStatusTransitionDeadlineError,
@@ -43,6 +44,8 @@ export interface ApprovalPauseOptions {
   invokedSkills?: string[];
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The turn's context anchor; the resumed run renders its system prompt from it. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state at the pause; seeds the resumed run's pruner. */
   contextMeta?: IAgentEventActorContextMeta;
   /** Generation identity observed by the interrupted run. */
@@ -173,6 +176,7 @@ export class ApprovalLifecycle {
             : {}),
           ...(activityPhaseSnapshot != null ? { activityPhaseSnapshot } : {}),
           ...(compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
+          ...(options.turnContextPin != null ? { turnContextPin: options.turnContextPin } : {}),
           ...(contextMeta != null ? { contextMeta } : {}),
           ...(options.agentEventSuspension != null
             ? { agentEventSuspension: options.agentEventSuspension }

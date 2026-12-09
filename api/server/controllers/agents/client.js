@@ -25,6 +25,7 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  normalizeAdditionalInstructions,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -160,6 +161,11 @@ const {
   countFormattedMessageTokens,
   createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
+  prepareTurnContext,
+  scopeRunContext,
+  applyTurnContextToAgents,
+  prepareResumedTurnContext,
+  applyResumedTurnContext,
   injectSkillPrimes,
   buildAgentEventActorSkillMessages,
   collectFreshSkillPrimeNames,
@@ -2400,7 +2406,7 @@ class AgentClient extends BaseClient {
     /** Normalize instruction fields before applying per-run context. */
     const normalizeInstructions = (agent) => {
       agent.instructions = agent.instructions?.trim() || undefined;
-      agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+      normalizeAdditionalInstructions(agent);
       return agent;
     };
 
@@ -2456,8 +2462,9 @@ class AgentClient extends BaseClient {
      * settle while request attachments are still being prepared. Awaiting the
      * original promise later still propagates either error.
      */
+    const sharedMemoryPromise = this.getSharedMemoryContext();
     const earlySharedContextPromise = Promise.all([
-      this.getSharedMemoryContext(),
+      sharedMemoryPromise,
       prefetchMCPConfig(agentsById.values(), resolveMCPConfig),
     ]);
     void earlySharedContextPromise.catch(() => {});
@@ -2620,9 +2627,26 @@ class AgentClient extends BaseClient {
     const tokenCountMap = {};
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
+    const turnContextSource = prepareTurnContext({
+      req: this.options.req,
+      agent: this.options.agent,
+      agents: this.agentConfigs?.values(),
+      messages: orderedMessages,
+      opts,
+      reusedUserMessage: this.reusedUserMessage,
+      memories: sharedMemoryPromise,
+      conversationId: this.conversationId,
+      continuation: this.eventActorContinuation,
+      deferCurrent: this.contextHandlers != null,
+      db,
+    });
+    const turnContext = turnContextSource ? await turnContextSource : undefined;
+    this.pendingContextAnchor = turnContext?.pending;
+    this.turnContextPin = turnContext?.pin;
     const history = createHistoryPrompt({
       req: this.options.req,
       messages: orderedMessages,
+      ledger: turnContext?.ledger,
       agents: agentsById.values(),
       encoding,
       countTokens: countFormattedMessageTokens,
@@ -2823,12 +2847,12 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const sharedRunContextParts = [];
     const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
     ]);
+    promptTokens += history.complete(payload, indexTokenCountMap, augmentedPrompt);
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
@@ -2840,7 +2864,6 @@ class AgentClient extends BaseClient {
     this.augmentedPrompt = augmentedPrompt;
     if (this.augmentedPrompt) {
       modelBoundFileContexts.add(this.augmentedPrompt);
-      sharedRunContextParts.push(this.augmentedPrompt);
     }
 
     /** Memory context (user preferences/memories). Keyed context (with memory
@@ -2894,7 +2917,6 @@ class AgentClient extends BaseClient {
       return canonicalMemoryCache.get(cacheKey);
     };
 
-    const sharedRunContext = sharedRunContextParts.join('\n\n');
     const memoryAgentEnabled = isMemoryAgentEnabled(this.options.req.config?.memory);
 
     const configuredContextAttachments = this.options.agentContextAttachmentsByAgentId;
@@ -2968,7 +2990,7 @@ class AgentClient extends BaseClient {
       assertLateBoundContent = false,
     ) => {
       normalizeInstructions(agent);
-      const agentRunContextParts = [sharedRunContext];
+      const runContext = { rag: this.augmentedPrompt };
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);
       if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
@@ -2992,13 +3014,11 @@ class AgentClient extends BaseClient {
           agentHasMemory ? partitionMemories?.withKeys : partitionMemories?.withoutKeys,
           { announceEmpty: agentHasMemory || memoryAgentEnabled },
         );
-        if (agentMemoryContext) {
-          agentRunContextParts.push(agentMemoryContext);
-        }
+        runContext.memory = agentMemoryContext;
       }
       if (scopedContext) {
         modelBoundFileContexts.add(scopedContext);
-        agentRunContextParts.push(scopedContext);
+        runContext.agentFiles = scopedContext;
       }
 
       await applyContextToAgent({
@@ -3008,7 +3028,7 @@ class AgentClient extends BaseClient {
         mcpManager,
         resolveMCPConfig,
         user: this.options.req.user,
-        sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
+        runContext: scopeRunContext(turnContext, agent, runContext),
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
       });
       if (assertLateBoundContent) {
@@ -3039,6 +3059,10 @@ class AgentClient extends BaseClient {
         prepareRuntimeAgentOnce(agent, agentScopedContext.get(agentId)),
       ),
     );
+    applyTurnContextToAgents(turnContext, {
+      memories: modelBoundMemoryContexts,
+      files: modelBoundFileContexts,
+    });
     this.modelBoundMemoryContexts = [...modelBoundMemoryContexts];
     this.modelBoundFileContexts = [...modelBoundFileContexts];
     assertModelBoundContent({
@@ -4105,6 +4129,7 @@ class AgentClient extends BaseClient {
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
+      turnContextPin: staged.turnContextPin,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -4412,6 +4437,7 @@ class AgentClient extends BaseClient {
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
       invokedSkills: this.invokedSkillNames,
+      turnContextPin: this.turnContextPin,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -5344,6 +5370,7 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
+   * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -5362,6 +5389,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
+    turnContextPin,
     activityPhaseSnapshot,
     compactionSemanticIndex,
     followsCodeApprovalMode = false,
@@ -5372,6 +5400,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
+    this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5547,6 +5576,13 @@ class AgentClient extends BaseClient {
       const resumeMcpManager = getMCPManager();
       const req = this.options.req;
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
+      const resumedTurnContext = prepareResumedTurnContext({
+        req,
+        agent: this.options.agent,
+        conversationId: this.conversationId,
+        pin: turnContextPin,
+        db,
+      });
       const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
@@ -5594,7 +5630,7 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map(async (agent) => {
             agent.instructions = agent.instructions?.trim() || undefined;
-            agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+            normalizeAdditionalInstructions(agent);
             const scopedContext = resumeScopedContext.get(agent.id);
             await applyContextToAgent({
               agent,
@@ -5603,7 +5639,7 @@ class AgentClient extends BaseClient {
               mcpManager: resumeMcpManager,
               resolveMCPConfig,
               user: this.options.req.user,
-              sharedRunContext: scopedContext ?? '',
+              runContext: { agentFiles: scopedContext },
               ephemeralAgent:
                 agent === this.options.agent ? this.options.req.body.ephemeralAgent : undefined,
             });
@@ -5615,6 +5651,12 @@ class AgentClient extends BaseClient {
               files: scopedContext ? [scopedContext] : [],
             });
           }),
+      );
+      /** The resumed run continues the paused turn: same anchor, not the live state. */
+      this.pendingContextAnchor = applyResumedTurnContext(
+        resumedTurnContext == null ? undefined : await resumedTurnContext,
+        this.options.req,
+        reportLocatorTraversalFailure,
       );
       const wrappedResumeLazyDescriptors = new WeakSet();
       const validatedResumeAgents = new WeakSet(agents.filter((agent) => agent != null));
@@ -5697,7 +5739,7 @@ class AgentClient extends BaseClient {
               );
               for (const agent of unvalidatedAgents) {
                 agent.instructions = agent.instructions?.trim() || undefined;
-                agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+                normalizeAdditionalInstructions(agent);
                 const scopedContext = lateScopedContext.get(agent.id);
                 await applyContextToAgent({
                   agent,
@@ -5706,7 +5748,7 @@ class AgentClient extends BaseClient {
                   mcpManager: resumeMcpManager,
                   resolveMCPConfig,
                   user: this.options.req.user,
-                  sharedRunContext: scopedContext ?? '',
+                  runContext: { agentFiles: scopedContext },
                 });
                 assertModelBoundContent({
                   onTraversalFailure: reportLocatorTraversalFailure,
