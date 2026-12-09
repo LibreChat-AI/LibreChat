@@ -1,12 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import {
-  Constants,
-  DEFAULT_PII_REDACTION_MAX_CHARACTERS,
-  ErrorTypes,
-  EModelEndpoint,
-  assistantTextProtectionSchema,
-} from 'librechat-data-provider';
+import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import {
   Providers,
   initializeModel,
@@ -15,14 +11,25 @@ import {
   PROVIDER_TEXT_PROTECTION_VERSION,
   PROVIDER_TEXT_BATCHING_VERSION,
 } from '@librechat/agents';
+import {
+  Constants,
+  DEFAULT_PII_REDACTION_MAX_CHARACTERS,
+  ErrorTypes,
+  decideDestinationWrite,
+  destinationPolicyVersion,
+  EModelEndpoint,
+  assistantTextProtectionSchema,
+} from 'librechat-data-provider';
 import type {
   OpenAIClientOptions,
+  Run,
+  IState,
   AgentInputs,
   ProviderTextProtection,
   ProviderTextProtectionResult,
 } from '@librechat/agents';
 import type { AIMessage, BaseMessage } from '@librechat/agents/langchain/messages';
-import type { TCustomConfig } from 'librechat-data-provider';
+import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import { createPatternContentInspector } from './detectors/pattern';
 
@@ -39,6 +46,85 @@ interface AssistantProtection extends ProviderTextProtection {
 }
 
 const compiled = new WeakMap<Policy, AssistantProtection>();
+const release = new WeakMap<AssistantProtection, AssistantProtection>();
+
+interface Owner {
+  readonly id: string;
+  readonly tenantId?: string;
+}
+
+type AssistantGraph = Run<IState>;
+
+const owners = new WeakMap<AssistantGraph, Owner>();
+const execution = new AsyncLocalStorage<{
+  readonly owner: Owner;
+  readonly policy: ProviderTextProtection;
+}>();
+
+/** Keep one SDK policy object per compiled policy so concurrent attempts share its buffer budget. */
+export function gateAssistantRelease(policy: AssistantProtection): AssistantProtection {
+  const previous = release.get(policy);
+  if (previous != null) return previous;
+  const gated: AssistantProtection = {
+    ...policy,
+    inspect(input) {
+      const result = policy.inspect(input);
+      if (!result.ok) return result;
+      if (input.signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
+      const active = execution.getStore();
+      const principal = tenantStorage.getStore();
+      if (
+        active?.policy !== gated ||
+        active.owner.tenantId === SYSTEM_TENANT_ID ||
+        isReservedTenantId(active.owner.tenantId) ||
+        principal?.tenantId === SYSTEM_TENANT_ID ||
+        isReservedTenantId(principal?.tenantId)
+      ) {
+        return { version: 1, ok: false, error: { code: 'blocked' } };
+      }
+      const binding = {
+        tenantId: active.owner.tenantId || '_',
+        scopeId: active.owner.id,
+        writeId: randomUUID(),
+      };
+      const write: DestinationWrite = {
+        destination: 'interactive_output',
+        scope: 'owner',
+        source: 'assistant_reply',
+        payload: gated.batching == null ? 'canonical_text' : 'approved_prefix',
+        binding,
+      };
+      const allowed = decideDestinationWrite(write, {
+        ...write,
+        binding: {
+          ...binding,
+          tenantId: principal?.tenantId || '_',
+          scopeId: principal?.userId ?? '',
+        },
+        version: destinationPolicyVersion,
+        proof: gated.batching == null ? 'clean' : 'prefix_checked',
+      });
+      return allowed.ok ? result : { version: 1, ok: false, error: { code: 'blocked' } };
+    },
+  };
+  release.set(policy, gated);
+  return gated;
+}
+
+export function bindAssistantOwner(run: AssistantGraph, owner: Owner): void {
+  owners.set(run, owner);
+}
+
+export function processAssistantStream(
+  run: AssistantGraph,
+  ...args: Parameters<AssistantGraph['processStream']>
+): ReturnType<AssistantGraph['processStream']> {
+  const owner = owners.get(run);
+  const policy = run.Graph?.providerTextProtection;
+  if (owner == null || policy == null) return run.processStream(...args);
+  return execution.run({ owner, policy }, () => run.processStream(...args));
+}
+
 const admitted = new WeakSet<object>();
 const historyKeys = new Set(['provenance', 'sourceMessageId', 'sourceMessageIds']);
 const supportedModel = /^gpt-4(?:o(?:-mini)?|\.1(?:-mini|-nano)?)(?:-\d{4}-\d{2}-\d{2})?$/;

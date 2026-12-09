@@ -2,7 +2,7 @@ import winston from 'winston';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { createServer } from 'node:http';
-import { baseLogFormat, logger } from '@librechat/data-schemas';
+import { baseLogFormat, logger, tenantStorage } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   FileSources,
@@ -18,6 +18,7 @@ import {
 } from '@librechat/agents';
 import type { MessageDeltaEvent, RunStep, TPayload } from '@librechat/agents';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import {
   admitAssistantRequest,
@@ -28,6 +29,7 @@ import {
   createAssistantProtection,
   inspectAssistantHistory,
   settleAssistantPrefix,
+  processAssistantStream,
 } from './assistant';
 import {
   createTerminalRunErrorObserver,
@@ -173,6 +175,7 @@ async function setup(
     agents: [agent],
     signal: controller.signal,
     interactiveAssistant: true,
+    user: { id: 'owner', tenantId: 'tenant-a' } as IUser,
     tokenCounter: () => 1,
     messages,
     appConfig,
@@ -192,7 +195,10 @@ async function setup(
     delta,
     resume: () => manager?.getResumeState(streamId),
     controller,
-    stream: () => run.processStream({ messages }, { version: 'v2', signal: controller.signal }),
+    stream: (tenantId = 'tenant-a', userId = 'owner') =>
+      tenantStorage.run({ tenantId, userId }, () =>
+        processAssistantStream(run, { messages }, { version: 'v2', signal: controller.signal }),
+      ),
   };
 }
 
@@ -370,6 +376,22 @@ describe('assistant history inspection', () => {
     ).toThrow(expect.objectContaining({ code: 'unsupported' }));
     expect(inspect).not.toHaveBeenCalled();
   });
+});
+
+it('withholds clean assistant text from the wrong tenant and permits a fresh owner run', async () => {
+  const provider = await fixture([allowed]);
+  const manager = jobManager();
+  try {
+    const first = await setup(provider.agent, {}, manager);
+    await expect(first.stream('tenant-b')).rejects.toMatchObject({ code: 'blocked' });
+    expect(first.delta).not.toHaveBeenCalled();
+    expect(JSON.stringify(await first.resume())).not.toContain(allowed);
+    const next = await setup(provider.agent);
+    await next.stream();
+    expect(next.delta).toHaveBeenCalled();
+  } finally {
+    await provider.close();
+  }
 });
 
 it('streams an approved prefix, then aborts a blocked batch without committing the reply', async () => {

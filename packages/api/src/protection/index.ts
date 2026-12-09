@@ -24,4 +24,5 @@ export {
   isInteractiveAssistantRequest,
   excludeAssistantPrefix,
   settleAssistantPrefix,
+  processAssistantStream,
 } from './assistant';

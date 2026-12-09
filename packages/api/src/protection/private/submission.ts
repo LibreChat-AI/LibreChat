@@ -8,6 +8,7 @@ import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provi
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher } from './crypto';
+import type { ServerRequest } from '../../types';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { createPiiTextTransformer } from '../transform';
 import { createPrivateTextCipher } from './crypto';
@@ -285,7 +286,7 @@ export function stampPrivateTextMessage<T extends PrivateTextMessage>(
 ): T & { privacyRevision?: string } {
   const capture = req == null ? undefined : captures.get(req);
   if (capture == null || message.isCreatedByUser !== true) return message;
-  const principal = (req as Request | undefined)?.user;
+  const principal = (req as ServerRequest | undefined)?.user;
   const write = {
     destination: 'interactive_output',
     scope: 'owner',
@@ -387,14 +388,14 @@ export async function savePrivateTextMessage(
   req: object | undefined,
   ...args: Parameters<MessageMethods['saveMessage']>
 ): ReturnType<MessageMethods['saveMessage']> {
-  const [ctx, message, metadata, reservation] = args;
+  const [ctx, message, metadata] = args;
   const capture = req == null ? undefined : captures.get(req);
   if (message.isCreatedByUser !== true) return save(...args);
   if (capture == null) {
     if (message.privacyRevision != null) throw unavailable();
     return save(...args);
   }
-  const principal = (req as Request | undefined)?.user;
+  const principal = (req as ServerRequest | undefined)?.user;
   if (
     capture.admissionState() === false ||
     message.text !== capture.text ||
@@ -449,7 +450,6 @@ export async function savePrivateTextMessage(
       ...metadata,
       privateText: { envelope, revision },
     },
-    reservation,
   );
   if (
     saved?.privacyRevision !== revision ||

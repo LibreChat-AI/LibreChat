@@ -119,6 +119,13 @@ import {
   stripBackgroundFromToolDefinitions,
 } from '~/agents/background';
 import {
+  createAssistantModel,
+  createAssistantProtection,
+  gateAssistantRelease,
+  bindAssistantOwner,
+  inspectAssistantHistory,
+} from '~/protection/assistant';
+import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
   usesSubagentCompletionWakeups,
@@ -146,11 +153,6 @@ import {
   createCalculatorProtection,
   protectCalculatorHandler,
 } from '~/protection/calculator';
-import {
-  createAssistantModel,
-  createAssistantProtection,
-  inspectAssistantHistory,
-} from '~/protection/assistant';
 import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
@@ -2791,13 +2793,14 @@ export async function createRun({
   ) {
     throw new ProviderTextProtectionError('unsupported');
   }
-  const protection =
+  const assistant =
     output?.assistantText == null ? undefined : createAssistantProtection(output.assistantText);
-  if (protection != null) {
+  if (assistant != null) {
     hitlCapable = false;
-    if (protection.batching != null) steering = undefined;
-    if (messages != null) inspectAssistantHistory(protection, messages, signal);
+    if (assistant.batching != null) steering = undefined;
+    if (messages != null) inspectAssistantHistory(assistant, messages, signal);
   }
+  const protection = assistant == null ? undefined : gateAssistantRelease(assistant);
   const runFilesActive =
     toolProtection == null &&
     runFiles?.activate(
@@ -3866,6 +3869,7 @@ export async function createRun({
     if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
       throw new ProviderTextProtectionError('incompatible');
     }
+    bindAssistantOwner(run, { id: user?.id ?? '', tenantId: tenantId ?? user?.tenantId });
     run.Graph.overrideModel = assistantModel;
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);

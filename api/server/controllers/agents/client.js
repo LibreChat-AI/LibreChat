@@ -244,6 +244,7 @@ const {
   getGoogleHistoryFormatOptions,
   excludeAssistantPrefix,
   settleAssistantPrefix,
+  processAssistantStream,
 } = require('@librechat/api');
 const {
   Run,
@@ -5084,7 +5085,7 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await run.processStream({ messages: invocationMessages }, config, {
+          await processAssistantStream(run, { messages: invocationMessages }, config, {
             callbacks: {
               [Callback.TOOL_ERROR]: logToolError,
             },
