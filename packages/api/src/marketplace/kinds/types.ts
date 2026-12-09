@@ -71,6 +71,8 @@ export interface MarketplaceKind {
   card(projection: Projection, input?: CardInput, base?: TListingCard): TListingCard;
   /** The same text as tenant content filters see it. */
   fragments(projection: Projection): readonly TextContentFragment[];
+  /** The card text as tenant content filters see it. */
+  cardFragments(card: TListingCard): readonly TextContentFragment[];
 }
 
 export interface KindRegistry {
