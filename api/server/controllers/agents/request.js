@@ -93,6 +93,7 @@ const {
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
   savePrivateTextMessage,
+  saveTerminalUserMessage,
   getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
@@ -123,6 +124,7 @@ const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Sch
 const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  getPersistedPrivateTextId,
   settleCompactionSnapshot,
   admitFixedScheduleRun,
   declineFixedScheduleRun,
@@ -3305,9 +3307,10 @@ async function continueRequest({
           if (!userMessage) {
             throw new Error('User message was unavailable before terminal persistence');
           }
-          const savedUserMessage = await savePrivateTextMessage(
-            saveMessage,
+          const savedUserMessage = await saveTerminalUserMessage(
+            { saveMessage, getPersistedPrivateTextId },
             req,
+            !!editedContent,
             reqCtx,
             userMessage,
             getTurnSaveMetadata(

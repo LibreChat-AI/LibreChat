@@ -70,6 +70,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
   admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),

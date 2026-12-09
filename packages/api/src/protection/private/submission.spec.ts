@@ -1,9 +1,11 @@
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import type { ServerRequest } from '../../types';
 import {
   createPrivateTextIngress,
   savePrivateTextMessage,
+  saveTerminalUserMessage,
   stampPrivateTextMessage,
   stampPreliminaryPrivateTextMessage,
   requirePrivateTextPersistence,
@@ -437,6 +439,32 @@ describe('private text submission boundary', () => {
       stored,
     );
     expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('verifies an edited reply’s protected parent without rewriting it', async () => {
+    const { message } = submit();
+    const req = { user: { id: 'owner', tenantId: 'tenant-a' } } as ServerRequest;
+    const store = { saveMessage: jest.fn(), getPersistedPrivateTextId: jest.fn() };
+    store.getPersistedPrivateTextId.mockResolvedValueOnce(null).mockResolvedValueOnce('stored-id');
+    const ctx = { userId: 'owner' };
+    await expect(saveTerminalUserMessage(store, req, false, ctx, message)).rejects.toThrow();
+    await expect(
+      saveTerminalUserMessage(store, req, true, ctx, { ...message, tenantId: 'tenant-b' }),
+    ).rejects.toThrow();
+    expect(store.getPersistedPrivateTextId).not.toHaveBeenCalled();
+    await expect(saveTerminalUserMessage(store, req, true, ctx, message)).rejects.toThrow();
+    await expect(saveTerminalUserMessage(store, req, true, ctx, message)).resolves.toEqual({
+      _id: 'stored-id',
+    });
+    expect(store.getPersistedPrivateTextId).toHaveBeenLastCalledWith({
+      userId: 'owner',
+      tenantId: 'tenant-a',
+      messageId: message.messageId,
+      conversationId: message.conversationId,
+      text: message.text,
+      privacyRevision: message.privacyRevision,
+    });
+    expect(store.saveMessage).not.toHaveBeenCalled();
   });
 
   it('does not release main provider admission until persistence finishes', async () => {

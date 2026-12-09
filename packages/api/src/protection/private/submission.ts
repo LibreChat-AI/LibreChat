@@ -462,6 +462,43 @@ export async function savePrivateTextMessage(
   return saved;
 }
 
+/** An edited reply may reuse an existing protected parent, but cannot rewrite it. */
+export async function saveTerminalUserMessage(
+  store: Pick<MessageMethods, 'saveMessage' | 'getPersistedPrivateTextId'>,
+  req: ServerRequest,
+  edited: boolean,
+  ...args: Parameters<MessageMethods['saveMessage']>
+): Promise<{ _id?: unknown } | null | undefined> {
+  const [ctx, message] = args;
+  if (!edited || message.privacyRevision == null || captures.has(req)) {
+    return savePrivateTextMessage(store.saveMessage, req, ...args);
+  }
+  const tenantId = req.user?.tenantId;
+  if (
+    !ctx.userId ||
+    req.user?.id !== ctx.userId ||
+    message.isCreatedByUser !== true ||
+    (message.tenantId != null && message.tenantId !== tenantId) ||
+    !message.privacyRevision ||
+    !message.messageId ||
+    !message.conversationId ||
+    message.newMessageId ||
+    typeof message.text !== 'string'
+  ) {
+    throw unavailable();
+  }
+  const id = await store.getPersistedPrivateTextId({
+    userId: ctx.userId,
+    tenantId,
+    messageId: message.messageId,
+    conversationId: message.conversationId,
+    text: message.text,
+    privacyRevision: message.privacyRevision,
+  });
+  if (!id) throw unavailable();
+  return { _id: id };
+}
+
 /** Must complete before sendCompletion. Existing cancellation/deletion still owns the run. */
 export async function requirePrivateTextPersistence(
   req: object | undefined,
