@@ -53,12 +53,11 @@ const BROWSE_PROJECTION = {
   updatedAt: 1,
 } as const;
 
+/** A listing row as callers get it: ids as strings, so no database type leaves this module. */
 export type ListingRow = Pick<
   IListing,
-  | '_id'
   | 'kind'
   | 'slug'
-  | 'ownerId'
   | 'state'
   | 'visibility'
   | 'latestVersion'
@@ -68,7 +67,20 @@ export type ListingRow = Pick<
   | 'publishedAt'
   | 'createdAt'
   | 'updatedAt'
-> & { stats: { installs: number } };
+> & { _id: string; ownerId: string; stats: { installs: number } };
+
+type RawRow = Omit<ListingRow, '_id' | 'ownerId'> & {
+  _id: Types.ObjectId;
+  ownerId: Types.ObjectId;
+};
+
+const plain = <T extends { _id: Types.ObjectId; ownerId: Types.ObjectId }>(
+  row: T,
+): Omit<T, '_id' | 'ownerId'> & { _id: string; ownerId: string } => ({
+  ...row,
+  _id: row._id.toString(),
+  ownerId: row.ownerId.toString(),
+});
 
 type Principal = { principalType: string; principalId?: string | Types.ObjectId };
 type Fail = { ok: false; error: { code: ListingCursorErrorCode } };
@@ -252,7 +264,7 @@ export interface ListingBrowseMethods {
     options?: { maxVersions?: number },
   ) => Promise<ListingDetailResult>;
   getListingAuthors: (
-    ownerIds: ReadonlyArray<string | Types.ObjectId>,
+    ownerIds: ReadonlyArray<string>,
   ) => Promise<Map<string, { name?: string; username?: string }>>;
 }
 
@@ -269,7 +281,8 @@ export function createListingBrowseMethods(
       .find(filter, BROWSE_PROJECTION)
       .sort({ [SORT_FIELD[order]]: -1, _id: -1 })
       .limit(size)
-      .lean<ListingRow[]>();
+      .lean<RawRow[]>()
+      .then((rows) => rows.map(plain));
 
   /** The caller's viewable listing ids, newest created first, capped. */
   async function viewableIds(principals: Principal[], cap: number) {
@@ -308,7 +321,8 @@ export function createListingBrowseMethods(
       ...tokenFilter,
     };
     const suffix = params.shared ? ':shared' : '';
-    const ordering = params.mine ? 'mine' : `${search ? 'relevance' : sort}${suffix}`;
+    /** A search cursor names the sort that breaks its score ties, so it never replays under another. */
+    const ordering = params.mine ? 'mine' : `${search ? `relevance:${sort}` : sort}${suffix}`;
     const decoded = decodeCursor(params.cursor, ordering);
     if (!decoded.ok) {
       return decoded;
@@ -320,8 +334,8 @@ export function createListingBrowseMethods(
       const rows = await run(
         {
           ownerId: owner,
-          ...filters,
-          ...(cursor?.a && afterPosition('mine', cursor.a)),
+          /** `$and` keeps a search's `$or` and the cursor's `$or` both in force. */
+          $and: [filters, cursor?.a ? afterPosition('mine', cursor.a) : {}],
         },
         'mine',
         limit + 1,
@@ -432,7 +446,8 @@ export function createListingBrowseMethods(
         )
         .sort({ 'stats.installs': -1, _id: -1 })
         .limit(CATCH_UP_LIMIT)
-        .lean<ListingRow[]>();
+        .lean<RawRow[]>()
+        .then((rows) => rows.map(plain));
       for (const row of rose) {
         const id = row._id.toString();
         if (!pool.has(id)) {
@@ -474,7 +489,8 @@ export function createListingBrowseMethods(
       .find({ state: 'published', promoted: true, visibility: 'tenant' }, BROWSE_PROJECTION)
       .sort({ promotedRank: 1, _id: 1 })
       .limit(options.max ?? LISTING_PROMOTED_CAP)
-      .lean<ListingRow[]>();
+      .lean<RawRow[]>()
+      .then((rows) => rows.map(plain));
   }
 
   /**
@@ -491,7 +507,8 @@ export function createListingBrowseMethods(
     const notFound = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
     const listing = await Listing()
       .findOne({ slug }, { ...BROWSE_PROJECTION, latestVersionId: 1 })
-      .lean<ListingRow & { latestVersionId?: Types.ObjectId }>();
+      .lean<RawRow & { latestVersionId?: Types.ObjectId }>()
+      .then((row) => (row ? plain(row) : null));
     if (!listing) {
       return notFound;
     }
@@ -533,7 +550,7 @@ export function createListingBrowseMethods(
                     principals,
                     ResourceType.LISTING,
                     PermissionBits.VIEW,
-                    [listing._id],
+                    [new Types.ObjectId(listing._id)],
                   ),
                 ),
               viewer.canManage(),
@@ -562,7 +579,7 @@ export function createListingBrowseMethods(
 
   /** One batched read of author names for a page. */
   async function getListingAuthors(
-    ownerIds: ReadonlyArray<string | Types.ObjectId>,
+    ownerIds: ReadonlyArray<string>,
   ): Promise<Map<string, { name?: string; username?: string }>> {
     const unique = [...new Set(ownerIds.map(String))];
     if (unique.length === 0) {
