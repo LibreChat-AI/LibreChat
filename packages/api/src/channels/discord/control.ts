@@ -4,23 +4,13 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
-import type { DiscordAskInput } from './ask';
+import type { DiscordChannels, DiscordCommand } from './normalize';
 import { acceptsChannelServiceToken } from '../service';
-import { parseDiscordAskOptions } from './ask';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
-export interface DiscordInteraction {
-  applicationId: string;
-  eventId: string;
-  guildId: string;
-  channelId: string;
-  actorId: string;
+/** An admitted command with the reply token the gateway relayed beside it. */
+export interface DiscordInteraction extends DiscordCommand {
   token: string;
-  command: 'link' | 'status' | 'confirm' | 'ask';
-  ask?: DiscordAskInput;
-  attachmentLimit?: number;
-  reference?: string;
-  commandId?: string;
 }
 export type DiscordAdmission =
   | 'accepted'
@@ -33,31 +23,6 @@ export type DiscordAdmission =
 const signed = z.object({
   application_id: channelSnowflakeSchema,
   type: z.number().int(),
-});
-const interaction = signed.extend({
-  id: channelSnowflakeSchema,
-  attachment_size_limit: z.number().int().nonnegative().optional(),
-  guild_id: channelSnowflakeSchema,
-  channel_id: channelSnowflakeSchema,
-  token: z.string().min(1).max(2048),
-  member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
-  data: z.object({
-    id: z.union([channelSnowflakeSchema, z.number().int().nonnegative()]).optional(),
-    type: z.number().optional(),
-    name: z.enum(['link', 'status', 'ask']).optional(),
-    options: z
-      .array(
-        z.object({
-          name: z.string(),
-          type: z.number().int(),
-          value: z.union([z.string(), z.boolean()]),
-        }),
-      )
-      .max(2)
-      .optional(),
-    component_type: z.number().optional(),
-    custom_id: z.string().max(100).optional(),
-  }),
 });
 const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 
@@ -79,6 +44,8 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   now?: () => number;
+  /** The provider's normalizer, called only after the service token, signature and application pass. */
+  channels: Pick<DiscordChannels, 'normalize'>;
 }): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
@@ -197,41 +164,24 @@ export function createDiscordControl(deps: {
           res.json({ type: 1 });
           return;
         }
-        const event = interaction.safeParse(decoded);
-        if (!event.success) {
+        const token = z
+          .string()
+          .min(1)
+          .max(2048)
+          .safeParse((decoded as { token?: unknown }).token);
+        if (!token.success) {
           res.sendStatus(400);
           return;
         }
-        const value = event.data;
-        let command: DiscordInteraction['command'] | undefined;
-        const commandId =
-          value.type === 2 && typeof value.data.id === 'string' ? value.data.id : undefined;
-        if (value.data.type === 1 && commandId) command = value.data.name;
-        if (
-          value.type === 3 &&
-          value.data.component_type === 2 &&
-          /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
-        )
-          command = 'confirm';
-        if (!command) {
+        const { token: _token, ...payload } = decoded as Record<string, unknown>;
+        const normalized = deps.channels.normalize(payload, appId.data);
+        if (normalized.kind === 'refused') {
           res.sendStatus(400);
           return;
         }
-        const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
-        if (command === 'ask' && !ask) return void res.sendStatus(400);
+        const { value } = normalized;
         const result = await deps.submit(
-          {
-            applicationId: appId.data,
-            eventId: value.id,
-            guildId: value.guild_id,
-            channelId: value.channel_id,
-            actorId: value.member.user.id,
-            token: value.token,
-            command,
-            ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
-            ...(commandId ? { commandId } : {}),
-            ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
-          },
+          { ...value, token: token.data },
           security,
           createHash('sha256').update(raw).digest('hex'),
           now + Math.floor(settings.interactionTimeoutMs * 0.6),
@@ -242,8 +192,11 @@ export function createDiscordControl(deps: {
           res.sendStatus(statuses[state]);
           return;
         }
-        if (state === 'accepted') res.set('X-Discord-Admission', value.id);
-        res.json({ type: 5, data: { flags: typeof result === 'object' && ask?.public ? 0 : 64 } });
+        if (state === 'accepted') res.set('X-Discord-Admission', value.eventId);
+        res.json({
+          type: 5,
+          data: { flags: typeof result === 'object' && value.ask?.public ? 0 : 64 },
+        });
       } catch {
         res.sendStatus(503);
       }

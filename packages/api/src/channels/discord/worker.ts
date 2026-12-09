@@ -10,6 +10,15 @@ import { discordWebOrigin } from './commands';
 import copy from './locales/en.json';
 
 const ownerSchema = z.object({ userId: z.string().min(1), revision: z.uuid() });
+/**
+ * Queued payloads and saved replies keep the admission-time sender as `askOwner`, the name every
+ * release reads and writes, so a job survives a rolling deploy in either direction.
+ */
+function stored(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const { askOwner, ...rest } = value as Record<string, unknown>;
+  return askOwner === undefined ? rest : { ...rest, sender: askOwner };
+}
 const captured: z.ZodType<AdmittedInteraction> = z.object({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
@@ -21,7 +30,7 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   commandId: channelSnowflakeSchema.optional(),
   attachmentLimit: z.number().int().nonnegative().optional(),
   ask: z.object({ prompt: z.string().min(1).max(6000), public: z.boolean() }).optional(),
-  askOwner: ownerSchema.optional(),
+  sender: ownerSchema.optional(),
   reference: z
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
@@ -99,10 +108,10 @@ export function createDiscordCommandWorker(deps: {
       let receipt: z.infer<typeof discordAskReceipt> | undefined;
       let prepared: DiscordPrivateReply | undefined;
       try {
-        event = captured.parse(JSON.parse(await deps.decrypt(job.encryptedPayload)));
+        event = captured.parse(stored(JSON.parse(await deps.decrypt(job.encryptedPayload))));
         if (job.stage === 'reply') {
           const saved = JSON.parse(await deps.decrypt(job.encryptedReply ?? ''));
-          if (saved.askOwner) event.askOwner = ownerSchema.parse(saved.askOwner);
+          if (saved.askOwner) event.sender = ownerSchema.parse(saved.askOwner);
           if (event.command === 'ask' && saved.generation)
             receipt = discordAskReceipt.parse(saved.generation);
           else {
@@ -146,7 +155,7 @@ export function createDiscordCommandWorker(deps: {
         if (!revokePublic && event.command === 'ask' && deps.ask) {
           const { generation, authorize, canUse, key, webBase } = deps.ask;
           const access = await authorize(event);
-          const owner = event.askOwner ?? access;
+          const owner = event.sender ?? access;
           if (
             !owner ||
             !access ||
@@ -177,7 +186,7 @@ export function createDiscordCommandWorker(deps: {
             try {
               result = {
                 generation: await generation.start(
-                  { ...event, askOwner: owner },
+                  { ...event, sender: owner },
                   access.agentId,
                   key(),
                 ),

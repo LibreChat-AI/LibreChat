@@ -127,7 +127,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       installationRevision: randomUUID(),
       bindingRevision: randomUUID(),
       registrationGeneration: randomUUID(),
-      askOwner: { userId: 'owner', revision: randomUUID() },
+      sender: { userId: 'owner', revision: randomUUID() },
     };
     const key = Buffer.alloc(32, 1);
     const first = await host.start(event, 'agent', key);
@@ -164,7 +164,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       installationRevision: randomUUID(),
       bindingRevision: randomUUID(),
       registrationGeneration: randomUUID(),
-      askOwner: { userId: 'owner', revision: randomUUID() },
+      sender: { userId: 'owner', revision: randomUUID() },
     };
     const saved = await host.start(event, 'agent', Buffer.alloc(32, 1));
     expect(saved).toEqual({
@@ -212,7 +212,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       installationRevision: randomUUID(),
       bindingRevision: randomUUID(),
       registrationGeneration: randomUUID(),
-      askOwner: { userId: 'owner', revision: randomUUID() },
+      sender: { userId: 'owner', revision: randomUUID() },
     };
     const saved = await host.start(event, 'agent', Buffer.alloc(32, 1));
     expect(saved).toEqual({

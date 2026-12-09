@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const { discordChannelConfigSchema } = require('librechat-data-provider');
 const {
   createDiscordIngressRuntime,
+  normalizeDiscordInteraction,
   createDiscordExecutionRuntime,
   encryptCredential,
 } = require('@librechat/api');
@@ -75,6 +76,7 @@ const common = {
 };
 const ingress = createDiscordIngressRuntime({
   ...common,
+  channels: { normalize: normalizeDiscordInteraction },
   readSettings,
   markFlushed: createDiscordAckMarker(db),
   inbox: createDiscordInboxStorage.bind(null, db),

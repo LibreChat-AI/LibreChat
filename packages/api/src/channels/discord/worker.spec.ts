@@ -158,7 +158,7 @@ describe.each(['standalone', 'replica set'])(
       request.mockResolvedValueOnce(Response.json({ id: '55' }));
       await work();
       expect(ask.generation.start).toHaveBeenCalledWith(
-        expect.objectContaining({ ask: { prompt: 'question', public: false }, askOwner: owner }),
+        expect.objectContaining({ ask: { prompt: 'question', public: false }, sender: owner }),
         owner.agentId,
         expect.any(Buffer),
       );
@@ -193,6 +193,16 @@ describe.each(['standalone', 'replica set'])(
       );
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(expectedLink);
+    });
+
+    it('keeps the sender stored at admission when consent moves to another user', async () => {
+      ask.generation.start.mockClear();
+      ask.authorize.mockResolvedValue({ ...owner, userId: 'someone-else' });
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await submit('36', 'ask');
+      await scoped(() => mark(applicationId, '36'));
+      expect(await work()).toBe(true);
+      expect(ask.generation.start).not.toHaveBeenCalled();
     });
 
     it.each(['consent', 'binding', 'agent access'])(

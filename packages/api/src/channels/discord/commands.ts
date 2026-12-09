@@ -9,7 +9,7 @@ import type { DiscordInteraction } from './control';
 import copy from './locales/en.json';
 
 export interface AdmittedInteraction extends DiscordInteraction {
-  askOwner?: { userId: string; revision: string };
+  sender?: { userId: string; revision: string };
   installationId: string;
   applicationRevision: string;
   installationRevision: string;

@@ -174,7 +174,12 @@ export * from './channels/discord/runtime';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
-export { createDiscordAskOwner } from './channels/discord/commandAuthority';
+export { createDiscordAskSender } from './channels/discord/commandAuthority';
+export {
+  normalizeDiscordInteraction,
+  createDiscordRegistration,
+} from './channels/discord/normalize';
+export type { DiscordChannels, DiscordRegistration } from './channels/discord/normalize';
 export * from './channels/discord/browser';
 export * from './channels/discord/personal';
 export * from './channels/workspaces';

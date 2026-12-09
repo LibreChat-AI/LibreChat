@@ -16,7 +16,7 @@ import type {
   createDiscordManagementRuntime,
   createDiscordManagementSettingsReader,
 } from './runtime';
-import { createDiscordAskOwner, createDiscordCommandAuthority } from './commandAuthority';
+import { createDiscordAskSender, createDiscordCommandAuthority } from './commandAuthority';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createDiscordCommandService, discordConsentKey } from './commands';
 import { createDiscordAskGeneration } from './generation';
@@ -94,7 +94,7 @@ export function createDiscordExecutionRuntime(
             requestTimeoutMs: policy.requestTimeoutMs,
           };
         },
-        authorize: createDiscordAskOwner({ ...deps, canUse }),
+        authorize: createDiscordAskSender({ ...deps, canUse }),
         key: () => {
           const secret = deps.credentialKey();
           if (!secret || !/^[a-f0-9]{64}$/i.test(secret))

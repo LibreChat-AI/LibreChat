@@ -64,7 +64,7 @@ export function createDiscordCommandAuthority(deps: {
   };
 }
 
-export function createDiscordAskOwner(
+export function createDiscordAskSender(
   deps: Parameters<typeof createDiscordCommandAuthority>[0] & {
     consent: Pick<ReturnType<typeof createDiscordConsentStorage>, 'actor'>;
     canUse: (userId: string, agentId: string) => Promise<boolean>;

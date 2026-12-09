@@ -24,7 +24,8 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
-import { createDiscordAskOwner } from './commandAuthority';
+import { createDiscordAskSender } from './commandAuthority';
+import { normalizeDiscordInteraction } from './normalize';
 import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
@@ -57,13 +58,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let enabled = true;
   let delayReads = false;
   let delayMs = 200;
-  const askPhase = new AsyncLocalStorage<'askOwner'>();
+  const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
   let clockBase = 0;
   let virtualElapsedMs = 0;
   let waveCount = 0;
   let openWave: Promise<void> | null = null;
-  const askOwner = jest.fn();
+  const sender = jest.fn();
   const revision = randomUUID();
   const registrationGeneration = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
@@ -102,7 +103,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     db.plugin((schema) => {
       schema.pre(/^(find|count|distinct|update|save)/, async () => {
         if (simulatedRttMs > 0) {
-          if (askPhase.getStore() === 'askOwner') {
+          if (askPhase.getStore() === 'sender') {
             await new Promise((resolve) => setTimeout(resolve, simulatedRttMs));
             return;
           }
@@ -168,7 +169,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (!installed.ok) throw new Error(installed.code);
     });
     const runtime = createDiscordIngressRuntime({
-      askOwner,
+      channels: { normalize: normalizeDiscordInteraction },
+      sender,
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
       serviceToken: () => discord,
@@ -575,7 +577,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         expiresAt: new Date(Date.now() + 60000),
       });
     });
-    const resolveAskOwner = createDiscordAskOwner({
+    const resolveAskSender = createDiscordAskSender({
       security: createDiscordApplicationLookup(db),
       admission: createDiscordAdmissionLookup(db),
       bindings,
@@ -587,13 +589,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     });
     let preAskWaves = 0;
     let pendingAsk: Promise<unknown> | undefined;
-    askOwner.mockImplementation(
+    sender.mockImplementation(
       (
-        interaction: Parameters<typeof resolveAskOwner>[0],
-        admitted?: Parameters<typeof resolveAskOwner>[1],
+        interaction: Parameters<typeof resolveAskSender>[0],
+        admitted?: Parameters<typeof resolveAskSender>[1],
       ) => {
         if (simulatedRttMs > 0) preAskWaves = waveCount;
-        const run = askPhase.run('askOwner', () => resolveAskOwner(interaction, admitted));
+        const run = askPhase.run('sender', () => resolveAskSender(interaction, admitted));
         pendingAsk = run;
         return run;
       },
@@ -637,7 +639,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       simulatedRttMs = 0;
       openWave = null;
       await pendingAsk?.catch(() => undefined);
-      askOwner.mockReset();
+      sender.mockReset();
       delayReads = false;
       delayMs = 200;
       await db.models.DiscordInbox.collection.deleteMany({});
@@ -678,15 +680,15 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       });
     const original = ask(0, true);
     await submit({ ...original, signature: '00'.repeat(64) }).expect(401);
-    askOwner.mockResolvedValue({ userId: String(actor), revision: randomUUID() });
+    sender.mockResolvedValue({ userId: String(actor), revision: randomUUID() });
     await submit(original).expect(200, { type: 5, data: { flags: 0 } });
-    askOwner.mockClear();
+    sender.mockClear();
     await submit(ask(1, false)).expect(200, { type: 5, data: { flags: 64 } });
-    expect(askOwner).not.toHaveBeenCalled();
-    askOwner.mockResolvedValue(null);
+    expect(sender).not.toHaveBeenCalled();
+    sender.mockResolvedValue(null);
     await submit(original).expect(200, { type: 5, data: { flags: 0 } });
     await submit(ask(2, true)).expect(200, { type: 5, data: { flags: 64 } });
-    askOwner.mockRejectedValueOnce(new Error('eligibility unavailable'));
+    sender.mockRejectedValueOnce(new Error('eligibility unavailable'));
     await submit(ask(3, true)).expect(200, { type: 5, data: { flags: 64 } });
     expect(await db.models.DiscordInbox.collection.countDocuments({})).toBe(4);
     await db.models.DiscordInbox.collection.deleteMany({});
