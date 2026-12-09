@@ -38,6 +38,7 @@ export * from './mcp/csp';
 /* RBAC */
 export * from './permissions';
 export * from './roles';
+export * from './marketplace';
 /* types (exports schemas from `./types` as they contain needed in other defs) */
 export * from './types';
 export * from './types/agents';

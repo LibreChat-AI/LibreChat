@@ -22,6 +22,7 @@ const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.CODE_ENVIRONMENT,
   ResourceType.EVENT_CONNECTION,
   ResourceType.SHARED_LINK,
+  ResourceType.LISTING,
 ]);
 
 /**
@@ -50,5 +51,19 @@ export function createResourcePermissionAccess(deps: {
       resourceIdParam: 'resourceId',
       ...(idResolver && { idResolver }),
     })(req, res, next);
+  };
+}
+
+/**
+ * What the permission routes run after a resource's grants change. A listing's `visibility` is
+ * derived from its ACL rows, so it is recomputed after every listing grant change.
+ */
+export function createPermissionUpdateHook(deps: {
+  syncListingVisibility: (id: string) => Promise<unknown>;
+}): (resourceType: string, resourceId: string) => Promise<void> {
+  return async (resourceType, resourceId) => {
+    if (resourceType === ResourceType.LISTING) {
+      await deps.syncListingVisibility(resourceId);
+    }
   };
 }
