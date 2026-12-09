@@ -106,6 +106,7 @@ import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
+import type * as l from './marketplaceRead';
 import type * as tl from './types/tools';
 import type * as t from './types';
 import {
@@ -1268,6 +1269,17 @@ export const getMarketplaceAgents = (params: ag.AgentListParams): Promise<ag.Age
     }),
   );
 };
+
+/* Marketplace v2 listings */
+
+export const listListings = (params?: l.TListingListParams): Promise<l.TListingPage> =>
+  request.get(endpoints.listings(params ?? {}));
+
+export const getListing = (slug: string): Promise<l.TListingDetail> =>
+  request.get(endpoints.listingBySlug(slug));
+
+export const getPromotedListings = (): Promise<l.TPromotedListings> =>
+  request.get(endpoints.promotedListings());
 
 /* Tools */
 
