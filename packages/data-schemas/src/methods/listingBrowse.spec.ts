@@ -157,6 +157,23 @@ describe('browseListings', () => {
     });
   });
 
+  it('still serves a listing that rose mid-walk to the cursor count with a larger id', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'a', day: 1, installs: 9 });
+      await seed({ slug: 'b', day: 2, installs: 5 });
+      await seed({ slug: 'c', day: 3, installs: 1 });
+      const late = await seed({ slug: 'late', day: 4, installs: 0 });
+      const first = await browse.browseListings(params({ sort: 'popular', limit: 2 }));
+      const cursor = first.ok ? (first.value.nextCursor ?? undefined) : undefined;
+      /* Created last, so its id is the largest: at the cursor's count it sorts before 'b'. */
+      await Listing.updateOne({ _id: late }, { $set: { 'stats.installs': 5 } });
+
+      const next = await browse.browseListings(params({ sort: 'popular', limit: 2, cursor }));
+      const slugs = next.ok ? next.value.items.map((row) => row.slug) : [];
+      expect(slugs).toContain('late');
+    });
+  });
+
   it('ranks a search by relevance and filters by kind', async () => {
     await inTenant('t1', async () => {
       await seed({ slug: 'one', day: 3, name: 'Weekly release notes helper' });
