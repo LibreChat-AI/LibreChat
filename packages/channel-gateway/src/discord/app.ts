@@ -12,6 +12,37 @@ const route = /^\/discord\/([1-9]\d{0,19})\/interactions$/;
 const ack = z.union([
   z.strictObject({ type: z.literal(1) }),
   z.strictObject({
+    type: z.literal(4),
+    data: z.strictObject({
+      content: z.string().min(1).max(2000),
+      flags: z.literal(64),
+      allowed_mentions: z.strictObject({ parse: z.tuple([]) }),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal(9),
+    data: z.strictObject({
+      custom_id: z.string().regex(/^lc1:pinm:[0-9a-z]{1,9}:[A-Za-z0-9_-]{43}$/),
+      title: z.string().min(1).max(45),
+      components: z.tuple([
+        z.strictObject({
+          type: z.literal(1),
+          components: z.tuple([
+            z.strictObject({
+              type: z.literal(4),
+              custom_id: z.literal('pin'),
+              label: z.string().min(1).max(45),
+              style: z.literal(1),
+              min_length: z.literal(6),
+              max_length: z.literal(6),
+              required: z.literal(true),
+            }),
+          ]),
+        }),
+      ]),
+    }),
+  }),
+  z.strictObject({
     type: z.literal(5),
     data: z.strictObject({ flags: z.union([z.literal(64), z.literal(0)]) }),
   }),
@@ -118,7 +149,7 @@ export class DiscordGatewayApp {
               relayed(status);
               return { status, body: { error: 'interaction_refused' } };
             }
-            const body = ack.parse(JSON.parse((await boundedBody(response, 1024)).toString()));
+            const body = ack.parse(JSON.parse((await boundedBody(response, 8192)).toString()));
             const admitted = channelSnowflakeSchema.safeParse(
               response.headers.get('x-discord-admission'),
             );

@@ -248,9 +248,15 @@ export default function ChannelLinkRoute() {
   const onResult = useCallback(
     (result: ChannelIdentityResult<ChannelConsentView>) => {
       if (!pending) return;
-      // A Discord ticket accepted here stays while its identity proof can still be retried.
+      // A Discord ticket accepted here stays while it can still finish: its identity proof can be
+      // retried, or its approved code is shown again after a reload.
+      const coded =
+        result.ok &&
+        'authMode' in result.value &&
+        result.value.authMode === 'modal_pin' &&
+        result.value.state === 'accepted';
       const terminal = result.ok
-        ? (result.value.state !== 'pending' && !resumable(result.value)) ||
+        ? (result.value.state !== 'pending' && !resumable(result.value) && !coded) ||
           result.value.expiresAtMs <= Date.now()
         : ['invalid_ticket', 'revoked', 'expired'].includes(result.error.code);
       const expiry = result.ok ? result.value.expiresAtMs : undefined;

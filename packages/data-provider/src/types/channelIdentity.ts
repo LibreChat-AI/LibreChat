@@ -66,6 +66,8 @@ export interface DiscordConsentPreview {
   /** Present on an accepted ticket: the proof step this browser must take next. */
   nextStep?: 'oauth_redirect' | 'modal_pin';
   redirectUrl?: string;
+  /** Modal mode: the one-time code to enter in Discord, shown only to the accepting user. */
+  pin?: string;
 }
 export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
 

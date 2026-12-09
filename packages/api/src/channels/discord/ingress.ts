@@ -9,6 +9,7 @@ import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
 import type { DiscordChannels } from './normalize';
 import type { DiscordKeyring } from './keys';
+import { createDiscordComponents } from './component';
 import { createDiscordTelemetry } from './telemetry';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
@@ -27,7 +28,7 @@ export function createDiscordIngressRuntime(deps: {
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
-  keys: Pick<DiscordKeyring, 'seal' | 'routes'>;
+  keys: Pick<DiscordKeyring, 'seal' | 'routes' | 'mac' | 'macs' | 'verify'>;
   sender?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
@@ -41,6 +42,13 @@ export function createDiscordIngressRuntime(deps: {
   return createDiscordControl({
     channels: deps.channels,
     now: deps.now,
+    // A code button opens the modal only while the deployment links in modal_pin mode.
+    component: async (id, scope, at) =>
+      createDiscordComponents(deps.keys).open(
+        (await deps.readSettings()).linking.mode === 'modal_pin' ? id : undefined,
+        scope,
+        at,
+      ),
     observe: createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics }).ingress,
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,

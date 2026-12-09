@@ -136,7 +136,10 @@ describe.each(['standalone', 'replica set'])('Discord account link HTTP on %s', 
       readAppConfig: async () => ({
         endpoints: {
           agents: {
-            channels: channelConfigSchema.parse({ enabled: true, discord: { enabled: true } }),
+            channels: channelConfigSchema.parse({
+              enabled: true,
+              discord: { enabled: true, ...f.state.settings },
+            }),
           },
         },
       }),
@@ -375,5 +378,92 @@ describe.each(['standalone', 'replica set'])('Discord account link HTTP on %s', 
     expect(response.headers.location).toBe(result + 'error=unavailable');
     expect(JSON.stringify(logError.mock.calls)).not.toContain('private');
     expect(await consent()).toBe('accepted');
+  });
+
+  describe('in modal_pin mode', () => {
+    const post = (ticket: string, revision: string) =>
+      request(app)
+        .post('/links/accept')
+        .set('x-test-user', f.userId)
+        .send({ ticket, revision })
+        .expect(200)
+        .then(record);
+    beforeEach(() => {
+      f.state.settings = {
+        linking: { mode: 'modal_pin', proofLifetimeMs: 300000, pinAttempts: 5 },
+      };
+    });
+
+    it('accepts without a browser session or OAuth cookies and answers with the code', async () => {
+      const ticket = 'm'.repeat(43);
+      const row = await f.issue(ticket);
+      const response = await post(ticket, row.revision);
+      expect(response.body).toEqual({
+        ok: true,
+        value: expect.objectContaining({
+          provider: 'discord',
+          state: 'accepted',
+          authMode: 'modal_pin',
+          nextStep: 'modal_pin',
+          pin: expect.stringMatching(/^[A-HJ-NP-Z2-9]{6}$/),
+        }),
+      });
+      expect(response.body.value).not.toHaveProperty('redirectUrl');
+      const names = cookies(response).map((item) => item.split('=')[0]);
+      expect(names.filter((name) => name !== 'oauth_session')).toEqual([]);
+      expect(f.fetch).not.toHaveBeenCalled();
+      expect(await consent()).toBe('accepted');
+      expect(await f.row()).not.toHaveProperty('pin');
+      expect(JSON.stringify(await f.row())).not.toContain(response.body.value.pin);
+    });
+
+    it('shows the code only to the accepting user, only after acceptance, and the same on replay', async () => {
+      const ticket = 'n'.repeat(43);
+      const row = await f.issue(ticket);
+      const owner = { userId: f.userId, name: 'Owner' };
+      const pending = await f.scoped(() => f.browser.preview(owner, ticket));
+      expect(pending).toMatchObject({ ok: true, value: { state: 'pending' } });
+      if (!pending.ok) throw new Error('expected a preview');
+      expect(pending.value).not.toHaveProperty('pin');
+      expect(pending.value).not.toHaveProperty('nextStep');
+      const first = await post(ticket, row.revision);
+      const pin = first.body.value.pin;
+      const replay = await post(ticket, row.revision);
+      expect(replay.body.value).toMatchObject({ state: 'accepted', pin });
+      expect(await f.scoped(() => f.browser.preview(owner, ticket))).toMatchObject({
+        ok: true,
+        value: { state: 'accepted', nextStep: 'modal_pin', pin },
+      });
+      const other = { userId: String(new db.Types.ObjectId()), name: 'Other' };
+      expect(await f.scoped(() => f.browser.preview(other, ticket))).toEqual({
+        ok: false,
+        error: { code: 'invalid_ticket' },
+      });
+      f.state.settings = {};
+      const oauth = await f.scoped(() => f.browser.preview(owner, ticket));
+      if (!oauth.ok) throw new Error('expected a preview');
+      expect(oauth.value).not.toHaveProperty('pin');
+    });
+
+    it('tells the returning browser that the link was completed in Discord', async () => {
+      const ticket = 'q'.repeat(43);
+      const row = await f.issue(ticket);
+      await post(ticket, row.revision);
+      await db.models.DiscordConsent.updateOne(
+        { userId: f.userId, state: 'accepted' },
+        { $set: { state: 'active' } },
+      );
+      const done = await f.scoped(() =>
+        f.browser.preview({ userId: f.userId, name: 'Owner' }, ticket),
+      );
+      expect(done).toMatchObject({ ok: true, value: { state: 'active' } });
+      if (!done.ok) throw new Error('expected a preview');
+      expect(done.value).not.toHaveProperty('pin');
+      const other = { userId: String(new db.Types.ObjectId()), name: 'Other' };
+      expect(await f.scoped(() => f.browser.preview(other, ticket))).toEqual({
+        ok: false,
+        error: { code: 'invalid_ticket' },
+      });
+    });
   });
 });

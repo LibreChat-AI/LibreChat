@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, useRef } from 'react';
 import { MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { CopyButton, useCopyCode } from '@librechat/chat/components';
 import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -10,6 +11,7 @@ import {
   UserRound,
   ShieldCheck,
   ChevronDown,
+  TriangleAlert,
   ExternalLink,
 } from 'lucide-react';
 import type {
@@ -93,6 +95,8 @@ function OwnedLink({
   const queryClient = useQueryClient();
   const inFlight = useRef(false);
   const [redirecting, setRedirecting] = useState(false);
+  const codeRef = useRef<HTMLParagraphElement>(null);
+  const pin = useCopyCode(codeRef);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -191,6 +195,8 @@ function OwnedLink({
   const error = result && !result.ok ? result.error.code : mutationError;
   const discord = ticket.startsWith('discord.');
   const proof = data && 'authMode' in data ? data : undefined;
+  /** Modal mode proves the Discord account inside Discord with a code shown only here. */
+  const modal = proof?.authMode === 'modal_pin';
   const accepted = data?.state === 'accepted';
   const active = data?.state === 'active';
   const nextStep = accepted || active;
@@ -214,12 +220,24 @@ function OwnedLink({
     ? linked
     : {
         title: 'com_ui_discord_consent_title' as const,
-        description: 'com_ui_discord_consent_disclosure' as const,
+        description: modal
+          ? ('com_ui_discord_pin_disclosure' as const)
+          : ('com_ui_discord_consent_disclosure' as const),
       };
   const discordCopy = unusable
     ? { title: pageCopy.unusable.title, description: 'com_ui_discord_consent_expired' as const }
     : waiting;
+  const code = modal && accepted && !unusable ? proof.pin : undefined;
+  const destination =
+    proof?.workspaceName && proof.channelName
+      ? localize('com_ui_discord_link_destination', {
+          0: proof.workspaceName,
+          1: proof.channelName,
+        })
+      : (proof?.workspaceName ?? localize('com_ui_channel_links_server_unavailable'));
   const display = discord ? discordCopy : copy;
+  let step: TranslationKeys = 'com_ui_channel_link_step_slack';
+  if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
   const slack = data && 'identity' in data ? data.identity : undefined;
   const canReturnToSlack = slack && nextStep && !error && !preview.isError;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
@@ -227,6 +245,7 @@ function OwnedLink({
   let verifyLabel: TranslationKeys = 'com_ui_channel_link_accept';
   if (resume) verifyLabel = 'com_ui_discord_link_continue';
   else if (proof?.authMode === 'oauth') verifyLabel = 'com_ui_discord_link_verify';
+  else if (modal) verifyLabel = 'com_ui_discord_pin_approve';
   const retryable =
     !reauthenticate &&
     (preview.isError || acceptFailed || Boolean(mutationError) || error === 'changed');
@@ -279,9 +298,7 @@ function OwnedLink({
                   <span className="bg-surface-tertiary text-text-primary flex size-6 items-center justify-center rounded-full">
                     {active ? <Check className="size-3.5" aria-hidden="true" /> : '2'}
                   </span>
-                  {localize(
-                    discord ? 'com_ui_discord_consent_step' : 'com_ui_channel_link_step_slack',
-                  )}
+                  {localize(step)}
                 </li>
               </ol>
             )}
@@ -298,7 +315,38 @@ function OwnedLink({
               </p>
             </header>
 
-            {(!discord || data?.accountLabel) && (
+            {modal && !unusable && (
+              <div className="space-y-3">
+                <div className="border-border-light bg-surface-primary flex gap-3 rounded-xl border px-4 py-3.5">
+                  <AtSign className="text-text-secondary mt-1 size-4 shrink-0" aria-hidden="true" />
+                  <p className="text-base leading-6 font-medium break-words">
+                    {proof.actorHandle
+                      ? localize('com_ui_discord_pin_request', {
+                          0: proof.actorHandle,
+                          1: destination,
+                          2: proof.accountLabel,
+                        })
+                      : localize('com_ui_discord_pin_request_unknown', {
+                          0: destination,
+                          1: proof.accountLabel,
+                        })}
+                  </p>
+                </div>
+                {data?.state === 'pending' && (
+                  <div className="border-status-warning-border bg-status-warning-subtle flex gap-2.5 rounded-lg border p-3">
+                    <TriangleAlert
+                      className="text-text-warning mt-0.5 size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <p className="text-text-warning min-w-0 text-sm font-medium">
+                      {localize('com_ui_discord_pin_caution')}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(!discord || data?.accountLabel) && !modal && (
               <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
                 <div className="flex items-center gap-3 px-4 py-3.5">
                   <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -318,15 +366,7 @@ function OwnedLink({
                       <p className="text-text-secondary text-xs">
                         {localize('com_ui_discord_link_where')}
                       </p>
-                      <p className="mt-0.5 text-sm font-medium break-words">
-                        {proof.workspaceName && proof.channelName
-                          ? localize('com_ui_discord_link_destination', {
-                              0: proof.workspaceName,
-                              1: proof.channelName,
-                            })
-                          : (proof.workspaceName ??
-                            localize('com_ui_channel_links_server_unavailable'))}
-                      </p>
+                      <p className="mt-0.5 text-sm font-medium break-words">{destination}</p>
                     </div>
                   </div>
                 )}
@@ -364,7 +404,37 @@ function OwnedLink({
             {(preview.isError || acceptFailed) && (
               <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
             )}
-            {accepted && !acceptFailed && !resume && (
+            {code && (
+              <section
+                role="status"
+                aria-labelledby={`${id}-code`}
+                className="border-border-light bg-surface-primary space-y-3 rounded-xl border p-4 text-center"
+              >
+                <h2 id={`${id}-code`} className="text-text-secondary text-xs font-medium">
+                  {localize('com_ui_discord_pin_code')}
+                </h2>
+                <p
+                  ref={codeRef}
+                  className="font-mono text-3xl font-semibold tracking-widest break-all select-all sm:text-4xl"
+                >
+                  {code}
+                </p>
+                <div className="flex justify-center">
+                  <CopyButton
+                    ref={pin.buttonRef}
+                    isCopied={pin.isCopied}
+                    className="ms-0"
+                    label={localize('com_ui_discord_pin_copy')}
+                    copiedLabel={localize('com_ui_copied')}
+                    onClick={pin.handleCopy}
+                  />
+                </div>
+                <p className="text-text-secondary text-sm leading-6">
+                  {localize('com_ui_discord_pin_instructions')}
+                </p>
+              </section>
+            )}
+            {accepted && !acceptFailed && !code && !resume && (
               <Alert variant="info" role="status">
                 {localize(
                   discord ? 'com_ui_discord_consent_confirm' : 'com_ui_channel_link_confirm_slack',

@@ -1432,8 +1432,9 @@ export const discordChannelConfigSchema = z
     /** How `/link` proves that the Discord member and the browser user are the same person. */
     linking: z
       .object({
-        mode: z.enum(['oauth']).default('oauth'),
+        mode: z.enum(['oauth', 'modal_pin']).default('oauth'),
         proofLifetimeMs: z.number().int().min(60_000).max(3_600_000).default(300_000),
+        pinAttempts: z.number().int().min(1).max(10).default(5),
       })
       .strict()
       .prefault({}),

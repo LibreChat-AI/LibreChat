@@ -5,7 +5,10 @@ import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordAdmission, DiscordInteraction } from './control';
 import type { DiscordIngressDecision } from './telemetry';
 import { normalizeDiscordInteraction } from './normalize';
+import { createDiscordComponents } from './component';
 import { createDiscordControl } from './control';
+import { createDiscordKeyring } from './keys';
+import copy from './locales/en.json';
 
 const service = 'd'.repeat(40);
 const slack = 's'.repeat(40);
@@ -226,6 +229,61 @@ describe('Discord interaction decisions', () => {
   });
 });
 
+describe('Discord interaction capture', () => {
+  const capture = async (body: object) => {
+    const submit = jest.fn<Promise<DiscordAdmission>, [DiscordInteraction, ...unknown[]]>(
+      async () => 'accepted',
+    );
+    const control = createDiscordControl({
+      channels: { normalize: normalizeDiscordInteraction },
+      serviceToken: () => service,
+      slackToken: () => slack,
+      policy: async () => policy,
+      security: async () => security,
+      submit,
+      flushed: async () => undefined,
+    });
+    const server = express();
+    server.use(express.json());
+    server.post('/control/:applicationId/interaction', control.interaction);
+    await request(server)
+      .post('/control/' + app + '/interaction')
+      .set('Authorization', 'Bearer ' + service)
+      .send(envelope(body))
+      .expect(200, { type: 5, data: { flags: 64 } });
+    return submit.mock.calls[0][0];
+  };
+
+  it('keeps the Discord handle only when it has the documented username shape', async () => {
+    const member = (username?: string) => ({ member: { user: { id: '765', username } } });
+    expect((await capture(command(link, member('sam_01.x')))).actorHandle).toBe('sam_01.x');
+    for (const username of [undefined, 'Sam', 'sam smith', 's'.repeat(33), 'x', '@everyone'])
+      expect(await capture(command(link, member(username)))).not.toHaveProperty('actorHandle');
+  });
+
+  it('refuses the removed confirm button when no code button handler is wired', async () => {
+    const submit = jest.fn<Promise<DiscordAdmission>, [DiscordInteraction, ...unknown[]]>();
+    const control = createDiscordControl({
+      channels: { normalize: normalizeDiscordInteraction },
+      serviceToken: () => service,
+      slackToken: () => slack,
+      policy: async () => policy,
+      security: async () => security,
+      submit,
+      flushed: async () => undefined,
+    });
+    const server = express();
+    server.use(express.json());
+    server.post('/control/:applicationId/interaction', control.interaction);
+    await request(server)
+      .post('/control/' + app + '/interaction')
+      .set('Authorization', 'Bearer ' + service)
+      .send(envelope({ ...command({ component_type: 2, custom_id: 'b'.repeat(43) }), type: 3 }))
+      .expect(400);
+    expect(submit).not.toHaveBeenCalled();
+  });
+});
+
 describe('Discord normalization', () => {
   it('normalizes only verified payloads and never hands the normalizer the reply token', async () => {
     const normalize = jest.fn(normalizeDiscordInteraction);
@@ -261,11 +319,17 @@ describe('Discord normalization', () => {
   });
 });
 
-describe('Discord interaction capture', () => {
-  const capture = async (body: object) => {
+describe('Discord linking code interactions', () => {
+  const at = Date.now();
+  const scope = { applicationId: app, guildId: '456', channelId: '678', actorId: '765' };
+  const components = createDiscordComponents(
+    createDiscordKeyring({ current: () => 'a1'.repeat(32) }),
+  );
+  const serve = (body: object) => {
     const submit = jest.fn<Promise<DiscordAdmission>, [DiscordInteraction, ...unknown[]]>(
       async () => 'accepted',
     );
+    const observe = jest.fn<void, [DiscordIngressDecision]>();
     const control = createDiscordControl({
       channels: { normalize: normalizeDiscordInteraction },
       serviceToken: () => service,
@@ -274,30 +338,112 @@ describe('Discord interaction capture', () => {
       security: async () => security,
       submit,
       flushed: async () => undefined,
+      now: () => at,
+      component: async (value, member, now) => components.open(value, member, now),
+      observe,
     });
     const server = express();
     server.use(express.json());
     server.post('/control/:applicationId/interaction', control.interaction);
-    await request(server)
+    const response = request(server)
       .post('/control/' + app + '/interaction')
       .set('Authorization', 'Bearer ' + service)
-      .send(envelope(body))
-      .expect(200, { type: 5, data: { flags: 64 } });
-    return submit.mock.calls[0][0];
+      .send(envelope(body, String(Math.floor(at / 1000))));
+    return { response, submit, observe };
   };
-
-  it('keeps the Discord handle only when it has the documented username shape', async () => {
-    const member = (username?: string) => ({ member: { user: { id: '765', username } } });
-    expect((await capture(command(link, member('sam_01.x')))).actorHandle).toBe('sam_01.x');
-    for (const username of [undefined, 'Sam', 'sam smith', 's'.repeat(33), 'x', '@everyone'])
-      expect(await capture(command(link, member(username)))).not.toHaveProperty('actorHandle');
+  const button = (customId: string, extra: object = {}) => ({
+    ...command({ component_type: 2, custom_id: customId }),
+    type: 3,
+    ...extra,
+  });
+  const modal = (fields: object[], customId = components.sign('pinm', scope, at + 60000)) => ({
+    ...command({ custom_id: customId, components: [{ type: 1, components: fields }] }),
+    type: 5,
   });
 
-  it('still admits the removed confirm button as an inert confirm command', async () => {
-    const event = await capture({
-      ...command({ component_type: 2, custom_id: 'b'.repeat(43) }),
-      type: 3,
+  it('answers the code button with the modal at once, without the durable inbox', async () => {
+    const { response, submit, observe } = serve(button(components.sign('pin', scope, at + 60000)));
+    const { body, status, headers } = await response;
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      type: 9,
+      data: { custom_id: expect.stringMatching(/^lc1:pinm:/) },
     });
-    expect(event).toMatchObject({ command: 'confirm', reference: 'b'.repeat(43) });
+    expect(components.verify(body.data.custom_id, scope, at)?.kind).toBe('pinm');
+    expect(headers['x-discord-admission']).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe.mock.calls[0][0]).toMatchObject({
+      path: 'fast',
+      command: 'confirm',
+      outcome: 'accepted',
+      reason: 'ok',
+      httpStatus: 200,
+    });
+  });
+
+  it.each([
+    [
+      'another member',
+      button(components.sign('pin', scope, at + 60000), { member: { user: { id: '766' } } }),
+    ],
+    ['an expired button', button(components.sign('pin', scope, at - 1000))],
+    ['the removed confirm button', button('b'.repeat(43))],
+    ['a modal id used as a button', button(components.sign('pinm', scope, at + 60000))],
+  ])('red team: answers %s with the private expired notice', async (_name, body) => {
+    const { response, submit } = serve(body);
+    const { body: reply } = await response.expect(200);
+    expect(reply).toEqual({
+      type: 4,
+      data: { content: copy.expired, flags: 64, allowed_mentions: { parse: [] } },
+    });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('admits the modal submit as a deferred private confirm with the reference and code', async () => {
+    const reference = components.sign('pinm', scope, at + 60000);
+    const { response, submit, observe } = serve(
+      modal([{ type: 4, custom_id: 'pin', value: 'abc234' }], reference),
+    );
+    await response.expect(200, { type: 5, data: { flags: 64 } });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toMatchObject({
+      command: 'confirm',
+      reference,
+      pin: 'abc234',
+      actorId: '765',
+    });
+    expect(observe.mock.calls[0][0]).toMatchObject({ path: 'durable', command: 'confirm' });
+  });
+
+  it.each([
+    ['no field', modal([])],
+    ['another field', modal([{ type: 4, custom_id: 'code', value: 'ABC234' }])],
+    [
+      'two fields',
+      modal([
+        { type: 4, custom_id: 'pin', value: 'ABC234' },
+        { type: 4, custom_id: 'pin', value: 'ABC235' },
+      ]),
+    ],
+    ['an oversized code', modal([{ type: 4, custom_id: 'pin', value: 'A'.repeat(65) }])],
+    ['an oversized id', modal([{ type: 4, custom_id: 'pin', value: 'ABC234' }], 'x'.repeat(101))],
+    [
+      'two rows',
+      {
+        ...command({
+          custom_id: 'lc1:pinm:x:' + 'a'.repeat(43),
+          components: [
+            { type: 1, components: [{ type: 4, custom_id: 'pin', value: 'ABC234' }] },
+            { type: 1, components: [{ type: 4, custom_id: 'pin', value: 'ABC234' }] },
+          ],
+        }),
+        type: 5,
+      },
+    ],
+  ])('refuses a modal submit with %s', async (_name, body) => {
+    const { response, submit } = serve(body);
+    await response.expect(400);
+    expect(submit).not.toHaveBeenCalled();
   });
 });

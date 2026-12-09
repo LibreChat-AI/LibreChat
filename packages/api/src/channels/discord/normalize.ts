@@ -4,7 +4,7 @@ import type { ApiChannelRegistration, ApiChannels } from '../registry';
 import type { DiscordAskInput } from './ask';
 import { parseDiscordAskOptions } from './ask';
 
-/** Where a member acted. */
+/** Where a member acted; the same shape for commands, buttons and modals. */
 export interface DiscordScope {
   applicationId: string;
   guildId: string;
@@ -19,6 +19,8 @@ export interface DiscordCommand extends DiscordScope {
   ask?: DiscordAskInput;
   attachmentLimit?: number;
   reference?: string;
+  /** The code a member typed into the linking modal; compared only by the worker. */
+  pin?: string;
   commandId?: string;
   /** Discord username, kept only when it has the documented handle shape. */
   actorHandle?: string;
@@ -26,6 +28,8 @@ export interface DiscordCommand extends DiscordScope {
 
 export type DiscordNormalized =
   | { kind: 'command'; value: DiscordCommand }
+  /** A button press, answered at once with the linking modal or a private notice. */
+  | { kind: 'component'; eventId: string; id: string | undefined; scope: DiscordScope }
   | {
       kind: 'refused';
       reason: 'unsupported_interaction' | 'invalid_options';
@@ -77,6 +81,16 @@ const interaction = z.object({
       .optional(),
     component_type: z.number().optional(),
     custom_id: z.string().max(100).optional(),
+    components: z
+      .array(
+        z.object({
+          components: z
+            .array(z.object({ custom_id: z.string().max(100), value: z.string().max(64) }))
+            .max(1),
+        }),
+      )
+      .max(1)
+      .optional(),
   }),
 });
 
@@ -89,16 +103,20 @@ export function normalizeDiscordInteraction(
   if (!parsed.success || parsed.data.application_id !== applicationId)
     return { kind: 'refused', reason: 'unsupported_interaction' };
   const value = parsed.data;
+  const scope: DiscordScope = {
+    applicationId,
+    guildId: value.guild_id,
+    channelId: value.channel_id,
+    actorId: value.member.user.id,
+  };
+  if (value.type === 3 && value.data.component_type === 2)
+    return { kind: 'component', eventId: value.id, id: value.data.custom_id, scope };
   const commandId =
     value.type === 2 && typeof value.data.id === 'string' ? value.data.id : undefined;
+  const field = value.data.components?.[0]?.components[0];
   let command: DiscordCommand['command'] | undefined;
   if (value.data.type === 1 && commandId) command = value.data.name;
-  if (
-    value.type === 3 &&
-    value.data.component_type === 2 &&
-    /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
-  )
-    command = 'confirm';
+  if (value.type === 5 && field?.custom_id === 'pin' && value.data.custom_id) command = 'confirm';
   if (!command) return { kind: 'refused', reason: 'unsupported_interaction', eventId: value.id };
   const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
   if (command === 'ask' && !ask)
@@ -106,15 +124,12 @@ export function normalizeDiscordInteraction(
   return {
     kind: 'command',
     value: {
-      applicationId,
+      ...scope,
       eventId: value.id,
-      guildId: value.guild_id,
-      channelId: value.channel_id,
-      actorId: value.member.user.id,
       command,
       ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
       ...(commandId ? { commandId } : {}),
-      ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
+      ...(command === 'confirm' && { reference: value.data.custom_id, pin: field?.value }),
       ...(discordHandle.test(value.member.user.username ?? '') && {
         actorHandle: value.member.user.username,
       }),

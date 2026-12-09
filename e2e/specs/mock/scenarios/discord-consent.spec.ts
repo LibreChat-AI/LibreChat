@@ -30,6 +30,7 @@ for (const viewport of [
     height: 860,
     redirect: '@scenario:discord-link-oauth-redirect-desktop',
     result: '@scenario:discord-link-result-desktop',
+    pin: '@scenario:discord-link-modal-pin-desktop',
   },
   {
     name: 'mobile',
@@ -37,6 +38,7 @@ for (const viewport of [
     height: 844,
     redirect: '@scenario:discord-link-oauth-redirect-mobile',
     result: '@scenario:discord-link-result-mobile',
+    pin: '@scenario:discord-link-modal-pin-mobile',
   },
 ]) {
   test.describe(viewport.name, () => {
@@ -93,6 +95,72 @@ for (const viewport of [
       await page.getByRole('button', { name: 'Verify and link', exact: true }).click();
       await page.waitForURL((url) => url.hostname === 'discord.com');
       expect(discord).toBe(authorize);
+    });
+
+    test(`modal mode names the asking account and shows the code after approval ${viewport.pin}`, async ({
+      page,
+      baseURL,
+    }) => {
+      if (!baseURL) throw new Error('Public app URL required');
+      const pin = 'K7QF2M';
+      let state = 'pending';
+      await page.route('**/api/channels/links/**', async (route) => {
+        const request = route.request();
+        expect(request.postDataJSON().ticket).toBe(ticket);
+        if (new URL(request.url()).pathname.endsWith('/accept')) {
+          expect(request.postDataJSON().revision).toBe(revision);
+          state = 'accepted';
+        }
+        await route.fulfill({
+          json: {
+            ok: true,
+            value: {
+              provider: 'discord',
+              accountLabel: 'Sam Owner',
+              state,
+              revision,
+              expiresAtMs: Date.now() + 60000,
+              scopeType: 'channel',
+              authMode: 'modal_pin',
+              workspaceName: 'Example Guild',
+              channelName: 'support',
+              actorHandle: 'sam_01',
+              ...(state === 'accepted' && { nextStep: 'modal_pin', pin }),
+            },
+          },
+        });
+      });
+      let left = false;
+      await page.route('https://discord.com/**', async (route) => {
+        left = true;
+        await route.abort();
+      });
+      await page.goto(appURL(baseURL, 'channels/link') + '#' + ticket);
+      await expect(
+        page.getByText(
+          '@sam_01 in Example Guild / #support is asking to link your LibreChat account Sam Owner.',
+        ),
+      ).toBeVisible();
+      await expect(
+        page.getByText('Only approve if this is your own Discord account.'),
+      ).toBeVisible();
+      await expect(page.getByText(pin)).toHaveCount(0);
+      await axe(page);
+      const pending = shot(`modal-pending-${viewport.name}`);
+      if (pending) await page.screenshot(pending);
+      await page.getByRole('button', { name: 'Approve', exact: true }).click();
+      const code = page.getByRole('status', { name: 'Linking code' });
+      await expect(code).toContainText(pin);
+      await expect(code).toContainText(
+        'Return to Discord and select 2. Enter code, then type this code.',
+      );
+      await expect(page.getByRole('button', { name: 'Copy code' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+      expect(left).toBe(false);
+      expect(new URL(page.url()).pathname).toMatch(/\/channels\/link$/);
+      await axe(page);
+      const shown = shot(`modal-code-${viewport.name}`);
+      if (shown) await page.screenshot(shown);
     });
 
     test(`the link result explains success and an account mismatch ${viewport.result}`, async ({
