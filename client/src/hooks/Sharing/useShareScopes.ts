@@ -73,6 +73,8 @@ export default function useShareScopes(resourceType: ResourceType) {
       /** Search filter for the grantable types; `null` means no filtering (all three). */
       filter: types.length === 3 ? null : types,
       canGrant: (type: PrincipalType) => (types as PrincipalType[]).includes(type),
+      /** The role can share this resource some way, so the share action is worth offering. */
+      canShare: types.length > 0 || scopes[ShareScope.EVERYONE],
     };
   }, [scoped, flags, canViewUsers, canViewGroups, canViewRoles]);
 }

@@ -385,6 +385,17 @@ export default function GenericGrantAccessDialog({
       <OGDialogContent
         ref={setMenuContainer}
         className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-visible p-0"
+        onOpenAutoFocus={(event) => {
+          /** Without the search, the first focusable control is the public hint, whose card
+           *  would open over the notice; start on the switch it explains instead. */
+          const toggle = canManagePrincipals
+            ? null
+            : document.getElementById('share-everyone-toggle');
+          if (toggle) {
+            event.preventDefault();
+            toggle.focus();
+          }
+        }}
       >
         <OGDialogHeader className="shrink-0 py-5 ps-5 pe-14 text-start sm:ps-6">
           <div className="flex items-start gap-3">
