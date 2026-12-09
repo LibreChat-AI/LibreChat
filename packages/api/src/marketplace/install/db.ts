@@ -1,4 +1,9 @@
-import type { InstallState, ListingKind, ResourceType } from 'librechat-data-provider';
+import type {
+  InstallState,
+  ListingKind,
+  ResourceType,
+  TListingCard,
+} from 'librechat-data-provider';
 
 /** Anything that prints as an id, so a driver id type fits without being named here. */
 interface Ref {
@@ -28,10 +33,12 @@ export interface InstallableVersion {
   version: number;
   payload: Record<string, unknown>;
   files?: Array<{ path: string; sha256: string }>;
+  /** Listings this version needs installed first. */
+  requires?: Array<{ listingId: Ref; minVersion: number }>;
 }
 
 export interface InstallableListing {
-  listing: { kind: ListingKind };
+  listing: { kind: ListingKind; card: TListingCard };
   version: InstallableVersion;
 }
 

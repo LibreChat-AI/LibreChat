@@ -45,6 +45,8 @@ export type ListingCapability =
   | `tools:${string}`
   | `allowedTools:${string}`
   | `actions:${string}`
+  | `skills:${string}`
+  | `servers:${string}`
   | 'alwaysApply'
   | 'modelInvocation'
   | 'executableFiles'
@@ -58,7 +60,7 @@ const SIMPLE_CAPABILITIES = new Set([
   'needsCredentials',
   'serverInstructions',
 ]);
-const PREFIXED_CAPABILITY = /^(network|oauth|tools|allowedTools|actions):\S+$/;
+const PREFIXED_CAPABILITY = /^(network|oauth|tools|allowedTools|actions|skills|servers):\S+$/;
 
 export function isListingCapability(value: string): value is ListingCapability {
   return SIMPLE_CAPABILITIES.has(value) || PREFIXED_CAPABILITY.test(value);
@@ -75,6 +77,11 @@ export const SKILL_TOOLS_CEILING = 1000;
 /** Hard ceiling on the tool names stored for an approved MCP server version, a storage bound. */
 export const MCP_TOOLS_CEILING = 500;
 export const SKILL_TOOL_LENGTH_CEILING = 1000;
+export const AGENT_TOOLS_CEILING = 2000;
+export const AGENT_INSTRUCTIONS_CEILING = 1_000_000;
+export const AGENT_ACTIONS_CEILING = 200;
+export const AGENT_SPEC_CEILING = 5_000_000;
+export const AGENT_DEPENDENCIES_CEILING = 500;
 
 /** Stable failure codes the marketplace returns; the UI maps each to localized copy. */
 export const ListingErrorCodes = {
@@ -265,6 +272,26 @@ export const marketplaceConfigSchema = z
       .object({
         /** Longest prompt text a listing version may carry. */
         maxLength: z.number().int().min(1).max(PROMPT_LENGTH_CEILING).default(200_000),
+      })
+      .strict()
+      .prefault({}),
+    agents: z
+      .object({
+        /** Most tool keys an agent version may carry. */
+        maxTools: z.number().int().min(0).max(AGENT_TOOLS_CEILING).default(500),
+        /** Longest instructions text. */
+        maxInstructionsLength: z
+          .number()
+          .int()
+          .min(1)
+          .max(AGENT_INSTRUCTIONS_CEILING)
+          .default(200_000),
+        /** Most actions an agent version may carry. */
+        maxActions: z.number().int().min(0).max(AGENT_ACTIONS_CEILING).default(50),
+        /** Largest OpenAPI spec of one action, in characters. */
+        maxSpecLength: z.number().int().min(1).max(AGENT_SPEC_CEILING).default(1_000_000),
+        /** Most MCP server and skill dependencies, each. */
+        maxDependencies: z.number().int().min(0).max(AGENT_DEPENDENCIES_CEILING).default(100),
       })
       .strict()
       .prefault({}),

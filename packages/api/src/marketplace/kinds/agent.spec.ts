@@ -1,0 +1,251 @@
+import { Types } from 'mongoose';
+import { ListingErrorCodes } from 'librechat-data-provider';
+import type { AgentDoc, AgentKindDeps, AgentActionDoc } from './agent';
+import type { ServerRequest } from '~/types';
+import { widensCapabilities } from './types';
+import { createAgentKind } from './agent';
+
+const SPEC = JSON.stringify({
+  openapi: '3.0.0',
+  info: { title: 'Weather', version: '1' },
+  servers: [{ url: 'https://8.8.8.8' }],
+  paths: { '/ping': { get: { operationId: 'ping', responses: { '200': { description: 'ok' } } } } },
+});
+
+const DOCS_LISTING = new Types.ObjectId().toString();
+const SKILL_LISTING = new Types.ObjectId().toString();
+const LIMITS = { maxFileBytes: 1024, maxVersionBytes: 4096, maxFiles: 10 };
+
+/** A value in every slot an author could have put a credential, so none can be told by name. */
+const SECRETS = [
+  'sk-live-action-api-key',
+  'oauth-client-id-private',
+  'oauth-client-secret-value',
+  'tool-kwarg-secret',
+  'code-env-secret-id',
+  'code-workspace-secret',
+  'git-secret@example.test',
+  'support-secret@example.test',
+  'vector-store-secret',
+  'avatar-secret-path',
+];
+
+const agent: AgentDoc = {
+  id: 'agent_source',
+  name: 'Helper',
+  description: 'Answers questions',
+  instructions: 'Be brief.',
+  provider: 'openAI',
+  model: 'gpt-4o',
+  model_parameters: { temperature: 0.2 },
+  tools: ['search_mcp_docs', 'calculator', 'ping_action_8---8---8---8'],
+  actions: ['8---8---8---8_action_action-1'],
+  skills: ['skill-1'],
+  skills_enabled: true,
+  category: 'general',
+  ...({
+    tool_kwargs: [{ token: SECRETS[3] }],
+    code_environment_id: SECRETS[4],
+    code_environment_ids: [SECRETS[4]],
+    code_workspace_id: SECRETS[5],
+    git_identity: { name: 'n', email: SECRETS[6] },
+    support_contact: { name: 'n', email: SECRETS[7] },
+    tool_resources: { file_search: { vector_store_ids: [SECRETS[8]] } },
+    avatar: { filepath: SECRETS[9], source: 'local' },
+    tool_options: { search_mcp_docs: { defer_loading: true } },
+  } as object),
+};
+
+const action: AgentActionDoc = {
+  action_id: 'action-1',
+  metadata: {
+    domain: '8.8.8.8',
+    raw_spec: SPEC,
+    auth: {
+      type: 'oauth',
+      authorization_url: 'https://8.8.8.8/authorize',
+      client_url: 'https://8.8.8.8/token',
+      scope: 'read',
+    },
+    ...({
+      api_key: SECRETS[0],
+      oauth_client_id: SECRETS[1],
+      oauth_client_secret: SECRETS[2],
+    } as object),
+  },
+};
+
+function kindWith(
+  doc: AgentDoc,
+  options: { actions?: AgentActionDoc[]; listed?: boolean } = {},
+): ReturnType<typeof createAgentKind> {
+  const deps: AgentKindDeps = {
+    getAgent: async () => doc,
+    getActions: async () => options.actions ?? [],
+    findMCPServerByServerName: async (name) =>
+      name === 'docs'
+        ? {
+            _id: new Types.ObjectId(),
+            ...(options.listed === false ? {} : { listingId: new Types.ObjectId(DOCS_LISTING) }),
+          }
+        : null,
+    getSkillById: async () => ({ marketplace: { listingId: SKILL_LISTING } }),
+    getListingBySource: async () => null,
+    getListing: async () => ({ state: 'published', latestVersion: 3 }),
+  };
+  return createAgentKind(deps);
+}
+
+const reqWith = (actions?: object) => ({ config: { actions } }) as unknown as ServerRequest;
+const load = (kind: ReturnType<typeof createAgentKind>, actions?: object) =>
+  kind.load({ req: reqWith(actions), limits: LIMITS }, 'agent-id');
+
+describe('agent kind', () => {
+  it('projects an agent with a secret in every slot to a payload that carries none of them', async () => {
+    const kind = kindWith(agent, { actions: [action] });
+
+    const loaded = await load(kind);
+
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) {
+      return;
+    }
+    const text = JSON.stringify(loaded.value);
+    for (const secret of SECRETS) {
+      expect(text).not.toContain(secret);
+    }
+    expect(kind.schema.safeParse(loaded.value.payload).success).toBe(true);
+    expect(loaded.value.payload).toMatchObject({
+      tools: ['search_mcp_docs', 'calculator'],
+      mcpServers: [{ name: 'docs', listingId: DOCS_LISTING, minVersion: 3 }],
+      skills: [{ listingId: SKILL_LISTING, minVersion: 3 }],
+      actions: [
+        {
+          domain: '8.8.8.8',
+          operations: ['ping'],
+          auth: { type: 'oauth', authorization_url: 'https://8.8.8.8/authorize' },
+        },
+      ],
+    });
+    expect(kind.requires?.(loaded.value)).toEqual(
+      expect.arrayContaining([
+        { listingId: DOCS_LISTING, minVersion: 3 },
+        { listingId: SKILL_LISTING, minVersion: 3 },
+      ]),
+    );
+    expect(kind.capabilities(loaded.value)).toEqual(
+      expect.arrayContaining([
+        'actions:8.8.8.8',
+        'oauth:8.8.8.8',
+        'needsCredentials',
+        'tools:calculator',
+        `skills:${SKILL_LISTING}`,
+        `servers:${DOCS_LISTING}`,
+      ]),
+    );
+  });
+
+  it.each([
+    ['edges', { edges: [{ from: 'a', to: 'b' }] }],
+    ['agent_ids', { agent_ids: ['agent_other'] }],
+    ['subagents', { subagents: { enabled: true } }],
+    ['instructionsPrompt', { instructionsPrompt: { source: 'native', groupId: 'g' } }],
+  ])('refuses %s with its path', async (path, extra) => {
+    const loaded = await load(kindWith({ ...agent, ...extra } as AgentDoc));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.FIELD_UNSUPPORTED, path },
+    });
+  });
+
+  it('publishes only known scalar model parameters', async () => {
+    const doc = {
+      ...agent,
+      model_parameters: {
+        temperature: 0.2,
+        max_output_tokens: 512,
+        apiKey: 'hunter2',
+        nested: { file_ids: ['file-private'] },
+      },
+    };
+
+    const loaded = await load(kindWith(doc));
+
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      expect((loaded.value.payload as { model_parameters?: object }).model_parameters).toEqual({
+        temperature: 0.2,
+        max_output_tokens: 512,
+      });
+    }
+  });
+
+  it('refuses to publish a copy a takedown disabled', async () => {
+    const loaded = await load(kindWith({ ...agent, marketplace: { disabled: true } }));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.SOURCE_UNAVAILABLE, path: undefined },
+    });
+  });
+
+  it('refuses an MCP server with no listing, naming the tool that needs it', async () => {
+    const loaded = await load(kindWith(agent, { listed: false }));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.DEPENDENCY_MISSING, path: 'tools.search_mcp_docs' },
+    });
+  });
+
+  it('leaves out skills the source never turned on and actions the agent does not reference', async () => {
+    const stray: AgentActionDoc = { ...action, action_id: 'unreferenced' };
+    const kind = kindWith({ ...agent, skills_enabled: undefined }, { actions: [action, stray] });
+
+    const loaded = await load(kind);
+
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) {
+      return;
+    }
+    expect(loaded.value.payload).toMatchObject({ skills: [], actions: [{ operations: ['ping'] }] });
+    expect((loaded.value.payload as { actions: unknown[] }).actions).toHaveLength(1);
+  });
+
+  it('refuses to publish an agent whose skills scope is all', async () => {
+    const loaded = await load(kindWith({ ...agent, skills_scope: 'all' }));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.INVALID, path: 'skills_scope' },
+    });
+  });
+
+  it('refuses an action whose domain is outside actions.allowedDomains', async () => {
+    const kind = kindWith(agent, { actions: [action] });
+
+    expect((await load(kind, { allowedDomains: ['8.8.8.8'] })).ok).toBe(true);
+    expect(await load(kind, { allowedDomains: ['api.allowed.example'] })).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.HOST_UNRESOLVED, path: 'actions.0.domain' },
+    });
+  });
+
+  it('a new operation on an approved host widens the version', async () => {
+    const kind = kindWith(agent, { actions: [action] });
+    const loaded = await load(kind);
+    if (!loaded.ok) {
+      throw new Error('load failed');
+    }
+    const payload = loaded.value.payload as { actions: Array<{ operations?: string[] }> };
+    const approved = kind.capabilities(loaded.value);
+    const wider = {
+      ...loaded.value,
+      payload: { ...payload, actions: [{ ...payload.actions[0], operations: ['ping', 'drop'] }] },
+    };
+
+    expect(widensCapabilities(kind.capabilities(loaded.value), approved)).toBe(false);
+    expect(widensCapabilities(kind.capabilities(wider), approved)).toBe(true);
+  });
+});

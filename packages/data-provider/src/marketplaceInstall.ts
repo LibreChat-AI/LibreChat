@@ -27,6 +27,22 @@ export type TInstallListingRequest = z.infer<typeof installListingRequestSchema>
 export type TUpdateListingRequest = z.input<typeof updateListingRequestSchema>;
 export type TUninstallListingRequest = z.input<typeof uninstallListingRequestSchema>;
 
+/**
+ * Where one dependency of a listing stands for the caller: `installed` at or above the version
+ * the listing needs, `installable` (an install or an update the install runs first), or
+ * `unavailable` (removed, hidden from the caller, or its latest version is below what is needed).
+ */
+export type RequirementState = 'installed' | 'installable' | 'unavailable';
+
+export interface TListingRequirement {
+  listingId: string;
+  kind?: string;
+  /** The dependency's card name; absent when the caller cannot see the listing. */
+  name?: string;
+  minVersion: number;
+  state: RequirementState;
+}
+
 /** The caller's install of one listing and whether a newer approved version is waiting. */
 export interface TListingInstall {
   installed: boolean;
@@ -41,4 +57,6 @@ export interface TListingInstall {
   updateAvailable: boolean;
   /** MCP installs: the marketplace server's name, the identity the client connects to. */
   serverName?: string;
+  /** What the listing's latest version needs installed first, for the install dialog. */
+  requirements?: TListingRequirement[];
 }

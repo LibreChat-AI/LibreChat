@@ -1,4 +1,4 @@
-const NUMERIC_PARAM_KEYS = new Set([
+export const NUMERIC_PARAM_KEYS: ReadonlySet<string> = new Set([
   'temperature',
   'top_p',
   'topP',

@@ -70,6 +70,7 @@ const {
   getSafeErrorMetadata,
   getUserFacingProviderError,
   getAgentErrorMetadata,
+  createMarketplaceAwareAgentLoader,
   getRemoteAgentPermissions,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
@@ -127,6 +128,7 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const { resolveConfigServers } = require('~/server/services/MCP');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -388,7 +390,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       return handleExecutionError({ error, res, context, appConfig });
     },
     execute: async (execution) => {
-      const agentPromise = db.getAgent({ id: agentId });
+      const agentPromise = getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
       agentPromise.catch(() => {});
@@ -715,7 +717,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           memoryAvailable,
         };
         const discoveryDeps = {
-          getAgent: db.getAgent,
+          getAgent,
           checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
             const permissions = await getRemoteAgentPermissions(
               { getEffectivePermissions },
@@ -1288,7 +1290,7 @@ const GetModelController = async (req, res) => {
       return sendErrorResponse(res, 401, 'Authentication required', 'auth_error');
     }
 
-    const agent = await db.getAgent({ id: model });
+    const agent = await getAgent({ id: model });
 
     if (!agent) {
       return sendErrorResponse(
