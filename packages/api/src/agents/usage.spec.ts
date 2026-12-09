@@ -2141,6 +2141,32 @@ describe('createUsageCollector', () => {
       },
     ]);
   });
+
+  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
+    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
+    handleLLMEnd(
+      output({
+        response_metadata: {
+          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
+        },
+      }),
+    );
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      context: 'title',
+      collectedUsage: collected,
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'title' }),
+      { promptTokens: { input: 100, write: 0, read: 1000 }, completionTokens: 7 },
+    );
+  });
 });
 
 describe('aggregateEmittedUsage', () => {
