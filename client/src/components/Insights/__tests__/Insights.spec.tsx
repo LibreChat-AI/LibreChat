@@ -44,13 +44,15 @@ const insights: TInsightsResponse = {
   churnedUsers: [],
 };
 
-const mockInsightsQuery = jest.fn((_params: TInsightsParams) => ({
+const loaded = {
   data: insights,
   isLoading: false,
   isFetching: false,
   isError: false,
+  error: null as unknown,
   refetch: jest.fn(),
-}));
+};
+const mockInsightsQuery = jest.fn((_params: TInsightsParams): Record<string, unknown> => loaded);
 
 const mockConversations = jest.fn(
   (): Record<string, unknown> => ({
@@ -95,7 +97,10 @@ function renderPanel() {
 }
 
 describe('Insights side panel', () => {
-  beforeEach(() => mockInsightsQuery.mockClear());
+  beforeEach(() => {
+    mockInsightsQuery.mockReset();
+    mockInsightsQuery.mockImplementation(() => loaded);
+  });
 
   it('shows the whole deployment, then narrows to the agent picked in the scope picker', async () => {
     const user = userEvent.setup();
@@ -120,6 +125,47 @@ describe('Insights side panel', () => {
     const period = screen.getByRole('radiogroup', { name: 'com_insights_period' });
     await user.click(within(period).getByRole('radio', { name: 'com_insights_range_30_days' }));
     expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ range: '30d' }));
+  });
+  it('says a refresh failed above the figures it kept', () => {
+    mockInsightsQuery.mockImplementation(() => ({ ...loaded, isError: true }));
+    renderPanel();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
+    expect(screen.getByRole('region', { name: 'com_insights_active_users' })).toHaveTextContent(
+      '3',
+    );
+  });
+
+  it('falls back to the widest scope when a picked agent is refused', async () => {
+    const user = userEvent.setup();
+    mockInsightsQuery.mockImplementation((params) =>
+      params.agentIds?.length
+        ? { ...loaded, isError: true, error: { response: { status: 403 } } }
+        : loaded,
+    );
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+
+    await waitFor(() =>
+      expect(mockInsightsQuery).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ agentIds: expect.anything() }),
+      ),
+    );
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }));
+  });
+
+  it('keeps the comparison of a quiet period instead of calling it empty', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, summary: quiet, previous: { ...quiet, totalMessages: 6 } },
+    }));
+    renderPanel();
+
+    /** The dashboard, with the tile that carries the comparison, rather than the empty state. */
+    expect(screen.getByRole('region', { name: 'com_insights_messages' })).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
   });
 });
 

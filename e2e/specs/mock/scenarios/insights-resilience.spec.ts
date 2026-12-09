@@ -175,7 +175,7 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
     await expect(page.getByRole('combobox', { name: 'Scope' })).toContainText('1 agent');
     await expect(page.getByRole('combobox', { name: 'Scope' })).not.toContainText('All 1 agents');
     await expect(page.getByText('—').first()).toBeVisible();
-    await expect(page.getByText(/in [23]d/)).toBeVisible();
+    await expect(page.getByText(/in [23]d/).filter({ visible: true })).toBeVisible();
 
     const chart = page.getByRole('slider', { name: /Messages, this period/ });
     await chart.focus();
@@ -287,8 +287,9 @@ test.describe('Insights resilience, pagination, tables, and charts', () => {
         }
       }
       const centeredHeaders: string[] = [];
+      /* Visible tables only: a chart's screen-reader table keeps the browser's default. */
       for (const th of document.querySelectorAll('th')) {
-        if (getComputedStyle(th).textAlign === 'center') {
+        if (!th.closest('.sr-only') && getComputedStyle(th).textAlign === 'center') {
           centeredHeaders.push(th.textContent?.trim() ?? '');
         }
       }

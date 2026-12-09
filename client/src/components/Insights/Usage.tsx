@@ -36,7 +36,7 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
   if (rest > 0) {
     slices.push({
       id: 'other',
-      label: localize('com_insights_other'),
+      label: localize('com_insights_other_share'),
       value: rest,
       display: display(rest),
       slot: 0,
@@ -123,7 +123,7 @@ export function Endpoints({ data, locale }: { data: TInsightsResponse; locale: s
   if (other > 0) {
     segments.push({
       id: 'other',
-      label: localize('com_insights_other'),
+      label: localize('com_insights_other_share'),
       value: other,
       slot: 8,
       hatched: true,

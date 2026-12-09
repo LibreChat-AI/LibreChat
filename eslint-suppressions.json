@@ -230,11 +230,6 @@
       "count": 1
     }
   },
-  "client/src/components/Insights/InsightsView.tsx": {
-    "shadcn/no-restyle": {
-      "count": 24
-    }
-  },
   "client/src/components/MCP/CustomUserVarsSection.tsx": {
     "shadcn/no-restyle": {
       "count": 8

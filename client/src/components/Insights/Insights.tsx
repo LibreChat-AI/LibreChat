@@ -1,7 +1,8 @@
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
+import { useSetAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { BarChart3, LockKeyhole } from 'lucide-react';
-import { EmptyState, RetryableError, Skeleton } from '@librechat/client';
+import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
@@ -10,7 +11,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
-import { useInsightsParams } from './state';
+import { insightsFiltersAtom, useInsightsParams } from './state';
 import Conversations from './Conversations';
 import Activity from './Activity';
 import Quality from './Quality';
@@ -117,11 +118,22 @@ export default function Insights() {
   const params = useInsightsParams(scopes);
   const insights = useInsightsQuery(params, { enabled: scopes.length > 0, retry: false });
   const data = insights.data;
+  const setFilters = useSetAtom(insightsFiltersAtom);
+  const forbidden = insights.isError && responseStatus(insights.error) === 403;
+  const pickedAgent = (params.agentIds?.length ?? 0) > 0;
   const panel = !workspace;
   /** A phone and the side panel get short labels and the compact heatmap. */
   const narrow = panel || mobile;
 
   useDocumentTitle(`${localize('com_insights_title')} | LibreChat`);
+
+  /** An agent picked earlier and since deleted or taken away answers 403; the widest scope the
+   *  viewer holds takes its place, rather than a refusal no control can leave. */
+  useEffect(() => {
+    if (forbidden && pickedAgent) {
+      setFilters((current) => ({ ...current, scope: null }));
+    }
+  }, [forbidden, pickedAgent, setFilters]);
 
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
 
@@ -136,7 +148,6 @@ export default function Insights() {
       );
     }
     if (insights.isError && !data) {
-      const forbidden = responseStatus(insights.error) === 403;
       return (
         <RetryableError
           title={localize(forbidden ? 'com_insights_forbidden' : 'com_insights_load_error')}
@@ -154,7 +165,11 @@ export default function Insights() {
     if (!data) {
       return null;
     }
-    if (data.summary.totalMessages === 0 && data.summary.totalConversations === 0) {
+    /** Empty only when nothing happened in either window and nobody went quiet: a quiet
+     *  period still has its comparison and the people who stopped. */
+    const idle = (summary: TInsightsResponse['summary']) =>
+      summary.totalMessages === 0 && summary.totalConversations === 0;
+    if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
       return (
         <EmptyState
           icon={BarChart3}
@@ -172,6 +187,17 @@ export default function Insights() {
           insights.isPreviousData && 'opacity-50',
         )}
       >
+        {/* A failed refresh keeps the last figures, and says so above them. */}
+        {insights.isError && !insights.isFetching && (
+          <Alert variant="error" className={cn('mb-3 items-center', panel && 'mx-3')}>
+            <span className="flex flex-wrap items-center justify-between gap-2">
+              {localize('com_insights_refresh_error')}
+              <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
+                {localize('com_ui_retry')}
+              </Button>
+            </span>
+          </Alert>
+        )}
         <Dashboard data={data} params={params} locale={locale} narrow={narrow} panel={panel} />
       </div>
     );
