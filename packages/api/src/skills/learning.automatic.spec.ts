@@ -213,11 +213,40 @@ describe('automatic skill learning', () => {
       'tainted',
     ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
-    ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
-  ])('asks instead for %s', async (_label, options, reason) => {
+  ])('queues a suggestion without pausing the turn for %s', async (_label, options, reason) => {
     const { hook, run, signal } = setup(options as Parameters<typeof setup>[0]);
+    expect(await hook(edit(), signal)).toEqual({});
+    expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'suggest', reason });
+    expect(run.state.slots).toBe(0);
+  });
+
+  it('still asks for a collaborator, whose edit the author never saw', async () => {
+    const { hook, run, signal } = setup({ deps: makeDeps({ ...SKILL, author: 'user_2' }) });
     expect((await hook(edit(), signal)).decision).toBe('ask');
-    expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'ask', reason });
+    expect(run.state.ledger.get('call_1')).toMatchObject({
+      verdict: 'ask',
+      reason: 'collaborator',
+    });
+  });
+
+  it('queues a suggestion on a run that cannot pause instead of denying the edit', async () => {
+    const { run, signal } = setup({ used: false });
+    expect(await run.hook(false)(edit(), signal)).toEqual({});
+  });
+
+  it('authorizes a queued edit as a suggestion, and voids it once the skill left automatic mode', async () => {
+    const { req, hook, signal } = setup({ used: false });
+    await hook(edit('call_1'), signal);
+    await hook(edit('call_2'), signal);
+    const gate = (id: string, learning: SkillLearningTarget['learning']) =>
+      authorizeSkillWrite({ req, toolCallId: id, name: 'style', skill: { ...SKILL, learning } });
+    expect(gate('call_1', 'automatic')).toMatchObject({
+      ok: true,
+      suggest: true,
+      automatic: false,
+      held: 'unused',
+    });
+    expect(gate('call_2', 'review')).toMatchObject({ ok: false });
   });
 
   it('applies an edit to a skill an earlier turn loaded and read', async () => {
@@ -262,16 +291,16 @@ describe('automatic skill learning', () => {
   it('stops applying once a tool result from outside arrives during the turn', async () => {
     const { hook, run, signal } = setup();
     await run.track({ toolName: 'web_search', toolInput: {} } as never, signal as never);
-    expect((await hook(edit(), signal)).decision).toBe('ask');
-    expect(run.state.ledger.get('call_1')?.reason).toBe('tainted');
+    expect(await hook(edit(), signal)).toEqual({});
+    expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'suggest', reason: 'tainted' });
   });
 
   it('stops applying once a skill from elsewhere loads after an earlier automatic edit', async () => {
     const { req, hook, run, signal } = setup();
     expect(await hook(edit('call_1'), signal)).toEqual({});
     noteSkillUsed(req, { _id: 'skill_9', name: 'synced', author: USER, source: 'github' });
-    expect((await hook(edit('call_2'), signal)).decision).toBe('ask');
-    expect(run.state.ledger.get('call_2')?.reason).toBe('tainted');
+    expect(await hook(edit('call_2'), signal)).toEqual({});
+    expect(run.state.ledger.get('call_2')).toMatchObject({ verdict: 'suggest', reason: 'tainted' });
   });
 
   it('applies alongside an operator deployment skill but not a synced one', async () => {
@@ -307,9 +336,12 @@ describe('automatic skill learning', () => {
     const outputs = await Promise.all(
       ['call_1', 'call_2', 'call_3'].map((id) => hook(edit(id), signal)),
     );
-    expect(outputs.filter((output) => output.decision === 'ask')).toHaveLength(1);
-    const reasons = [...run.state.ledger.values()].map((entry) => entry.reason);
-    expect(reasons).toContain('turn_cap');
+    expect(outputs.filter((output) => output.decision === 'ask')).toHaveLength(0);
+    const entries = [...run.state.ledger.values()];
+    expect(entries.filter((entry) => entry.verdict === 'automatic')).toHaveLength(2);
+    expect(entries).toContainEqual(
+      expect.objectContaining({ verdict: 'suggest', reason: 'turn_cap' }),
+    );
   });
 
   it('refuses a cleared write when an untrusted result arrived before it ran', async () => {

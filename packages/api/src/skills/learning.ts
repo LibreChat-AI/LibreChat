@@ -27,6 +27,28 @@ const SKILL_MD = 'SKILL.md';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
+/**
+ * Hold reasons an automatic-mode `SKILL.md` edit is queued for the author for, so the turn goes
+ * on. The others (`collaborator`, `unresolved`, `file`) still stop for a person: the editor is
+ * not the author, the target could not be checked, or the write is not a targeted edit.
+ */
+const SUGGESTED_REASONS: ReadonlySet<SkillLearningHoldReason> = new Set([
+  'unused',
+  'always_apply',
+  'shared',
+  'tainted',
+  'subagent',
+  'turn_cap',
+  'daily_cap',
+  'frontmatter',
+  'growth',
+]);
+
+/** Whether an edit held for `reason` is stored as a suggestion instead of paused or refused. */
+export function isSuggestedReason(reason: SkillLearningHoldReason): boolean {
+  return SUGGESTED_REASONS.has(reason);
+}
+
 /** Why a skill write was held for review; stable codes the card and Settings can show. */
 export type SkillLearningReason = 'review' | 'required' | SkillLearningHoldReason;
 
@@ -36,8 +58,11 @@ export interface SkillLearningEntry {
   name: string;
   /** Ids the reviewed path could resolve to; `undefined` when the hook could not resolve it. */
   ids?: ReadonlySet<string>;
-  /** `automatic`: the hook let the write through unreviewed; `ask`: a person reviewed it. */
-  verdict: 'ask' | 'automatic';
+  /**
+   * `automatic`: the hook let the write through unreviewed; `ask`: a person reviewed it;
+   * `suggest`: the hook queued the edit for the author, and the handler stores it unapplied.
+   */
+  verdict: 'ask' | 'automatic' | 'suggest';
   reason: SkillLearningReason;
   /** The agent that made the call, recorded on the revision. */
   agentId?: string;
@@ -866,6 +891,10 @@ function createDecision({
           conversationId: state.origin.conversationId,
           agentId,
         });
+        if (isSuggestedReason(held)) {
+          state.ledger.set(id, { name, ids, agentId, verdict: 'suggest', reason: held });
+          return {};
+        }
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: held });
       }
       state.slots.add(id);
@@ -918,6 +947,8 @@ export type SkillWriteAuthorization =
       reviewed: true;
       /** The write applies without review; the handler must still pass `checkAutomaticWrite`. */
       automatic: boolean;
+      /** The edit is stored for the author to approve; the handler must not write the skill. */
+      suggest: boolean;
       /** Why an automatic-mode write was held, recorded on its revision. */
       held?: SkillLearningHoldReason;
       origin: SkillWriteOrigin;
@@ -986,6 +1017,15 @@ export function authorizeSkillWrite({
       error: `Skill "${name}" can no longer change without review in this conversation. Retry the edit so it can be reviewed.`,
     };
   }
+  const suggest = entry.verdict === 'suggest';
+  /** A queued edit belongs to a skill in `automatic` mode; once it left that, review it afresh. */
+  if (suggest && mode !== 'automatic') {
+    state?.ledger.delete(toolCallId);
+    return {
+      ok: false,
+      error: `Skill "${name}" can no longer queue changes in this conversation. Retry the edit so it can be reviewed.`,
+    };
+  }
   const held =
     !automatic && mode === 'automatic' && entry.reason !== 'review' && entry.reason !== 'required'
       ? entry.reason
@@ -995,6 +1035,7 @@ export function authorizeSkillWrite({
     mode,
     reviewed: true,
     automatic,
+    suggest,
     ...(held != null && { held }),
     origin: { ...state?.origin, ...(entry.agentId != null && { agentId: entry.agentId }) },
     revisions: config.revisions,
@@ -1083,16 +1124,21 @@ export function logSkillLearningApplied(
   stamp: TSkillLearningStamp,
   origin: SkillWriteOrigin,
 ): void {
-  logger.info('[skillLearning] skill_learning_applied', {
-    skillId: stamp.skillId,
-    fromVersion: stamp.fromVersion,
-    toVersion: stamp.toVersion,
-    mode: stamp.mode,
-    verdict: stamp.verdict,
-    ...(stamp.held != null && { held: stamp.held }),
-    conversationId: origin.conversationId,
-    agentId: origin.agentId,
-  });
+  logger.info(
+    stamp.verdict === 'suggested'
+      ? '[skillLearning] skill_learning_suggested'
+      : '[skillLearning] skill_learning_applied',
+    {
+      skillId: stamp.skillId,
+      fromVersion: stamp.fromVersion,
+      ...(stamp.verdict !== 'suggested' && { toVersion: stamp.toVersion }),
+      mode: stamp.mode,
+      verdict: stamp.verdict,
+      ...(stamp.held != null && { held: stamp.held }),
+      conversationId: origin.conversationId,
+      agentId: origin.agentId,
+    },
+  );
 }
 
 /** Whether the learning gate can make an event actor's run pause. */

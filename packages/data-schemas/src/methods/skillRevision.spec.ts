@@ -1,6 +1,6 @@
 import { Mongoose, Types } from 'mongoose';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
-import type { CreatePendingSkillRevisionInput } from './skillRevision';
+import type { CreateSkillSuggestionInput, CreatePendingSkillRevisionInput } from './skillRevision';
 import { tenantStorage } from '~/config/tenantContext';
 import { createMethods } from './index';
 import { createModels } from '~/models';
@@ -200,5 +200,107 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     expect(list.find((row) => row.toVersion === 2)).not.toHaveProperty('userId');
     expect(list.find((row) => row.toVersion === 3)).toMatchObject({ userId: author });
     expect(await methods.scrubSkillRevisionUser(editor)).toBe(0);
+  });
+
+  describe('suggestions', () => {
+    const suggest = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
+      methods.createSkillSuggestion({
+        skillId,
+        author,
+        fromVersion: 1,
+        preImage: { name: 'demo', description: 'A demo skill.', body: 'Original body' },
+        proposed: { name: 'demo', description: 'A demo skill.', body: 'Better body' },
+        userId: editor,
+        mode: 'automatic',
+        held: 'tainted',
+        expiresAt: new Date(Date.now() + 86_400_000),
+        maxPerSkill: 20,
+        ...overrides,
+      });
+
+    it('lists suggestions newest first and keeps them out of every committed-row read', async () => {
+      const skillId = newSkillId();
+      const first = await suggest(skillId);
+      const second = await suggest(skillId, { held: 'unused' });
+      await committed(skillId, 2, { held: 'tainted', mode: 'automatic' });
+
+      const list = await methods.listSkillSuggestions({ skillId });
+
+      expect(list.map((row) => row.id)).toEqual([second.id, first.id]);
+      expect(list[0]).toMatchObject({ held: 'unused', fromVersion: 1 });
+      expect(list[0]).not.toHaveProperty('proposed');
+      expect((await methods.listSkillRevisions({ skillId })).map((row) => row.toVersion)).toEqual([
+        2,
+      ]);
+      expect(await methods.getSkillRevision({ skillId, revisionId: first.id })).toBeNull();
+      expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(0);
+      expect(await methods.countAutomaticSkillRevisions({ skillId, since: new Date(0) })).toBe(0);
+      expect(await methods.getSkillSuggestion({ skillId, suggestionId: first.id })).toMatchObject({
+        proposed: { body: 'Better body' },
+        preImage: { body: 'Original body' },
+      });
+    });
+
+    it('drops the oldest suggestions beyond the cap', async () => {
+      const skillId = newSkillId();
+      const ids: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        ids.push((await suggest(skillId, { maxPerSkill: 3 })).id);
+      }
+
+      const list = await methods.listSkillSuggestions({ skillId });
+
+      expect(list.map((row) => row.id)).toEqual([ids[3], ids[2], ids[1]]);
+    });
+
+    it('commits an approved suggestion once, credited to the approver, and dismisses others', async () => {
+      const skillId = newSkillId();
+      const a = await suggest(skillId);
+      const b = await suggest(skillId);
+
+      expect(
+        await methods.commitSkillSuggestion({
+          skillId,
+          suggestionId: a.id,
+          toVersion: 2,
+          userId: author,
+        }),
+      ).toBe(true);
+      expect(
+        await methods.commitSkillSuggestion({
+          skillId,
+          suggestionId: a.id,
+          toVersion: 2,
+          userId: author,
+        }),
+      ).toBe(false);
+      expect(
+        await methods.commitSkillSuggestion({
+          skillId,
+          suggestionId: b.id,
+          toVersion: 2,
+          userId: author,
+        }),
+      ).toBe(false);
+      expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(true);
+      expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(false);
+
+      const list = await methods.listSkillRevisions({ skillId });
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ id: a.id, toVersion: 2, userId: author, held: 'tainted' });
+      expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
+    });
+
+    it('goes with the skill and scrubs an erased user like other rows', async () => {
+      const skillId = newSkillId();
+      const { id } = await suggest(skillId);
+
+      expect(await methods.scrubSkillRevisionUser(editor)).toBe(1);
+      expect(await methods.listSkillSuggestions({ skillId })).toEqual([
+        expect.not.objectContaining({ userId: expect.anything() }),
+      ]);
+      expect(await methods.deleteSkillRevisionsBySkill(skillId)).toBe(1);
+      expect(await methods.getSkillSuggestion({ skillId, suggestionId: id })).toBeNull();
+    });
   });
 });

@@ -2,15 +2,15 @@ import express from 'express';
 import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { SKILL_NAME_CONFLICT } from 'librechat-data-provider';
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
+import { SKILL_NAME_CONFLICT, SKILL_SUGGESTION_STALE } from 'librechat-data-provider';
 import type { AllMethods, ISkill, IUser, UpdateSkillInput } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { SkillRevisionContext } from './revisions';
 import type { SkillsHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
+import { withSkillRevision, storeSkillSuggestion } from './revisions';
 import { createSkillsHandlers } from './handlers';
-import { withSkillRevision } from './revisions';
 
 const tenantId = 'revisions-test';
 const author = new Types.ObjectId();
@@ -259,6 +259,10 @@ describe('skill revision endpoints', () => {
     app.get('/skills/:id/revisions/:revisionId', route(handlers.getRevision));
     app.post('/skills/:id/revisions/:revisionId/restore', route(handlers.restoreRevision));
     app.delete('/skills/:id/revisions/:revisionId', route(handlers.deleteRevision));
+    app.get('/skills/:id/suggestions', route(handlers.listSuggestions));
+    app.get('/skills/:id/suggestions/:suggestionId', route(handlers.getSuggestion));
+    app.post('/skills/:id/suggestions/:suggestionId/approve', route(handlers.approveSuggestion));
+    app.delete('/skills/:id/suggestions/:suggestionId', route(handlers.dismissSuggestion));
   });
 
   beforeEach(() => {
@@ -380,5 +384,81 @@ describe('skill revision endpoints', () => {
 
     const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
     expect(list.body).toEqual({ revisions: [] });
+  });
+
+  /** An edit the agent proposed in automatic mode, held for the author. */
+  async function suggest(id: string) {
+    const skill = await loadSkill(id);
+    const { id: suggestionId } = await inTenant(() =>
+      storeSkillSuggestion(db, {
+        skill: held(skill),
+        proposed: { name: skill.name, description: skill.description, body: 'Proposed body' },
+        context: { ...agentContext, mode: 'automatic', held: 'tainted' },
+        revisions,
+      }),
+    );
+    return suggestionId;
+  }
+
+  it('applies a suggestion against the version it was made for and commits its row', async () => {
+    const skill = await createSkill('suggested');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id);
+
+    const listed = await request(app).get(`/skills/${id}/suggestions`).expect(200);
+    expect(listed.body.suggestions).toMatchObject([{ _id: suggestionId, held: 'tainted' }]);
+    expect(listed.body.suggestions[0]).not.toHaveProperty('proposed');
+    const one = await request(app).get(`/skills/${id}/suggestions/${suggestionId}`).expect(200);
+    expect(one.body.proposed.body).toBe('Proposed body');
+
+    const approved = await request(app)
+      .post(`/skills/${id}/suggestions/${suggestionId}/approve`)
+      .expect(200);
+
+    expect(approved.body).toMatchObject({ body: 'Proposed body', version: 2 });
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([
+      { fromVersion: 1, toVersion: 2, userId: author.toString(), held: 'tainted' },
+    ]);
+    expect((await request(app).get(`/skills/${id}/suggestions`)).body).toEqual({
+      suggestions: [],
+    });
+  });
+
+  it('discards a suggestion the skill outgrew instead of applying it', async () => {
+    const skill = await createSkill('outgrown');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id);
+    await agentEdit(id, { body: 'Edited meanwhile' });
+
+    const response = await request(app)
+      .post(`/skills/${id}/suggestions/${suggestionId}/approve`)
+      .expect(409);
+
+    expect(response.body).toMatchObject({ code: SKILL_SUGGESTION_STALE });
+    expect((await loadSkill(id)).body).toBe('Edited meanwhile');
+    expect(await rows({ status: 'suggested' })).toEqual([]);
+  });
+
+  it('answers anyone but the author as it answers for a missing skill, and dismisses once', async () => {
+    const skill = await createSkill('guarded');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id);
+    caller = editor;
+
+    for (const response of [
+      await request(app).get(`/skills/${id}/suggestions`),
+      await request(app).post(`/skills/${id}/suggestions/${suggestionId}/approve`),
+      await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`),
+    ]) {
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'Skill not found' });
+    }
+    expect(await rows({ status: 'suggested' })).toHaveLength(1);
+
+    caller = author;
+    await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`).expect(204);
+    await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`).expect(404);
+    expect((await loadSkill(id)).version).toBe(1);
   });
 });

@@ -12,40 +12,17 @@ import {
 } from '@librechat/client';
 import type { SkillRevisionActor, TSkillRevisionSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import type { Content } from './diff';
 import { useSkillRevisionQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
+import diff, { text } from './diff';
 import { cn } from '~/utils';
-import diff from './diff';
 
 const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
   agent: 'com_ui_skill_revision_actor_agent',
   restore: 'com_ui_skill_revision_actor_restore',
 };
-
-/** What a restore writes back: name, description, settings and instructions. */
-type Content = {
-  name: string;
-  description: string;
-  body: string;
-  frontmatter?: object;
-  alwaysApply?: boolean;
-};
-
-/** One text per side, settings as `key: value` lines in a stable order, so every part a restore
- *  would change shows in the comparison. */
-const text = ({ name, description, body, frontmatter = {}, alwaysApply = false }: Content) =>
-  [
-    `name: ${name}`,
-    `description: ${description}`,
-    `always-apply: ${alwaysApply}`,
-    ...Object.entries(frontmatter)
-      .filter(([key]) => key !== 'name' && key !== 'description')
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, value]) => `${key}: ${JSON.stringify(value)}`),
-    '',
-    body,
-  ].join('\n');
 
 /** What a revision changed: everything a restore would write, against the skill now, so a
  *  restore that would rename the skill or change how it is invoked shows it. Fetched when the row

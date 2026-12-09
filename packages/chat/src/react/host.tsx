@@ -11,7 +11,7 @@ import type {
   ToolCallPartParams,
   ToolCallPartResponse,
   StoredContentPart,
-  TSkillLearningStamp,
+  TSkillAppliedStamp,
 } from 'librechat-data-provider';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
@@ -117,7 +117,7 @@ export type SkillUndoResult = 'done' | 'conflict' | 'failed';
 /** What the host offers on a skill edit made under learning. */
 export type SkillUndo = {
   /** Restores the skill to how it stood before the stamped edit, only while the edit is still the latest. */
-  undo: (stamp: TSkillLearningStamp) => Promise<SkillUndoResult>;
+  undo: (stamp: TSkillAppliedStamp) => Promise<SkillUndoResult>;
   /** Opens the skill in the app, where its history lists every edit. */
   open: (skillId: string) => void;
 };

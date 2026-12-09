@@ -12,6 +12,10 @@ const {
   listSkillRevisions,
   getSkillRevision,
   deleteSkillRevision,
+  listSkillSuggestions,
+  getSkillSuggestion,
+  commitSkillSuggestion,
+  deleteSkillSuggestion,
 } = require('~/models');
 const {
   findAccessibleResources,
@@ -44,6 +48,10 @@ function getSkillsHandlers() {
     listSkillRevisions,
     getSkillRevision,
     deleteSkillRevision,
+    listSkillSuggestions,
+    getSkillSuggestion,
+    commitSkillSuggestion,
+    deleteSkillSuggestion,
     getSkillFileByPath: skillDbMethods.getSkillFileByPath,
     updateSkillFileContent: skillDbMethods.updateSkillFileContent,
     getStrategyFunctions: getSkillStrategyFunctions,

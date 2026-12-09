@@ -9,6 +9,8 @@ import type {
   ISkillRevision,
   SkillRevisionRecord,
   SkillRevisionSummary,
+  SkillSuggestionRecord,
+  SkillSuggestionSummary,
   ISkillRevisionPreImage,
   ISkillRevisionDocument,
 } from '~/types/skillRevision';
@@ -44,7 +46,53 @@ export type CreatePendingSkillRevisionInput = {
   expiresAt: Date;
 };
 
+export type CreateSkillSuggestionInput = {
+  skillId: string;
+  /** The skill's author. */
+  author: string;
+  tenantId?: string;
+  /** Version of the skill the suggestion was written against. */
+  fromVersion: number;
+  /** The skill at that version. */
+  preImage: ISkillRevisionPreImage;
+  /** The fields approving the suggestion writes. */
+  proposed: ISkillRevisionPreImage;
+  /** Who caused the edit. */
+  userId: string;
+  mode: SkillLearningMode;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  reason?: string;
+  /** Why the edit was queued instead of applied. */
+  held: SkillLearningHoldReason;
+  expiresAt: Date;
+  /** Suggestions a skill keeps; the oldest beyond it are dropped. */
+  maxPerSkill: number;
+};
+
 export interface SkillRevisionMethods {
+  /** Stores an edit held for the author. The skill is not written. */
+  createSkillSuggestion: (input: CreateSkillSuggestionInput) => Promise<{ id: string }>;
+  /** A skill's suggestions without their content, newest first. */
+  listSkillSuggestions: (params: { skillId: string }) => Promise<SkillSuggestionSummary[]>;
+  getSkillSuggestion: (params: {
+    skillId: string;
+    suggestionId: string;
+  }) => Promise<SkillSuggestionRecord | null>;
+  /**
+   * Turns an approved suggestion into the committed record of the version its write produced,
+   * credited to the approver. `false` when the suggestion is gone or the version already has a
+   * committed row.
+   */
+  commitSkillSuggestion: (params: {
+    skillId: string;
+    suggestionId: string;
+    toVersion: number;
+    userId: string;
+  }) => Promise<boolean>;
+  /** Dismisses a suggestion. `false` when there is none. */
+  deleteSkillSuggestion: (params: { skillId: string; suggestionId: string }) => Promise<boolean>;
   /** Inserts the pre-image of a write about to run. Pending rows are invisible to every read. */
   createPendingSkillRevision: (
     input: CreatePendingSkillRevisionInput,
@@ -121,6 +169,22 @@ function toSummary(row: RevisionRow): SkillRevisionSummary {
   return summary;
 }
 
+function toSuggestionSummary(row: RevisionRow): SkillSuggestionSummary {
+  const summary: SkillSuggestionSummary = {
+    id: row._id.toString(),
+    skillId: row.skillId.toString(),
+    fromVersion: row.fromVersion,
+    createdAt: row.createdAt as Date,
+  };
+  if (row.userId) summary.userId = row.userId.toString();
+  if (row.conversationId) summary.conversationId = row.conversationId;
+  if (row.messageId) summary.messageId = row.messageId;
+  if (row.agentId) summary.agentId = row.agentId;
+  if (row.reason) summary.reason = row.reason;
+  if (row.held) summary.held = row.held;
+  return summary;
+}
+
 export function createSkillRevisionMethods(
   mongoose: typeof import('mongoose'),
 ): SkillRevisionMethods {
@@ -149,6 +213,127 @@ export function createSkillRevisionMethods(
       expiresAt: input.expiresAt,
     });
     return { id: String(row._id), attemptId };
+  }
+
+  async function createSkillSuggestion(input: CreateSkillSuggestionInput) {
+    const skillId = new ObjectId(input.skillId);
+    const row = await model().create({
+      skillId,
+      attemptId: randomUUID(),
+      fromVersion: input.fromVersion,
+      status: 'suggested',
+      tenantId: input.tenantId,
+      author: new ObjectId(input.author),
+      preImage: input.preImage,
+      proposed: input.proposed,
+      actor: 'agent',
+      userId: new ObjectId(input.userId),
+      conversationId: input.conversationId,
+      messageId: input.messageId,
+      agentId: input.agentId,
+      mode: input.mode,
+      reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
+      held: input.held,
+      expiresAt: input.expiresAt,
+    });
+    const beyond = await model()
+      .find({ skillId, status: 'suggested' })
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(Math.max(1, input.maxPerSkill))
+      .select('_id')
+      .lean();
+    if (beyond.length > 0) {
+      await model().deleteMany({
+        _id: { $in: beyond.map((old) => old._id) },
+        skillId,
+        status: 'suggested',
+      });
+    }
+    return { id: String(row._id) };
+  }
+
+  async function listSkillSuggestions(params: {
+    skillId: string;
+  }): Promise<SkillSuggestionSummary[]> {
+    if (!isValidObjectIdString(params.skillId)) return [];
+    const rows = await model()
+      .find({ skillId: new ObjectId(params.skillId), status: 'suggested' })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(MAX_LIST_LIMIT)
+      .select('-preImage -proposed')
+      .lean();
+    return (rows as unknown as RevisionRow[]).map(toSuggestionSummary);
+  }
+
+  async function getSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+  }): Promise<SkillSuggestionRecord | null> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return null;
+    }
+    const row = (await model()
+      .findOne({
+        _id: new ObjectId(params.suggestionId),
+        skillId: new ObjectId(params.skillId),
+        status: 'suggested',
+      })
+      .lean()) as RevisionRow | null;
+    if (!row?.proposed) return null;
+    return {
+      ...toSuggestionSummary(row),
+      author: row.author.toString(),
+      ...(row.tenantId != null && { tenantId: row.tenantId }),
+      preImage: row.preImage,
+      proposed: row.proposed,
+    };
+  }
+
+  async function commitSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+    toVersion: number;
+    userId: string;
+  }): Promise<boolean> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return false;
+    }
+    try {
+      const result = await model().updateOne(
+        {
+          _id: new ObjectId(params.suggestionId),
+          skillId: new ObjectId(params.skillId),
+          status: 'suggested',
+        },
+        {
+          $set: {
+            status: 'committed',
+            toVersion: params.toVersion,
+            userId: new ObjectId(params.userId),
+          },
+          $unset: { proposed: '' },
+        },
+      );
+      return result.modifiedCount === 1;
+    } catch (error) {
+      if (isDuplicateKeyError(error)) return false;
+      throw error;
+    }
+  }
+
+  async function deleteSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+  }): Promise<boolean> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return false;
+    }
+    const result = await model().deleteOne({
+      _id: new ObjectId(params.suggestionId),
+      skillId: new ObjectId(params.skillId),
+      status: 'suggested',
+    });
+    return result.deletedCount === 1;
   }
 
   async function commitSkillRevision(params: {
@@ -288,6 +473,11 @@ export function createSkillRevisionMethods(
   }
 
   return {
+    createSkillSuggestion,
+    listSkillSuggestions,
+    getSkillSuggestion,
+    commitSkillSuggestion,
+    deleteSkillSuggestion,
     createPendingSkillRevision,
     commitSkillRevision,
     discardSkillRevision,

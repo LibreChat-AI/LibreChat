@@ -18,10 +18,11 @@ export default function SkillLearning({
   const { useSkillUndo } = useMessagePartsHost();
   const host = useSkillUndo?.();
   const [status, setStatus] = useState<Status>('idle');
+  const suggested = stamp.verdict === 'suggested';
   const automatic = stamp.verdict === 'automatic';
 
   const undo = async () => {
-    if (!host || status === 'pending') {
+    if (!host || stamp.verdict === 'suggested' || status === 'pending') {
       return;
     }
     setStatus('pending');
@@ -32,8 +33,15 @@ export default function SkillLearning({
     }
   };
 
+  let idle: 'com_ui_skill_improved' | 'com_ui_skill_updated_reviewed' | 'com_ui_skill_suggested' =
+    'com_ui_skill_updated_reviewed';
+  if (suggested) {
+    idle = 'com_ui_skill_suggested';
+  } else if (automatic) {
+    idle = 'com_ui_skill_improved';
+  }
   const text = {
-    idle: automatic ? 'com_ui_skill_improved' : 'com_ui_skill_updated_reviewed',
+    idle,
     pending: 'com_ui_skill_improved',
     done: 'com_ui_skill_undo_done',
     conflict: 'com_ui_skill_undo_stale',
@@ -50,6 +58,11 @@ export default function SkillLearning({
       {host && automatic && (status === 'idle' || status === 'failed') && (
         <Button type="button" variant="inline-link" onClick={undo}>
           {localize('com_ui_undo')}
+        </Button>
+      )}
+      {host && suggested && (
+        <Button type="button" variant="inline-link" onClick={() => host.open(stamp.skillId)}>
+          {localize('com_ui_skill_open')}
         </Button>
       )}
       {host && status === 'conflict' && (

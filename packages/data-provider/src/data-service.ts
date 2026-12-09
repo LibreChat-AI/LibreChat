@@ -2081,6 +2081,29 @@ export function deleteSkillRevision(skillId: string, revisionId: string): Promis
   return request.delete(endpoints.skillRevision(skillId, revisionId));
 }
 
+export function listSkillSuggestions(skillId: string): Promise<sk.TSkillSuggestionsResponse> {
+  return request.get(endpoints.skillSuggestions(skillId));
+}
+
+export function getSkillSuggestion(
+  skillId: string,
+  suggestionId: string,
+): Promise<sk.TSkillSuggestionRecord> {
+  return request.get(endpoints.skillSuggestion(skillId, suggestionId));
+}
+
+/** Applies the suggestion if the skill is still at the version it was made against. */
+export function approveSkillSuggestion(
+  skillId: string,
+  suggestionId: string,
+): Promise<sk.TUpdateSkillResponse> {
+  return request.post(endpoints.approveSkillSuggestion(skillId, suggestionId), {});
+}
+
+export function dismissSkillSuggestion(skillId: string, suggestionId: string): Promise<void> {
+  return request.delete(endpoints.skillSuggestion(skillId, suggestionId));
+}
+
 /* -------------------------------------------------------------------------- */
 /* Skill Tree (nodes) — phase 2 backend                                       */
 /* -------------------------------------------------------------------------- */

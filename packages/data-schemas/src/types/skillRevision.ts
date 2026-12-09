@@ -5,8 +5,12 @@ import type {
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
-/** `pending` rows are an attempt in flight: listings ignore them and the TTL removes strays. */
-export type SkillRevisionStatus = 'pending' | 'committed';
+/**
+ * `pending` rows are an attempt in flight: listings ignore them and the TTL removes strays.
+ * `suggested` rows are an edit held for the author: the skill was not written, and `proposed`
+ * holds what approving would write.
+ */
+export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested';
 
 /** The skill fields a revision preserves: what restoring it writes back. */
 export interface ISkillRevisionPreImage {
@@ -32,6 +36,8 @@ export interface ISkillRevision {
   /** The skill's author, kept so the row stays attributable after the skill changes hands. */
   author: Types.ObjectId;
   preImage: ISkillRevisionPreImage;
+  /** A `suggested` row's content: the fields an approval writes. */
+  proposed?: ISkillRevisionPreImage;
   actor: SkillRevisionActor;
   /** Who caused or approved the write. Unset when that account is erased. */
   userId?: Types.ObjectId;
@@ -74,4 +80,26 @@ export interface SkillRevisionSummary {
 /** A committed revision with the content it preserves. */
 export interface SkillRevisionRecord extends SkillRevisionSummary {
   preImage: ISkillRevisionPreImage;
+}
+
+/** A suggestion without its content, as a listing returns it. */
+export interface SkillSuggestionSummary {
+  id: string;
+  skillId: string;
+  fromVersion: number;
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  reason?: string;
+  held?: SkillLearningHoldReason;
+  createdAt: Date;
+}
+
+/** A suggestion with the skill as it stood and the fields approving it would write. */
+export interface SkillSuggestionRecord extends SkillSuggestionSummary {
+  author: string;
+  tenantId?: string;
+  preImage: ISkillRevisionPreImage;
+  proposed: ISkillRevisionPreImage;
 }

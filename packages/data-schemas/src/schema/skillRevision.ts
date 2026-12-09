@@ -27,10 +27,17 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     fromVersion: { type: Number, required: true, min: 1 },
     /** Set when the row commits, to the version the write produced. */
     toVersion: { type: Number },
-    status: { type: String, enum: ['pending', 'committed'], default: 'pending', required: true },
+    status: {
+      type: String,
+      enum: ['pending', 'committed', 'suggested'],
+      default: 'pending',
+      required: true,
+    },
     tenantId: { type: String },
     author: { type: Schema.Types.ObjectId, required: true },
     preImage: { type: preImageSchema, required: true },
+    /** On a `suggested` row, the skill fields the edit would write. */
+    proposed: { type: preImageSchema },
     actor: { type: String, enum: skillRevisionActors, required: true },
     userId: { type: Schema.Types.ObjectId },
     conversationId: { type: String },
@@ -56,7 +63,7 @@ skillRevisionSchema.index(
   { skillId: 1, toVersion: -1 },
   { unique: true, partialFilterExpression: { status: 'committed' } },
 );
-/** Listings and trims read one skill's committed rows. */
+/** Listings and trims read one skill's committed or suggested rows. */
 skillRevisionSchema.index({ skillId: 1, status: 1, createdAt: -1 });
 skillRevisionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 /** Erasing a user finds their rows without scanning the collection. */
