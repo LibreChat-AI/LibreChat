@@ -94,6 +94,8 @@ export type TListSkillsByAccess = (params: {
     userInvocable?: boolean;
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
+    /** A Marketplace copy; `disabled` is set by a security takedown. */
+    marketplace?: { disabled?: boolean };
   }>;
   has_more?: boolean;
   after?: string | null;
@@ -401,7 +403,13 @@ export function resolveAgentScopedSkillIds(
 
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
-  skill: { _id: Types.ObjectId | string; author: Types.ObjectId | string; deployment?: boolean };
+  skill: {
+    _id: Types.ObjectId | string;
+    author: Types.ObjectId | string;
+    deployment?: boolean;
+    /** A Marketplace copy a takedown disabled is never active, whatever the user's state says. */
+    marketplace?: { disabled?: boolean };
+  };
   /** Per-user overrides: `{ [skillId]: boolean }`. Missing entries use the default. */
   skillStates?: Record<string, boolean>;
   /** Current user ID. When absent, the function fails closed for all non-overridden skills. */
@@ -422,6 +430,9 @@ export interface ResolveSkillActiveParams {
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   const { skill, skillStates, userId, defaultActiveOnShare = false } = params;
+  if (skill.marketplace?.disabled === true) {
+    return false;
+  }
   const override = skillStates?.[skill._id.toString()];
   if (override !== undefined) {
     return override;

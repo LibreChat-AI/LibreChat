@@ -73,13 +73,16 @@ export interface ISkill {
    * - `inline` — authored inside LibreChat.
    * - `github` — mirrored from a configured GitHub skill sync source.
    * - `notion` — reserved for future external sync integrations.
+   * - `marketplace`: a copy installed from a Marketplace listing.
    */
-  source: 'inline' | 'github' | 'notion';
+  source: 'inline' | 'github' | 'notion' | 'marketplace';
   /**
    * Provenance payload keyed by `source`, including upstream identifiers
    * such as GitHub source id, path, and commit/blob SHAs.
    */
   sourceMetadata?: Record<string, unknown>;
+  /** Marketplace copies only: the listing it came from and whether a takedown disabled it. */
+  marketplace?: { listingId: Types.ObjectId; disabled?: boolean };
   /** Denormalized count of associated `SkillFile` rows. Kept in sync by skill methods. */
   fileCount: number;
   deletingAt?: Date;
