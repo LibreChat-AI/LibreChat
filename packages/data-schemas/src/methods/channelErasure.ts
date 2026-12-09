@@ -9,6 +9,7 @@ import { createSlackInstallModel } from '~/models/slackWorkspace';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createAgentChannelModel } from '~/models/channel';
+import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { retireAgentChannel } from './channelScope';
 
@@ -29,6 +30,10 @@ export async function eraseChannelPersistenceForUser(
   await createApplicationModel(mongoose).deleteMany({
     createdBy: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
+  });
+  await createGuildModel(mongoose).deleteMany({
+    tenantId: owner.tenantId || { $in: [null, ''] },
+    $or: [{ createdBy: owner.userId }, { applicationOwner: owner.userId }],
   });
   const tenantId = owner.tenantId || '_';
   await createAgentApiKeyModel(mongoose).deleteMany({
