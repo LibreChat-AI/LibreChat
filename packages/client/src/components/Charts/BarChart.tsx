@@ -175,7 +175,9 @@ export const BarChart: React.FC<BarChartProps> = ({
             <div
               aria-hidden="true"
               className={cn(
-                'pointer-events-none absolute inset-x-0 top-1 z-10 motion-reduce:transition-none',
+                /* Right to left the columns run from the right, so the track mirrors and the
+                   tooltip flips back to read normally. */
+                'pointer-events-none absolute inset-x-0 top-1 z-10 motion-reduce:transition-none rtl:-scale-x-100',
                 gliding
                   ? 'transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]'
                   : 'transition-none',
@@ -188,7 +190,7 @@ export const BarChart: React.FC<BarChartProps> = ({
                 id={active != null ? tooltipId : undefined}
                 role={active != null ? 'tooltip' : undefined}
                 className={cn(
-                  'border-border-light bg-surface-primary text-text-primary absolute left-0 min-w-36 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs shadow-lg transition-opacity duration-150 ease-out motion-reduce:transition-none',
+                  'border-border-light bg-surface-primary text-text-primary absolute left-0 min-w-36 -translate-x-1/2 rounded-lg border px-3 py-2 text-xs shadow-lg transition-opacity duration-150 ease-out motion-reduce:transition-none rtl:-scale-x-100',
                   active != null ? 'opacity-100' : 'opacity-0',
                 )}
               >

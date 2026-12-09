@@ -76,6 +76,21 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
     setOpen(next);
   };
 
+  /** Apply takes only a range the current limits still allow: bounds or a maximum length that
+   *  change while the picker is open can rule out what was picked. */
+  const applicable = (() => {
+    const { start, end } = pending;
+    if (!start || !end) {
+      return false;
+    }
+    const day = (date: Date) =>
+      new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    if ((min && day(start) < day(min)) || (max && day(end) > day(max))) {
+      return false;
+    }
+    return maxDays == null || Math.round((day(end) - day(start)) / 86400000) + 1 <= maxDays;
+  })();
+
   const summary = () => {
     if (pending.start && pending.end) {
       return format(pending.start, pending.end);
@@ -128,9 +143,9 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
             <Button
               type="button"
               size="sm"
-              disabled={!pending.start || !pending.end}
+              disabled={!applicable}
               onClick={() => {
-                if (pending.start && pending.end) {
+                if (applicable && pending.start && pending.end) {
                   const end = new Date(pending.end);
                   end.setHours(23, 59, 59, 999);
                   onApply({ start: pending.start, end });

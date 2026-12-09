@@ -146,4 +146,16 @@ describe('DateRangePicker', () => {
     rerender(<DateRangePicker {...props} max={new Date(2026, 7, 31)} />);
     expect(tabbable()).toEqual([day(new Date(2026, 7, 31))]);
   });
+
+  it('holds back Apply when new limits rule out the range already picked', () => {
+    const props = { onApply: jest.fn(), locale: 'en-US', labels };
+    const { rerender } = render(<DateRangePicker {...props} max={today} maxDays={30} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+    fireEvent.click(day(new Date(2026, 11, 1)));
+    fireEvent.click(day(new Date(2026, 11, 8)));
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+
+    rerender(<DateRangePicker {...props} max={today} maxDays={7} />);
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  });
 });
