@@ -30,15 +30,45 @@ async function execute(config: AppConfig, marker: string) {
   );
 }
 
-it('withholds protected SDK trace and media requests without blocking ordinary runs', async () => {
-  const requests: Array<{ path: string; body: string }> = [];
+it('withholds protected traces and media while ordinary uploads recover from transient failures', async () => {
+  const requests: Array<{ path: string; method?: string; body: string }> = [];
+  const marker = 'ordinary-canary';
+  const hash = mediaHash(marker);
+  const mediaId = hash.replaceAll('+', '-').replaceAll('/', '_').slice(0, 22);
+  const mediaPath = '/api/public/media';
+  const uploadPath = '/fixture-upload';
+  const statusPath = `${mediaPath}/${mediaId}`;
+  let url: string;
+  let issued = false;
+  let uploads = 0;
+  let updates = 0;
+  let reported = false;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const path = req.url ?? '';
-    requests.push({ path, body: Buffer.concat(chunks).toString() });
+    const body = Buffer.concat(chunks).toString();
+    requests.push({ path, method: req.method, body });
     res.setHeader('content-type', 'application/json');
-    res.end(path === '/api/public/media' ? '{"mediaId":"fixture","uploadUrl":null}' : '{}');
+    if (path === mediaPath && req.method === 'POST') {
+      const issue = !issued && body.includes(hash);
+      if (issue) issued = true;
+      const uploadUrl = issue ? `${url}${uploadPath}` : null;
+      res.end(JSON.stringify({ mediaId, uploadUrl }));
+      return;
+    }
+    if (path === uploadPath && req.method === 'PUT') {
+      res.statusCode = ++uploads === 1 ? 503 : 200;
+      res.end();
+      return;
+    }
+    if (path === statusPath && req.method === 'PATCH') {
+      res.statusCode = ++updates === 1 ? 503 : 204;
+      reported ||= res.statusCode === 204 && body.includes('"uploadHttpStatus":200');
+      res.end();
+      return;
+    }
+    res.end('{}');
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -46,9 +76,10 @@ it('withholds protected SDK trace and media requests without blocking ordinary r
   try {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+    url = `http://127.0.0.1:${address.port}`;
     process.env = {
       ...Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('LANGFUSE_'))),
-      LANGFUSE_BASE_URL: `http://127.0.0.1:${address.port}`,
+      LANGFUSE_BASE_URL: url,
       LANGFUSE_PUBLIC_KEY: 'fixture-public',
       LANGFUSE_SECRET_KEY: 'fixture-secret',
       LANGFUSE_FLUSH_INTERVAL: '0.05',
@@ -61,20 +92,24 @@ it('withholds protected SDK trace and media requests without blocking ordinary r
       imageOutputType: 'png',
     };
     const audit: AppConfig = { ...ordinary, filters: { messages: { pii: { action: 'audit' } } } };
-    await Promise.all([execute(audit, 'withheld-canary'), execute(ordinary, 'ordinary-canary')]);
-    const deadline = Date.now() + 5_000;
+    await Promise.all([execute(audit, 'withheld-canary'), execute(ordinary, marker)]);
+    const deadline = Date.now() + 10_000;
     while (
-      !requests.some(
-        ({ path, body }) => path.endsWith('/traces') && body.includes('ordinary-canary'),
-      ) ||
-      !requests.some(({ path }) => path === '/api/public/media')
+      !requests.some(({ path, body }) => path.endsWith('/traces') && body.includes(marker)) ||
+      !reported
     ) {
-      if (Date.now() >= deadline) throw new Error('Expected ordinary SDK trace and media requests');
+      if (Date.now() >= deadline)
+        throw new Error('Expected ordinary SDK trace and successful media status');
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    const media = requests.filter(({ path }) => path === '/api/public/media');
-    expect(media.some(({ body }) => body.includes(mediaHash('ordinary-canary')))).toBe(true);
+    const media = requests.filter(({ path }) => path === mediaPath);
+    expect(media.some(({ body }) => body.includes(hash))).toBe(true);
     expect(media.some(({ body }) => body.includes(mediaHash('withheld-canary')))).toBe(false);
+    expect(uploads).toBe(2);
+    expect(updates).toBe(2);
+    expect(requests.filter(({ path }) => path === uploadPath)).toEqual(
+      expect.arrayContaining([{ path: uploadPath, method: 'PUT', body: marker }]),
+    );
     expect(requests.every(({ body }) => !body.includes('withheld-canary'))).toBe(true);
   } finally {
     process.env = env;
