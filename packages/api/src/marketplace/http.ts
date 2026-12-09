@@ -1,0 +1,45 @@
+import {
+  isMarketplaceEnabled,
+  ListingErrorCodes,
+  ListingCursorErrorCodes,
+} from 'librechat-data-provider';
+import type { NextFunction, Request, Response } from 'express';
+
+/** The caller as the marketplace routes read it from `req.user`. */
+export interface MarketplaceUser {
+  id: string;
+  role: string;
+  tenantId?: string;
+  idOnTheSource?: string | null;
+}
+
+/** A request after authentication and the app config middleware. */
+export type MarketplaceRequest = Request & {
+  user?: MarketplaceUser;
+  config?: { config?: { marketplace?: { enabled?: boolean } } };
+};
+
+/** The status each stable marketplace code answers with. Unlisted codes answer 400. */
+const STATUS: Record<string, number> = {
+  [ListingErrorCodes.NOT_FOUND]: 404,
+  [ListingErrorCodes.DISABLED]: 404,
+  [ListingErrorCodes.FORBIDDEN]: 403,
+  [ListingCursorErrorCodes.ORDERING_MISMATCH]: 409,
+  [ListingCursorErrorCodes.INVALID]: 400,
+};
+
+/** Sends a failure as its status and `{ code }`; never an error message. */
+export function sendFailure(res: Response, code: string): Response {
+  return res.status(STATUS[code] ?? 400).json({ code });
+}
+
+/**
+ * Every marketplace route answers 404 `LISTING_DISABLED` unless `marketplace.enabled` is true in
+ * the resolved config. Mount it before any other check so a disabled marketplace reveals nothing.
+ */
+export function requireMarketplaceEnabled(req: Request, res: Response, next: NextFunction): void {
+  if (isMarketplaceEnabled((req as MarketplaceRequest).config?.config)) {
+    return next();
+  }
+  sendFailure(res, ListingErrorCodes.DISABLED);
+}

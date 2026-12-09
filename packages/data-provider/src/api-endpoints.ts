@@ -1,5 +1,6 @@
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
+import type * as l from './marketplaceRead';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -316,6 +317,21 @@ export const importConversation = () => `${conversationsRoot}/import`;
 export const forkConversation = () => `${conversationsRoot}/fork`;
 
 export const duplicateConversation = () => `${conversationsRoot}/duplicate`;
+
+export const listingsRoot = `${BASE_URL}/api/marketplace/listings`;
+
+export const listings = (params: l.TListingListParams = {}) => {
+  const { shared, mine, ...rest } = params;
+  return `${listingsRoot}${buildQuery({
+    ...rest,
+    shared: shared ? 'true' : undefined,
+    mine: mine ? 'true' : undefined,
+  })}`;
+};
+
+export const listingBySlug = (slug: string) => `${listingsRoot}/${encodeURIComponent(slug)}`;
+
+export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
 
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
