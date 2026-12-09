@@ -7,17 +7,20 @@ const endpoint = EModelEndpoint.agents;
 export async function cycle(): Promise<string> {
   const transport = createChatBackend({
     baseUrl: `${window.location.origin}/deployment/`,
-    headers: () => ({ Authorization: 'Bearer fixture-token' }),
+    headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
+    extendPayload: () => ({ context: { source: 'fixture' }, text: 'must not override' }),
   });
-  const [history, agents, messages] = await Promise.all([
+  const [history, agents, messages, models] = await Promise.all([
     transport.listConversations(),
     transport.listAgents(),
     transport.loadMessages(chatId),
+    transport.listModels(endpoint),
   ]);
   if (
     history.conversations[0]?.conversationId !== chatId ||
     agents.data[0]?.id !== 'fixture-agent' ||
-    messages[0]?.text !== 'Prior reply'
+    messages[0]?.text !== 'Prior reply' ||
+    models.agents?.[0] !== 'fixture-model'
   ) {
     throw new Error('Session data missing');
   }

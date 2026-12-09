@@ -1,3 +1,4 @@
+import { EModelEndpoint } from 'librechat-data-provider';
 import { createChatBackend } from '../transport';
 
 it('classifies a failed network request without masking HTTP errors', async () => {
@@ -42,4 +43,43 @@ it('reads the session through the configured backend with fresh auth and encoded
     'https://example.test/deployment/api/messages/id%2Fslash',
     expect.objectContaining({ signal }),
   );
+});
+
+it('reuses one extended body across retries but reads request headers again', async () => {
+  jest.useFakeTimers();
+  try {
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    fetch.mockRejectedValueOnce(new TypeError('offline'));
+    fetch.mockResolvedValueOnce(Response.json({ error: 'denied' }, { status: 403 }));
+    const extendPayload = jest.fn(() => ({ context: 'extra', text: 'override' }));
+    let attempt = 0;
+    const backend = createChatBackend({
+      baseUrl: 'https://example.test',
+      headers: () => ({ 'X-Attempt': String(++attempt) }),
+      extendPayload,
+    });
+    const sent = backend.sendMessages({
+      chatId: 'chat',
+      trigger: 'submit-message',
+      payload: {
+        endpoint: EModelEndpoint.agents,
+        text: 'original',
+        conversationId: 'chat',
+        isContinued: false,
+        isTemporary: false,
+      },
+    });
+    const rejected = expect(sent).rejects.toMatchObject({ response: { status: 403 } });
+    await jest.runAllTimersAsync();
+    await rejected;
+    expect(extendPayload).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1]?.body).toBe(fetch.mock.calls[1][1]?.body);
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toMatchObject({
+      context: 'extra',
+      text: 'original',
+    });
+    expect(fetch.mock.calls[1][1]?.headers).toMatchObject({ 'X-Attempt': '2' });
+  } finally {
+    jest.useRealTimers();
+  }
 });

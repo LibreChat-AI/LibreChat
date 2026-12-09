@@ -508,12 +508,12 @@ import '@librechat/chat/standalone.css';
 
 ### Supported public API
 
-| Entry                            | Supported exports                                        |
-| -------------------------------- | -------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions` |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`                              |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                              |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                      |
+| Entry                            | Supported exports                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------ |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                   |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatRenderers`, `ChatToolCardProps`, `ChatResourceCardProps` |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                        |
 
 Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
 and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
@@ -533,6 +533,17 @@ for generation start, SSE, status, resume, and abort. Pass the server URL, inclu
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
 another origin must allow these requests and headers from the host origin.
 
+### Host integration
+
+- `headers` runs on every request, including stream attachments and retries. Return the current
+  bearer token and any additional headers the server accepts.
+- `extendPayload` adds JSON fields to each generation start. Existing send fields win, and retries
+  reuse the same body. It does not extend status, abort, or history requests.
+- `ChatRoot.renderers` accepts React components keyed by exact tool name or recognized UI-resource
+  URI. Registrations are local to that root. They render backend data and do not execute tools.
+- `ChatRoot.theme` maps the host's appearance to LibreChat theme roles. `ChatRoot.queryClient`
+  optionally accepts a React Query v4 client; otherwise the root uses a private cache.
+
 ### Full chat migration
 
 - **Session and requests:** wire the package's authenticated reads into a standalone session, and move the
@@ -546,5 +557,5 @@ another origin must allow these requests and headers from the host origin.
   file previews, tool-result hydration, approvals and supported result cards. Use the same event
   applier in both surfaces. The host does not register or run tools.
 
-The full embed will take only a backend URL, a request header hook, and theme mapping. The
-low-level components above are not a substitute for that surface.
+The full embed will use these host integration points. The low-level components above are not
+a substitute for that surface.

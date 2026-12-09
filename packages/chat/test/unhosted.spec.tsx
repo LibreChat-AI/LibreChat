@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { getDefaultStore } from 'jotai';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { Tools, EModelEndpoint } from 'librechat-data-provider';
 import { act, render, screen } from '@testing-library/react';
 import { ContentParts, ContentRow } from '@librechat/chat/components';
 import type {
@@ -24,6 +24,7 @@ import {
   createMessagePartsHost,
   MessagePartsHostProvider,
 } from '@librechat/chat/react';
+import { createRendererHost } from '../src/components/pane/renderers';
 import { initEnglish } from '../src/__fixtures__/i18n';
 
 /**
@@ -289,4 +290,42 @@ describe('a host built from a few members', () => {
     render(<Clock />);
     expect(screen.getByText('undefined')).toBeInTheDocument();
   });
+});
+
+it('renders registered tool and resource cards without replacing the built-in transcript', async () => {
+  const host = createRendererHost({
+    tools: { lookup_records: ({ toolCall }) => <div>Custom: {toolCall.output}</div> },
+    resources: { 'ui://records': ({ resource }) => <div>Custom resource: {resource.uri}</div> },
+  });
+  const app: TAttachment = {
+    type: Tools.ui_resources,
+    messageId: 'reply-1',
+    conversationId: 'convo-1',
+    toolCallId: 'lookup-1',
+    ui_resources: [
+      {
+        resourceId: 'records',
+        uri: 'ui://records',
+        mimeType: 'text/html;profile=mcp-app',
+        toolName: 'lookup_records',
+        serverName: 'fixture',
+        text: '',
+      },
+    ],
+  };
+  render(
+    <MessagePartsHostProvider host={host}>
+      {host.renderContentParts?.({
+        content,
+        attachments: [...attachments, app],
+        messageId: 'reply-1',
+        conversationId: 'convo-1',
+        isSubmitting: false,
+        showThinking: false,
+      })}
+    </MessagePartsHostProvider>,
+  );
+  expect(await screen.findByText('Custom: Found 3 records')).toBeInTheDocument();
+  expect(screen.getByText('Custom resource: ui://records')).toBeInTheDocument();
+  expect(screen.getByText('cheaper')).toBeInTheDocument();
 });

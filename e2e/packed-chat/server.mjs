@@ -22,7 +22,11 @@ async function body(req) {
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
   if (!url.pathname.startsWith(`${api}/`)) return next();
-  if (req.headers.authorization !== 'Bearer fixture-token') return json(res, 401, {});
+  if (
+    req.headers.authorization !== 'Bearer fixture-token' ||
+    req.headers['x-tenant'] !== 'fixture-tenant'
+  )
+    return json(res, 401, {});
   if (req.headers['x-librechat-generation-protocol'] !== '2') return json(res, 400, {});
   if (req.method === 'GET' && url.pathname === `${api}/convos`) {
     return json(res, 200, { conversations: [{ conversationId: id }], nextCursor: null });
@@ -37,9 +41,21 @@ async function handle(req, res, next) {
   if (req.method === 'GET' && url.pathname === `${api}/messages/${id}`) {
     return json(res, 200, [{ messageId: 'prior-message', text: 'Prior reply' }]);
   }
+  if (
+    req.method === 'GET' &&
+    url.pathname === `${api}/models` &&
+    url.searchParams.get('endpoint') === 'agents'
+  ) {
+    return json(res, 200, { agents: ['fixture-model'] });
+  }
   if (req.method === 'POST' && url.pathname === `${base}/agents`) {
     const payload = await body(req);
-    if (payload.text !== 'Hello' || payload.conversationId !== id) return json(res, 400, {});
+    if (
+      payload.text !== 'Hello' ||
+      payload.conversationId !== id ||
+      payload.context?.source !== 'fixture'
+    )
+      return json(res, 400, {});
     active = true;
     statusRead = false;
     streamed = false;
