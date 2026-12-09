@@ -1732,6 +1732,21 @@ export function createRolePermissionsUpdateHandler(
         ...(guarded ? { expected } : {}),
       });
       if (!updatedRole) {
+        /** The lookups already landed; record them even though the scope write did not. */
+        const lookupChanges = lookups
+          ? diffRolePermissions(
+              { [PermissionTypes.PEOPLE_PICKER]: currentLookups },
+              { [PermissionTypes.PEOPLE_PICKER]: { ...currentLookups, ...lookups } },
+            )
+          : [];
+        if (lookupChanges.length > 0) {
+          await emitAudit(req, {
+            action: 'role.permissions_updated',
+            severity: 'warning',
+            target: roleTarget(roleName),
+            metadata: { changes: lookupChanges.join(', '), changeCount: lookupChanges.length },
+          });
+        }
         /** A guarded write that matched nothing lost a race with another sharing change. */
         if (guarded && (await getRoleByName(roleName))) {
           return res.status(409).send({
