@@ -237,7 +237,7 @@ export interface ResponseStorage {
   ): Promise<StoredResponseRecord | null>;
 }
 
-const active = ['queued', 'in_progress', 'requires_action'];
+const active: StoredResponseRecord['status'][] = ['queued', 'in_progress', 'requires_action'];
 
 export function sameResponseTerminalReceipt(
   a: ResponseTerminalReceipt,
@@ -295,9 +295,12 @@ function terminalFilter(prefix: string, receipt: ResponseTerminalReceipt): Recor
 function terminalProviderFilter(receipt: ResponseTerminalReceipt) {
   return {
     $or: [
-      { 'resume.state': 'admitted', 'resume.providerExecutionId': receipt.providerExecutionId },
       {
-        'resume.state': { $ne: 'admitted' },
+        'resume.state': 'admitted' as const,
+        'resume.providerExecutionId': receipt.providerExecutionId,
+      },
+      {
+        'resume.state': { $ne: 'admitted' as const },
         'review.providerExecutionId': receipt.providerExecutionId,
       },
       { review: { $exists: false }, resume: { $exists: false } },
@@ -360,7 +363,11 @@ export function createResponseStorage(
         const scopes = createResponseScopeModel(mongoose);
         for (const key of keys) {
           const touched = await scopes.updateOne(
-            { _id: key, closed: false, $and: [activeExpirationFilter()] },
+            {
+              _id: key,
+              closed: false,
+              $and: [activeExpirationFilter<{ _id: string; expiredAt?: Date }>()],
+            },
             { $inc: { revision: 1 } },
             { session },
           );
@@ -578,7 +585,7 @@ export function createResponseStorage(
         sourceKeyId: guard.execution.sourceKeyId ?? { $exists: false },
         conversationId: guard.execution.conversationId,
         ...responseReviewFilter(review),
-        status: 'requires_action',
+        status: 'requires_action' as const,
         resume: { $exists: false },
         pendingTerminal: { $exists: false },
         preparedTerminal: { $exists: false },

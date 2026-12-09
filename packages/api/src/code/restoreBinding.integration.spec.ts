@@ -624,7 +624,7 @@ describe('opt-in managed restore binding', () => {
         endpoint: 'agents',
         codeEnvironmentMode: 'attached',
         codeWorkspaces: [selection],
-        codeEnvironmentRevision: execution.expected.revision,
+        codeEnvironmentRevision: execution.expected.revision as number,
       });
       await expect(peer.claimRun(execution)).resolves.toBeNull();
       await expect(peer.reserve(request)).resolves.toBeNull();

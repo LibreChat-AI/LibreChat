@@ -461,7 +461,7 @@ describe('One-hour cache write parity', () => {
     const [bulkBalance, legacyBalance] = (await Promise.all([
       Balance.findOne({ user: bulkUser }).lean(),
       Balance.findOne({ user: legacyUser }).lean(),
-    ])) as Record<string, number>[];
+    ])) as unknown as Record<string, number>[];
     expect(bulkBalance.tokenCredits).toBeCloseTo(legacyBalance.tokenCredits);
   });
 });

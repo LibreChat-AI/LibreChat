@@ -1969,7 +1969,7 @@ export function createSkillMethods(
         const intentFilter = row.cleanupHoldOwner
           ? {
               fileId: previous.file_id,
-              state: 'committed',
+              state: 'committed' as const,
               cleanedAt: { $exists: false },
               claimOwner: { $exists: false },
               $or: [

@@ -974,7 +974,7 @@ describe('Message Operations', () => {
         const query = original(...args);
         const execute = query.exec.bind(query);
         query.exec = async () => {
-          if (inject && (args[0] as Record<string, unknown>)?.__v != null) {
+          if (inject && (args[0] as unknown as Record<string, unknown>)?.__v != null) {
             inject = false;
             await updateToolCallResult({
               userId: 'user123',
@@ -4949,7 +4949,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
           updatedAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
-          subagentTask: { attemptKey: taskId, status: 'completed' },
+          subagentTask: { attemptKey: taskId, status: 'completed' as const },
         })),
         ...Array.from({ length: 9 }, (_, index) => ({
           user: 'user123',
@@ -4958,7 +4958,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
           updatedAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
-          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' },
+          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' as const },
         })),
       ]);
 
@@ -5713,7 +5713,7 @@ describe('Message Operations', () => {
       if (messages.length > pageSize) {
         messages.pop(); // Remove extra item used to detect next page
         // Create cursor from the last RETURNED item (not the popped one)
-        nextCursor = (messages[messages.length - 1] as Record<string, unknown>)[
+        nextCursor = (messages[messages.length - 1] as unknown as Record<string, unknown>)[
           sortField
         ] as string;
       }

@@ -394,7 +394,7 @@ export function createTransactionMethods(
     try {
       const Balance = mongoose.models.Balance as Model<IBalance>;
       await Balance.updateOne(
-        { _id: balanceId, 'pendingRefill.transactionId': transactionId },
+        { _id: balanceId as Types.ObjectId, 'pendingRefill.transactionId': transactionId },
         { $unset: { pendingRefill: 1 } },
       );
       return true;

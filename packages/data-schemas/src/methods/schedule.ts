@@ -411,7 +411,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   });
 
   // Keep the explicit tenant predicate even when the tenant plugin injects its own.
-  const fixedDelivery = (ref: FixedDelivery): QueryFilter<IScheduleRun> => {
+  const fixedDelivery = (ref: FixedDelivery) => {
     const { fixedScheduleTarget: _target, ...identity } = fixedRun(ref);
     return { $and: [{ ...identity, deliveryKey: ref.deliveryKey }], kind: null };
   };
@@ -487,11 +487,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return admitted.acknowledged && admitted.modifiedCount === 1;
   }
 
-  const declinedHold = (ref: FixedDelivery): QueryFilter<IScheduleRun> => ({
+  const declinedHold = (ref: FixedDelivery) => ({
     ...fixedDelivery(ref),
-    status: 'interrupted',
+    status: 'interrupted' as const,
     jobCreatedAt: null,
-    fixedScheduleAdmission: 'never_started',
+    fixedScheduleAdmission: 'never_started' as const,
     fixedScheduleTarget: ref.conversationId,
     fixedScheduleCancelledTarget: ref.conversationId,
   });
@@ -580,7 +580,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       return false;
     const scope = fixedDelivery(ref);
     const target = { ...scope, fixedScheduleTarget: ref.conversationId };
-    const started = { ...target, status: 'started', jobCreatedAt: null };
+    const started = { ...target, status: 'started' as const, jobCreatedAt: null };
     const pending = await ScheduleRun().updateOne(
       { ...started, fixedScheduleAdmission: 'pending' },
       withoutFixedHold(ref),
@@ -589,7 +589,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     if (!pending.acknowledged) return false;
     if (pending.modifiedCount === 1) return true;
 
-    const cancelled = {
+    const cancelled: QueryFilter<IScheduleRun> = {
       ...scope,
       status: 'started',
       fixedScheduleAdmission: 'never_started',
@@ -682,7 +682,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   const registeredJob = (ref: FixedDelivery) => ({
     ...fixedDelivery(ref),
     fixedScheduleTarget: ref.conversationId,
-    fixedScheduleAdmission: 'admitted',
+    fixedScheduleAdmission: 'admitted' as const,
   });
   const fixedStream = (ref: ScheduleHoldRef) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
 
@@ -713,7 +713,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const Message = mongoose.models.Message as Model<IMessage>;
     const anchor = await Message.findOne({
       ...fixedAnchor(scope),
-      messageId: { $type: 'string', $nin: ['', Constants.NO_PARENT] },
+      messageId: { $type: 'string', $nin: ['', Constants.NO_PARENT as Constants.NO_PARENT] },
     })
       .sort({ createdAt: -1, _id: -1 })
       .select('messageId -_id')
@@ -1048,11 +1048,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.modifiedCount === 1 ? attempt : false;
   }
 
-  const fixedStop = (ref: FixedScheduleStop): QueryFilter<IScheduleRun> => ({
+  const fixedStop = (ref: FixedScheduleStop) => ({
     $and: [fixedRun(ref)],
     jobCreatedAt: new Date(ref.createdAt),
-    fixedScheduleAdmission: 'admitted',
-    abortSource: 'stop',
+    fixedScheduleAdmission: 'admitted' as const,
+    abortSource: 'stop' as const,
     fixedStopAttempt: ref.attempt,
   });
 
@@ -1095,8 +1095,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       $and: [fixedRun(ref)],
       ...privateJob(ref),
       jobCreatedAt: new Date(ref.createdAt),
-      fixedScheduleAdmission: 'admitted',
-      abortSource: 'stop',
+      fixedScheduleAdmission: 'admitted' as const,
+      abortSource: 'stop' as const,
       abortPersistedAt: null,
       fixedStopExecution: ref.providerExecutionId,
     };
@@ -1235,7 +1235,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       ...(privateDrain ? privateJob(privateDrain) : { fixedJob: null }),
       ...scope,
       jobCreatedAt: new Date(ref.createdAt),
-      fixedScheduleAdmission: 'admitted',
+      fixedScheduleAdmission: 'admitted' as const,
       ...(liveProof
         ? { $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: ref.providerExecutionId }] }
         : { fixedDrainExecution: ref.providerExecutionId }),
@@ -1445,7 +1445,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     )
       throw new Error('Consent continuity is limited to activation state');
     await hold(userId, update.file_ids);
-    const filter = {
+    const filter: QueryFilter<ISchedule> = {
       id,
       user: userId,
       deleting: { $ne: true },

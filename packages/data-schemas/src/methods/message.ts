@@ -2005,7 +2005,7 @@ export function createMessageMethods(
       for (const op of guarded) {
         const { filter, update } = op.updateOne;
         const { user, conversationId } = filter;
-        await writeMessage(filter, update.$set, {
+        await writeMessage(filter as QueryFilter<IMessage>, update.$set, {
           claimWrite:
             claim && typeof user === 'string' && typeof conversationId === 'string'
               ? () =>

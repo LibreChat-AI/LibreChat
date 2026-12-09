@@ -1,5 +1,5 @@
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
-import mongoose, { type QueryFilter } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { EModelEndpoint, RetentionMode, UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type {
@@ -9,6 +9,7 @@ import type {
   UpdateFilter,
   UpdateResult,
 } from 'mongodb';
+import type { QueryFilter, UpdateQuery, QueryOptions } from 'mongoose';
 import type {
   IAgentEventActorReconciliation,
   IAgentEventActorSuspensionEvidence,
@@ -875,7 +876,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Date And Time Test',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: anchor,
           updatedAt: anchor,
@@ -915,7 +916,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Already filed away',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -946,7 +947,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Plain operators only',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: original,
           updatedAt: original,
@@ -1002,7 +1003,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Split archive',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1060,7 +1061,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Perpetually split',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1112,7 +1113,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Archive race',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1199,7 +1200,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'To restore',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: true,
           archivedAt: original,
           createdAt: original,
@@ -1237,7 +1238,7 @@ describe('Conversation Operations', () => {
             user: 'user123',
             title: id,
             endpoint: EModelEndpoint.openAI,
-            expiredAt: null,
+            expiredAt: null as unknown as Date,
             isArchived: false,
             chatProjectId: String(project._id),
             createdAt: when,
@@ -1278,7 +1279,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'legacy chat with no isTemporary',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: anchor,
           updatedAt: anchor,
@@ -1327,7 +1328,7 @@ describe('Conversation Operations', () => {
           user,
           title: 'Living Room Light And Temperature',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           messages: [],
           createdAt: anchor,
@@ -2930,7 +2931,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'chat saved before the retention mode',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived,
           createdAt: anchor,
           updatedAt: anchor,
@@ -3056,7 +3057,7 @@ describe('Conversation Operations', () => {
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         updatedAt: new Date(),
       });
 
@@ -3067,7 +3068,7 @@ describe('Conversation Operations', () => {
         title: 'Legacy Null Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: null,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         updatedAt: new Date(),
         createdAt: new Date(),
       });
@@ -3135,7 +3136,7 @@ describe('Conversation Operations', () => {
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         updatedAt: new Date(),
       });
 
@@ -3146,7 +3147,7 @@ describe('Conversation Operations', () => {
         title: 'Legacy Null Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: null,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         updatedAt: new Date(),
         createdAt: new Date(),
       });
@@ -3265,7 +3266,7 @@ describe('Conversation Operations', () => {
           parentMessageId: messageId,
           parentToolCallId: 'tool-1',
           subagentType: 'agent-child',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -3395,7 +3396,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'parent-tool-call',
           subagentType: 'child-agent',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -3475,7 +3476,7 @@ describe('Conversation Operations', () => {
       await Conversation.create({
         conversationId: mockConversationData.conversationId,
         user: 'user123',
-        title: null,
+        title: null as unknown as string,
         endpoint: EModelEndpoint.openAI,
       });
 
@@ -4468,7 +4469,7 @@ describe('Conversation Operations', () => {
                   parentMessageId: `message-${depth}`,
                   parentToolCallId: `call-${depth}`,
                   subagentType: 'agent-child',
-                  subagentKind: 'agent',
+                  subagentKind: 'agent' as const,
                   depth,
                 },
               }),
@@ -4566,7 +4567,7 @@ describe('Conversation Operations', () => {
         parentMessageId: `message-${depth}`,
         parentToolCallId: `tool-${depth}`,
         subagentType: 'agent-child',
-        subagentKind: 'agent',
+        subagentKind: 'agent' as const,
         depth,
       });
       await Conversation.create([
@@ -4638,13 +4639,15 @@ describe('Conversation Operations', () => {
             parentMessageId: 'message-1',
             parentToolCallId: 'tool-1',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
       ]);
       const realFind = Conversation.find.bind(Conversation);
-      const findSpy = jest.spyOn(Conversation, 'find').mockImplementation(((filter) => {
+      const findSpy = jest.spyOn(Conversation, 'find').mockImplementation(((
+        filter: QueryFilter<IConversation>,
+      ) => {
         if (
           filter != null &&
           Object.prototype.hasOwnProperty.call(filter, 'subagentThread.parentConversationId')
@@ -4701,7 +4704,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'message-1',
             parentToolCallId: 'tool-1',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
@@ -4939,7 +4942,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'parent-message',
             parentToolCallId: 'parent-tool-call',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
@@ -4995,11 +4998,12 @@ describe('Conversation Operations', () => {
       }));
       await Conversation.insertMany(conversations);
 
-      const distinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        Conversation.distinct(field, filter);
       const distinctFilters: ArchiveDistinctFilter[] = [];
       const distinctSpy = jest.spyOn(Conversation, 'distinct').mockImplementation(((
-        field,
-        filter,
+        field: string,
+        filter?: QueryFilter<IConversation>,
       ) => {
         distinctFilters.push((filter ?? {}) as ArchiveDistinctFilter);
         return distinct(field, filter);
@@ -5036,11 +5040,20 @@ describe('Conversation Operations', () => {
 
       /** The chats carry no project when the sweep captures them, so the destination is
        * reachable only through the marker: nothing in the loop ever saw it. */
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         const result = await updateMany(filter, update, options);
         await Conversation.updateMany(
@@ -5054,13 +5067,15 @@ describe('Conversation Operations', () => {
         });
         return result;
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        Conversation.distinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         await expect(archiveAllConvos('user123')).rejects.toThrow('project discovery failed');
@@ -5260,11 +5275,20 @@ describe('Conversation Operations', () => {
         endpoint: EModelEndpoint.openAI,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.create({
           conversationId: concurrentConversationId,
@@ -5310,11 +5334,20 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5330,11 +5363,13 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        Conversation.distinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('transient project discovery failure'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         const result = await archiveAllConvos('user123');
@@ -5364,11 +5399,20 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5384,13 +5428,15 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        Conversation.distinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         await expect(archiveAllConvos('user123')).rejects.toThrow('project discovery failed');
@@ -5421,11 +5467,20 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5469,11 +5524,23 @@ describe('Conversation Operations', () => {
         lastConversationId: conversations[conversations.length - 1].conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest
         .spyOn(Conversation, 'updateMany')
-        .mockImplementationOnce(((...args) =>
-          updateMany(...args)) as typeof Conversation.updateMany)
+        .mockImplementationOnce(((
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => updateMany(filter, update, options)) as typeof Conversation.updateMany)
         .mockImplementationOnce(() => {
           throw new Error('later batch update failed');
         });
@@ -5511,11 +5578,20 @@ describe('Conversation Operations', () => {
       /** The chat carries no project when the sweep captures it and the write never
        * reports a modified count, so the marker is the only thing left that knows the
        * archive happened at all. */
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
+      ) =>
+        Conversation.updateMany(
+          filter,
+          update,
+          options as mongoose.MongooseUpdateQueryOptions<IConversation>,
+        );
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
         /** Annotated because a mock that only ever throws infers `Promise<never>`, which
          * the cast back to the real signature rejects. */
       ): Promise<UpdateResult> => {
@@ -5557,7 +5633,7 @@ describe('Conversation Operations', () => {
         title: 'legacy chat with no isTemporary',
         endpoint: EModelEndpoint.openAI,
         chatProjectId: projectId,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: false,
         createdAt: anchor,
         updatedAt: anchor,
@@ -5575,7 +5651,11 @@ describe('Conversation Operations', () => {
       const findOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
       const findOneAndUpdateSpy = jest
         .spyOn(Conversation, 'findOneAndUpdate')
-        .mockImplementationOnce((async (filter, update, options) => {
+        .mockImplementationOnce((async (
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => {
           const result = await findOneAndUpdate(filter, update, options);
           await archiveAllConvos('user123');
           return result;
@@ -5610,7 +5690,7 @@ describe('Conversation Operations', () => {
         title: 'chat being saved',
         endpoint: EModelEndpoint.openAI,
         chatProjectId: projectId,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: false,
         createdAt: anchor,
         updatedAt: anchor,
@@ -5626,12 +5706,16 @@ describe('Conversation Operations', () => {
        * that write cannot cover. */
       const updateOne = ChatProject.updateOne.bind(ChatProject);
       const updateOneSpy = jest.spyOn(ChatProject, 'updateOne').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await archiveAllConvos('user123');
-        return await updateOne(filter, update, options);
+        return await updateOne(
+          filter as QueryFilter<IChatProject>,
+          update as UpdateQuery<IChatProject>,
+          options as mongoose.MongooseUpdateQueryOptions<IChatProject>,
+        );
       }) as typeof ChatProject.updateOne);
 
       try {
@@ -6004,7 +6088,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: `Conversation ${index}`,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: false,
         createdAt,
         updatedAt,
@@ -6085,7 +6169,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: 'Imported chat',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6120,7 +6204,7 @@ describe('Conversation Operations', () => {
           conversationId: uuidv4(),
           user: 'user123',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6130,7 +6214,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Named ${index}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: sameTime,
           updatedAt: sameTime,
@@ -6416,7 +6500,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Conversation ${String(i).padStart(3, '0')}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: i % 2 === 0,
           ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
           createdAt: new Date(base + i * 1000),
@@ -6463,7 +6547,7 @@ describe('Conversation Operations', () => {
           user: 'user123',
           title: `Conversation ${i}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           tags: i % 50 === 0 ? ['rare'] : [],
           createdAt: new Date(base + i * 1000),
@@ -6496,7 +6580,7 @@ describe('Conversation Operations', () => {
           conversationId: uuidv4(),
           user: 'user123',
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           ...(i % 2 === 0 ? {} : { isArchived: false }),
           createdAt: new Date(base + i * 1000),
           updatedAt: new Date(base + i * 1000),
@@ -6508,7 +6592,7 @@ describe('Conversation Operations', () => {
         conversationId: nullArchived,
         user: 'user123',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: null,
         createdAt: new Date(base + 500),
         updatedAt: new Date(base + 500),
@@ -6543,7 +6627,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: true,
         createdAt: updatedAt,
         updatedAt,
@@ -6668,7 +6752,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: 'created first, touched last',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: true,
         createdAt: new Date(base.getTime() - 60000),
         updatedAt: new Date(base.getTime() + 60000),
@@ -6678,7 +6762,7 @@ describe('Conversation Operations', () => {
         user: 'user123',
         title: 'created last, touched first',
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived: true,
         createdAt: new Date(base.getTime() + 60000),
         updatedAt: new Date(base.getTime() - 60000),
@@ -6723,7 +6807,7 @@ describe('Conversation Operations', () => {
         user,
         title,
         endpoint: EModelEndpoint.openAI,
-        expiredAt: null,
+        expiredAt: null as unknown as Date,
         isArchived,
         createdAt: updatedAt,
         updatedAt,
@@ -6818,7 +6902,7 @@ describe('Conversation Operations', () => {
           user,
           title: `Conversation ${index}`,
           endpoint: EModelEndpoint.openAI,
-          expiredAt: null,
+          expiredAt: null as unknown as Date,
           isArchived: false,
           createdAt: new Date(baseTime + index * 1000),
           updatedAt: new Date(baseTime + index * 1000),
@@ -6925,7 +7009,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'parent-message',
             parentToolCallId: 'parent-tool',
             subagentType: 'researcher',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
           subagentThreadLease: {
@@ -7072,7 +7156,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'parent-tool',
           subagentType: 'researcher',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -7170,7 +7254,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -7244,7 +7328,7 @@ describe('Conversation Operations', () => {
             parentToolCallId: 'event-binding',
             parentAgentId: 'agent-director',
             subagentType: 'agent-player',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         });
@@ -7615,7 +7699,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'event-binding',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActor: baseState,
@@ -7711,7 +7795,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8052,7 +8136,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8245,7 +8329,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8557,7 +8641,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8668,7 +8752,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [successor],
@@ -8730,7 +8814,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8809,7 +8893,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9215,7 +9299,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [
@@ -9273,7 +9357,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActor: { generation: 1, checkpoint },
@@ -9329,7 +9413,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [
@@ -9374,7 +9458,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9591,7 +9675,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9652,7 +9736,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9690,7 +9774,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9757,7 +9841,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'parent-tool',
           parentAgentId: 'parent-agent',
           subagentType: 'researcher',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -10208,6 +10292,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         files: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const messageFiles = await makeConvo({ title: 'message files' });
       await makeConvo({ title: 'neither' });
@@ -10234,6 +10321,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         content: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const steered = await makeConvo({ title: 'steered' });
       const textOnly = await makeConvo({ title: 'text only' });
@@ -10274,6 +10364,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         content: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const attached = await makeConvo({ title: 'attached' });
       await makeConvo({ title: 'text only' });
@@ -10297,6 +10390,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         attachments: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const generated = await makeConvo({ title: 'generated file' });
       const downloadOnly = await makeConvo({ title: 'download-only file' });
@@ -11125,7 +11221,7 @@ describe('saveConvo turning a bookmarked chat temporary', () => {
       title: 'Bookmarked before the mode',
       endpoint: EModelEndpoint.openAI,
       isArchived: false,
-      expiredAt: null,
+      expiredAt: null as unknown as Date,
       tags: ['probe-tag'],
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -11446,7 +11542,11 @@ describe('stampForcedRetention', () => {
       const originalFindOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
       const findOneAndUpdate = jest
         .spyOn(Conversation, 'findOneAndUpdate')
-        .mockImplementationOnce(((filter, update, options) => {
+        .mockImplementationOnce(((
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => {
           const query = originalFindOneAndUpdate(filter, update, options);
           const exec = query.exec.bind(query);
           /** The concurrent stamp converts the chat between this stamp's read and its write. */

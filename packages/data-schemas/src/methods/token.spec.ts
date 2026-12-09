@@ -172,7 +172,7 @@ describe('Token Methods - Detailed Tests', () => {
 
       const found = await methods.findToken({
         userId: legacyUserId.toString(),
-        email: null,
+        email: null as unknown as string,
         identifier: null,
         type: null,
       });
@@ -872,7 +872,7 @@ describe('Token Methods - Detailed Tests', () => {
 
       const result = await methods.deleteTokens({
         userId: legacyUserId.toString(),
-        email: null,
+        email: null as unknown as string,
         identifier: null,
         type: null,
       });
@@ -1280,7 +1280,7 @@ describe('Token email normalization', () => {
      *  `email === null`, so the setters must not coerce it into something else. */
     await Token.create({
       userId,
-      email: null,
+      email: null as unknown as string,
       token: 'null-email-token',
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + 3600000),

@@ -387,7 +387,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       // Let worker A wake up right after worker B elects B (before B activates consent).
       const originalUpdateOne = consents.updateOne.bind(consents);
       const secondSpy = jest.spyOn(consents, 'updateOne').mockImplementation((...args) => {
-        const filter = args[0] as Record<string, unknown>;
+        const filter = args[0] as unknown as Record<string, unknown>;
         if (filter.state === 'accepted' && 'expiresAt' in filter) {
           secondSpy.mockRestore();
           return originalUpdateOne(...args).pre(async () => {

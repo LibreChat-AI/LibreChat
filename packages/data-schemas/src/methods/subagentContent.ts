@@ -225,7 +225,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
         ...scopeFilter(scope),
         fragment: -1,
         ...(throughRevision == null ? {} : { revision: { $lte: throughRevision } }),
-        ...activeExpirationFilter(),
+        ...activeExpirationFilter<ISubagentContentChunk>(),
       })
       .sort({ revision: -1 })
       .select('revision throughSequence -_id')
@@ -247,7 +247,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
         ...scopeFilter(scope),
         fragment: -1,
         throughSequence: { $gt: afterSequence },
-        ...activeExpirationFilter(),
+        ...activeExpirationFilter<ISubagentContentChunk>(),
       })
         .sort({ throughSequence: 1 })
         .select('revision -_id')
@@ -258,7 +258,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
     const cursor = Model.find({
       ...scopeFilter(scope),
       revision: { $gte: fromRevision, $lte: throughRevision },
-      ...activeExpirationFilter(),
+      ...activeExpirationFilter<ISubagentContentChunk>(),
     })
       .sort({ revision: 1, fragment: 1 })
       .lean()

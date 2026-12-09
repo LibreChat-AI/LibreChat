@@ -2184,7 +2184,7 @@ export function createAgentQueuedTurnMethods(
     const fence = {
       ...conversationScope(input),
       _id: input.queuedTurnId,
-      status: 'claimed',
+      status: 'claimed' as const,
       claimId: requireBoundedString(input.claimId, 128),
       claimBy: requireBoundedString(input.claimBy, 256),
     };

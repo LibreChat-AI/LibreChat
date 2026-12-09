@@ -80,7 +80,7 @@ export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
   getSyncProgress(): Promise<SyncProgress>;
   processSyncBatch(
     index: Index<MeiliIndexable>,
-    documents: Array<Record<string, unknown> & { _id: mongoose.Types.ObjectId }>,
+    documents: Array<Record<string, unknown> & { _id: Types.ObjectId }>,
   ): Promise<void>;
   cleanupExcludedMeiliIndex(scope?: { user: string; conversationId: string }): Promise<void>;
   cleanupMeiliIndex(
@@ -584,7 +584,7 @@ const createMeiliMongooseModel = ({
           const documents = await this.find(query)
             .select(attributesToIndex.join(' ') + ' _meiliIndex')
             .limit(batchSize)
-            .lean<Array<Record<string, unknown> & { _id: mongoose.Types.ObjectId }>>();
+            .lean<Array<Record<string, unknown> & { _id: Types.ObjectId }>>();
 
           // Check if there are more documents to process
           if (documents.length === 0) {
@@ -623,7 +623,7 @@ const createMeiliMongooseModel = ({
     static async processSyncBatch(
       this: SchemaWithMeiliMethods,
       index: Index<MeiliIndexable>,
-      documents: Array<Record<string, unknown> & { _id: mongoose.Types.ObjectId }>,
+      documents: Array<Record<string, unknown> & { _id: Types.ObjectId }>,
     ): Promise<void> {
       if (documents.length === 0) {
         return;
@@ -894,7 +894,7 @@ const createMeiliMongooseModel = ({
           $and: [getIndexableQuery(), { [primaryKey]: { $in: ids }, user: { $nin: [null, ''] } }],
         })
           .select(primaryKey)
-          .lean<Array<Record<string, unknown> & { _id: mongoose.Types.ObjectId }>>();
+          .lean<Array<Record<string, unknown> & { _id: Types.ObjectId }>>();
         if (owned.length > 0) {
           await this.updateMany(
             { _id: { $in: owned.map((doc) => doc._id) } },

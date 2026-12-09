@@ -54,7 +54,9 @@ async function loadSettledShare<T extends { _id?: unknown; __v?: number }>(
     if (!share) {
       return null;
     }
-    const current = await SharedLink.findOne({ _id: share._id }).select('__v').lean();
+    const current = await SharedLink.findOne({ _id: share._id as Types.ObjectId })
+      .select('__v')
+      .lean();
     if (!current) {
       return null;
     }
@@ -1510,7 +1512,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             };
           }
 
-          const conversationIds = searchResults.hits.map((hit) => hit.conversationId);
+          const conversationIds = searchResults.hits.map((hit) => hit.conversationId as string);
           query['conversationId'] = { $in: conversationIds };
         } catch (searchError) {
           logger.error('[getSharedLinks] Meilisearch error', {

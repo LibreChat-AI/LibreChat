@@ -1307,7 +1307,7 @@ describe('Share Methods', () => {
           conversationId,
           user: userId,
           text: 'Example: \\ui{literal}',
-          isCreatedByUser: authorFlag,
+          isCreatedByUser: authorFlag as boolean,
           content: [
             { type: ContentTypes.TEXT, text: 'Part: \\ui{literal}' },
             {

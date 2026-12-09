@@ -33,22 +33,22 @@ const baseCapabilityValues = new Set<string>(Object.values(SystemCapabilities));
  * same-section `manage:configs:<section>` grant (manage implies read at
  * the section level too, mirroring the broad-level implication).
  */
-function getParentCapabilities(capability: string): string[] {
+function getParentCapabilities(capability: string): SystemCapability[] {
   const lastColon = capability.lastIndexOf(':');
   if (lastColon === -1) {
     return [];
   }
   const parent = capability.slice(0, lastColon);
-  const parents: string[] = [];
+  const parents: SystemCapability[] = [];
   if (baseCapabilityValues.has(parent)) {
-    parents.push(parent);
+    parents.push(parent as BaseSystemCapability);
     const implied = reverseImplications[parent as keyof typeof reverseImplications];
     if (implied) {
       parents.push(...implied);
     }
   }
   if (parent === SystemCapabilities.READ_CONFIGS) {
-    parents.push(`manage:configs:${capability.slice(lastColon + 1)}`);
+    parents.push(`manage:configs:${capability.slice(lastColon + 1)}` as SystemCapability);
   }
   return parents;
 }
@@ -287,7 +287,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
           p.principalType !== PrincipalType.PUBLIC && p.principalId != null,
       )
       .map((p) => ({
-        principalType: p.principalType,
+        principalType: p.principalType as PrincipalType,
         principalId: normalizePrincipalId(p.principalId, p.principalType as PrincipalType),
       }));
 
@@ -295,8 +295,8 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return new Set();
     }
 
-    const allCaps = new Set<string>([
-      ...capabilities,
+    const allCaps = new Set<SystemCapability>([
+      ...(capabilities as SystemCapability[]),
       ...capabilities.flatMap(
         (cap) => reverseImplications[cap as keyof typeof reverseImplications] ?? [],
       ),

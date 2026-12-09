@@ -708,7 +708,9 @@ describe('createImageAuthorizationMiddleware', () => {
           .mocked(deps.getAgent)
           .mockImplementation(async (query) =>
             query.id === 'agent_abc123' &&
-            query['avatar.filepath']?.$in?.includes(`${AGENT_PATH}?manual=true`)
+            (query['avatar.filepath'] as { $in?: string[] } | undefined)?.$in?.includes(
+              `${AGENT_PATH}?manual=true`,
+            )
               ? { _id: new Types.ObjectId(AGENT_DB_ID) }
               : null,
           );

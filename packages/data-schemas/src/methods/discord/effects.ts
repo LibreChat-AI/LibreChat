@@ -37,7 +37,11 @@ function due(now: Date) {
       { $or: [{ availableAt: null }, { availableAt: { $lte: now } }] },
       { $or: [{ ackReadyAt: null }, { ackReadyAt: { $lte: now } }] },
       {
-        $or: [{ state: { $ne: 'reply' } }, { replyReadyAt: null }, { replyReadyAt: { $lte: now } }],
+        $or: [
+          { state: { $ne: 'reply' as const } },
+          { replyReadyAt: null },
+          { replyReadyAt: { $lte: now } },
+        ],
       },
       { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
     ],

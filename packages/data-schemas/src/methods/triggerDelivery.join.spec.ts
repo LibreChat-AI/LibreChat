@@ -205,7 +205,10 @@ describe('joinAgentTriggerBatch', () => {
     reserve.mockRestore();
 
     // The selector every publisher before join-only admission uses finds nothing to publish.
-    const before = { orderingKey: 'start-11', status: { $in: ['staging', 'capability_staging'] } };
+    const before = {
+      orderingKey: 'start-11',
+      status: { $in: ['staging', 'capability_staging'] as const },
+    };
     expect(await Delivery.countDocuments(before)).toBe(0);
     expect(await Delivery.countDocuments({ orderingKey: 'start-11', status: 'joining' })).toBe(1);
 

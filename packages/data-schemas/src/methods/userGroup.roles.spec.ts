@@ -83,7 +83,7 @@ describe('Role-based Permissions Integration', () => {
         name: 'Regular User',
         email: 'user@test.com',
         provider: 'local',
-        role: null, // Explicitly set to null to override default
+        role: null as unknown as string, // Explicitly set to null to override default
       });
 
       const principals = await methods.getUserPrincipals({

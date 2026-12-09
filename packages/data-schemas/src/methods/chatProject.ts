@@ -459,7 +459,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     };
     const cap = limits?.maxProjectsPerUser;
     if (cap == null) {
-      const project = await ChatProject.create(fields);
+      const project = await ChatProject.create(fields as Partial<IChatProjectDocument>);
       return project.toObject() as IChatProject;
     }
     await ensureSlotIndex();
@@ -485,7 +485,10 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         throw projectLimitReached();
       }
       try {
-        const project = await ChatProject.create({ ...fields, slot });
+        const project = await ChatProject.create({
+          ...fields,
+          slot,
+        } as Partial<IChatProjectDocument>);
         return project.toObject() as IChatProject;
       } catch (error) {
         if (!isSlotConflict(error)) {

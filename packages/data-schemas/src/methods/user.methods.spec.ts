@@ -217,7 +217,7 @@ describe('User personalization', () => {
       User.create({
         email: 'invalid-stateful-default@example.com',
         provider: 'local',
-        personalization: { statefulCodeEnvironment: 'agent' },
+        personalization: { statefulCodeEnvironment: 'agent' as unknown as 'agent-user' },
       }),
     ).rejects.toThrow();
   });
@@ -477,7 +477,7 @@ describe('User Methods - Database Tests', () => {
         },
       );
 
-      const balance = await Balance.findOne({ user: userId });
+      const balance = await Balance.findOne({ user: userId as unknown as mongoose.Types.ObjectId });
       expect(balance).toBeDefined();
       expect(balance?.tokenCredits).toBe(1000);
       expect(balance?._id.toString()).toBe(userId.toString());
@@ -506,7 +506,9 @@ describe('User Methods - Database Tests', () => {
       expect(result.ok).toBe(true);
       const created = result.ok ? result.value : null;
       expect(created).toEqual(expect.objectContaining({ email: 'first@example.com' }));
-      const balance = await Balance.findOne({ user: created?._id });
+      const balance = await Balance.findOne({
+        user: created?._id as mongoose.Types.ObjectId | undefined,
+      });
       expect(balance?.tokenCredits).toBe(500);
     });
 
@@ -2688,7 +2690,7 @@ describe('private response cleanup before account deletion', () => {
             responseJSON: '{"output":"private reply"}',
             conversationId: 'conversation',
             parentMessageId: 'root',
-            status: 'completed',
+            status: 'completed' as const,
           }),
         ),
       ),
@@ -2718,7 +2720,12 @@ describe('private response cleanup before account deletion', () => {
     await runAsSystem(async () => {
       await model.create([
         { ...fields, tenantId: '', responseId: 'empty-tenant', requestKey: 'empty-tenant' },
-        { ...fields, tenantId: null, responseId: 'null-tenant', requestKey: 'null-tenant' },
+        {
+          ...fields,
+          tenantId: null as unknown as string,
+          responseId: 'null-tenant',
+          requestKey: 'null-tenant',
+        },
       ]);
       await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
       expect(await model.countDocuments({ userId, tenantId: { $in: [null, ''] } })).toBe(0);

@@ -1238,7 +1238,11 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
   function patchCreateIndex(handler: (build: IndexBuild) => Promise<string>): () => void {
     const prototype = mongoose.mongo.Collection.prototype;
     const createIndex = prototype.createIndex;
-    prototype.createIndex = function (this: mongoose.mongo.Collection, spec, options) {
+    prototype.createIndex = function (
+      this: mongoose.mongo.Collection,
+      spec,
+      options?: import('mongodb').CreateIndexesOptions,
+    ) {
       const indexName =
         options?.name ??
         Object.entries(spec)
@@ -1247,7 +1251,7 @@ describe('setupCheckpointIndexes on a single-index-build engine (mongodb-memory-
       return handler({
         collectionName: this.collectionName,
         indexName,
-        build: () => createIndex.call(this, spec, options),
+        build: () => createIndex.bind(this)(spec, options),
       });
     };
     return () => {

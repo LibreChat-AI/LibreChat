@@ -634,7 +634,7 @@ describe('createSetBalanceConfig', () => {
       // Create balance record with null tokenCredits
       await Balance.create({
         user: userId,
-        tokenCredits: null,
+        tokenCredits: null as unknown as number,
       });
 
       const getAppConfig = jest.fn().mockResolvedValue({

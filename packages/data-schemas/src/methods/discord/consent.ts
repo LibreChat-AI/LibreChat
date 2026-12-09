@@ -254,7 +254,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           ? accepted
           : null;
       }
-      const staged = { ...key, state: 'staged', userId: input.userId };
+      const staged = { ...key, state: 'staged' as const, userId: input.userId };
       const release = () =>
         model.updateOne(
           staged,

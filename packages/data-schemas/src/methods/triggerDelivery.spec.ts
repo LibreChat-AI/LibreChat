@@ -6970,7 +6970,11 @@ describe('background result receipt batches', () => {
     await ready('three');
     const updateMany = Delivery.updateMany.bind(Delivery);
     const partial = jest.spyOn(Delivery, 'updateMany').mockImplementationOnce((...args) => {
-      return updateMany({ ...args[0], deliveryKey: { $in: ['one', 'three'] } }, args[1], args[2]);
+      return updateMany(
+        { ...(args[0] as object), deliveryKey: { $in: ['one', 'three'] } },
+        args[1],
+        args[2],
+      );
     });
     expect(await methods.claimAgentBackgroundToolResultBatch(input('one'))).toMatchObject({
       status: 'acquired',
@@ -7573,7 +7577,7 @@ describe('background result receipt batches', () => {
           : jest.spyOn(Delivery, 'updateMany').mockImplementationOnce((...args) => {
               if (phase === 'before-copy') throw new Error('proof copy failed');
               const query = copy(
-                { ...args[0], deliveryKey: { $in: ['one', 'two'] } },
+                { ...(args[0] as object), deliveryKey: { $in: ['one', 'two'] } },
                 args[1],
                 args[2],
               );

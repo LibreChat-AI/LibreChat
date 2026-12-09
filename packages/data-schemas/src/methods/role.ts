@@ -205,7 +205,7 @@ export function createRoleMethods(
 
       for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
         // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
-        const filter = roleDocumentFilter(roleName, 'initializeRoles');
+        const filter = { name: roleName, ...tenantPartitionFilter('initializeRoles') };
         // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw read exposes the off-schema field.
         const legacyDoc = await Role.collection.findOne(filter);
         if (legacyDoc?.permissions) {

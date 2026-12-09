@@ -57,7 +57,7 @@ function buildPrincipalsQuery(
   principals: Array<{ principalType: string; principalId?: mongoose.Types.ObjectId }>,
 ) {
   return principals.map((p) => ({
-    principalType: p.principalType,
+    principalType: p.principalType as PrincipalType,
     ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),
   }));
 }
