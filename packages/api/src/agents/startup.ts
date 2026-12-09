@@ -59,12 +59,14 @@ interface AgentStartupState {
 type StartupRequest = { method: string; path: string; config?: AppConfig };
 
 const requestTelemetry = new WeakMap<object, AgentStartupState>();
-const AGENT_STARTUP_STARTED_AT = Symbol('agentStartupStartedAt');
+const ingress = new WeakMap<object, AgentStartupIngressTime>();
 const EXCLUDED_AGENT_CHAT_PATHS = new Set(['/abort', '/resume', '/steer', '/steer/cancel']);
 
 interface AgentStartupIngressTime {
   monotonic: number;
   epoch: number;
+  observing: boolean;
+  ended: boolean;
 }
 
 function isInitialAgentChatRequest(req: StartupRequest): boolean {
@@ -223,21 +225,39 @@ export function acceptAgentStartupTelemetry(req: object, streamId: string): void
   }
 }
 
-/**
- * Capture the outer request timestamp before body parsing and auth. The recorder is
- * created later, after the strict tenant policy resolves.
- */
+/** Record early outcomes without opening a span before tenant policy resolves. */
+function observeStartup(req: StartupRequest, res: Response, timing: AgentStartupIngressTime): void {
+  timing.observing = true;
+  const end = (result: AgentStartupResult): void => {
+    if (timing.ended) return;
+    timing.ended = true;
+    const state = requestTelemetry.get(req);
+    if (state?.accepted) {
+      if (result !== 'aborted') state.telemetry.mark('ack_sent');
+    } else if (state) {
+      state.telemetry.end(result);
+    } else if (isMetricsConfigured()) {
+      recordAgentStartupResult(result);
+    }
+  };
+  res.once('finish', () => end(res.statusCode >= 500 ? 'error' : 'rejected'));
+  res.once('close', () => end('aborted'));
+}
+
 export function agentStartupIngressMiddleware(
   req: StartupRequest,
   res: Response,
   next: NextFunction,
 ): void {
   if (isInitialAgentChatRequest(req)) {
-    const ingressTime: AgentStartupIngressTime = {
+    const timing = {
       monotonic: performance.now(),
       epoch: Date.now(),
+      observing: false,
+      ended: false,
     };
-    (res.locals as Record<PropertyKey, unknown>)[AGENT_STARTUP_STARTED_AT] = ingressTime;
+    ingress.set(req, timing);
+    if (isMetricsConfigured()) observeStartup(req, res, timing);
   }
   next();
 }
@@ -252,14 +272,16 @@ export function agentStartupTelemetryMiddleware(
     return;
   }
 
-  const locals = res.locals as Record<PropertyKey, unknown>;
-  const ingressTime = locals[AGENT_STARTUP_STARTED_AT] as AgentStartupIngressTime | undefined;
-  delete locals[AGENT_STARTUP_STARTED_AT];
+  const timing = ingress.get(req);
+  if (timing?.ended || res.writableEnded || res.destroyed) {
+    next();
+    return;
+  }
   const telemetry = createAgentStartupTelemetry({
     traceAllowed:
       req.config != null && (!protectsChatTelemetry(req.config) || allowsProtectedTrace()),
-    startedAt: ingressTime?.monotonic,
-    spanStartedAt: ingressTime?.epoch,
+    startedAt: timing?.monotonic,
+    spanStartedAt: timing?.epoch,
   });
   if (!telemetry) {
     next();
@@ -268,27 +290,9 @@ export function agentStartupTelemetryMiddleware(
   const state: AgentStartupState = { accepted: false, telemetry };
   requestTelemetry.set(req, state);
 
-  let responseEnded = false;
-  const endBeforeAcceptance = (result: AgentStartupResult): void => {
-    if (responseEnded) {
-      return;
-    }
-    responseEnded = true;
-    if (!state.accepted) {
-      telemetry.end(result);
-    }
-  };
-
-  res.once('finish', () => {
-    if (state.accepted) {
-      telemetry.mark('ack_sent');
-      return;
-    }
-    endBeforeAcceptance(res.statusCode >= 500 ? 'error' : 'rejected');
-  });
-  res.once('close', () => {
-    endBeforeAcceptance('aborted');
-  });
+  if (!timing?.observing) {
+    observeStartup(req, res, timing ?? { monotonic: 0, epoch: 0, observing: false, ended: false });
+  }
 
   next();
 }

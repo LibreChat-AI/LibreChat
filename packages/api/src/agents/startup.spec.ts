@@ -287,6 +287,22 @@ describe('agentStartupTelemetryMiddleware', () => {
     expect(start).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [401, 'rejected'],
+    [503, 'error'],
+  ])('records an early %s rejection once without opening a span', (status, result) => {
+    const start = mockTracer(createSpan());
+    const req = createRequest();
+    const res = createResponse(status);
+    agentStartupIngressMiddleware(req, res as Response, jest.fn());
+    res.emit('finish');
+    res.emit('close');
+    agentStartupTelemetryMiddleware(req, res as Response, jest.fn());
+    expect(recordAgentStartupResult).toHaveBeenCalledTimes(1);
+    expect(recordAgentStartupResult).toHaveBeenCalledWith(result);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it.each(['error', 'missing'])('records startup failure when strict config returns %s', (mode) => {
     const start = mockTracer(createSpan());
     const req = createRequest();
@@ -296,6 +312,7 @@ describe('agentStartupTelemetryMiddleware', () => {
     const load = protectChatTelemetry((_req, _res, done) => {
       done(mode === 'error' ? new Error('Config unavailable') : undefined);
     }, agentStartupTelemetryMiddleware);
+    agentStartupIngressMiddleware(req, res as Response, jest.fn());
     void load(req, res as Response, next);
     res.emit('finish');
     res.emit('close');
