@@ -91,4 +91,21 @@ describe('DateRangePicker', () => {
     expect(tabbable).toHaveLength(1);
     expect(tabbable[0]).toBe(day(new Date(2026, 9, 1)));
   });
+
+  it('opens on the last month that can be picked when every later day is out of reach', () => {
+    render(
+      <DateRangePicker
+        onApply={jest.fn()}
+        locale="en-US"
+        labels={labels}
+        min={new Date(2026, 4, 1)}
+        max={new Date(2026, 5, 20)}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+
+    expect(day(new Date(2026, 5, 20))).toHaveAttribute('tabindex', '0');
+    expect(screen.getByRole('button', { name: 'Previous month' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next month' })).toBeDisabled();
+  });
 });

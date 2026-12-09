@@ -60,7 +60,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
   const iconSize = size === 'default' ? 'icon' : 'icon-button-sm';
   const [pending, setPending] = React.useState<{ start?: Date; end?: Date }>(value ?? {});
   const range = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }),
+    () => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', calendar: 'gregory' }),
     [locale],
   );
   const format = (start: Date, end: Date) =>

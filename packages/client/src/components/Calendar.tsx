@@ -37,6 +37,16 @@ const inMonth = (date: Date, months: number) => {
   const last = new Date(date.getFullYear(), date.getMonth() + months + 1, 0).getDate();
   return new Date(date.getFullYear(), date.getMonth() + months, Math.min(date.getDate(), last));
 };
+/** A day held inside optional bounds. */
+const clampDay = (day: Date, min?: Date, max?: Date) => {
+  if (max && day > max) {
+    return startOfDay(max);
+  }
+  if (min && day < min) {
+    return startOfDay(min);
+  }
+  return day;
+};
 const addDays = (date: Date, days: number) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 const addMonths = (date: Date, months: number) =>
@@ -96,7 +106,8 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
   className,
 }) => {
   const today = startOfDay(new Date());
-  const anchor = value.end ?? value.start ?? today;
+  /** Opens on the picked range, or today, held inside the days that can be picked. */
+  const anchor = clampDay(value.end ?? value.start ?? today, min, max);
   const [visible, setVisible] = React.useState(() =>
     addMonths(anchor, months === 2 && inLastMonth(anchor, max) ? -1 : 0),
   );
@@ -105,15 +116,15 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
   const gridRef = React.useRef<HTMLDivElement>(null);
   const weekStart = firstWeekday(locale);
   const monthName = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }),
+    () => new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', calendar: 'gregory' }),
     [locale],
   );
   const weekdayName = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { weekday: 'narrow' }),
+    () => new Intl.DateTimeFormat(locale, { weekday: 'narrow', calendar: 'gregory' }),
     [locale],
   );
   const fullDate = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: 'full' }),
+    () => new Intl.DateTimeFormat(locale, { dateStyle: 'full', calendar: 'gregory' }),
     [locale],
   );
   const weekdays = Array.from({ length: 7 }, (_, index) =>
@@ -233,6 +244,8 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
   };
 
   const nextDisabled = max != null && addMonths(visible, months) > startOfDay(max);
+  /** No month before the first one shown holds a day on or after `min`. */
+  const previousDisabled = min != null && visible <= startOfDay(min);
 
   return (
     <div className={cn('relative select-none', className)}>
@@ -243,6 +256,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
           variant="ghost"
           size="icon-button-sm"
           aria-label={labels.previous}
+          disabled={previousDisabled}
           onClick={() => showMonth(addMonths(visible, -1))}
         >
           <ChevronLeft className="size-4" aria-hidden="true" />
