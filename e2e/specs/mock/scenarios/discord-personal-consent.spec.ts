@@ -31,25 +31,43 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
       });
     }
     if (req.method() === 'DELETE') {
-      expect(path).toBe('/api/channels/links/' + id);
+      expect(path).toBe('/api/channels/links/discord/' + id);
       expect(req.postDataJSON()).toEqual({ revision });
       state = 'revoked';
-      return route.fulfill({
-        json: { ok: true, value: { provider: 'discord', linkId: id, state } },
-      });
+      return route.fulfill({ json: { provider: 'discord', linkId: id, state, revision } });
     }
-    return route.fulfill({
-      json: [
-        {
-          provider: 'discord',
-          linkId: id,
-          revision,
-          state,
-          ...(state === 'active'
-            ? { destination: { guild: 'Example Guild', channel: 'support' } }
-            : {}),
+    const active = state === 'active' ? 1 : 0;
+    if (path.endsWith('/summary'))
+      return route.fulfill({
+        json: {
+          providers: [
+            {
+              provider: 'discord',
+              activeCount: active,
+              attentionCount: 0,
+              totalCount: 1,
+              status: active ? 'active' : 'inactive',
+            },
+          ],
         },
-      ],
+      });
+    expect(path).toBe('/api/channels/links/discord');
+    return route.fulfill({
+      json: {
+        provider: 'discord',
+        nextCursor: null,
+        items: [
+          {
+            linkId: id,
+            revision,
+            scopeType: 'channel',
+            workspaceName: 'Example Guild',
+            channelName: 'support',
+            state,
+            expiresAtMs: Date.now() + 60000,
+          },
+        ],
+      },
     });
   });
   await page.goto('/channels/link#discord.' + 'k'.repeat(43));
@@ -62,15 +80,17 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
-  const row = settings.getByRole('listitem').filter({ hasText: 'Example Guild / #support' });
-  await expect(row.getByText('Discord', { exact: true })).toBeVisible();
+  const discord = settings.getByRole('listitem').filter({ hasText: '1 connection' });
+  await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Discord connections' });
+  const row = dialog.getByRole('listitem').filter({ hasText: 'Example Guild' });
+  await expect(row.getByText('#support only')).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-personal.png' });
-  await row.getByRole('button', { name: 'Disconnect support' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Disconnect this account?' });
-  await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(
-    settings.getByRole('listitem').filter({ hasText: 'Discord' }).getByRole('status'),
-  ).toHaveText('Revoked');
+  await row.getByRole('button', { name: 'Disconnect Example Guild, #support only' }).click();
+  await row.getByRole('button', { name: /^Confirm disconnecting Example Guild/ }).click();
+  await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(discord).toBeHidden();
+  await expect(settings.getByText('0 connections')).toBeVisible();
 });

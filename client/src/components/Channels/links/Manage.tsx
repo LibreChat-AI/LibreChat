@@ -1,0 +1,320 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useQueries } from '@tanstack/react-query';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import {
+  Alert,
+  Button,
+  FilterInput,
+  OGDialog,
+  OGDialogTitle,
+  OGDialogHeader,
+  OGDialogContent,
+} from '@librechat/client';
+import type {
+  ChannelProviderSummary,
+  ChannelProviderLink,
+  ChannelLinkProvider,
+} from 'librechat-data-provider';
+import type { RefObject } from 'react';
+import { useProviderLinks, useRevokeLink, useRevokeAll, failureLabel } from './queries';
+import { ErrorCard } from '~/components/ui';
+import ProviderIcon from './ProviderIcon';
+import { useLocalize } from '~/hooks';
+import Loading from '../Loading';
+import Row from './Row';
+
+/** The filter appears only once there are more rows than fit at a glance. */
+export const FILTER_THRESHOLD = 5;
+
+interface ManageProps {
+  principalKey: string;
+  summary: ChannelProviderSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+}
+
+/** Slack rows name their agent; a name that cannot be read keeps the id, so rows stay distinct. */
+function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvider) {
+  const ids = provider === 'slack' ? [...new Set(links.flatMap((link) => link.agentId ?? []))] : [];
+  const results = useQueries({
+    queries: ids.map((id) => ({
+      queryKey: [QueryKeys.agent, id],
+      queryFn: () => dataService.getAgentById({ agent_id: id }),
+      retry: false,
+      staleTime: 5000,
+    })),
+  });
+  return new Map(ids.map((id, index) => [id, results[index]?.data?.name ?? id]));
+}
+
+export default function Manage({
+  principalKey,
+  summary,
+  open,
+  onOpenChange,
+  triggerRef,
+}: ManageProps) {
+  const localize = useLocalize();
+  const id = useId();
+  const { provider } = summary;
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const bulkRef = useRef<HTMLButtonElement | null>(null);
+  const bulkConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const bulkAsked = useRef(false);
+  /** Set when Disconnect all succeeded: its button is about to go, whatever this render shows. */
+  const bulkDone = useRef(false);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const [filter, setFilter] = useState('');
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [bulk, setBulk] = useState(false);
+  const [after, setAfter] = useState<string | null>(null);
+  /** The error count left by a failed Load more; a later refresh failure raises the count. */
+  const [nextError, setNextError] = useState<number | null>(null);
+  const links = useProviderLinks(principalKey, provider, open);
+  const revoke = useRevokeLink(principalKey, provider);
+  const revokeAll = useRevokeAll(principalKey, provider);
+  const busy = revoke.isLoading || revokeAll.isLoading;
+  const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
+  const names = useAgentNames(items, provider);
+  const slack = provider === 'slack';
+  const more = () =>
+    void links
+      .fetchNextPage()
+      .then((result) => setNextError(result.isError ? result.errorUpdateCount : null));
+  const title = localize(
+    slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
+  );
+  const bulkLabel = localize(
+    slack ? 'com_ui_channel_links_slack_revoke_all' : 'com_ui_channel_links_discord_revoke_all',
+    { count: summary.activeCount },
+  );
+
+  const label = (link: ChannelProviderLink) => {
+    if (slack) return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+    return link.workspaceName ?? localize('com_ui_channel_links_server_unavailable');
+  };
+  const scope = (link: ChannelProviderLink) => {
+    if (slack) {
+      const { workspaceName: workspace, actorHandle: actor } = link;
+      if (workspace && actor)
+        return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
+      return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));
+    }
+    if (link.scopeType === 'channel' && link.channelName)
+      return localize('com_ui_channel_links_channel_only', { 0: link.channelName });
+  };
+  const query = filter.trim().toLowerCase();
+  const visible = query
+    ? items.filter((link) =>
+        [label(link), link.workspaceName, link.channelName, link.actorHandle].some((text) =>
+          text?.toLowerCase().includes(query),
+        ),
+      )
+    : items;
+
+  /** After a revocation lands, focus the next row that can still be disconnected, else the title. */
+  useEffect(() => {
+    if (after == null) return;
+    const start = visible.findIndex((link) => link.linkId === after);
+    const next = visible
+      .slice(start + 1)
+      .map((link) => buttons.current.get(link.linkId))
+      .find((node) => node?.isConnected);
+    (next ?? headingRef.current)?.focus();
+    setAfter(null);
+  }, [after, visible]);
+
+  /** The footer confirmation takes focus, and gives it back to Disconnect all, or to the title
+   *  after a successful Disconnect all, even if the refreshed summary has not rendered yet. */
+  useEffect(() => {
+    if (bulk) bulkConfirmRef.current?.focus();
+    else if (bulkAsked.current)
+      ((bulkDone.current ? null : bulkRef.current) ?? headingRef.current)?.focus();
+    bulkAsked.current = bulk;
+    bulkDone.current = false;
+  }, [bulk]);
+
+  const error = revoke.error ?? revokeAll.error;
+  const close = (next: boolean) => {
+    // A request in flight keeps the dialog: resetting it here would re-enable stale controls.
+    if (!next && busy) return;
+    if (!next) {
+      setConfirm(null);
+      setBulk(false);
+      setFilter('');
+      revoke.reset();
+      revokeAll.reset();
+    }
+    onOpenChange(next);
+  };
+
+  return (
+    <OGDialog open={open} onOpenChange={close} triggerRef={triggerRef}>
+      <OGDialogContent
+        className="w-11/12 max-w-lg"
+        data-testid="channel-provider-links-manage"
+        showCloseButton={false}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          triggerRef.current?.focus();
+        }}
+        aria-describedby={undefined}
+        onEscapeKeyDown={(event) => {
+          if (busy) {
+            event.preventDefault();
+            return;
+          }
+          if (confirm) {
+            event.preventDefault();
+            setConfirm(null);
+          } else if (bulk) {
+            event.preventDefault();
+            setBulk(false);
+          }
+        }}
+      >
+        <OGDialogHeader className="flex-row items-center gap-3 text-start">
+          <ProviderIcon provider={provider} />
+          <OGDialogTitle ref={headingRef} tabIndex={-1}>
+            {title}
+          </OGDialogTitle>
+        </OGDialogHeader>
+        <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
+          {(items.length > FILTER_THRESHOLD || filter !== '') && (
+            <FilterInput
+              inputId={`${id}-filter`}
+              surface="dialog"
+              label={localize('com_ui_channel_links_filter')}
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          )}
+          {links.isLoading && <Loading />}
+          {links.isError && (
+            <ErrorCard
+              message={localize(failureLabel(links.error))}
+              action={{
+                label: localize('com_ui_retry'),
+                onClick: () =>
+                  links.data && nextError === links.errorUpdateCount
+                    ? more()
+                    : void links.refetch(),
+              }}
+            />
+          )}
+          {links.isSuccess && items.length === 0 && (
+            <p className="text-text-secondary text-sm">{localize('com_ui_channel_link_empty')}</p>
+          )}
+          {visible.length > 0 && (
+            <ul aria-label={title} className="flex flex-col">
+              {visible.map((link) => (
+                <Row
+                  key={link.linkId}
+                  link={link}
+                  label={label(link)}
+                  scope={scope(link) || undefined}
+                  confirming={confirm === link.linkId}
+                  busy={busy}
+                  register={(node) => {
+                    if (node) buttons.current.set(link.linkId, node);
+                    else buttons.current.delete(link.linkId);
+                  }}
+                  onAsk={() => {
+                    revoke.reset();
+                    revokeAll.reset();
+                    setBulk(false);
+                    setConfirm(link.linkId);
+                  }}
+                  onCancel={() => setConfirm(null)}
+                  onConfirm={() =>
+                    revoke.mutate(link, {
+                      onSuccess: () => {
+                        setConfirm(null);
+                        setAfter(link.linkId);
+                      },
+                      onError: () => setConfirm(null),
+                    })
+                  }
+                />
+              ))}
+            </ul>
+          )}
+          {query && items.length > 0 && visible.length === 0 && (
+            <p className="text-text-secondary text-sm">
+              {localize(
+                links.hasNextPage
+                  ? 'com_ui_channel_links_filter_loaded'
+                  : 'com_ui_no_results_found',
+              )}
+            </p>
+          )}
+          {links.hasNextPage && !links.isError && (
+            <Button
+              variant="outline"
+              className="self-center"
+              // A next page fetched during a reread would cancel it and append to stale rows.
+              disabled={links.isFetching || busy}
+              onClick={more}
+            >
+              {localize('com_ui_load_more')}
+            </Button>
+          )}
+        </div>
+        {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+          {bulk ? (
+            <div
+              role="group"
+              aria-label={bulkLabel}
+              className="me-auto flex flex-wrap items-center gap-2"
+            >
+              <span className="text-text-primary text-sm" aria-hidden="true">
+                {bulkLabel}
+              </span>
+              <Button
+                ref={bulkConfirmRef}
+                variant="destructive"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  revokeAll.mutate(summary.activeCount, {
+                    onSuccess: () => {
+                      bulkDone.current = true;
+                    },
+                    onSettled: () => setBulk(false),
+                  })
+                }
+              >
+                {localize('com_ui_confirm')}
+              </Button>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </div>
+          ) : (
+            summary.activeCount > 0 && (
+              <Button
+                ref={bulkRef}
+                variant="outline"
+                className="me-auto"
+                disabled={busy}
+                onClick={() => {
+                  revoke.reset();
+                  revokeAll.reset();
+                  setConfirm(null);
+                  setBulk(true);
+                }}
+              >
+                {localize('com_ui_channel_links_disconnect_all')}
+              </Button>
+            )
+          )}
+          <Button variant="outline" disabled={busy} onClick={() => close(false)}>
+            {localize('com_ui_close')}
+          </Button>
+        </div>
+      </OGDialogContent>
+    </OGDialog>
+  );
+}
