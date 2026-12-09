@@ -13,6 +13,7 @@ import Marketplace from '../Marketplace';
 import Detail from '../Detail';
 
 const mockToggle = jest.fn();
+let mockCanShare = false;
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -33,6 +34,7 @@ jest.mock('~/hooks', () => ({
   useDebounce: (value: unknown) => value,
   useDocumentTitle: jest.fn(),
   useAuthContext: () => ({ user: { id: 'me' } }),
+  useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
   useLocalize: () => {
     const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
     return (key: string, params: Record<string, string> = {}) =>
@@ -41,6 +43,12 @@ jest.mock('~/hooks', () => ({
         english[key] ?? key,
       );
   },
+}));
+jest.mock('../Publish', () => ({ usePublishAccess: () => ({ canShareEveryone: false }) }));
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ disabled }: { disabled?: boolean }) => (
+    <button disabled={disabled} aria-label="Share listing" />
+  ),
 }));
 jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/hooks/Skills/useSkillActiveState', () => ({
@@ -155,9 +163,10 @@ describe('Listing detail', () => {
     expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
   });
 
-  const renderDetail = (mine: boolean) => {
+  const renderDetail = (mine: boolean, state: TListingSummary['state'] = 'published') => {
+    mockCanShare = mine;
     mockService.getListing.mockResolvedValue({
-      listing: { ...listing('own', 'skill'), mine },
+      listing: { ...listing('own', 'skill'), mine, state },
       version: { version: 2, payload: {}, capabilities: [], requires: [] },
       versions: [{ version: 2 }],
     });
@@ -192,6 +201,24 @@ describe('Listing detail', () => {
 
     expect(await screen.findByText('Remove the API key')).toBeInTheDocument();
     expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
+  });
+
+  it('lets only the owner share a listing, once it is published', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([]);
+    const first = renderDetail(true, 'pending');
+    expect(await screen.findByRole('button', { name: 'Share listing' })).toBeDisabled();
+    first.unmount();
+
+    const second = renderDetail(true);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Share listing' })).toBeEnabled(),
+    );
+    second.unmount();
+
+    renderDetail(false);
+    await screen.findByText('Listing own');
+    expect(screen.queryByRole('button', { name: 'Share listing' })).not.toBeInTheDocument();
   });
 });
 

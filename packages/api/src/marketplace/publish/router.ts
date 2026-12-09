@@ -45,7 +45,16 @@ export function createMarketplacePublishRouter(deps: MarketplacePublishRouterDep
   const publishAccess: RequestHandler = (req, res, next) => {
     void checkAccess(req, res, next);
   };
-  const limit = createMarketplacePublishLimiter(deps.limiter);
+  const limiter = createMarketplacePublishLimiter(deps.limiter);
+  /** A dry run stores nothing, so previews spend their own larger budget, not the publish one. */
+  const dryLimiter = createMarketplacePublishLimiter(deps.limiter, {
+    namespace: 'marketplace_publish_dry_run_user_limiter',
+    dryRun: true,
+  });
+  const limit: RequestHandler = (req, res, next) =>
+    (req.body as { dryRun?: unknown } | undefined)?.dryRun === true
+      ? dryLimiter(req, res, next)
+      : limiter(req, res, next);
 
   const respond = async (
     req: Request,
@@ -71,6 +80,10 @@ export function createMarketplacePublishRouter(deps: MarketplacePublishRouterDep
           ...(findings ? { findings } : {}),
           ...(listingId ? { listingId } : {}),
         });
+        return;
+      }
+      if ('preview' in outcome) {
+        res.status(200).json(outcome.preview);
         return;
       }
       await emitAudit(request, {

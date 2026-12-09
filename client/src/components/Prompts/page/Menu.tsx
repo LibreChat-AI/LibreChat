@@ -5,6 +5,7 @@ import type { MenuItemProps } from '~/common/menus';
 import DeletePrompt from '~/components/Prompts/dialogs/DeletePrompt';
 import DeleteGroup from '~/components/Prompts/dialogs/DeleteGroup';
 import SharePrompt from '~/components/Prompts/dialogs/SharePrompt';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 
@@ -34,8 +35,15 @@ export default function Menu({
   const [deletingVersion, setDeletingVersion] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const versionRef = useRef<HTMLButtonElement>(null);
+  const publish = usePublishEntry({
+    kind: 'prompt',
+    sourceId: group._id,
+    name: group.name,
+    summary: group.oneliner,
+  });
 
   const items: MenuItemProps[] = [
+    ...(publish.item ? [publish.item] : []),
     {
       label: localize('com_ui_prompt_delete_version'),
       icon: <History className="text-text-secondary size-4" aria-hidden="true" />,
@@ -68,6 +76,7 @@ export default function Menu({
   return (
     <>
       {hasItems(items) && <More items={items} />}
+      {publish.dialog}
       {canDelete && (
         <>
           <DeleteGroup

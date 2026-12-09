@@ -94,16 +94,17 @@ import type {
   TTraceRecordDetail,
 } from './types/traces';
 import type {
+  TPublishListingRequest,
+  TPublishVersionRequest,
+  TPublishPreview,
+  TPublishListingResponse,
+} from './marketplace';
+import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
   DeadLetterParams,
   DeadLetterPage,
 } from './types/dead';
-import type {
-  TPublishListingRequest,
-  TPublishVersionRequest,
-  TPublishListingResponse,
-} from './marketplace';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
@@ -2872,4 +2873,16 @@ export function publishListingVersion(
   payload: TPublishVersionRequest,
 ): Promise<TPublishListingResponse> {
   return request.post(endpoints.listingVersions(listingId), payload);
+}
+
+/** Projects and scans a source without storing anything; see `dryRun` on the publish request. */
+export function previewListing(payload: TPublishListingRequest): Promise<TPublishPreview> {
+  return request.post(endpoints.listingsRoot, { ...payload, dryRun: true });
+}
+
+export function previewListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishPreview> {
+  return request.post(endpoints.listingVersions(listingId), { ...payload, dryRun: true });
 }
