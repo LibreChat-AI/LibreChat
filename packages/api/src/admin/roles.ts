@@ -1709,13 +1709,20 @@ export function createRolePermissionsUpdateHandler(
         config.permissionType === PermissionTypes.PEOPLE_PICKER
           ? undefined
           : resolved.value[PermissionTypes.PEOPLE_PICKER];
-      const currentLookups = permissions[PermissionTypes.PEOPLE_PICKER] ?? {};
+      const currentLookups = view[PermissionTypes.PEOPLE_PICKER] ?? {};
       if (lookups) {
+        /** A picker still stored at the legacy top level moves under `permissions` with its flags. */
+        const lookupSeed = permissions[PermissionTypes.PEOPLE_PICKER]
+          ? undefined
+          : booleanFlags(currentLookups);
         const withLookups = await setRolePermissions(
           roleName,
           PermissionTypes.PEOPLE_PICKER,
           lookups,
-          roleIdentity(role),
+          {
+            ...roleIdentity(role),
+            ...(lookupSeed ? { seed: lookupSeed } : {}),
+          },
         );
         if (!withLookups) {
           return res.status(404).send({ message: 'Role not found' });

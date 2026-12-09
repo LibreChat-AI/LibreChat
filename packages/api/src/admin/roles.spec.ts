@@ -3088,6 +3088,26 @@ describe('createRolePermissionsUpdateHandler', () => {
     ]);
   });
 
+  it('carries a legacy top-level picker into the lookup write', async () => {
+    const { deps, handler } = setup(
+      mockRole({
+        name: 'USER',
+        permissions: { PROMPTS: { SHARE: false, SHARE_GROUPS: false } },
+        PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: false, VIEW_ROLES: false },
+      } as unknown as Partial<IRole>),
+    );
+    const { req, res, status } = createSendReqRes({ SHARE: true, SHARE_GROUPS: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(deps.setRolePermissions.mock.calls[0][3]).toEqual(
+      expect.objectContaining({
+        seed: { VIEW_USERS: true, VIEW_GROUPS: false, VIEW_ROLES: false },
+      }),
+    );
+  });
+
   it('answers 409 when another sharing change landed between the read and the write', async () => {
     const role = mockRole({
       name: 'USER',
