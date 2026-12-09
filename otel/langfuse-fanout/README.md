@@ -260,7 +260,7 @@ Useful gateway metrics include:
 
 - `langfuse_fanout_http_requests_total`
 - `langfuse_fanout_upstream_requests_total`
-- `langfuse_fanout_trace_exports_total` (`destination`, `result`, and `tenant_id` labels)
+- `langfuse_fanout_trace_exports_total` (`destination`, `result`, and `librechat_tenant_id` labels)
 - `langfuse_fanout_media_upload_plans_created_total`
 - `langfuse_fanout_media_upload_plans_completed_total`
 - `langfuse_fanout_media_upload_plan_misses_total`
