@@ -112,10 +112,12 @@ describe('caller tool handoff through the pinned SDK', () => {
 
     for (const [index, call] of calls.entries()) {
       /* The first mark moves the rest of the turn onto a new SDK step, so only the first call
-         is announced by a run step; the others arrive as deltas. */
+         is announced by a run step and the others arrive as deltas, each continuation chunk
+         included. The fragments are spaced the way a provider writes them, not the way the
+         finished message serializes them. */
       for (const part of [
-        { id: call.id, name: call.name, args: '' },
-        { args: JSON.stringify(call.args) },
+        { id: call.id, name: call.name, args: '{"sql": ' },
+        { args: `"${call.args.sql}"}` },
       ]) {
         await sdk.handle(
           'on_chat_model_stream',
@@ -142,15 +144,20 @@ describe('caller tool handoff through the pinned SDK', () => {
         graph.invokedToolIds,
       ),
     ).not.toBe('tools');
-    expect(completed(events)).toEqual(
-      calls.map((call) =>
-        expect.objectContaining({
-          type: 'function_call',
-          call_id: call.id,
-          arguments: JSON.stringify(call.args),
-        }),
-      ),
+    const output = completed(events);
+    expect(output.map((item) => [item.type, item.call_id])).toEqual(
+      calls.map((call) => ['function_call', call.id]),
     );
+    for (const [index, call] of calls.entries()) {
+      expect(JSON.parse(output[index].arguments ?? '')).toEqual(call.args);
+      expect(
+        events
+          .filter((event) => event.type === 'response.function_call_arguments.delta')
+          .filter((event) => event.call_id === call.id)
+          .map((event) => event.delta)
+          .join(''),
+      ).toBe(output[index].arguments);
+    }
   });
 
   it('emits a deferral result for a client-first mixed batch instead of handing it off', async () => {

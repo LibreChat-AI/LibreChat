@@ -888,7 +888,7 @@ describe('tool call argument attribution', () => {
       id: 'step_2',
       delta: {
         type: 'tool_calls',
-        tool_calls: [{ id: 'call_b', name: 'submit_sql', index: 1, args: '{"sql":' }],
+        tool_calls: [{ id: 'call_b', name: 'submit_sql', index: 1, args: '{"sql": ' }],
       },
     });
     handlers.on_run_step_delta.handle('on_run_step_delta', {
