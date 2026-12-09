@@ -23,14 +23,21 @@ const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
   restore: 'com_ui_skill_revision_actor_restore',
 };
 
-/** What a revision changed: its saved body against the skill's body now. Fetched when the row
- *  opens, since the list leaves the content out. */
-function Changes({ skillId, id, body }: { skillId: string; id: string; body: string }) {
+/** The parts of a skill a restore writes back that a reader can compare as text. */
+type Content = { name: string; description: string; body: string };
+
+const text = ({ name, description, body }: Content) =>
+  `name: ${name}\ndescription: ${description}\n\n${body}`;
+
+/** What a revision changed: its saved name, description and body against the skill's now, so a
+ *  restore that would rename the skill shows it. Fetched when the row opens, since the list leaves
+ *  the content out. */
+function Changes({ skillId, id, current }: { skillId: string; id: string; current: Content }) {
   const localize = useLocalize();
   const query = useSkillRevisionQuery(skillId, id);
   const changes = useMemo(
-    () => (query.data ? diff(query.data.preImage.body, body) : null),
-    [query.data, body],
+    () => (query.data ? diff(text(query.data.preImage), text(current)) : null),
+    [query.data, current],
   );
 
   if (changes == null) {
@@ -61,7 +68,7 @@ function Changes({ skillId, id, body }: { skillId: string; id: string; body: str
  *  as it stands, shows Undo in place of Restore. */
 export default function Revision({
   skillId,
-  body,
+  current,
   when,
   revision,
   undoable,
@@ -70,8 +77,8 @@ export default function Revision({
   onDelete,
 }: {
   skillId: string;
-  /** The skill's stored body, which the revision's is compared with. */
-  body: string;
+  /** The skill as stored, which the revision is compared with. */
+  current: Content;
   /** The edit's time, written for the reader. */
   when: string;
   revision: TSkillRevisionSummary;
@@ -182,7 +189,7 @@ export default function Revision({
         </div>
         <CollapsibleContent motion="height">
           <div className="ps-11 pe-2 pt-1 pb-2">
-            <Changes skillId={skillId} id={revision._id} body={body} />
+            <Changes skillId={skillId} id={revision._id} current={current} />
           </div>
         </CollapsibleContent>
       </li>

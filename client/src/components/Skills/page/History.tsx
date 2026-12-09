@@ -37,6 +37,10 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
   const remove = useDeleteSkillRevisionMutation();
   const [deleting, setDeleting] = useState<TSkillRevisionSummary | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
+  const current = useMemo(
+    () => ({ name: skill.name, description: skill.description ?? '', body: skill.body }),
+    [skill.name, skill.description, skill.body],
+  );
   const clock = useMemo(
     () =>
       new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short', hour12 }),
@@ -117,7 +121,7 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
           <Revision
             key={revision._id}
             skillId={skill._id}
-            body={skill.body}
+            current={current}
             when={when(revision.createdAt)}
             revision={revision}
             undoable={revision._id === undoId}

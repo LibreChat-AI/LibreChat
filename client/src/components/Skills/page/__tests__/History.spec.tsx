@@ -105,8 +105,8 @@ describe('History', () => {
     const full: TSkillRevision = {
       ...newest,
       preImage: {
-        name: 'release-notes',
-        description: 'x',
+        name: 'old-notes',
+        description: 'Drafts release notes.',
         body: 'Intro\nUse the long form.\nOutro',
       },
     };
@@ -117,6 +117,8 @@ describe('History', () => {
     const diff = await screen.findByTestId('diff-view');
     expect(diff).toHaveTextContent('Use the long form.');
     expect(diff).toHaveTextContent('Use the short form.');
+    /* Restore also writes the name back, so a rename shows in the preview. */
+    expect(diff).toHaveTextContent('name: old-notes');
   });
 
   it('undoes the newest edit only against the version that edit produced', async () => {
