@@ -83,6 +83,8 @@ interface RawProviderUsage {
   input_tokens_details?: {
     cache_write_tokens_details?: { ttl_12h_tokens?: unknown } | null;
   } | null;
+  /** OpenAI Chat Completions and compatible endpoints */
+  prompt_tokens_details?: { cache_write_tokens?: unknown } | null;
   /** Bedrock Converse */
   cacheDetails?: ReadonlyArray<{ ttl?: string; inputTokens?: unknown } | null> | null;
 }
@@ -120,6 +122,10 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * of `usage_metadata`. OpenAI Responses keeps its 12-hour share in
  * `input_tokens_details.cache_write_tokens_details.ttl_12h_tokens`. These shares
  * are subsets of aggregate writes, not additional tokens.
+ *
+ * Chat Completions streams normalized by `@langchain/openai` before 1.5.9 lose
+ * `prompt_tokens_details.cache_write_tokens` the same way, so when the SDK
+ * reported no writes the aggregate is read back from the raw usage.
  */
 export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata | undefined {
   const usage = output?.usage_metadata;
@@ -132,14 +138,18 @@ export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata 
   const twelveHour = Number(
     metadata?.usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens,
   );
-  if (!(oneHour > 0) && !(twelveHour > 0)) {
+  const reported = getCacheCreationTokens(usage);
+  const raw = Number(metadata?.usage?.prompt_tokens_details?.cache_write_tokens);
+  const recovered = reported === 0 && raw > 0 ? raw : 0;
+  if (!(oneHour > 0) && !(twelveHour > 0) && recovered === 0) {
     return usage;
   }
-  const writes = getCacheCreationTokens(usage);
+  const writes = reported + recovered;
   return {
     ...usage,
     input_token_details: {
       ...usage.input_token_details,
+      ...(recovered > 0 && { cache_creation: recovered }),
       ...(oneHour > 0 && { cache_creation_1h: Math.min(oneHour, writes) }),
       ...(twelveHour > 0 && { cache_creation_12h: Math.min(twelveHour, writes) }),
     },

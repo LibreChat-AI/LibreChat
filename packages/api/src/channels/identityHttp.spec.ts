@@ -16,6 +16,10 @@ import { createChannelHandlers } from './service';
 
 const serviceToken = 'local-channel-identity-test-token-32-characters';
 const tenantId = 'tenant-a';
+const discord = jest.fn<
+  ReturnType<NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>>,
+  Parameters<NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>>
+>();
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let db: ReturnType<typeof createMethods>;
@@ -87,7 +91,12 @@ beforeEach(async () => {
     ticketLifetimeMs: 60000,
     linkLifetimeMs: 600000,
   });
-  const handlers = createChannelIdentityHandlers({ identity, guard: channelHandlers.service });
+  discord.mockReset();
+  const handlers = createChannelIdentityHandlers({
+    identity,
+    guard: channelHandlers.service,
+    discord,
+  });
   app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -309,4 +318,36 @@ test('acknowledges registered Slack callbacks before a slow outbound message upd
     release();
   }
   await settled;
+});
+
+test('rejects a malformed Discord acceptance revision at the HTTP boundary', async () => {
+  const result = await browser('/links/accept')
+    .send({ ticket: 'discord.' + 'A'.repeat(43), revision: 'invalid' })
+    .expect(400);
+  expect(result.body).toEqual({ ok: false, error: { code: 'invalid_ticket' } });
+});
+
+test('routes Discord preview and acceptance to the authenticated account and sanitizes outages', async () => {
+  const ticket = 'discord.' + 'A'.repeat(43);
+  const revision = '4c5f9871-563f-465a-9630-e9c9b5b4b1f1';
+  const actor = { userId: 'user-a', name: 'Account name' };
+  const value = {
+    provider: 'discord' as const,
+    state: 'pending' as const,
+    revision,
+    expiresAtMs: Date.now() + 60000,
+    accountLabel: actor.name,
+  };
+  discord.mockResolvedValueOnce({ ok: true, value });
+  await browser('/links/preview').send({ ticket }).expect(200, { ok: true, value });
+  expect(discord).toHaveBeenLastCalledWith(actor, ticket.slice(8));
+  discord.mockResolvedValueOnce({ ok: true, value: { ...value, state: 'accepted' } });
+  await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(200, { ok: true, value: { ...value, state: 'accepted' } });
+  expect(discord).toHaveBeenLastCalledWith(actor, ticket.slice(8), revision);
+  discord.mockRejectedValueOnce(new Error('private credential material'));
+  await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(503, { ok: false, error: { code: 'unavailable' } });
 });

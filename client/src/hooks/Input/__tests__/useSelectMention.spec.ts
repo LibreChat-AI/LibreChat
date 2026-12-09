@@ -57,9 +57,8 @@ describe('mentionEndpoint', () => {
     expect(from('modelSpec', 'gone')).toBeUndefined();
   });
 
-  it('reads an agent and an assistant from the endpoint the option is listed under', () => {
+  it('reads an agent from the endpoint the option is listed under', () => {
     expect(from(EModelEndpoint.agents, 'agent_1')).toBe(EModelEndpoint.agents);
-    expect(from(EModelEndpoint.assistants, 'asst_1')).toBe(EModelEndpoint.assistants);
   });
 });
 

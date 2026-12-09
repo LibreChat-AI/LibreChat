@@ -247,8 +247,6 @@ describe('per-endpoint model loading', () => {
     anthropic: ['claude-default'],
     google: ['gemini-default'],
     azureOpenAI: ['azure-default'],
-    assistants: ['assistant-default'],
-    azureAssistants: ['azure-assistant-default'],
     bedrock: ['bedrock-default'],
   };
   const served: TModelsConfig = {

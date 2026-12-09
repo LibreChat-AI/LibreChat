@@ -66,7 +66,9 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
     <>
       <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
         <div className="flex items-center justify-between">
-          <Label id="delete-account-label">{localize('com_nav_delete_account')}</Label>
+          <Label variant="row" id="delete-account-label">
+            {localize('com_nav_delete_account')}
+          </Label>
           <OGDialogTrigger asChild>
             <Button
               aria-labelledby="delete-account-label"

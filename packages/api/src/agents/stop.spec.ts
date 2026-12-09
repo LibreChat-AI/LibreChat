@@ -166,6 +166,9 @@ function makeDeps(abort?: Partial<AbortResult>): {
       remove: jest.fn(async () => undefined),
     },
     schedules: {
+      bindFixedScheduleStop: jest.fn(async () => true),
+      beginFixedScheduleStop: jest.fn(async () => 'attempt'),
+      acknowledgeFixedScheduleStop: jest.fn(async () => true),
       beginScheduledStop: jest.fn(async () => true as const),
       acknowledgeScheduledStopPersistence: jest.fn(async () => undefined),
       recordScheduleOutcome: jest.fn(async () => true),

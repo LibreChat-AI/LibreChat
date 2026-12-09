@@ -296,6 +296,8 @@ jest.mock('@librechat/api', () => ({
   }),
   getBalanceConfig: mockGetBalanceConfig,
   createErrorResponse: jest.fn(),
+  withChatCompletionOutputAdmission: (...args) =>
+    jest.requireActual('@librechat/api').withChatCompletionOutputAdmission(...args),
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),
@@ -1255,6 +1257,29 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   describe('content filtering', () => {
+    it.each([
+      ['assistantText', ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED],
+      ['toolText', ErrorTypes.TOOL_OUTPUT_UNSUPPORTED],
+    ])(
+      'refuses required %s protection before agent or tool initialization',
+      async (policy, code) => {
+        const api = require('@librechat/api');
+        const db = require('~/models');
+        req.config.config = { outputProtection: { version: 1, [policy]: { timeoutMs: 5_000 } } };
+
+        await OpenAIChatCompletionController(req, res);
+
+        expect(db.getAgent).not.toHaveBeenCalled();
+        expect(api.initializeAgent).not.toHaveBeenCalled();
+        expect(api.createRun).not.toHaveBeenCalled();
+        expect(mockProcessStream).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith({
+          error: expect.objectContaining({ type: 'invalid_request_error', code }),
+        });
+      },
+    );
+
     it('blocks opaque inline media before text inspection or agent loading', async () => {
       const api = require('@librechat/api');
       const db = require('~/models');

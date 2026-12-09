@@ -36,7 +36,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
   });
   try {
     await page.request.post(control, { data: { mode: 'success' } });
-    await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     /* The composer's active-server pill is also a listitem with this title once connected. */
     const card = page
       .locator('[role="listitem"]:not([data-testid="composer-active-mcp"])')
@@ -94,7 +94,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
 
     // Reload before B has ever created a transport: operation evidence is session-local.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const settings = page.getByRole('button', { name: 'MCP Settings', exact: true });
+    const settings = page.getByRole('button', { name: 'MCP Servers', exact: true });
     await expect(settings).toBeVisible();
     if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
     await expect(card).not.toContainText(/Connected|Disconnected/);
@@ -119,7 +119,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await sendMessageAndWaitForCompletion(page, 'E2E_REPLICA_TOOL: after A exits');
     await expect.poll(async () => (await state()).calls).toBe(2);
     evidence.push({ stage: 'B-tool-after-A-exits', fixture: await state() });
-    await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     await page.request.post(control, { data: { mode: 'fail' } });
     const failed = page.waitForResponse((r) =>
       r.url().endsWith('/api/mcp/e2e-status/reinitialize'),

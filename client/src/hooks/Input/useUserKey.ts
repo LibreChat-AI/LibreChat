@@ -1,5 +1,5 @@
 import { useMemo, useCallback } from 'react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import { useUserKeyQuery, useUpdateUserKeysMutation } from 'librechat-data-provider/react-query';
 import { useGetEndpointsQuery } from '~/data-provider';
 
@@ -8,20 +8,24 @@ const useUserKey = (endpoint: string) => {
   const config = endpointsConfig?.[endpoint ?? ''];
 
   const { azure } = config ?? {};
+  const archive = isRetiredEndpoint(endpoint);
   let keyName = endpoint;
 
-  if (azure) {
+  if (azure && !archive) {
     keyName = EModelEndpoint.azureOpenAI;
   }
 
-  const updateKey = useUpdateUserKeysMutation();
+  const { mutateAsync, isLoading: isSaving } = useUpdateUserKeysMutation();
   const checkUserKey = useUserKeyQuery(keyName);
 
+  const status = checkUserKey.data;
   const getExpiry = useCallback(() => {
-    if (checkUserKey.data) {
-      return checkUserKey.data.expiresAt || 'never';
+    if (!status) {
+      return undefined;
     }
-  }, [checkUserKey.data]);
+    // Preserve the composer’s existing fallback; archive settings distinguish an unset key.
+    return status.expiresAt || (archive ? undefined : 'never');
+  }, [status, archive]);
 
   const checkExpiry = useCallback(() => {
     const expiresAt = getExpiry();
@@ -39,18 +43,18 @@ const useUserKey = (endpoint: string) => {
   const saveUserKey = useCallback(
     (userKey: string, expiresAt: number | null) => {
       const dateStr = expiresAt ? new Date(expiresAt).toISOString() : '';
-      updateKey.mutate({
+      return mutateAsync({
         name: keyName,
         value: userKey,
         expiresAt: dateStr,
       });
     },
-    [updateKey, keyName],
+    [mutateAsync, keyName],
   );
 
   return useMemo(
-    () => ({ getExpiry, checkExpiry, saveUserKey }),
-    [getExpiry, checkExpiry, saveUserKey],
+    () => ({ getExpiry, checkExpiry, saveUserKey, isSaving }),
+    [getExpiry, checkExpiry, saveUserKey, isSaving],
   );
 };
 

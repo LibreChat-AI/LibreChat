@@ -75,6 +75,8 @@ export async function abortOwnedGeneration(
   const tenantId = job?.metadata?.tenantId;
   if (
     !job ||
+    // Fixed writers must use the agent Stop route, which drains its partial save before settlement.
+    job.metadata?.fixedScheduleToken != null ||
     job.metadata?.userId !== user.id ||
     (tenantId != null && tenantId !== user.tenantId)
   ) {

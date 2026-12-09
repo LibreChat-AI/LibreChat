@@ -29,10 +29,14 @@ const mockSaveMessage = jest.fn();
 const mockDecrementPendingRequest = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
+  withGenerationWrites: jest.requireActual('@librechat/data-schemas').withGenerationWrites,
+  captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
 }));
 
 jest.mock('@librechat/api', () => ({
+  createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
+  createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   isEnabled: jest.fn().mockReturnValue(false),
   GenerationJobManager: mockGenerationJobManager,
   getReferencedQuotes: jest.fn((quotes) => {

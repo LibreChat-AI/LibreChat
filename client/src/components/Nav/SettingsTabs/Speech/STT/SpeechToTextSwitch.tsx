@@ -12,7 +12,6 @@ export default function SpeechToTextSwitch({
       localizationKey={'com_nav_speech_to_text' as const}
       switchId="SpeechToText"
       onCheckedChange={onCheckedChange}
-      strongLabel={true}
     />
   );
 }

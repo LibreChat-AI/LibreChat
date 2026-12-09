@@ -1,9 +1,7 @@
-import { ObjectId } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
 import type { FiltersConfig } from 'librechat-data-provider';
-import { getPrimaryE2EUser } from '../../../setup/users.mock';
 import { withMongo } from '../db';
 import { MOCK_ENDPOINTS, RAG_API_BASE } from '../helpers';
 import {
@@ -274,14 +272,6 @@ async function deleteProjectConversations(projectId: string): Promise<void> {
   });
 }
 
-async function getPrimaryUserId(): Promise<string> {
-  const { email } = getPrimaryE2EUser();
-  return withMongo(async (db) => {
-    const user = await db.collection('users').findOne({ email }, { projection: { _id: 1 } });
-    return requireString(user?._id?.toString(), 'primary user id');
-  });
-}
-
 async function runCleanup(actions: Array<() => Promise<void>>): Promise<void> {
   const results = await Promise.allSettled(actions.map((action) => action()));
   const failure = results.find((result) => result.status === 'rejected');
@@ -300,7 +290,6 @@ test.describe.serial('project policy scenarios', () => {
     const marker = `E2E-PROJECT-INSTRUCTIONS-${suffix}`;
     let projectId: string | undefined;
     let agentId: string | undefined;
-    let assistantId: string | undefined;
     try {
       const project = await requestResult(request, {
         path: '/api/projects',
@@ -310,19 +299,6 @@ test.describe.serial('project policy scenarios', () => {
       });
       expectSuccess(project, 201);
       projectId = requireString(asObject(project.body)._id, 'project id');
-      const assistant = await requestResult(request, {
-        path: '/api/assistants/v2',
-        token,
-        method: 'POST',
-        data: {
-          endpoint: 'assistants',
-          model: 'gpt-4o-mini',
-          name: `E2E filtered project assistant ${suffix}`,
-          tools: [],
-        },
-      });
-      expectSuccess(assistant, 201);
-      assistantId = requireString(asObject(assistant.body).id, 'assistant id');
       agentId = await createAgent(request, token, suffix);
 
       await setRuntimeFilters(request, token, {
@@ -360,60 +336,8 @@ test.describe.serial('project policy scenarios', () => {
         marker,
       });
       await expectNoProjectTurn(projectId, messageId);
-      const hostedMessageId = randomUUID();
-      const hostedBlocked = await requestResult(request, {
-        path: '/api/assistants/v2/chat',
-        token,
-        method: 'POST',
-        data: {
-          text: 'Apply the project instructions.',
-          sender: 'User',
-          clientTimestamp: new Date().toISOString(),
-          isCreatedByUser: true,
-          parentMessageId: NO_PARENT,
-          conversationId: null,
-          messageId: hostedMessageId,
-          responseMessageId: `${hostedMessageId}_response`,
-          endpoint: 'assistants',
-          endpointType: 'assistants',
-          model: 'gpt-4o-mini',
-          assistant_id: assistantId,
-          chatProjectId: projectId,
-          files: [],
-          isTemporary: false,
-          isRegenerate: false,
-          error: false,
-        },
-      });
-      expectContentFilterBlock(hostedBlocked, {
-        source: 'agent_instruction',
-        field: 'instructions',
-        marker,
-      });
-
-      const provider = `http://127.0.0.1:${process.env.E2E_ASSISTANTS_PORT || '8890'}`;
-      const recorded = await request.get(`${provider}/__e2e/requests`);
-      expect(recorded.ok()).toBeTruthy();
-      const history = (await recorded.json()) as {
-        requests: Array<{ path: string; body?: { assistant_id?: string } }>;
-      };
-      expect(
-        history.requests.filter(
-          (entry) => entry.path.endsWith('/runs') && entry.body?.assistant_id === assistantId,
-        ),
-      ).toHaveLength(0);
     } finally {
       await runCleanup([
-        async () => {
-          if (assistantId) {
-            await requestResult(request, {
-              path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants&model=gpt-4o-mini`,
-              token,
-              method: 'DELETE',
-              data: { endpoint: 'assistants' },
-            });
-          }
-        },
         () => restoreRuntimeFilters(request, token),
         async () => {
           if (projectId) {
@@ -663,174 +587,6 @@ test.describe.serial('project policy scenarios', () => {
           }
         },
         () => deleteFiles(fileIds),
-      ]);
-    }
-  });
-
-  test('a low-balance user is refused before the hosted Assistant provider runs @scenario:low-balance-refused-before-hosted-assistant-run', async ({
-    request,
-  }) => {
-    test.setTimeout(180000);
-    const token = await loginAdmin(request);
-    const userId = await getPrimaryUserId();
-    const suffix = randomUUID();
-    const headers = { Authorization: `Bearer ${token}` };
-    const longInstructions = `E2E balance project policy ${suffix} ${'inflate prompt '.repeat(200)}`;
-    let projectId: string | undefined;
-    let assistantId: string | undefined;
-    let balanceSeeded = false;
-    const balanceUserId = new ObjectId(userId);
-    try {
-      // The assistants router installs configMiddleware before /v2/chat
-      // (api/server/routes/assistants/index.js:10-17); it resolves options from
-      // req.user.id (`packages/api/src/app/service.ts:100-112`), and getBalanceConfig
-      // overlays that per-user balance section (`packages/api/src/app/config.ts:20-32`).
-      // Polling /api/config proves the override is visible before the chat request.
-      const override = await request.put(`/api/admin/config/user/${encodeURIComponent(userId)}`, {
-        headers,
-        data: { overrides: { balance: { enabled: true } } },
-      });
-      expect(override.ok(), await override.text()).toBe(true);
-      await expect
-        .poll(
-          async () => {
-            const config = await requestResult(request, { path: '/api/config', token });
-            const body = asObject(config.body);
-            return asObject(body.balance).enabled;
-          },
-          { timeout: 30000, intervals: [250, 500, 1000] },
-        )
-        .toBe(true);
-
-      // checkBalanceRecord reads balances by user and compares tokenCredits with
-      // the calculated prompt cost (packages/api/src/middleware/checkBalance.ts:48-146).
-      // The production Balance schema stores `user` as ObjectId and credits as Number
-      // (packages/data-schemas/src/schema/balance.ts:5-16), matching this seeded document.
-      balanceSeeded = true;
-      await withMongo(async (db) => {
-        await db.collection('balances').deleteMany({ user: balanceUserId });
-        await db.collection('balances').insertOne({ user: balanceUserId, tokenCredits: 1 });
-      });
-
-      const project = await requestResult(request, {
-        path: '/api/projects',
-        token,
-        method: 'POST',
-        data: { name: `E2E low balance project ${suffix}`, instructions: longInstructions },
-      });
-      expectSuccess(project, 201);
-      projectId = requireString(asObject(project.body)._id, 'project id');
-
-      const assistant = await requestResult(request, {
-        path: '/api/assistants/v2',
-        token,
-        method: 'POST',
-        data: {
-          endpoint: 'assistants',
-          model: 'gpt-4o-mini',
-          name: `E2E low balance assistant ${suffix}`,
-          tools: [],
-        },
-      });
-      expectSuccess(assistant, 201);
-      assistantId = requireString(asObject(assistant.body).id, 'assistant id');
-
-      const messageId = randomUUID();
-      const refused = await requestResult(request, {
-        path: '/api/assistants/v2/chat',
-        token,
-        method: 'POST',
-        data: {
-          text: 'Run the hosted assistant.',
-          sender: 'User',
-          clientTimestamp: new Date().toISOString(),
-          isCreatedByUser: true,
-          parentMessageId: NO_PARENT,
-          conversationId: null,
-          messageId,
-          responseMessageId: `${messageId}_response`,
-          endpoint: 'assistants',
-          endpointType: 'assistants',
-          model: 'gpt-4o-mini',
-          assistant_id: assistantId,
-          chatProjectId: projectId,
-          files: [],
-          isTemporary: false,
-          isRegenerate: false,
-          error: false,
-        },
-      });
-      // chatV2 runs checkBalanceBeforeRun alongside thread initialization and
-      // before the hosted run dispatch; its catch path sends the thrown balance
-      // JSON through the Assistant error response (chatV2.js:191-236,436-437,631-637).
-      // sendResponse serializes this branch as exactly HTTP 500 + `{ error }`
-      // (`api/server/middleware/error.js:94-99`).
-      expect(refused.status).toBe(500);
-      expect(refused.body).toEqual({ error: expect.any(String) });
-      const errorText = requireString(asObject(refused.body).error, 'balance error');
-      const balanceError = JSON.parse(errorText) as {
-        type?: string;
-        balance?: number;
-        tokenCost?: number;
-        promptTokens?: number;
-      };
-      expect(balanceError).toEqual(expect.objectContaining({ type: 'token_balance', balance: 1 }));
-      expect(balanceError.tokenCost).toBeGreaterThan(1);
-      expect(balanceError.promptTokens).toBeGreaterThan(1);
-
-      // The fake provider records every request; a balance refusal must happen
-      // before the hosted Assistants POST /threads/:id/runs call.
-      const provider = `http://127.0.0.1:${process.env.E2E_ASSISTANTS_PORT || '8890'}`;
-      const recorded = await request.get(`${provider}/__e2e/requests`);
-      expect(recorded.ok()).toBeTruthy();
-      const history = (await recorded.json()) as {
-        requests: Array<{ path: string; body?: { assistant_id?: string } }>;
-      };
-      expect(
-        history.requests.filter(
-          (entry) => entry.path.endsWith('/runs') && entry.body?.assistant_id === assistantId,
-        ),
-      ).toHaveLength(0);
-    } finally {
-      await runCleanup([
-        async () => {
-          if (assistantId) {
-            await requestResult(request, {
-              path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants&model=gpt-4o-mini`,
-              token,
-              method: 'DELETE',
-              data: { endpoint: 'assistants' },
-            });
-          }
-        },
-        async () => {
-          if (projectId) {
-            await deleteProjectConversations(projectId);
-            await requestResult(request, {
-              path: `/api/projects/${encodeURIComponent(projectId)}`,
-              token,
-              method: 'DELETE',
-            });
-          }
-        },
-        async () => {
-          if (balanceSeeded) {
-            await withMongo(async (db) => {
-              await db.collection('balances').deleteMany({ user: balanceUserId });
-            });
-          }
-        },
-        async () => {
-          const removed = await request.delete(
-            `/api/admin/config/user/${encodeURIComponent(userId)}`,
-            {
-              headers,
-              failOnStatusCode: false,
-            },
-          );
-          expect([200, 404], await removed.text()).toContain(removed.status());
-        },
-        () => restoreRuntimeFilters(request, token),
       ]);
     }
   });

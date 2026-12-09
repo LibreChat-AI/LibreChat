@@ -3,7 +3,9 @@ import {
   Constants,
   EModelEndpoint,
   isAgentsEndpoint,
+  isRetiredEndpoint,
   parseCompactConvo,
+  eModelEndpointSchema,
   isEphemeralAgentId,
   getEphemeralSender,
   appendAgentIdSuffix,
@@ -182,7 +184,12 @@ function parseAddedConversation({
 }): ModelSpecParsedBody | null {
   /** Only a custom endpoint has no schema of its own, and the pane is sent as
    *  stored, without the `endpointType` the client derives for the primary. */
-  const endpointType = conversation.endpointType ?? EModelEndpoint.custom;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(conversation.endpointType)) return null;
+  const parsedType = eModelEndpointSchema.safeParse(
+    conversation.endpointType ?? EModelEndpoint.custom,
+  );
+  if (!parsedType.success) return null;
+  const endpointType = parsedType.data;
   const { customParams } = getAgentInferencePolicy(endpoint, appConfig);
   const defaultParamsEndpoint = customParams?.defaultParamsEndpoint;
   try {

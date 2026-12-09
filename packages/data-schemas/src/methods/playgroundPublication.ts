@@ -4,6 +4,7 @@ import type { IConversation, PlaygroundPublication } from '~/types';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { activeExpirationFilter } from '~/utils/retention';
 import { tenantStorage } from '~/config/tenantContext';
+import { noFixedScheduleHold } from './fixedSchedule';
 import { LEASE_TTL_MS } from '~/utils/lease';
 
 type Scope = { user: string; conversationId: string };
@@ -26,6 +27,7 @@ interface Publication {
 export function playgroundPublication(
   Conversation: Model<IConversation>,
   now: () => Date = () => new Date(),
+  guardFixedSchedule = false,
 ): Publication {
   const update = (filter: FilterQuery<IConversation>, changes: UpdateQuery<IConversation>) =>
     withoutMeiliIndexing(Conversation.updateOne(filter, changes, { timestamps: false }));
@@ -53,6 +55,7 @@ export function playgroundPublication(
           messageHistoryRevision: base,
           messageDeletionInProgress: null,
           playgroundPublication: null,
+          ...(guardFixedSchedule && noFixedScheduleHold),
         },
         {
           $set: { playgroundPublication: { ...ticket, until: expires(date), published: false } },
@@ -126,6 +129,7 @@ export function playgroundPublication(
             messageHistoryRevision: base,
             messageDeletionInProgress: null,
             'playgroundPublication.published': false,
+            ...(guardFixedSchedule && noFixedScheduleHold),
           },
           {
             $set: {

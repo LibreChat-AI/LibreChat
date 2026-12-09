@@ -179,12 +179,12 @@ describe('config touches', () => {
     recordConfigTouches(
       touches,
       { endpoints: { anthropic: { vertex: {} }, custom: [{ name: 'ollama' }] }, memory: {} },
-      ['endpoints.azureAssistants'],
+      ['endpoints.google'],
     );
 
     expect(touchesConfig(touches, ['endpoints', 'anthropic', 'vertex'])).toBe(true);
     expect(touchesConfig(touches, ['endpoints', 'anthropic'])).toBe(true);
-    expect(touchesConfig(touches, ['endpoints', 'azureAssistants', 'version'])).toBe(true);
+    expect(touchesConfig(touches, ['endpoints', 'google', 'titleModel'])).toBe(true);
     expect(touchesConfig(touches, ['endpoints', 'azureOpenAI'])).toBe(false);
     expect(touchesConfig(touches, ['memory'])).toBe(true);
     expect([...touches.customEndpoints]).toEqual(['ollama']);

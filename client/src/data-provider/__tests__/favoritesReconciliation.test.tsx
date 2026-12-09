@@ -33,7 +33,6 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/Providers', () => ({
-  useAssistantsMapContext: () => ({}),
   useAgentsMapContext: () => ({}),
 }));
 

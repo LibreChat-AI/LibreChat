@@ -7,7 +7,6 @@ const sensitiveFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'] as
 const ACTION_FIELDS: FieldMap<ActionQuery> = {
   actionId: 'action_id',
   agentId: 'agent_id',
-  assistantId: 'assistant_id',
   user: 'user',
 };
 

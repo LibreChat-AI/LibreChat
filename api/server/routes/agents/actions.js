@@ -220,6 +220,7 @@ router.post(
         await validateActionOAuthMetadata(
           plannedUpdate.metadata.auth,
           appConfig?.actions?.allowedAddresses,
+          appConfig?.actions?.allowedDomains,
         );
       } catch (error) {
         return res.status(400).json({ message: error.message });

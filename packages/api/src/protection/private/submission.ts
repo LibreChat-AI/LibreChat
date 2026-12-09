@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
@@ -92,7 +92,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     req.originalUrl?.split('?', 1)[0]?.startsWith('/api/agents/chat')
   ) {
     res.status(400).json({
-      error: 'content_filter_block',
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
       message: 'Private details could not be protected. Nothing was sent to the model.',
     });
     return true;
@@ -127,7 +127,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     // A broken policy must not turn a denial into unfiltered storage.
   }
   res.status(400).json({
-    error: 'content_filter_block',
+    error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: 'Private details could not be protected. Nothing was sent to the model.',
   });
   return true;
@@ -265,7 +265,7 @@ export function createPrivateTextIngress(options: {
       next();
     } catch {
       res.status(400).json({
-        error: 'content_filter_block',
+        error: ErrorTypes.CONTENT_FILTER_BLOCK,
         message: 'Private details could not be protected. Nothing was sent to the model.',
       });
     }

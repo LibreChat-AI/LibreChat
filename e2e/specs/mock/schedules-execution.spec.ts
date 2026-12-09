@@ -3,7 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { ErrorTypes } from 'librechat-data-provider';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { getRuntimeEnvPath } from '../../setup/env';
 import { getAccessToken, requestJson, replyPrompt, replyText } from './helpers';
 import { loginAdmin, restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { withMongo } from './db';
@@ -58,6 +59,47 @@ async function createSchedule(
 async function readSchedule(page: Page, token: string, id: string): Promise<Schedule | undefined> {
   const list = await requestJson<ScheduleList>(page, { path: '/api/schedules', token });
   return list.schedules.find((s) => s.id === id);
+}
+
+async function fireDueSchedule(request: APIRequestContext, scheduleId: string): Promise<string> {
+  const { scheduleTickPort } = JSON.parse(fs.readFileSync(getRuntimeEnvPath(), 'utf8')) as {
+    scheduleTickPort?: number;
+  };
+  if (!scheduleTickPort) throw new Error('Mock schedule tick listener did not start');
+  const due = new Date(Date.now() - 1_000);
+  return withMongo(async (db) => {
+    const changed = await db
+      .collection('schedules')
+      .updateOne({ id: scheduleId, enabled: true }, { $set: { nextRunAt: due } });
+    expect(changed.modifiedCount).toBe(1);
+    const tick = await request.post(`http://127.0.0.1:${scheduleTickPort}/tick`, {
+      timeout: 15_000,
+    });
+    expect(tick.status()).toBe(204);
+    await tick.dispose();
+
+    // The real timer can claim the same occurrence just before this pass starts.
+    let conversationId: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          const delivery = await db.collection('agenttriggerdeliveries').findOne(
+            {
+              'envelope.event.type': 'schedule.occurrence',
+              'envelope.event.source.id': scheduleId,
+              'envelope.event.occurredAt': due.getTime(),
+              'envelope.run.metadata.manual': false,
+            },
+            { projection: { 'envelope.run.conversationId': 1 } },
+          );
+          conversationId = delivery?.envelope.run.conversationId;
+          return conversationId;
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual(expect.any(String));
+    return conversationId!;
+  });
 }
 
 const scheduleBody = (agentId: string, over: Record<string, unknown> = {}) => ({
@@ -121,15 +163,20 @@ test.describe('scheduled chat execution', () => {
     });
   });
 
-  for (const [policy, code] of [
+  const policies = [
     ['assistantText', ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED],
     ['toolText', ErrorTypes.TOOL_OUTPUT_UNSUPPORTED],
-  ] as const) {
-    test(`Run Now fails closed when ${policy} is required`, async ({ page, request }) => {
+  ] as const;
+  const modes = ['Run Now', 'Automatic tick'] as const;
+  for (const { mode, policy, code } of modes.flatMap((mode) =>
+    policies.map(([policy, code]) => ({ mode, policy, code })),
+  )) {
+    test(`${mode} fails closed when ${policy} is required`, async ({ page, request }) => {
       test.setTimeout(120_000);
       const admin = await loginAdmin(request);
       await page.goto('/c/new');
       const token = await getAccessToken(page);
+      const automatic = mode === 'Automatic tick';
       const calculator = policy === 'toolText';
       const marker = randomUUID();
       const prompt = calculator
@@ -155,9 +202,21 @@ test.describe('scheduled chat execution', () => {
       const schedule = await createSchedule(
         page,
         token,
-        scheduleBody(agent.id, { prompt, enabled: false }),
+        scheduleBody(agent.id, {
+          prompt,
+          enabled: automatic,
+          ...(automatic && {
+            cadence: {
+              frequency: 'hourly',
+              hour: 0,
+              minute: (new Date().getUTCMinutes() + 30) % 60,
+            },
+            timezone: 'UTC',
+          }),
+        }),
       );
       const fire = async () => {
+        if (automatic) return fireDueSchedule(request, schedule.id);
         const result = await requestJson<RunNowResult>(page, {
           path: `/api/schedules/${schedule.id}/run`,
           token,
@@ -168,20 +227,20 @@ test.describe('scheduled chat execution', () => {
         return result.conversationId!;
       };
 
-      // Prove the same saved schedule can reach the provider and publish with policy off.
-      const control = await fire();
-      await expect
-        .poll(() => readSchedule(page, token, schedule.id), { timeout: 60_000 })
-        .toMatchObject({ lastRun: { status: 'success', conversationId: control } });
-      const saved = await withMongo((db) =>
-        db.collection('messages').findOne({ conversationId: control, isCreatedByUser: false }),
-      );
-      expect(JSON.stringify(saved)).toContain(output);
-      const calls = calculator ? 2 : 1;
-      expect(await providerCalls()).toBe(calls);
-      if (calculator) expect(fs.readFileSync(audit, 'utf8')).toBe('call\n');
-
       try {
+        // Prove the same saved schedule can reach the provider and publish with policy off.
+        const control = await fire();
+        await expect
+          .poll(() => readSchedule(page, token, schedule.id), { timeout: 60_000 })
+          .toMatchObject({ lastRun: { status: 'success', conversationId: control } });
+        const saved = await withMongo((db) =>
+          db.collection('messages').findOne({ conversationId: control, isCreatedByUser: false }),
+        );
+        expect(JSON.stringify(saved)).toContain(output);
+        const calls = calculator ? 2 : 1;
+        expect(await providerCalls()).toBe(calls);
+        if (calculator) expect(fs.readFileSync(audit, 'utf8')).toBe('call\n');
+
         const rule = {
           timeoutMs: 10_000,
           starterPatterns: [],
@@ -216,9 +275,14 @@ test.describe('scheduled chat execution', () => {
         });
         const receipt = await delivery();
         expect(receipt?.result).toBeUndefined();
-        expect(receipt?.lastError?.message).toBe(
-          'Agent trigger fire was rejected (400): content_filter_block',
-        );
+        expect(receipt?.lastError).toEqual({
+          code,
+          status: 400,
+          certainty: 'definite',
+          retryable: false,
+          attemptedAt: expect.any(Date),
+          message: 'Agent trigger fire was rejected (400): content_filter_block',
+        });
         expect(await providerCalls()).toBe(calls);
         if (calculator) expect(fs.readFileSync(audit, 'utf8')).toBe('call\n');
         expect(
@@ -226,12 +290,23 @@ test.describe('scheduled chat execution', () => {
         ).toBe(0);
         const stream = await request.get(`/api/agents/chat/stream/${conversationId}?resume=true`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: 5_000,
         });
         expect(stream.status()).toBe(404);
         expect(await stream.json()).toMatchObject({ error: 'Stream not found' });
         await stream.dispose();
       } finally {
-        await restoreRuntimeFilters(request, admin);
+        try {
+          if (automatic) {
+            await requestJson(page, {
+              path: `/api/schedules/${schedule.id}`,
+              token,
+              method: 'DELETE',
+            });
+          }
+        } finally {
+          await restoreRuntimeFilters(request, admin);
+        }
       }
     });
   }

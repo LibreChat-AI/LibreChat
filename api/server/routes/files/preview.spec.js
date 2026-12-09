@@ -18,6 +18,8 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   getActivePreview: jest.requireActual('@librechat/api').getActivePreview,
   createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
+  createArchiveDownloadHandler: jest.requireActual('@librechat/api').createArchiveDownloadHandler,
+  rejectArchiveDownloadUrl: jest.requireActual('@librechat/api').rejectArchiveDownloadUrl,
   checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   refreshS3FileUrls: jest.fn(),
   resolveUploadErrorMessage: jest.fn(),
@@ -40,17 +42,14 @@ jest.mock('~/models', () => ({
 
 jest.mock('~/server/services/Files/process', () => ({
   filterFile: jest.fn(),
-  processFileUpload: jest.fn(),
   processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
   processAgentFileUpload: jest.fn(),
 }));
 
+jest.mock('~/server/services/Files/OpenAI', () => ({ getOpenAIFileStream: jest.fn() }));
+
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
-}));
-
-jest.mock('~/server/controllers/assistants/helpers', () => ({
-  getOpenAIClient: jest.fn(),
 }));
 
 jest.mock('~/server/middleware/roles/capabilities', () => ({

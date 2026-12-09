@@ -50,19 +50,23 @@ import {
   getSourceKey,
 } from '~/agents/authority/context';
 import {
-  createAgentTriggerEnvelope,
-  getAgentTriggerIdempotencyKey,
-  parseAgentTriggerEnvelope,
-} from '~/agents/triggers/envelope';
-import {
   WORKSPACE,
   SECRET,
+  ISSUE,
+  COMMENT,
+  issueCreated,
   agentSession,
   sessionCreated,
   sessionPrompted,
   signed as sign,
 } from './linear/fixtures.helper';
+import {
+  createAgentTriggerEnvelope,
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from '~/agents/triggers/envelope';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
+import { createAnswerReader, createReplySources, FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { createManualActivity, createManualCapSettlement, manualEnvelope } from './manual';
 import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
@@ -71,17 +75,16 @@ import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
+import { eventSettings, MAX_BODY_BYTES, WATCH_DEFAULTS } from './settings';
 import { createAgentTriggerExecutionHost } from '~/agents/triggers/host';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { exemptTriggerFromUserLimiter } from '~/agents/authority/limits';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
-import { MAX_BODY_BYTES, WATCH_DEFAULTS } from './settings';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createSubscriptionHandlers } from './handlers';
 import { createWatchContinueResolver } from './watch';
-import { FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
@@ -92,6 +95,12 @@ import { createReceive } from './receive';
 import { createRun } from '~/agents/run';
 import { createCancel } from './cancel';
 import { LIMITS } from './occurrence';
+
+// Use the real encrypted credential store with a fixture key.
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY ||= 'c'.repeat(64);
+  return jest.requireActual('@librechat/data-schemas');
+});
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const NOW = 1_800_000_000_000;
@@ -2538,7 +2547,7 @@ describe("a subscription's runs on record", () => {
       await sent;
       expect(post).toHaveBeenCalledTimes(1);
       expect(post).toHaveBeenCalledWith(
-        '4242',
+        expect.objectContaining({ id: connectionId, installation: '4242' }),
         TARGET,
         'The checks are green.',
         String(req.body?.clientRequestId),
@@ -2555,6 +2564,170 @@ describe("a subscription's runs on record", () => {
       expect(post).toHaveBeenCalledTimes(1);
       expect((await reply(subscription, req))?.reply).toMatchObject({ state: 'sent' });
     });
+
+    it.each(['refresh', 'replacement'] as const)(
+      'keeps a signed Linear reply bound to its original install after a %s',
+      async (change) => {
+        const tenantId = 'tenant-a';
+        const within = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId }, fn);
+        const owner = { id: OWNER, role: 'USER', tenantId } as IUser;
+        findUser.mockResolvedValue(owner);
+        const bind = (createdBy: string, access: string) =>
+          connections.bind({
+            provider: 'linear',
+            installation: WORKSPACE,
+            account: { id: WORKSPACE, name: 'Example workspace' },
+            createdBy,
+            credentials: {
+              access,
+              refresh: `refresh-${access}`,
+              expiresAt: new Date(Date.now() + 60_000),
+              scopes: ['write'],
+            },
+          });
+        const original = await within(() => bind(OWNER, 'original-token'));
+        if (!original.ok) throw new Error('Expected original Linear connection');
+        const subscription = await within(() =>
+          made(OWNER, {
+            connection: original.value.id,
+            events: ['linear.issue.create'],
+            actors: 'any',
+            after: [{ kind: 'reply' }],
+          }),
+        );
+        const config = {
+          enabled: true,
+          linear: {
+            webhookSecret: '${LINEAR_WEBHOOK}',
+            clientId: '${LINEAR_ID}',
+            clientSecret: '${LINEAR_CLIENT}',
+          },
+        };
+        const env = {
+          LINEAR_WEBHOOK: SECRET,
+          LINEAR_ID: 'linear-client',
+          LINEAR_CLIENT: 'linear-client-secret',
+        };
+        const settings = eventSettings(config, env);
+        if (!settings) throw new Error('Expected Linear settings');
+        const stamp = Date.now();
+        const fetch = jest.fn(async (_url: string, _init?: RequestInit) =>
+          Response.json({ data: { commentCreate: { success: true, comment: { id: COMMENT } } } }),
+        );
+        const providers = createProviders({ fetch, credentials: connections, now: () => stamp });
+        const methods = createMethods(mongoose);
+        await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
+        const receive = createReceive({
+          connections,
+          providers,
+          match: subscriptions.match,
+          enqueue: async (envelope, options) => {
+            const { delivery, replayed } = await methods.enqueueAgentTriggerDelivery(
+              prepareAgentTriggerDelivery(envelope, options),
+            );
+            return { ...delivery, status: 'pending', replayed };
+          },
+        });
+        const signed = sign(issueCreated({}, { webhookTimestamp: stamp }));
+        await expect(receive(settings, 'linear', signed)).resolves.toMatchObject({
+          body: { enqueued: 1 },
+        });
+        await expect(receive(settings, 'linear', signed)).resolves.toMatchObject({
+          body: { enqueued: 0, duplicates: 1 },
+        });
+        const lease = await runAsSystem(() =>
+          methods.claimNextAgentTriggerDelivery({
+            workerId: 'reply-worker',
+            claimToken: 'reply-claim',
+            now: new Date(),
+            leaseUntil: new Date(Date.now() + 60_000),
+          }),
+        );
+        if (!lease) throw new Error('Expected queued Linear delivery');
+        const envelope = parseAgentTriggerEnvelope(lease.envelope);
+        const req = delivery(subscription.id, { user: owner, key: lease.deliveryKey });
+        req.body!.agentTrigger = { event: envelope.event, detail: envelope.event.payload };
+        const conversationId = String(req.body?.conversationId);
+        jobStore.set(conversationId, { status: 'running', createdAt: Date.now() });
+        const runs = createTriggerRuns(mongoose);
+        const readAnswer = createAnswerReader(methods.getRunAnswer);
+        const done = Promise.withResolvers<void>();
+        let changed = false;
+        const answered = runs.answered.bind(runs);
+        jest.spyOn(runs, 'answered').mockImplementation(async (...args) => {
+          await answered(...args);
+          done.resolve();
+        });
+        host = build({
+          runs,
+          reply: {
+            source: createReplySources({
+              getAppConfig: async () => ({ endpoints: { agents: { events: config } } }),
+              env,
+              providers,
+            }),
+            answer: async (...args) => {
+              const answer = await readAnswer(...args);
+              // Change the binding after the claim and connection read, before the post.
+              if (change === 'refresh') {
+                const refreshed = await bind(OWNER, 'refreshed-token');
+                if (!refreshed.ok || refreshed.value.id !== original.value.id) {
+                  throw new Error('Expected a refresh of the original connection');
+                }
+              } else {
+                if (!(await connections.remove(original.value.id))) {
+                  throw new Error('Expected the original connection to be removed');
+                }
+                const replacement = await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+                  bind(OTHER, 'replacement-token'),
+                );
+                if (!replacement.ok || replacement.value.id === original.value.id) {
+                  throw new Error('Expected a new connection in another tenant');
+                }
+              }
+              changed = true;
+              return answer;
+            },
+          },
+        });
+        const input = inputFor(req);
+        await within(() => place(input));
+        const target = { item: `linear:issue:${ISSUE}` };
+        expect((await within(() => reply(subscription, req)))?.reply).toEqual(target);
+        await within(() =>
+          mongoose.models.Message.create({
+            messageId: conversationId,
+            conversationId,
+            user: OWNER,
+            text: 'The checks are green.',
+          }),
+        );
+        await within(() => settled(input));
+        await done.promise;
+        await within(() => settled(input));
+        expect(changed).toBe(true);
+        expect(runs.answered).toHaveBeenCalledTimes(1);
+        const stored = (await within(() => reply(subscription, req)))?.reply;
+        if (change === 'refresh') {
+          expect(fetch).toHaveBeenCalledTimes(1);
+          const init = fetch.mock.calls[0][1];
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer refreshed-token');
+          expect(JSON.parse(String(init?.body))).toMatchObject({
+            query: expect.stringContaining('commentCreate'),
+            variables: { input: { issueId: ISSUE, body: 'The checks are green.' } },
+          });
+          expect(stored).toMatchObject({ ...target, state: 'sent' });
+        } else {
+          expect(
+            fetch.mock.calls.map(([, init]) => ({
+              authorization: new Headers(init?.headers).get('authorization'),
+              body: JSON.parse(String(init?.body)),
+            })),
+          ).toEqual([]);
+          expect(stored).toMatchObject({ ...target, state: 'failed' });
+        }
+      },
+    );
 
     it('keeps nothing and posts nothing for a subscription that does not reply', async () => {
       const { post } = replying();
@@ -2678,7 +2851,7 @@ describe("a subscription's runs on record", () => {
       await expect(place(inputFor(req))).rejects.toThrow();
       await sent;
       expect(post).toHaveBeenCalledWith(
-        '4242',
+        expect.objectContaining({ id: connectionId, installation: '4242' }),
         { item: TARGET.item },
         expect.any(String),
         String(req.body?.clientRequestId),
@@ -2695,7 +2868,7 @@ describe("a subscription's runs on record", () => {
       await expect(place(inputFor(req))).rejects.toThrow();
       await sent;
       expect(post).toHaveBeenCalledWith(
-        '4242',
+        expect.objectContaining({ id: connectionId, installation: '4242' }),
         { item: TARGET.item },
         expect.any(String),
         String(req.body?.clientRequestId),
@@ -2777,7 +2950,7 @@ describe("a subscription's runs on record", () => {
           await sent;
           expect(post).toHaveBeenCalledTimes(1);
           expect(post).toHaveBeenCalledWith(
-            '4242',
+            expect.objectContaining({ id: connectionId, installation: '4242' }),
             target,
             mode === 'stopped' ? STOPPED_REPLY : FAILED_REPLY,
             req.body?.clientRequestId,
@@ -2814,7 +2987,13 @@ describe("a subscription's runs on record", () => {
         await settled(input, 'error');
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(post).toHaveBeenCalledTimes(1);
-        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({ id: connectionId, installation: '4242' }),
+          TARGET,
+          'Stopped.',
+          expect.any(String),
+          'answer',
+        );
       });
 
       it('still tells it so when the stop could not end the run, and the run finished', async () => {
@@ -2824,7 +3003,13 @@ describe("a subscription's runs on record", () => {
         await stopped(subscription);
         await settled(input, 'success');
         await sent;
-        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({ id: connectionId, installation: '4242' }),
+          TARGET,
+          'Stopped.',
+          expect.any(String),
+          'answer',
+        );
       });
 
       it("tells it so through the sweep when the process died before the run's end", async () => {
@@ -2844,7 +3029,13 @@ describe("a subscription's runs on record", () => {
         await expect(host.reconcile()).resolves.toBe(1);
         await sent;
         expect(post).toHaveBeenCalledTimes(1);
-        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({ id: connectionId, installation: '4242' }),
+          TARGET,
+          'Stopped.',
+          expect.any(String),
+          'answer',
+        );
       });
     });
 
@@ -2871,7 +3062,7 @@ describe("a subscription's runs on record", () => {
       await expect(place(resumed)).rejects.toThrow();
       await sent;
       expect(post).toHaveBeenCalledWith(
-        '4242',
+        expect.objectContaining({ id: connectionId, installation: '4242' }),
         TARGET,
         expect.any(String),
         String(req.body?.clientRequestId),

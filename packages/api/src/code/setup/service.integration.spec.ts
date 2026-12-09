@@ -324,6 +324,199 @@ describe('browser setup durable lifecycle', () => {
     );
   });
 
+  describe('completed replay while another replica holds the reconciliation lease', () => {
+    async function completedUnderLease(options: { complete?: boolean } = {}) {
+      const f = await fixture();
+      await f.service.approve(await f.latest(), ownerId, 'code-api');
+      const signature = await f.signature();
+      const first =
+        options.complete === false
+          ? undefined
+          : await f.service.advance(await f.latest(), signature);
+      const before = await f.latest();
+      const held = await f.store.claim({
+        attemptId: before.attemptId,
+        requestHash: before.requestHash,
+        revision: before.revision,
+        leaseId: 'background-sweep',
+        now: Date.now(),
+        leaseMs: 120_000,
+      });
+      expect(held?.leaseId).toBe('background-sweep');
+      return { f, signature, first, held: held!, replica: f.make().service };
+    }
+
+    test('returns the same credential without taking or disturbing the lease', async () => {
+      const { f, signature, first, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      const replay = await replica.advance(held, signature);
+      expect(replay.credential).toEqual(first!.credential);
+      expect(replica.machineResponse(replay)).toMatchObject({
+        status: 'completed',
+        credential: first!.credential,
+      });
+      expect(f.external.status().redeemCount).toBe(redeemed + 1);
+      const after = await f.latest();
+      expect(after.leaseId).toBe('background-sweep');
+      expect(after.revision).toBe(held.revision);
+    });
+
+    test('rejects a redemption signature from a different key', async () => {
+      const { f, held, replica } = await completedUnderLease();
+      const stranger = generateKeyPairSync('ed25519').privateKey.export({
+        type: 'pkcs8',
+        format: 'pem',
+      });
+      const redeemed = f.external.status().redeemCount;
+      await expect(
+        replica.advance(held, signBrowserEnrollmentRedemption(stranger.toString(), held.approval!)),
+      ).rejects.toEqual(new SetupError(401, 'SETUP_PROOF_INVALID'));
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('withholds the credential when the owner is no longer authorized', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      await f.deleteAccount();
+      await expect(replica.advance(held, signature)).rejects.toMatchObject({
+        code: 'ACCOUNT_UNAVAILABLE',
+      });
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy when the enrollment was revoked remotely', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      await f.external.revoke();
+      await expect(replica.advance(held, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy while the lease holder is withdrawing the enrollment', async () => {
+      const { f, signature, held, replica } = await completedUnderLease();
+      const redeemed = f.external.status().redeemCount;
+      const withdrawing = await f.store.update({
+        attemptId: held.attemptId,
+        requestHash: held.requestHash,
+        revision: held.revision,
+        leaseId: 'background-sweep',
+        patch: { stopReason: 'withdrawn', failureCode: 'POLICY_WITHDRAWN' },
+      });
+      expect(withdrawing?.stopReason).toBe('withdrawn');
+      await expect(replica.advance(withdrawing!, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(redeemed);
+    });
+
+    test('stays busy for a completion that has not been committed yet', async () => {
+      const { f, signature, held, replica } = await completedUnderLease({ complete: false });
+      expect(held.status).toBe('approved');
+      await expect(replica.advance(held, signature)).rejects.toEqual(
+        new SetupError(409, 'SETUP_BUSY'),
+      );
+      expect(f.external.status().redeemCount).toBe(0);
+    });
+  });
+
+  describe('signed completion whose claim misses after a released sweep lease', () => {
+    type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+    /** A sweep claims and releases after the caller's read: the revision moves, nobody holds it. */
+    async function sweptAfter(f: Fixture, stale: BrowserSetupSession) {
+      const sweep = f.make();
+      const held = await sweep.store.claim({
+        attemptId: stale.attemptId,
+        requestHash: stale.requestHash,
+        revision: stale.revision,
+        leaseId: 'background-sweep',
+        now: Date.now(),
+        leaseMs: 120_000,
+      });
+      const released = await sweep.store.release({
+        attemptId: held!.attemptId,
+        requestHash: held!.requestHash,
+        revision: held!.revision,
+        leaseId: 'background-sweep',
+      });
+      expect(released?.leaseId).toBeUndefined();
+      return released!;
+    }
+
+    async function completedThenSwept() {
+      const f = await fixture();
+      await f.service.approve(await f.latest(), ownerId, 'code-api');
+      const signature = await f.signature();
+      const first = await f.service.advance(await f.latest(), signature);
+      expect(first.session.status).toBe('completed');
+      const stale = await f.latest();
+      const released = await sweptAfter(f, stale);
+      const claim = jest.spyOn(f.store, 'claim');
+      const completeSetup = jest.spyOn(f.registry, 'completeSetup');
+      return { f, signature, first, stale, released, claim, completeSetup };
+    }
+
+    test('a completed enrollment replays its credential without another claim or completion pass', async () => {
+      const { f, signature, first, stale, released, claim, completeSetup } =
+        await completedThenSwept();
+      const redeemed = f.external.status().redeemCount;
+      const replay = await f.service.advance(stale, signature);
+      expect(f.service.machineResponse(replay)).toMatchObject({
+        status: 'completed',
+        credential: first.credential,
+      });
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(completeSetup).not.toHaveBeenCalled();
+      expect(f.external.status().redeemCount).toBe(redeemed + 1);
+      const after = await f.latest();
+      expect(after.status).toBe('completed');
+      expect(after.revision).toBe(released.revision);
+      expect(after.leaseId).toBeUndefined();
+    });
+
+    test('a policy error on the replay refuses the credential without withdrawing or revoking', async () => {
+      const { f, signature, stale, released, claim, completeSetup } = await completedThenSwept();
+      const { redeemCount, revokeCount } = f.external.status();
+      await f.deleteAccount();
+      await expect(f.service.advance(stale, signature)).rejects.toMatchObject({
+        code: 'ACCOUNT_UNAVAILABLE',
+      });
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(completeSetup).not.toHaveBeenCalled();
+      expect(f.external.status()).toMatchObject({ redeemCount, revokeCount, revoked: false });
+      const after = await f.latest();
+      expect(after.status).toBe('completed');
+      expect(after.stopReason).toBeUndefined();
+      expect(after.failureCode).toBeUndefined();
+      expect(after.revision).toBe(released.revision);
+      expect(await mongoose.models.CodeEnvironment.countDocuments()).toBe(1);
+    });
+
+    test('an approved enrollment retries the claim from the current state and completes', async () => {
+      const f = await fixture();
+      await f.service.approve(await f.latest(), ownerId, 'code-api');
+      const signature = await f.signature();
+      const stale = await f.latest();
+      await sweptAfter(f, stale);
+      await expect(f.service.cancel(stale)).rejects.toEqual(new SetupError(409, 'SETUP_BUSY'));
+      expect(f.external.status().redeemCount).toBe(0);
+      const claim = jest.spyOn(f.store, 'claim');
+      const outcome = await f.service.advance(stale, signature);
+      expect(f.service.machineResponse(outcome)).toMatchObject({
+        status: 'completed',
+        credential: { workerId: stale.workerId },
+      });
+      expect(claim).toHaveBeenCalledTimes(2);
+      expect(f.external.status().redeemCount).toBe(1);
+      const after = await f.latest();
+      expect(after.status).toBe('completed');
+      expect(after.leaseId).toBeUndefined();
+      expect(await f.registry.listAccessible({ userId: ownerId })).toHaveLength(1);
+    });
+  });
+
   test('lost issuance response resumes the exact operation on another replica without another worker', async () => {
     const f = await fixture();
     f.external.loseIssue();

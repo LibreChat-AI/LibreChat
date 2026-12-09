@@ -37,10 +37,6 @@ const Action: mongoose.Schema<IAction> = new Schema<IAction>({
     type: String,
     index: true,
   },
-  assistant_id: {
-    type: String,
-    index: true,
-  },
   metadata: {
     api_key: String,
     auth: AuthSchema,

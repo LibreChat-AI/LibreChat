@@ -8,7 +8,8 @@ import { isAnnounceableReply } from './announce';
 type SaveConvo = ConversationMethods['saveConvo'];
 type SaveConvoOptions = NonNullable<Parameters<SaveConvo>[2]>;
 type SavedMessageId = NonNullable<SaveConvoOptions['appendMessageIds']>[number];
-type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'>;
+type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'> &
+  Partial<Pick<ConversationMethods, 'recordTurnCodeApprovalMode'>>;
 
 /** Retention context a message or conversation write runs under. */
 export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
@@ -45,6 +46,12 @@ export interface TurnConversationFields {
   /** Stored fields this write leaves as they are when `endpointOptions` omits them, instead of
    *  unsetting them: the turn made no decision about them. */
   preservedFields?: ReadonlyArray<keyof TConversation>;
+  /**
+   * Epoch ms the turn's generation started. Set, an existing conversation takes the turn's
+   * `codeApprovalMode` only where its owner has not chosen another since, so a choice made while
+   * the turn ran outlives the turn's later writes.
+   */
+  codeApprovalModeSince?: number;
   /** Logged by `saveConvo` to name the write. */
   context: string;
 }
@@ -187,6 +194,29 @@ function getReplyStamp(
   return { stampReply: true, replyMessageId: reply.messageId as string };
 }
 
+/**
+ * Records the turn's approval mode on an existing conversation apart from the rest of the write,
+ * and only where the owner has not chosen another since the turn started. True when the caller
+ * must leave the mode out of its own write. A stored mode that already matches needs no write.
+ */
+async function recordTurnCodeApprovalMode(
+  deps: ConversationStore,
+  write: TurnConversationWrite,
+  conversationId: string,
+  inserting: boolean,
+): Promise<boolean> {
+  const mode = write.endpointOptions?.codeApprovalMode;
+  const since = write.codeApprovalModeSince;
+  if (inserting || mode == null || since == null || deps.recordTurnCodeApprovalMode == null) {
+    return false;
+  }
+  const resolved = write.req?.resolvedConversation;
+  if (resolved?.conversationId !== conversationId || resolved.codeApprovalMode !== mode) {
+    await deps.recordTurnCodeApprovalMode(write.ctx.userId, conversationId, mode, since);
+  }
+  return true;
+}
+
 async function writeConversation(
   deps: ConversationStore,
   write: TurnConversationWrite,
@@ -196,7 +226,13 @@ async function writeConversation(
   const { req, ctx, conversationId, endpoint, endpointType, endpointOptions = {} } = write;
   const agentOwned = isAgentOwned(write);
   const inserting = write.initialized !== true && existing == null;
-  const { chatProjectId, ...storedOptions } = endpointOptions;
+  const targetId = endpointOptions.conversationId ?? conversationId;
+  const modeRecorded = await recordTurnCodeApprovalMode(deps, write, targetId, inserting);
+  const { chatProjectId, codeApprovalMode, ...turnOptions } = endpointOptions;
+  const storedOptions =
+    modeRecorded || codeApprovalMode === undefined
+      ? turnOptions
+      : { ...turnOptions, codeApprovalMode };
   const conversation = await deps.saveConvo(
     ctx,
     {
@@ -204,7 +240,7 @@ async function writeConversation(
       endpointType,
       ...storedOptions,
       ...(inserting && chatProjectId !== undefined ? { chatProjectId } : {}),
-      conversationId: endpointOptions.conversationId ?? conversationId,
+      conversationId: targetId,
     },
     {
       context: write.context,
