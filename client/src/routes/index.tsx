@@ -94,6 +94,12 @@ const loadMarketplace = () =>
 const loadMarketplaceV2 = () =>
   importWithRecovery(() => import('./MarketplaceV2')).then((m) => ({ Component: m.default }));
 
+/** The moderation queue; the page sends anyone without `manage:marketplace` back. */
+const loadMarketplaceReview = () =>
+  importWithRecovery(() => import('~/components/Marketplace/Review')).then((m) => ({
+    Component: m.default,
+  }));
+
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
@@ -259,6 +265,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'workspace/marketplace/v2/l/:slug',
                   lazy: loadMarketplaceV2,
+                },
+                {
+                  path: 'workspace/marketplace/v2/review',
+                  lazy: loadMarketplaceReview,
                 },
                 {
                   path: 'workspace/marketplace/:category',
