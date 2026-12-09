@@ -1,0 +1,105 @@
+import { Schema } from 'mongoose';
+import {
+  ResourceType,
+  LISTING_KINDS,
+  LISTING_STATES,
+  LISTING_VISIBILITIES,
+} from 'librechat-data-provider';
+import type { IListingDocument } from '~/types/marketplace';
+import { LISTING_SEARCH_TOKEN_FIELDS, searchTokenIndexes } from '~/utils/search';
+
+const cardSchema = new Schema(
+  {
+    name: { type: String, required: true, maxlength: 128 },
+    summary: { type: String, default: '', maxlength: 512 },
+    iconFileId: { type: String },
+    category: { type: String, default: '', maxlength: 64 },
+    tags: { type: [String], default: [] },
+  },
+  { _id: false },
+);
+
+/**
+ * A marketplace listing. Search tokens are written by the listing methods whenever the card
+ * changes (`listingSearchTokens`), so every writer, including a bulk backfill, stamps them the
+ * same way.
+ */
+const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
+  {
+    kind: { type: String, enum: LISTING_KINDS, required: true },
+    slug: { type: String, required: true, maxlength: 96 },
+    ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    source: {
+      type: new Schema(
+        {
+          type: { type: String, enum: Object.values(ResourceType), required: true },
+          id: { type: Schema.Types.ObjectId, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    state: { type: String, enum: LISTING_STATES, default: 'draft', required: true },
+    visibility: { type: String, enum: LISTING_VISIBILITIES, default: 'private', required: true },
+    latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
+    latestVersion: { type: Number, min: 1 },
+    card: { type: cardSchema, required: true },
+    stats: {
+      installs: { type: Number, default: 0, min: 0 },
+      reports: { type: Number, default: 0, min: 0 },
+    },
+    promoted: { type: Boolean, default: false },
+    promotedRank: { type: Number },
+    materializedId: { type: Schema.Types.ObjectId },
+    publishedAt: { type: Date },
+    removedAt: { type: Date },
+    removedReason: { type: String, maxlength: 1024 },
+    tenantId: { type: String, index: true },
+  },
+  { timestamps: true },
+);
+
+for (const field of LISTING_SEARCH_TOKEN_FIELDS) {
+  listingSchema.add({ [field.tokens]: { type: [String], default: undefined, select: false } });
+  for (const index of searchTokenIndexes(field)) {
+    listingSchema.index(index);
+  }
+}
+
+for (const option of ['toJSON', 'toObject'] as const) {
+  listingSchema.set(option, {
+    transform(_doc, ret) {
+      const out = ret as unknown as Record<string, unknown>;
+      for (const field of LISTING_SEARCH_TOKEN_FIELDS) {
+        delete out[field.tokens];
+      }
+      return out;
+    },
+  });
+}
+
+listingSchema.index({ tenantId: 1, slug: 1 }, { unique: true });
+/** All-kind browse, newest and popular. */
+listingSchema.index({ tenantId: 1, state: 1, visibility: 1, publishedAt: -1, _id: -1 });
+listingSchema.index({ tenantId: 1, state: 1, visibility: 1, 'stats.installs': -1, _id: -1 });
+/** Per-kind browse; category is a filter on these walks. */
+listingSchema.index({ tenantId: 1, state: 1, visibility: 1, kind: 1, publishedAt: -1, _id: -1 });
+listingSchema.index({
+  tenantId: 1,
+  state: 1,
+  visibility: 1,
+  kind: 1,
+  'stats.installs': -1,
+  _id: -1,
+});
+listingSchema.index(
+  { tenantId: 1, state: 1, promoted: 1, promotedRank: 1 },
+  { partialFilterExpression: { promoted: { $eq: true } } },
+);
+listingSchema.index({ tenantId: 1, ownerId: 1, updatedAt: -1 });
+listingSchema.index(
+  { tenantId: 1, 'source.type': 1, 'source.id': 1 },
+  { unique: true, partialFilterExpression: { 'source.id': { $exists: true } } },
+);
+
+export default listingSchema;

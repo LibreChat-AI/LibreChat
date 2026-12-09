@@ -50,6 +50,7 @@ const rolePermissionsSchema = new Schema(
     },
     [PermissionTypes.MARKETPLACE]: {
       [Permissions.USE]: { type: Boolean },
+      [Permissions.PUBLISH]: { type: Boolean },
     },
     [PermissionTypes.FILE_SEARCH]: {
       [Permissions.USE]: { type: Boolean },

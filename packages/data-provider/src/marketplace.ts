@@ -1,0 +1,169 @@
+import { z } from 'zod';
+import { PermissionTypes } from './permissions';
+
+/**
+ * Marketplace v2: one listing model for prompts, skills, MCP servers and agents. A listing is
+ * published from a resource its author owns, reviewed, and installed as a copy built from an
+ * approved, immutable version; nothing an installer runs points at the author's live resource.
+ */
+
+/** The kinds a listing can be. A kind joins by adding a payload schema, projector and installer. */
+export const LISTING_KINDS = ['prompt', 'skill', 'mcpServer', 'agent'] as const;
+export type ListingKind = (typeof LISTING_KINDS)[number];
+
+/** Where a listing is in its lifecycle. Only `published` listings appear in browse. */
+export const LISTING_STATES = [
+  'draft',
+  'pending',
+  'published',
+  'rejected',
+  'unlisted',
+  'removed',
+] as const;
+export type ListingState = (typeof LISTING_STATES)[number];
+
+/**
+ * Who can find a listing, derived from its ACL rows: `private` (owner and named users),
+ * `shared` (groups or roles), `tenant` (everyone in the tenant, a PUBLIC row).
+ */
+export const LISTING_VISIBILITIES = ['private', 'shared', 'tenant'] as const;
+export type ListingVisibility = (typeof LISTING_VISIBILITIES)[number];
+
+/** Review state of one listing version. A version is immutable once it leaves `pending`. */
+export const LISTING_REVIEW_STATES = ['pending', 'approved', 'rejected'] as const;
+export type ListingReviewState = (typeof LISTING_REVIEW_STATES)[number];
+
+/**
+ * What an approved version lets its copy do. Capabilities are derived from the payload, never
+ * written by the author, and any widening against the approved version sends a new version to
+ * the moderation queue. `serverInstructions` is never emitted while the field is not
+ * publishable; it stays so stored values keep parsing.
+ */
+export type ListingCapability =
+  | `network:${string}`
+  | `oauth:${string}`
+  | `tools:${string}`
+  | `allowedTools:${string}`
+  | `actions:${string}`
+  | 'alwaysApply'
+  | 'modelInvocation'
+  | 'executableFiles'
+  | 'needsCredentials'
+  | 'serverInstructions';
+
+const SIMPLE_CAPABILITIES = new Set([
+  'alwaysApply',
+  'modelInvocation',
+  'executableFiles',
+  'needsCredentials',
+  'serverInstructions',
+]);
+const PREFIXED_CAPABILITY = /^(network|oauth|tools|allowedTools|actions):\S+$/;
+
+export function isListingCapability(value: string): value is ListingCapability {
+  return SIMPLE_CAPABILITIES.has(value) || PREFIXED_CAPABILITY.test(value);
+}
+
+/** Stable failure codes the marketplace returns; the UI maps each to localized copy. */
+export const ListingErrorCodes = {
+  NOT_FOUND: 'LISTING_NOT_FOUND',
+  FORBIDDEN: 'LISTING_FORBIDDEN',
+  NOT_PUBLISHED: 'LISTING_NOT_PUBLISHED',
+  DISABLED: 'LISTING_DISABLED',
+  SECRET_DETECTED: 'LISTING_SECRET_DETECTED',
+  FIELD_UNSUPPORTED: 'LISTING_FIELD_UNSUPPORTED',
+  TRANSPORT_UNSUPPORTED: 'LISTING_TRANSPORT_UNSUPPORTED',
+  HOST_UNRESOLVED: 'LISTING_HOST_UNRESOLVED',
+  DEPENDENCY_MISSING: 'INSTALL_DEPENDENCY_MISSING',
+  NAME_CONFLICT: 'INSTALL_NAME_CONFLICT',
+} as const;
+export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
+
+/**
+ * The role permission type whose bits govern each kind: sharing a listing with everyone in the
+ * tenant needs that type's `SHARE_PUBLIC`, and installing needs its `USE` and `CREATE`.
+ */
+export const LISTING_KIND_PERMISSION: Record<ListingKind, PermissionTypes> = {
+  prompt: PermissionTypes.PROMPTS,
+  skill: PermissionTypes.SKILLS,
+  mcpServer: PermissionTypes.MCP_SERVERS,
+  agent: PermissionTypes.AGENTS,
+};
+
+export function isListingKind(value: unknown): value is ListingKind {
+  return typeof value === 'string' && (LISTING_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * `marketplace` in librechat.yaml. Tenant base config only: role, group and user documents
+ * cannot override it, and `enabled` is set by the operator's YAML alone. Every default
+ * reproduces the behavior without the marketplace.
+ */
+export const marketplaceConfigSchema = z
+  .object({
+    /** Turns Marketplace v2 on. Off, every marketplace route answers 404. */
+    enabled: z.boolean().default(false),
+    /** Kinds that may be published and installed. */
+    kinds: z.array(z.enum(LISTING_KINDS)).default([...LISTING_KINDS]),
+    moderation: z
+      .object({
+        /** Kinds whose first version, and later versions that widen no capability, skip review. */
+        autoApprove: z.array(z.enum(LISTING_KINDS)).default(['prompt']),
+        /** Lets a moderator approve their own listing; recorded as its own audit action. */
+        allowSelfApproval: z.boolean().default(true),
+      })
+      .strict()
+      .prefault({}),
+    publish: z
+      .object({
+        /** Listings one user may own, counted in the database. */
+        maxListingsPerUser: z.number().int().min(1).max(10_000).default(50),
+        /** Versions one user may submit per rolling day, counted in the database. */
+        maxVersionsPerDay: z.number().int().min(1).max(10_000).default(20),
+      })
+      .strict()
+      .prefault({}),
+    skills: z
+      .object({
+        /** Largest text file a skill version may snapshot. */
+        maxFileBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(50 * 1024 * 1024)
+          .default(1024 * 1024),
+        /** Largest total of a skill version's files. */
+        maxVersionBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(200 * 1024 * 1024)
+          .default(5 * 1024 * 1024),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
+export type TMarketplaceConfig = z.infer<typeof marketplaceConfigSchema>;
+export type TMarketplaceConfigInput = z.input<typeof marketplaceConfigSchema>;
+
+/** The resolved marketplace settings, with defaults, for a config that may omit the section. */
+export function getMarketplaceConfig(config?: TMarketplaceConfigInput | null): TMarketplaceConfig {
+  const parsed = marketplaceConfigSchema.safeParse(config ?? {});
+  return parsed.success ? parsed.data : marketplaceConfigSchema.parse({});
+}
+
+/** Whether Marketplace v2 is on for a resolved app config. */
+export function isMarketplaceEnabled(config?: { marketplace?: { enabled?: boolean } } | null) {
+  return config?.marketplace?.enabled === true;
+}
+
+/** The card a listing shows in browse, copied from its latest approved version. */
+export interface TListingCard {
+  name: string;
+  summary: string;
+  iconFileId?: string;
+  category: string;
+  tags: string[];
+}
