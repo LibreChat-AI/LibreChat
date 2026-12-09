@@ -144,10 +144,14 @@ function formatError(error: unknown): string {
   return String(error);
 }
 
-/** Whether the request adds or widens a grant, as opposed to only revoking grants. */
+/**
+ * Whether the request adds or widens a grant, as opposed to only revoking grants. `public` is
+ * read as truthy, the way the permissions controller reads it, so a string cannot slip a PUBLIC
+ * grant past this check.
+ */
 function grantsAccess(req: ShareRequest): boolean {
   const { public: isPublic, updated } = req.body ?? {};
-  return isPublic === true || (Array.isArray(updated) && updated.length > 0);
+  return Boolean(isPublic) || (Array.isArray(updated) && updated.length > 0);
 }
 
 export function createSharePolicyMiddleware({
