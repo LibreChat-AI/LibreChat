@@ -50,6 +50,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
       installs: { type: Number, default: 0, min: 0 },
       reports: { type: Number, default: 0, min: 0 },
     },
+    /** When `stats.installs` last went up; the popular walk's catch-up reads it, never `updatedAt`. */
+    installsRaisedAt: { type: Date },
     promoted: { type: Boolean, default: false },
     promotedRank: { type: Number },
     materializedId: { type: Schema.Types.ObjectId },
@@ -95,10 +97,24 @@ listingSchema.index({
   _id: -1,
 });
 listingSchema.index(
-  { tenantId: 1, state: 1, promoted: 1, promotedRank: 1 },
+  { tenantId: 1, state: 1, promoted: 1, promotedRank: 1, _id: 1 },
   { partialFilterExpression: { promoted: { $eq: true } } },
 );
-listingSchema.index({ tenantId: 1, ownerId: 1, updatedAt: -1 });
+/** Owner's own listings, newest edit first; `_id` makes the cursor's tie break part of the scan. */
+listingSchema.index({ tenantId: 1, ownerId: 1, updatedAt: -1, _id: -1 });
+/** The ACL-shared id set walks `_id` and reads each sort key from the index, without fetching documents. */
+listingSchema.index({
+  tenantId: 1,
+  state: 1,
+  _id: 1,
+  publishedAt: -1,
+  'stats.installs': -1,
+});
+/** Only listings ever installed carry the field, so the catch-up index stays small. */
+listingSchema.index(
+  { tenantId: 1, installsRaisedAt: 1 },
+  { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
+);
 listingSchema.index(
   { tenantId: 1, 'source.type': 1, 'source.id': 1 },
   { unique: true, partialFilterExpression: { 'source.id': { $exists: true } } },

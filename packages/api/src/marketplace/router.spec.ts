@@ -67,6 +67,8 @@ beforeAll(async () => {
     tenantId: TENANT,
     permissions: { [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true } },
   });
+  /** The ACL read hints its compound index, which a deployment builds at startup. */
+  await mongoose.models.AclEntry.createIndexes();
   /** Reads only: index builds on first use are not part of a request's budget. */
   mongoose.set('debug', (collection: string, method: string) => {
     if (/^(find|findOne|distinct|aggregate|countDocuments)$/.test(method)) {
@@ -134,7 +136,8 @@ describe('marketplace read router', () => {
     expect(res.body.items[0].author).toEqual(expect.objectContaining({ name: 'Ada' }));
     const count = (collection: string) =>
       operations.filter((op) => op.startsWith(`${collection}.`)).length;
-    expect(count('listings')).toBeLessThanOrEqual(2);
+    /** Tenant branch, then the shared branch as a covered key sort plus one fetch of the page's rows. */
+    expect(count('listings')).toBeLessThanOrEqual(3);
     expect(count('aclentries')).toBeLessThanOrEqual(1);
     expect(count('users')).toBeLessThanOrEqual(1);
   });

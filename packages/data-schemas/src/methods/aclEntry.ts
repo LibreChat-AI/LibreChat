@@ -203,6 +203,15 @@ const JOINED_PROJECTION: Record<string, 1> = Object.fromEntries(
   ),
 );
 
+/** The schema's compound index that leads with the principal, then the resource type and id. */
+const PRINCIPAL_GRANT_INDEX = {
+  principalId: 1,
+  principalType: 1,
+  resourceType: 1,
+  resourceId: 1,
+  tenantId: 1,
+} as const;
+
 export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   deleteSharedLinkAclEntries: (resourceIds: string[], keepUser?: string) => Promise<DeleteResult>;
   updateSharedLinkAclExpiration: (resourceId: string, expiredAt: Date | null) => Promise<void>;
@@ -617,6 +626,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    *   nothing rather than lifting the bound.
    * @param readPrimary - Read from the primary so a lagging secondary cannot
    *   pin pre-mutation IDs into a caller's cache.
+   * @param limit - Returns at most this many ids, newest resource first, without reading the rest.
    * @returns Array of resource IDs
    */
   async function findAccessibleResources(
@@ -625,17 +635,50 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
+    limit?: number,
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const principalsQuery = principalClauses(principalsList);
-
-    const query = AclEntry.find({
+    const filter = {
       $or: principalsQuery,
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
       resourceType,
       permBits: { $in: permissionBitSupersets(requiredPermBit) },
       ...activeGrantFilter(),
-    });
+    };
+
+    if (limit !== undefined) {
+      /** `$match` refuses an empty `$or`; no principal reaches nothing. */
+      if (principalsQuery.length === 0) {
+        return [];
+      }
+      const read = (hinted: boolean) => {
+        const pipeline = AclEntry.aggregate<{ _id: Types.ObjectId }>([
+          { $match: filter },
+          { $group: { _id: '$resourceId' } },
+          { $sort: { _id: -1 } },
+          { $limit: Math.max(0, limit) },
+        ]);
+        if (hinted) {
+          pipeline.hint(PRINCIPAL_GRANT_INDEX);
+        }
+        if (readPrimary) {
+          pipeline.read('primary');
+        }
+        return pipeline.then((rows) => rows.map((row) => row._id));
+      };
+      /**
+       * Without the hint the planner reads every grant of the principal across resource types. A
+       * public clause has no principal id for that index to seek, so it runs unhinted, and a
+       * deployment whose index is not built yet falls back to the planner's choice.
+       */
+      if (principalsQuery.some((clause) => clause.principalId === undefined)) {
+        return read(false);
+      }
+      return read(true).catch(() => read(false));
+    }
+
+    const query = AclEntry.find(filter);
     if (readPrimary) {
       /** Cache builds must not capture a lagging secondary's pre-mutation state */
       query.read('primary');

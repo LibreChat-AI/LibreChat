@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, ResourceType, ListingCursorErrorCodes } from 'librechat-data-provider';
 import type { ListingKind } from 'librechat-data-provider';
 import type { BrowseListingsParams, ListingViewer } from './listingBrowse';
+import type { IListing } from '~/types';
 import { createListingModel, createListingVersionModel } from '~/models/listing';
 import { createListingBrowseMethods } from './listingBrowse';
 import { createAclEntryModel } from '~/models/aclEntry';
@@ -34,7 +35,7 @@ interface Seed {
   slug: string;
   day: number;
   visibility?: 'tenant' | 'shared' | 'private';
-  state?: string;
+  state?: IListing['state'];
   installs?: number;
   kind?: ListingKind;
   name?: string;
@@ -62,7 +63,7 @@ async function seed(entry: Seed): Promise<Types.ObjectId> {
 const share = (id: Types.ObjectId) =>
   acl.grantPermission(PrincipalType.USER, VIEWER, ResourceType.LISTING, id, 1, AUTHOR);
 
-const principals = [{ principalType: PrincipalType.USER, principalId: VIEWER }];
+const principals = [{ principalType: PrincipalType.USER, principalId: VIEWER.toString() }];
 
 const params = (extra: Partial<BrowseListingsParams> = {}): BrowseListingsParams => ({
   viewerId: VIEWER.toString(),
@@ -134,6 +135,23 @@ describe('browseListings', () => {
     });
   });
 
+  it('pages through listings that share a publish time, each once and newest id first', async () => {
+    await inTenant('t1', async () => {
+      const slugs: string[] = [];
+      for (let i = 0; i < 10; i++) {
+        const slug = `tie-${i}`;
+        slugs.push(slug);
+        const shared = i % 2 === 0;
+        const id = await seed({ slug, day: 5, visibility: shared ? 'shared' : 'tenant' });
+        if (shared) {
+          await share(id);
+        }
+      }
+
+      expect(await walk()).toEqual([...slugs].reverse());
+    });
+  });
+
   it('walks popular by install count and rejects a cursor from another ordering', async () => {
     await inTenant('t1', async () => {
       await seed({ slug: 'low', day: 3, installs: 1 });
@@ -154,6 +172,13 @@ describe('browseListings', () => {
         ok: false,
         error: { code: ListingCursorErrorCodes.INVALID },
       });
+      const forged = Buffer.from(
+        JSON.stringify({ v: 1, o: 'newest', a: { k: 9e15, id: 'a'.repeat(24) } }),
+      ).toString('base64url');
+      expect(await browse.browseListings(params({ cursor: forged }))).toEqual({
+        ok: false,
+        error: { code: ListingCursorErrorCodes.INVALID },
+      });
     });
   });
 
@@ -166,11 +191,56 @@ describe('browseListings', () => {
       const first = await browse.browseListings(params({ sort: 'popular', limit: 2 }));
       const cursor = first.ok ? (first.value.nextCursor ?? undefined) : undefined;
       /* Created last, so its id is the largest: at the cursor's count it sorts before 'b'. */
-      await Listing.updateOne({ _id: late }, { $set: { 'stats.installs': 5 } });
+      await Listing.updateOne(
+        { _id: late },
+        { $set: { 'stats.installs': 5, installsRaisedAt: new Date() } },
+      );
 
       const next = await browse.browseListings(params({ sort: 'popular', limit: 2, cursor }));
       const slugs = next.ok ? next.value.items.map((row) => row.slug) : [];
       expect(slugs).toContain('late');
+    });
+  });
+
+  it('restarts the popular walk when more listings rose than one catch-up can carry', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'top', day: 1, installs: 9 });
+      for (let i = 0; i < 201; i++) {
+        await seed({ slug: `low-${i}`, day: 2, installs: 0 });
+      }
+      const first = await browse.browseListings(params({ sort: 'popular', limit: 1 }));
+      const cursor = first.ok ? (first.value.nextCursor ?? undefined) : undefined;
+      /** Edits alone are not a rise: the walk goes on. */
+      await Listing.updateMany({ slug: /^low-/ }, { $set: { 'card.summary': 'edited' } });
+      const edited = await browse.browseListings(params({ sort: 'popular', limit: 1, cursor }));
+      expect(edited.ok).toBe(true);
+
+      await Listing.updateMany(
+        { slug: /^low-/ },
+        { $set: { 'stats.installs': 9, installsRaisedAt: new Date() } },
+      );
+
+      expect(await browse.browseListings(params({ sort: 'popular', limit: 1, cursor }))).toEqual({
+        ok: false,
+        error: { code: ListingCursorErrorCodes.ORDERING_MISMATCH },
+      });
+      /** The limit is configurable: a larger one carries the same climbers. */
+      const roomy = await browse.browseListings(
+        params({ sort: 'popular', limit: 1, cursor, catchUpLimit: 300 }),
+      );
+      expect(roomy.ok).toBe(true);
+    });
+  });
+
+  it('reads at most the capped number of shared listings, newest first', async () => {
+    await inTenant('t1', async () => {
+      const older = await seed({ slug: 'older-shared', day: 1, visibility: 'shared' });
+      const newer = await seed({ slug: 'newer-shared', day: 2, visibility: 'shared' });
+      await share(older);
+      await share(newer);
+      const result = await browse.browseListings(params({ shared: true, maxSharedIds: 1 }));
+      expect(result.ok && result.value.items.map((item) => item.slug)).toEqual(['newer-shared']);
+      expect(result.ok && result.value.truncated).toBe(true);
     });
   });
 
@@ -181,6 +251,35 @@ describe('browseListings', () => {
       await seed({ slug: 'three', day: 1, name: 'Release', kind: 'skill' });
       expect(await walk({ q: 'release notes', limit: 5 })).toEqual(['two', 'one']);
       expect(await walk({ q: 'release', kind: 'skill' })).toEqual(['three']);
+    });
+  });
+
+  it('keeps PUBLIC grants from crowding direct shares out of the shared id window', async () => {
+    await inTenant('t1', async () => {
+      const direct = await seed({ slug: 'direct', day: 1, visibility: 'shared' });
+      await share(direct);
+      for (const day of [2, 3, 4, 5]) {
+        const id = await seed({ slug: `tenant-${day}`, day });
+        await acl.grantPermission(PrincipalType.PUBLIC, null, ResourceType.LISTING, id, 1, AUTHOR);
+      }
+      const everyone = [...principals, { principalType: PrincipalType.PUBLIC }];
+      const result = await browse.browseListings(
+        params({ principals: everyone, shared: true, maxSharedIds: 3 }),
+      );
+      expect(result.ok && result.value.items.map((item) => item.slug)).toEqual(['direct']);
+    });
+  });
+
+  it('finds an older exact title that newer prefix matches would push out of the window', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'plan', day: 1, name: 'Plan' });
+      for (const day of [2, 3, 4]) {
+        await seed({ slug: `plan-x-${day}`, day, name: `Plan X${day}` });
+      }
+      const result = await browse.browseListings(
+        params({ q: 'Plan', limit: 5, maxSearchCandidates: 2 }),
+      );
+      expect(result.ok && result.value.items[0]?.slug).toBe('plan');
     });
   });
 
@@ -252,6 +351,14 @@ describe('getListingDetail', () => {
       expect(owned.ok).toBe(true);
       const moderated = await browse.getListingDetail('draft', viewer(VIEWER.toString(), true));
       expect(moderated.ok).toBe(true);
+
+      await share(await seed({ slug: 'taken', day: 3, state: 'removed', visibility: 'shared' }));
+      const removed = await browse.getListingDetail('taken', viewer(VIEWER.toString()));
+      expect(removed).toEqual({ ok: false, error: { code: 'LISTING_NOT_FOUND' } });
+      expect((await browse.getListingDetail('taken', viewer(AUTHOR.toString()))).ok).toBe(true);
+      expect((await browse.getListingDetail('taken', viewer(VIEWER.toString(), true))).ok).toBe(
+        true,
+      );
     });
 
     expect(id).toBeDefined();

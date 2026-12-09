@@ -131,6 +131,10 @@ export const marketplaceConfigSchema = z
     /** How much a browse page reads; raise them for tenants with very many shared listings. */
     browse: z
       .object({
+        /** Listings a browse page serves when the request names no limit. */
+        pageSize: z.number().int().min(1).max(200).default(24),
+        /** Most listings one browse page serves, whatever the request asks. */
+        maxPageSize: z.number().int().min(1).max(200).default(60),
         /** Listings shared with the caller (groups, roles, people) read per walk; newest first. */
         maxSharedIds: z.number().int().min(1).max(20_000).default(1000),
         /** Listings a `q` search scores in memory. */
@@ -139,6 +143,10 @@ export const marketplaceConfigSchema = z
         maxPromoted: z.number().int().min(1).max(200).default(24),
         /** Approved versions a listing's history lists. */
         maxVersions: z.number().int().min(1).max(500).default(50),
+        /** Milliseconds before a popular cursor's read that the walk still looks for risers. */
+        riseMarginMs: z.number().int().min(0).max(600_000).default(5000),
+        /** Most listings one popular page serves again because they climbed past its cursor. */
+        catchUpLimit: z.number().int().min(1).max(1000).default(200),
       })
       .strict()
       .prefault({}),

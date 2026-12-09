@@ -10,9 +10,6 @@ import type {
 export const LISTING_SORTS = ['newest', 'popular'] as const;
 export type ListingSort = (typeof LISTING_SORTS)[number];
 
-export const DEFAULT_LISTING_PAGE_SIZE = 24;
-export const MAX_LISTING_PAGE_SIZE = 60;
-
 /** Failure codes of the browse walk itself; the HTTP boundary maps them to 409 and 400. */
 export const ListingCursorErrorCodes = {
   ORDERING_MISMATCH: 'cursor_ordering_mismatch',
