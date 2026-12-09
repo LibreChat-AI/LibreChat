@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ESNext",
+    "module": "Preserve",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "strict": true,
@@ -10,5 +10,5 @@
     "types": ["vite/client"],
     "skipLibCheck": true
   },
-  "include": ["main.tsx", "transport.ts"]
+  "include": ["main.tsx", "transport.ts", "types.cts"]
 }

@@ -8,6 +8,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     host: 'src/host.ts',
+    markdown: 'src/markdown.ts',
     react: 'src/react.ts',
     components: 'src/components.ts',
   },

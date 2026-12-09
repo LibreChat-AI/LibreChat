@@ -36,6 +36,7 @@ try {
     'playwright.config.ts',
     'tsconfig.json',
     'vite.config.mjs',
+    'types.cts',
   ]) {
     await cp(join(source, name), join(root, name));
   }
@@ -45,7 +46,11 @@ try {
   if (extracted.status !== 0) throw new Error(extracted.stderr);
   const manifest = JSON.parse(extracted.stdout);
   if (manifest.name !== name) throw new Error(`Unexpected package in ${file}`);
-  const dependencies = { ...manifest.peerDependencies };
+  const dependencies = Object.fromEntries(
+    Object.entries(manifest.peerDependencies).filter(
+      ([peer]) => !manifest.peerDependenciesMeta?.[peer]?.optional,
+    ),
+  );
   if (prior) {
     await cp(prior, join(root, 'previous.tgz'));
     dependencies[name] = 'file:./previous.tgz';
@@ -56,7 +61,7 @@ try {
   Object.assign(dependencies, {
     react: '18.3.1',
     'react-dom': '18.3.1',
-    jotai: process.env.FIXTURE_JOTAI ?? '2.12.5',
+    jotai: process.env.FIXTURE_JOTAI ?? '2.9.2',
     'styled-components': '6.7.0',
   });
   await writeFile(
@@ -69,19 +74,19 @@ try {
       name: 'packed-chat-fixture',
       private: true,
       type: 'module',
-      packageManager: 'yarn@4.19.0',
+      packageManager: 'yarn@4.14.1',
       scripts: { build: 'tsc --noEmit && vite build', test: 'playwright test' },
       dependencies,
       devDependencies: {
         '@playwright/test': '1.62.1',
         '@types/react': '18.3.28',
         '@types/react-dom': '18.3.7',
-        typescript: '5.9.3',
+        typescript: '6.0.3',
         vite: '7.3.8',
       },
     }),
   );
-  const yarn = ['--yes', '--package=@yarnpkg/cli-dist@4.19.0', '--', 'yarn'];
+  const yarn = ['--yes', '--package=@yarnpkg/cli-dist@4.14.1', '--', 'yarn'];
   run('npx', ...yarn, 'install');
   if (prior) {
     await cp(file, join(root, basename(file)));
@@ -90,7 +95,14 @@ try {
   const installed = join(root, 'node_modules', name);
   if ((await realpath(installed)) !== installed)
     throw new Error(`${name} is not installed from a tarball`);
-  for (const name of ['@librechat/client', 'librechat-data-provider', 'tailwindcss']) {
+  for (const name of [
+    '@librechat/client',
+    'librechat-data-provider',
+    'tailwindcss',
+    'react-dnd',
+    'react-dnd-html5-backend',
+    '@tanstack/react-query',
+  ]) {
     if (await realpath(join(root, 'node_modules', name)).catch(() => null)) {
       throw new Error(`Unexpected external package ${name}`);
     }
@@ -107,6 +119,14 @@ try {
       throw new Error(`Unresolved workspace import in ${path}`);
     }
   }
+  const versions = {};
+  for (const peer of Object.keys(manifest.peerDependencies)) {
+    if (!dependencies[peer]) continue;
+    const data = await readFile(join(root, 'node_modules', peer, 'package.json'), 'utf8');
+    versions[peer] = JSON.parse(data).version;
+  }
+  console.log('Fixture toolchain:', process.version, 'Yarn 4.14.1, TypeScript 6.0.3, Vite 7.3.8');
+  console.log('Resolved peers:', JSON.stringify(versions));
   run('npx', ...yarn, 'build');
   run('npx', ...yarn, 'test');
 } finally {

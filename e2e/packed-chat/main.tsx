@@ -1,10 +1,10 @@
 import { StrictMode, useState } from 'react';
-import { Provider } from 'jotai';
+import { createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
 import { styled } from 'styled-components';
 import { I18nextProvider } from 'react-i18next';
-import { Markdown } from '@librechat/chat/components';
+import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
 import languages from '@librechat/chat/locales/index.json';
@@ -13,17 +13,13 @@ import {
   MenuButton,
   PortalProvider,
   ThemeProvider,
+  toastState,
   useLocalize,
   useTheme,
+  useToast,
 } from '@librechat/chat/host';
 
-import {
-  createMessagePartsHost,
-  LazyImportProvider,
-  MessagePartsHostProvider,
-} from '@librechat/chat/react';
-import type { MarkdownProps } from '@librechat/chat/components';
-import type { LazyImport } from '@librechat/chat/react';
+import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
 
@@ -40,7 +36,8 @@ const Host = styled.main`
   color: rgb(123, 45, 67);
   font-family: Georgia, serif;
 `;
-const host = createMessagePartsHost({});
+const store = createStore();
+
 let loads = 0;
 const lazy: LazyImport = (load) => {
   document.querySelector('#lazy')!.textContent = String(++loads);
@@ -50,12 +47,18 @@ const initial: MarkdownProps = { content: '**Plain assistant reply**', isLatestM
 
 function Controls() {
   const localize = useLocalize();
+  const hostToast = useAtomValue(toastState);
+  const { toast } = useToast();
   const { resolvedMode, setTheme } = useTheme();
   const [content, setContent] = useState(initial.content);
   const [status, setStatus] = useState('');
   const [menu, setMenu] = useState(false);
   return (
     <>
+      <button onClick={() => store.set(toastState, { ...hostToast, open: !hostToast.open })}>
+        Toggle shared atom
+      </button>
+      <output id="store">{`${hostToast.open}:${toast.open}`}</output>
       <p data-testid="locale">{localize('com_ui_copy_code')}</p>
       <button onClick={() => setTheme(resolvedMode === 'light' ? 'dark' : 'light')}>
         Toggle theme
@@ -111,14 +114,12 @@ function App() {
       >
         <div ref={setPortal} id="portal" />
         {mounted && (
-          <Provider>
+          <Provider store={store}>
             <I18nextProvider i18n={i18n}>
               <ThemeProvider initialTheme="light" target={target}>
                 <PortalProvider container={portal}>
                   <LazyImportProvider value={lazy}>
-                    <MessagePartsHostProvider host={host}>
-                      <Controls />
-                    </MessagePartsHostProvider>
+                    <Controls />
                   </LazyImportProvider>
                 </PortalProvider>
               </ThemeProvider>

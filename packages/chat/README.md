@@ -518,3 +518,14 @@ claimed compatible.
 
 The full embed will take only a backend URL, a request header hook, and theme mapping. The
 low-level components above are not a substitute for that surface.
+
+For plain assistant replies, import `Markdown` from `@librechat/chat/markdown` and render it
+with `content` and `isLatestMessage={false}`. Use the i18next provider and the scoped theme
+and stylesheet described above. The renderer imports React, React DOM, Jotai, and react-i18next.
+It also loads Ariakit and Radix Dialog through the shared UI bundle; both install as regular
+dependencies. It does not load React Query, React DnD, its HTML5 backend, or Framer Motion.
+React Query and React DnD are optional peers. Install them when using the full chat entries,
+not when importing the renderer alone.
+
+Jotai 2.9.2 is the minimum: chat's atom-family cleanup uses `getParams()`, absent in 2.9.0
+and 2.9.1. Jotai 3 removed `atomFamily` from `jotai/utils` and is not supported.

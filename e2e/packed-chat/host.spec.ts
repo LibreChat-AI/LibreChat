@@ -39,6 +39,9 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   });
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(scope.locator('strong')).toHaveText('Plain assistant reply');
+  await expect(page.locator('#store')).toHaveText('false:false');
+  await page.getByRole('button', { name: 'Toggle shared atom' }).click();
+  await expect(page.locator('#store')).toHaveText('true:true');
   await expect(page.getByTestId('locale')).toHaveText('Copier le code');
   await expect(page.getByTestId('inside-utility')).toBeHidden();
   await expect(scope).toHaveClass(/\blight\b/);
