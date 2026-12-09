@@ -33,6 +33,8 @@ export interface IListing {
   visibilityRev?: number;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
+  /** Versions whose interrupted approvals were rejected: no approval write may land them. */
+  landingFence?: Types.ObjectId[];
   card: TListingCard;
   stats: { installs: number; reports: number };
   installsRaisedAt?: Date;
@@ -63,6 +65,8 @@ export interface ListingVersionReview {
   at?: Date;
   notes?: string;
   selfApproved: boolean;
+  /** Set while an approval moves the listing; one left behind marks an interrupted approval. */
+  landing?: boolean;
 }
 
 export interface ListingVersionScan {
@@ -82,6 +86,8 @@ export interface IListingVersion {
   /** Monotonic per listing, from 1. */
   version: number;
   kind: ListingKind;
+  /** The user who submitted this version; the daily version cap counts by it. */
+  submittedBy?: Types.ObjectId;
   /** The card this version proposes; it becomes the listing's card on approval. */
   card: TListingCard;
   /** The kind's allowlisted payload; never the source document. */

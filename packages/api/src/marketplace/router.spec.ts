@@ -7,6 +7,7 @@ import { Permissions, PrincipalType, ResourceType, PermissionTypes } from 'libre
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from './http';
 import { createMarketplaceRouter } from './router';
+import { createKindRegistry } from './kinds';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -38,6 +39,11 @@ function app() {
       getRoleByName: methods.getRoleByName,
       getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: VIEWER }],
       hasCapability: async () => false,
+      db: methods,
+      kinds: createKindRegistry([]),
+      checkPermission: async () => false,
+      grantPermission: async () => undefined,
+      limiter: { limiterCache: () => undefined, removePorts: () => undefined },
     }),
   );
   return api;

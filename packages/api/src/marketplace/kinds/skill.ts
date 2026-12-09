@@ -236,6 +236,13 @@ export function createSkillKind(deps: SkillKindDeps): MarketplaceKind {
         base,
       );
     },
+    cardFragments(card) {
+      return extractSkillContent({
+        displayTitle: card.name,
+        description: [card.summary, ...card.tags].join(' '),
+        category: card.category,
+      });
+    },
     fragments({ payload, files }) {
       return extractSkillContent({
         name: payload.name as string,

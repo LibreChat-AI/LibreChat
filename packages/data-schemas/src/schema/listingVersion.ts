@@ -8,6 +8,7 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
     listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
     version: { type: Number, required: true, min: 1 },
     kind: { type: String, enum: LISTING_KINDS, required: true },
+    submittedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     card: {
       type: new Schema(
         {
@@ -58,6 +59,7 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
       at: { type: Date },
       notes: { type: String, maxlength: 4000 },
       selfApproved: { type: Boolean, default: false },
+      landing: { type: Boolean },
     },
     scan: {
       blocked: { type: Boolean, default: false },
@@ -81,5 +83,12 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
 listingVersionSchema.index({ tenantId: 1, listingId: 1, version: 1 }, { unique: true });
 /** The moderation queue, oldest first. */
 listingVersionSchema.index({ tenantId: 1, 'review.state': 1, createdAt: 1 });
+/** The daily version cap: one user's submissions since a time. */
+listingVersionSchema.index({ tenantId: 1, submittedBy: 1, createdAt: 1 });
+/** Approvals interrupted between the version and listing writes, so the queue can offer them again. */
+listingVersionSchema.index(
+  { tenantId: 1, 'review.landing': 1, createdAt: 1 },
+  { partialFilterExpression: { 'review.landing': true } },
+);
 
 export default listingVersionSchema;

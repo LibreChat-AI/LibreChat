@@ -23,6 +23,7 @@ import { createSkillLifecycleMethods } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
+import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
@@ -50,7 +51,8 @@ export type DeleteSkillCleanupStep =
   | 'agent_allowlists'
   | 'skill_files'
   | 'permissions'
-  | 'upload_intents';
+  | 'upload_intents'
+  | 'marketplace_listing';
 
 export type DeleteSkillResult = {
   /** Whether this call removed the Skill row. */
@@ -1794,6 +1796,16 @@ export function createSkillMethods(
     } catch {
       failedCleanupSteps.push('permissions');
       logger.error(`[finalizeSkillDeletion] Error removing permissions for ${id}`);
+    }
+    /** A listing keeps its versions when its source goes; a failed detach is retried with the deletion. */
+    try {
+      await createListingMethods(mongoose).detachListingSource({
+        type: ResourceType.SKILL,
+        id: objectId,
+      });
+    } catch (error) {
+      failedCleanupSteps.push('marketplace_listing');
+      logger.error(`[finalizeSkillDeletion] Could not detach marketplace listing for ${id}`, error);
     }
     if (failedCleanupSteps.length > 0) {
       return {

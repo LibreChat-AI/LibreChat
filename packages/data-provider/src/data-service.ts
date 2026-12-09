@@ -99,6 +99,11 @@ import type {
   DeadLetterParams,
   DeadLetterPage,
 } from './types/dead';
+import type {
+  TPublishListingRequest,
+  TPublishVersionRequest,
+  TPublishListingResponse,
+} from './marketplace';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
@@ -2773,4 +2778,15 @@ export function revokeAgentEventSubscriptionGrant(
   return request.deleteWithOptions(endpoints.agentEventSubscriptionGrant(id), {
     data: { expectedRevision },
   });
+}
+
+export function publishListing(payload: TPublishListingRequest): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingsRoot, payload);
+}
+
+export function publishListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingVersions(listingId), payload);
 }
