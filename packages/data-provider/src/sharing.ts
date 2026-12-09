@@ -125,7 +125,10 @@ export function resolveSharingUpdate(
   const conflicts: SharingConflict[] = [];
   for (const conflict of getSharingConflicts(merged)) {
     const { permissionType, scope, lookup } = conflict;
-    const turnsScopeOn = update[permissionType]?.[shareScopeBits[scope]] === true;
+    /** Explicitly, or through SHARE when a role without SHARE_GROUPS inherits it. */
+    const turnsScopeOn =
+      update[permissionType]?.[shareScopeBits[scope]] === true ||
+      !getShareScopes(current?.[permissionType])[scope];
     if (pickerUpdate[lookup] === false) {
       conflicts.push(conflict);
     } else if (turnsScopeOn) {
