@@ -540,9 +540,12 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const userRole = await getRoleByName(SystemRoles.USER);
-    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      customUserRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = customUserRole.permissions[PermissionTypes.PROMPTS];
+    /** The only addition: SHARE_GROUPS inherited from SHARE. */
+    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(userRole.permissions[PermissionTypes.BOOKMARKS]).toEqual(
       customUserRole.permissions[PermissionTypes.BOOKMARKS],
     );
@@ -607,9 +610,11 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const adminRole = await getRoleByName(SystemRoles.ADMIN);
-    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      partialAdminRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = partialAdminRole.permissions[PermissionTypes.PROMPTS];
+    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(adminRole.permissions[PermissionTypes.AGENTS]).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.USE).toBeDefined();
@@ -741,6 +746,7 @@ describe('initializeRoles - SHARE permission preservation', () => {
       USE: true,
       CREATE: true,
       SHARE: true,
+      SHARE_GROUPS: true,
       SHARE_PUBLIC: true,
     });
   });
