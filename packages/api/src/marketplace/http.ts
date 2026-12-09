@@ -33,6 +33,8 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.NAME_RESERVED]: 400,
   [ListingErrorCodes.FIELD_UNSUPPORTED]: 400,
   [ListingErrorCodes.ALREADY_LISTED]: 409,
+  [ListingErrorCodes.INSTALL_CONFLICT]: 409,
+  [ListingErrorCodes.VERSION_CHANGED]: 409,
   [ListingErrorCodes.REMOVED]: 409,
   [ListingErrorCodes.SOURCE_UNAVAILABLE]: 409,
   [ListingErrorCodes.WARNINGS_UNACKNOWLEDGED]: 409,

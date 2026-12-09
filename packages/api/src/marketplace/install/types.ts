@@ -1,0 +1,72 @@
+import type { ListingKind, ResourceType } from 'librechat-data-provider';
+import type { ServerRequest } from '~/types';
+
+/** The approved version an install builds a copy from. */
+export interface InstallVersion {
+  id: string;
+  version: number;
+  payload: Record<string, unknown>;
+  /** Snapshotted text files, by content hash; the text itself is read from the blob store. */
+  files: Array<{ path: string; sha256: string }>;
+}
+
+/**
+ * Thrown by an installer that cannot finish yet for a reason that will pass (a lost install
+ * lease). The row stays `pending` and the repair sweep retries, rather than failing it.
+ */
+export class InstallPendingError extends Error {}
+
+export interface InstallContext {
+  req: ServerRequest;
+  user: { id: string; name?: string; tenantId?: string };
+  /** The id the copy is created under; a retry lands on the same copy. */
+  targetId: string;
+  listingId: string;
+  version: InstallVersion;
+  /** Whether the caller still holds the install lock; an installer stops writing once it is lost. */
+  held?: () => boolean;
+}
+
+/** Stops an installer before a write when the install lock's lease is lost; a no-op without `held`. */
+export function assertHeld(context: Pick<InstallContext, 'held'>): void {
+  if (context.held?.() === false) {
+    throw new InstallPendingError('install lease lost');
+  }
+}
+
+/** `needsAuth` is for kinds whose copy still needs the user's credentials; prompts and skills never do. */
+export type InstallOutcome = { ok: true; needsAuth?: boolean } | { ok: false; code: string };
+
+/**
+ * One installable kind. A kind joins the install flow by adding a module that implements this
+ * and listing it in the registry; the service knows nothing else about a kind.
+ */
+export interface MarketplaceInstaller {
+  kind: ListingKind;
+  /** The resource type the copy is, and the type recorded on the install row. */
+  resourceType: ResourceType;
+  /** Whether the copy exists, whole or in part. */
+  exists(targetId: string): Promise<boolean>;
+  /** The ids among `targetIds` whose copy exists, in one query; browse prefers it to `exists` per row. */
+  existing?(targetIds: string[], userId: string): Promise<Set<string>>;
+  /** Makes the copy under `targetId`. Idempotent: it completes whatever a failed attempt left. */
+  create(context: InstallContext): Promise<InstallOutcome>;
+  /** Writes the context's version onto the copy. */
+  update(context: InstallContext): Promise<InstallOutcome>;
+  /** Deletes the copy through the normal delete path. */
+  remove(targetId: string): Promise<void>;
+}
+
+export interface InstallerRegistry {
+  get(kind: string): MarketplaceInstaller | undefined;
+  /** The installer whose copies are of this resource type. */
+  forResource(type: string): MarketplaceInstaller | undefined;
+}
+
+export function createInstallerRegistry(
+  installers: readonly MarketplaceInstaller[],
+): InstallerRegistry {
+  const byKind = new Map(installers.map((entry) => [entry.kind as string, entry]));
+  const byResource = new Map(installers.map((entry) => [entry.resourceType as string, entry]));
+  return { get: (kind) => byKind.get(kind), forResource: (type) => byResource.get(type) };
+}

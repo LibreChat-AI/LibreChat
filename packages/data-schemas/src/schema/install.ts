@@ -1,0 +1,30 @@
+import { Schema } from 'mongoose';
+import { INSTALL_STATES } from 'librechat-data-provider';
+import type { IInstallDocument } from '~/types/marketplace';
+
+/** A user's install of a listing; the copy it made is found by `targetId`. */
+const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
+    versionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion', required: true },
+    targetType: { type: String, required: true },
+    targetId: { type: Schema.Types.ObjectId, required: true },
+    state: { type: String, enum: INSTALL_STATES, default: 'pending', required: true },
+    error: { type: new Schema({ code: { type: String, maxlength: 64 } }, { _id: false }) },
+    idempotencyKey: { type: String, required: true, maxlength: 128 },
+    attempts: { type: Number, default: 1, min: 0 },
+    tenantId: { type: String, index: true },
+  },
+  { timestamps: true },
+);
+
+installSchema.index({ tenantId: 1, userId: 1, listingId: 1 }, { unique: true });
+/** Takedown and update fan-out walk a listing's installs by `_id`. */
+installSchema.index({ tenantId: 1, listingId: 1, state: 1 });
+installSchema.index({ tenantId: 1, listingId: 1, _id: 1 });
+/** Deleting a prompt, agent or skill finds the installs of that copy. */
+installSchema.index({ tenantId: 1, targetType: 1, targetId: 1, state: 1 });
+installSchema.index({ tenantId: 1, state: 1, updatedAt: 1 });
+
+export default installSchema;

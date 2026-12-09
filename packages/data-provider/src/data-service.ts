@@ -111,6 +111,7 @@ import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type * as mod from './marketplaceModeration';
+import type * as inst from './marketplaceInstall';
 import type { TFileConfig } from './file-config';
 import type * as l from './marketplaceRead';
 import type * as tl from './types/tools';
@@ -1347,6 +1348,26 @@ export const getIncompleteListingJobs = (cursor?: string): Promise<mod.TListingJ
 
 export const retryListingJob = (id: string): Promise<{ ok: true }> =>
   request.post(endpoints.retryListingJob(id));
+
+/* Marketplace v2 installs */
+
+export const getListingInstall = (id: string): Promise<inst.TListingInstall> =>
+  request.get(endpoints.listingInstall(id));
+
+export const installListing = (
+  id: string,
+  body: inst.TInstallListingRequest,
+): Promise<inst.TListingInstall> => request.post(endpoints.listingInstall(id), body);
+
+export const uninstallListing = (
+  id: string,
+  body: inst.TUninstallListingRequest = {},
+): Promise<{ ok: true }> => request.deleteWithOptions(endpoints.listingInstall(id), { data: body });
+
+export const updateListingInstall = (
+  id: string,
+  body: inst.TUpdateListingRequest = {},
+): Promise<inst.TListingInstall> => request.post(endpoints.updateListingInstall(id), body);
 
 /* Tools */
 
