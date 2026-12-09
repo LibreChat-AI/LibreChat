@@ -21,6 +21,25 @@ async function body(req) {
 
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
+  if (
+    req.method === 'GET' &&
+    (url.pathname === `${api}/config` || url.pathname === '/deployment/inline/api/config')
+  ) {
+    if (
+      req.headers.authorization !== 'Bearer fixture-token' ||
+      req.headers['x-tenant'] !== 'fixture-tenant'
+    )
+      return json(res, 401, {});
+    const theme =
+      url.pathname === `${api}/config`
+        ? 'clickhouse'
+        : {
+            version: 1,
+            name: 'inline',
+            modes: { light: { colors: { 'rgb-surface-primary': '24 35 46' } } },
+          };
+    return json(res, 200, { interface: { theme } });
+  }
   if (!url.pathname.startsWith(`${api}/`)) return next();
   if (
     req.headers.authorization !== 'Bearer fixture-token' ||

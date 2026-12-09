@@ -4,6 +4,7 @@ import type {
   ConversationListResponse,
   TMessage,
   TModelsConfig,
+  TStartupConfig,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
@@ -20,6 +21,7 @@ export type ChatBackendOptions = {
 export type ChatBackend = ChatTransport & {
   listConversations(cursor?: string, signal?: AbortSignal): Promise<ConversationListResponse>;
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
+  getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
   loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
 };
@@ -76,6 +78,9 @@ export function createChatBackend({ baseUrl, headers }: ChatBackendOptions): Cha
       const query = new URLSearchParams({ requiredPermission: String(PermissionBits.VIEW) });
       if (cursor) query.set('cursor', cursor);
       return request(`${base}/api/agents?${query}`, undefined, signal);
+    },
+    getStartupConfig(signal) {
+      return request(`${base}/api/config`, undefined, signal);
     },
     listModels(endpoint, signal) {
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;

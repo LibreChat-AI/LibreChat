@@ -495,11 +495,14 @@ includes the UI primitives, protocol code, styles, and fonts. It needs no Tailwi
 LibreChat packages. React and React DOM are the only peers.
 
 ```tsx
+import { createChatBackend } from '@librechat/chat';
 import { ChatRoot } from '@librechat/chat/host';
 import { Markdown } from '@librechat/chat/markdown';
 import '@librechat/chat/standalone.css';
 
-<ChatRoot theme={{ mode: 'dark' }}>
+const backend = createChatBackend({ baseUrl, headers });
+
+<ChatRoot backend={backend}>
   <Markdown content="**Assistant reply**" isLatestMessage={false} />
 </ChatRoot>;
 ```
@@ -511,7 +514,7 @@ import '@librechat/chat/standalone.css';
 | Entry                            | Supported exports                                        |
 | -------------------------------- | -------------------------------------------------------- |
 | `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions` |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`                              |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ThemeDefinition`           |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                              |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                      |
 
@@ -532,6 +535,26 @@ The adapter reads `/api/convos`, `/api/messages/:id`, `/api/agents`, and `/api/m
 for generation start, SSE, status, resume, and abort. Pass the server URL, including any deployment
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
 another origin must allow these requests and headers from the host origin.
+
+### Deployment themes
+
+Set `interface.theme` in `librechat.yaml` to a bundled name such as `clickhouse`, or supply a
+versioned definition using semantic roles:
+
+```yaml
+interface:
+  theme:
+    version: 1
+    name: custom
+    modes:
+      light:
+        colors:
+          rgb-surface-primary: '243 247 250'
+```
+
+Omitted roles inherit the defaults. `ChatRoot` reads the deployment theme from the backend startup
+config and applies it inside `.librechat`. Bundled fonts ship with `standalone.css`. No host CSS is
+needed. A valid `ThemeDefinition` passed to `ChatRoot` overrides deployment data.
 
 ### Full chat migration
 

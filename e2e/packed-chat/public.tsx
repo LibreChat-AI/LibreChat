@@ -8,10 +8,9 @@ import '@librechat/chat/standalone.css';
 
 const options: ChatBackendOptions = { baseUrl: '/chat', headers: () => ({}) };
 export const backend: ChatBackend = createChatBackend(options);
-const theme: ChatRootProps['theme'] = { mode: 'dark' };
 const reply: MarkdownProps = { content: 'Hello', isLatestMessage: false };
-export const preview = (
-  <ChatRoot theme={theme}>
+export const preview: ChatRootProps['children'] = (
+  <ChatRoot>
     <Markdown {...reply} />
   </ChatRoot>
 );

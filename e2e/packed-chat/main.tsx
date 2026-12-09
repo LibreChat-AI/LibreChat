@@ -1,3 +1,4 @@
+import { createChatBackend } from '@librechat/chat';
 import { StrictMode, useState } from 'react';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
@@ -9,6 +10,7 @@ import fr from '@librechat/chat/locales/fr.json';
 import languages from '@librechat/chat/locales/index.json';
 import { DropdownPopup, MenuButton, ChatRoot, useLocalize, useTheme } from '@librechat/chat/host';
 
+import type { ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
@@ -64,6 +66,7 @@ function Controls() {
       {reply && (
         <ContentParts
           {...reply}
+          content={reply.content}
           isCreatedByUser={false}
           showThinking={false}
           isLast
@@ -79,6 +82,9 @@ function Controls() {
         items={[{ label: 'Portal item', onClick: () => undefined }]}
       />
       <div className="markdown prose">
+        <code data-testid="theme-font" className="font-mono">
+          Theme font sample
+        </code>
         <Markdown {...initial} content={content} />
       </div>
       <div data-testid="inside-utility" className="hidden">
@@ -87,6 +93,22 @@ function Controls() {
     </>
   );
 }
+
+const scenario = new URLSearchParams(location.search).get('theme');
+const backend = scenario
+  ? createChatBackend({
+      baseUrl: `${location.origin}/deployment/${scenario === 'inline' ? 'inline/' : ''}`,
+      headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
+    })
+  : undefined;
+const override: ThemeDefinition | undefined =
+  scenario === 'override'
+    ? {
+        version: 1,
+        name: 'override',
+        modes: { light: { colors: { 'rgb-surface-primary': '47 58 69' } } },
+      }
+    : undefined;
 
 function App() {
   const [mounted, setMounted] = useState(false);
@@ -105,7 +127,7 @@ function App() {
         <output id="store">{String(flag)}</output>
       </Host>
       {mounted && (
-        <ChatRoot theme={{ mode: 'light' }}>
+        <ChatRoot backend={backend} theme={override}>
           <LazyImportProvider value={lazy}>
             <Controls />
           </LazyImportProvider>

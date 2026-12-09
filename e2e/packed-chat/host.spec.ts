@@ -82,3 +82,33 @@ test('packed transport starts, streams, replays, and aborts with authentication'
   await expect(page.getByText('Backend reply')).toBeVisible();
   await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
 });
+
+test('uses a bundled deployment theme and its packaged font', async ({ page }) => {
+  const fonts: string[] = [];
+  page.on('response', (response) => {
+    if (response.request().resourceType() === 'font' && response.ok()) fonts.push(response.url());
+  });
+  await page.goto('/?theme=bundled');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const scope = page.locator('.librechat');
+  await expect(scope).toHaveAttribute('data-theme', 'clickhouse');
+  await expect(page.getByTestId('theme-font')).toHaveCSS('font-family', /Inconsolata/);
+  await expect.poll(() => fonts.some((url) => /inconsolata/i.test(url))).toBe(true);
+  await page.getByRole('button', { name: 'Toggle theme' }).click();
+  await expect(scope).toHaveCSS('background-color', 'rgb(31, 31, 28)');
+  await expect(page.getByTestId('host')).toHaveCSS('color', 'rgb(123, 45, 67)');
+  await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'clickhouse');
+});
+
+for (const [theme, color] of [
+  ['inline', 'rgb(24, 35, 46)'],
+  ['override', 'rgb(47, 58, 69)'],
+]) {
+  test(`applies the ${theme} definition without host CSS`, async ({ page }) => {
+    await page.goto(`/?theme=${theme}`);
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await expect(page.locator('.librechat')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('.librechat')).toHaveCSS('background-color', color);
+    await expect(page.getByTestId('host')).toHaveCSS('color', 'rgb(123, 45, 67)');
+  });
+}
