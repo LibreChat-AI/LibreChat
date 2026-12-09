@@ -35,6 +35,7 @@ export interface IListing {
   latestVersion?: number;
   card: TListingCard;
   stats: { installs: number; reports: number };
+  installsRaisedAt?: Date;
   promoted: boolean;
   promotedRank?: number;
   /** mcpServer only: the marketplace-owned server installs are granted on. */

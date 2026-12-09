@@ -4,8 +4,6 @@ import {
   LISTING_SORTS,
   ListingErrorCodes,
   getMarketplaceConfig,
-  DEFAULT_LISTING_PAGE_SIZE,
-  MAX_LISTING_PAGE_SIZE,
 } from 'librechat-data-provider';
 import type {
   ListingSort,
@@ -32,7 +30,7 @@ export interface ListingReadDeps extends ListingBrowseMethods {
     userId: string;
     role?: string | null;
     idOnTheSource?: string | null;
-  }) => Promise<BrowseListingsParams['principals']>;
+  }) => Promise<Array<{ principalType: string; principalId?: string | { toString(): string } }>>;
   hasCapability: HasCapabilityFn;
 }
 
@@ -108,13 +106,19 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
     res.status(500).json({ message: 'Server error' });
   };
 
-  const principalsOf = (req: MarketplaceRequest): Promise<BrowseListingsParams['principals']> => {
+  const principalsOf = async (
+    req: MarketplaceRequest,
+  ): Promise<BrowseListingsParams['principals']> => {
     const user = req.user as CapabilityUser;
-    return deps.getUserPrincipals({
+    const found = await deps.getUserPrincipals({
       userId: user.id,
       role: user.role,
       idOnTheSource: user.idOnTheSource,
     });
+    return found.map(({ principalType, principalId }) => ({
+      principalType,
+      principalId: principalId == null ? undefined : String(principalId),
+    }));
   };
 
   return {
@@ -129,8 +133,8 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           principals: await principalsOf(req),
           sort: LISTING_SORTS.includes(sort as ListingSort) ? (sort as ListingSort) : 'newest',
           limit: normalizeLimit(req.query.limit, {
-            fallback: DEFAULT_LISTING_PAGE_SIZE,
-            max: MAX_LISTING_PAGE_SIZE,
+            fallback: Math.min(browseConfig(req).pageSize, browseConfig(req).maxPageSize),
+            max: browseConfig(req).maxPageSize,
           }),
           ...(isListingKind(kind) && { kind }),
           category: queryString(req.query.category),
@@ -140,6 +144,8 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           mine: flag(req.query.mine),
           maxSharedIds: browseConfig(req).maxSharedIds,
           maxSearchCandidates: browseConfig(req).maxSearchCandidates,
+          riseMarginMs: browseConfig(req).riseMarginMs,
+          catchUpLimit: browseConfig(req).catchUpLimit,
         });
         if (!result.ok) {
           sendFailure(res, result.error.code);
