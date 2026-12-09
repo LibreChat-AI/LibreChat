@@ -171,6 +171,7 @@ import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
 import { applyContextToAgent } from '../context';
+import { normalizeAdditionalInstructions } from '../systemParts';
 import { formatChatProjectInstructions } from '../../projects/context';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
@@ -667,8 +668,8 @@ describe('initializeAgent: ChatProject context', () => {
       },
       db,
     );
-    /** As `AgentClient.buildMessages` prepares a run agent: trim, then add the run context. */
-    result.additional_instructions = result.additional_instructions?.trim() || undefined;
+    /** As `AgentClient.buildMessages` prepares a run agent: normalize, then add the run context. */
+    normalizeAdditionalInstructions(result as never);
     const mcpManager = { formatInstructionsForContext: jest.fn(async () => '') };
     await applyContextToAgent({
       agent: result as never,
