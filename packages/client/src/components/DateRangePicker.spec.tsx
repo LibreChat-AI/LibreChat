@@ -89,7 +89,7 @@ describe('DateRangePicker', () => {
       .getAllByRole('gridcell')
       .flatMap((cell) => Array.from(cell.querySelectorAll('button[tabindex="0"]')));
     expect(tabbable).toHaveLength(1);
-    expect(tabbable[0]).toBe(day(new Date(2026, 9, 1)));
+    expect(tabbable[0]).toBe(day(new Date(2026, 8, 1)));
   });
 
   it('opens on the last month that can be picked when every later day is out of reach', () => {
@@ -126,5 +126,19 @@ describe('DateRangePicker', () => {
     expect(screen.getByRole('button', { name: 'Previous month' })).toBeDisabled();
     fireEvent.click(day(new Date(2026, 11, 5)));
     expect(screen.getByRole('button', { name: 'Previous month' })).toBeEnabled();
+  });
+
+  it('moves the Tab stop to a day that can still be picked when the bounds change', () => {
+    const props = { onApply: jest.fn(), locale: 'en-US', labels };
+    const { rerender } = render(<DateRangePicker {...props} max={today} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose dates' }));
+    expect(day(today)).toHaveAttribute('tabindex', '0');
+
+    rerender(<DateRangePicker {...props} max={new Date(2026, 10, 30)} />);
+    const tabbable = screen
+      .getAllByRole('gridcell')
+      .flatMap((cell) => Array.from(cell.querySelectorAll('button[tabindex="0"]')));
+    expect(tabbable).toHaveLength(1);
+    expect(tabbable[0]).toBeEnabled();
   });
 });

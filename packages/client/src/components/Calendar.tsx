@@ -193,21 +193,17 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
     }
   };
 
-  /** The month buttons move the view; when the focused day leaves it, the first day that can be
-   *  picked in the new view takes focus, so Tab still reaches the grid. */
-  const showMonth = (month: Date) => {
-    setVisible(month);
-    const end = addMonths(month, months);
-    if (focused >= month && focused < end) {
-      return;
+  /** The one day Tab lands on: the focused day while it is shown and can be picked, otherwise
+   *  the first day in view that can. Derived on every render, so month steps, new bounds and a
+   *  start that puts days out of reach never leave the grid without a way in. */
+  const viewEnd = addMonths(visible, months);
+  const shown = (day: Date) => day >= visible && day < viewEnd;
+  let tabStop: Date | null = shown(focused) && !disabled(focused) ? focused : null;
+  for (let day = visible; tabStop == null && day < viewEnd; day = addDays(day, 1)) {
+    if (!disabled(day)) {
+      tabStop = day;
     }
-    for (let day = month; day < end; day = addDays(day, 1)) {
-      if (!disabled(day)) {
-        setFocused(day);
-        return;
-      }
-    }
-  };
+  }
 
   const moveFocus = (next: Date) => {
     /** Keyboard focus stays on a day that can be picked. */
@@ -268,7 +264,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
           size="icon-button-sm"
           aria-label={labels.previous}
           disabled={previousDisabled}
-          onClick={() => showMonth(addMonths(visible, -1))}
+          onClick={() => setVisible(addMonths(visible, -1))}
         >
           <ChevronLeft className="size-4" aria-hidden="true" />
         </Button>
@@ -279,7 +275,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
           className="pointer-events-auto"
           aria-label={labels.next}
           disabled={nextDisabled}
-          onClick={() => showMonth(addMonths(visible, 1))}
+          onClick={() => setVisible(addMonths(visible, 1))}
         >
           <ChevronRight className="size-4" aria-hidden="true" />
         </Button>
@@ -354,7 +350,7 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
                           <button
                             type="button"
                             data-day={dayKey(day)}
-                            tabIndex={sameDay(day, focused) ? 0 : -1}
+                            tabIndex={tabStop != null && sameDay(day, tabStop) ? 0 : -1}
                             disabled={off}
                             aria-label={fullDate.format(day)}
                             aria-current={sameDay(day, today) ? 'date' : undefined}
