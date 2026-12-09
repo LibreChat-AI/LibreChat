@@ -1,12 +1,15 @@
+const mongoose = require('mongoose');
 const undici = require('undici');
 const { EventEmitter, once } = require('node:events');
 const { createServer } = require('node:http');
-const { tenantStorage } = require('@librechat/data-schemas');
+const { createTxMethods, tenantStorage } = require('@librechat/data-schemas');
 const {
   GenerationJobManager: jobs,
   createPrimaryAgentAccess,
   createBoundedSteerTransport,
   loadPrimaryAgent,
+  matchModelName,
+  findMatchingPattern,
 } = require('@librechat/api');
 const db = require('~/models');
 const BaseClient = require('~/app/clients/BaseClient');
@@ -34,6 +37,7 @@ jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({}));
 jest.mock('~/server/services/Endpoints/agents/titles', () => ({}));
 jest.mock('~/server/middleware', () => ({}));
 
+const pricing = createTxMethods(mongoose, { matchModelName, findMatchingPattern });
 const actor = { id: '0123456789abcdef01234567', tenantId: 'tenant', role: 'USER' };
 const model = 'gpt-5.4-mini-2026-03-17';
 const agent = {
@@ -320,8 +324,8 @@ it.each(modes)(
           mode === 'disabled'
             ? undefined
             : {
-                limits: { initialMicrousd: 408_900, runMicrousd: 818_900 },
-                publicGlobalPricing: (key) => key === 'fixture',
+                limits: { initialMicrousd: 204_450, runMicrousd: 614_450 },
+                pricing,
                 db: methods,
                 transport,
                 decisionMs: { 'proof-timeout': 25, 'stop-during-proof': 1_000 }[mode],

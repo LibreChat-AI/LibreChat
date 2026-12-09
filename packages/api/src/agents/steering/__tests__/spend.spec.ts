@@ -1,9 +1,18 @@
+import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
+import { EModelEndpoint } from 'librechat-data-provider';
+import { createTxMethods } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
-import { createSteerRunSpend, createSteerModel } from '../spend';
+import { createSteerRunSpend, createSteerModel, resolveSteerBillingRates } from '../spend';
+import { matchModelName, findMatchingPattern } from '~/utils/tokens';
+import { toBillingTokenConfig } from '~/endpoints/custom/initialize';
 import { createLiveSteerApproval } from '../live';
 
+const pricing = createTxMethods(mongoose, {
+  matchModelName: (model, endpoint) => matchModelName(model, endpoint as EModelEndpoint),
+  findMatchingPattern: (model, values) => findMatchingPattern(model, values) ?? undefined,
+});
 const url = 'https://api.openai.com/v1/chat/completions';
 const agentId = 'agent_saved';
 const model = 'gpt-5.4-mini-2026-03-17';
@@ -29,7 +38,7 @@ const body = {
 };
 
 const initial = { ...body, messages: [{ role: 'user', content: 'Original turn' }] };
-const initialBound = 408_900;
+const initialBound = 204_450;
 
 async function setup({
   bound = scope,
@@ -39,6 +48,7 @@ async function setup({
     initialMicrousd: initialBound,
     runMicrousd: initialBound + requested.maxSpendMicrousd,
   },
+  endpointTokenConfig,
   start = true,
   overrides = {},
 }: {
@@ -46,6 +56,7 @@ async function setup({
   requested?: typeof scope;
   expiresAt?: number;
   limits?: { initialMicrousd: number; runMicrousd: number };
+  endpointTokenConfig?: Parameters<typeof createSteerRunSpend>[2]['endpointTokenConfig'];
   start?: boolean;
   overrides?: Partial<Pick<typeof scope, 'agentId' | 'provider' | 'model'>>;
 } = {}) {
@@ -83,12 +94,13 @@ async function setup({
   const consume = jest.fn(approval.consume);
   const route: NonNullable<ReturnType<Parameters<typeof createSteerRunSpend>[2]['attest']>> = {
     path: 'primary',
-    publicGlobalPricing: true,
     noTransportReplay: true,
   };
   const send = jest.fn(async (_request: Request) => Response.json({ id: 'recorded' }));
   const run = createSteerRunSpend({ ...execution, ...overrides }, limits, {
     apiKey,
+    pricing,
+    endpointTokenConfig,
     attest: () => route,
     send,
   });
@@ -150,9 +162,9 @@ it.each([{ agentId: 'openAI__model' }, { provider: 'azureOpenAI' }, { model: 'gp
 
 it('does not spend when the approved ceiling is below the serialized continuation bound', async () => {
   const max = { ...body, max_completion_tokens: 128_000 };
-  const at = await setup({ bound: { ...scope, maxSpendMicrousd: 1_560_000 } });
+  const at = await setup({ bound: { ...scope, maxSpendMicrousd: 780_000 } });
   await expect(at.next(max)).resolves.toBeInstanceOf(Response);
-  const below = await setup({ bound: { ...scope, maxSpendMicrousd: 1_559_999 } });
+  const below = await setup({ bound: { ...scope, maxSpendMicrousd: 779_999 } });
   await expect(below.next(max)).rejects.toMatchObject({ code: 'SPEND_LIMIT' });
   expect(below.consume).not.toHaveBeenCalled();
   expect(below.send).toHaveBeenCalledTimes(1);
@@ -227,15 +239,49 @@ it.each(['tool', 'subagent', 'fallback', 'auxiliary'] as const)(
   },
 );
 
-it.each(['publicGlobalPricing', 'noTransportReplay'] as const)(
-  'rejects unverified %s',
-  async (key) => {
-    const { startRun, send, route } = await setup({ start: false });
-    route[key] = false;
-    await expect(startRun()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
-    expect(send).not.toHaveBeenCalled();
-  },
-);
+it('rejects a transport with unverified replay behavior', async () => {
+  const { startRun, send, route } = await setup({ start: false });
+  route.noTransportReplay = false;
+  await expect(startRun()).rejects.toMatchObject({ code: 'SPEND_ROUTE' });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('uses the billing fallback for an unknown model', () => {
+  expect(resolveSteerBillingRates('unlisted-example', 'gateway', 272_000, pricing)).toEqual({
+    input: pricing.defaultRate,
+    output: pricing.defaultRate,
+  });
+});
+
+it('resolves exact and wildcard overrides with billing cache rates', () => {
+  const config = toBillingTokenConfig({
+    '*': { prompt: 1, completion: 3, cacheRead: 0.1 },
+    [model]: { prompt: 2, completion: 4, cacheWrite: 2.5 },
+  });
+  expect(resolveSteerBillingRates(model, 'openAI', 272_000, pricing, config)).toEqual({
+    input: 2.5,
+    output: 4,
+  });
+  expect(resolveSteerBillingRates('unlisted-example', 'gateway', 272_000, pricing, config)).toEqual(
+    {
+      input: 1,
+      output: 3,
+    },
+  );
+});
+
+it('reserves the higher long-context billing rates', () => {
+  expect(resolveSteerBillingRates('gpt-6.2-sol', 'openAI', 300_000, pricing)).toEqual({
+    input: 5,
+    output: 15,
+  });
+});
+
+it('allows both legs when billing prices the configured model at zero', async () => {
+  const run = await setup({ endpointTokenConfig: { '*': { prompt: 0, completion: 0 } } });
+  await expect(run.next()).resolves.toBeInstanceOf(Response);
+  expect(run.send).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ['https://api.openai.com/v1/responses', {}],

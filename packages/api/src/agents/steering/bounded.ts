@@ -5,6 +5,7 @@ import type { OpenAIClientOptions, RunConfig, ModelEndData, IState } from '@libr
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { SteerContinuation, SteerMessage } from './spend';
 import type { InitializeAgentDbMethods } from '../initialize';
+import type { TokenomicsDeps } from '~/endpoints/pricing';
 import type { PrimaryAgentRequest } from '../authorized';
 import type { BoundedSteerTransport } from './transport';
 import type { LiveSteerExecution } from './live';
@@ -50,8 +51,7 @@ export async function withBoundedSteer<T>(
     jobs: Jobs;
     transport?: BoundedSteerTransport;
     teardownMs?: number;
-    /** Deployment-owned proof for this exact credential. Unknown pricing is ineligible. */
-    publicGlobalPricing: (apiKey: string) => boolean;
+    pricing: TokenomicsDeps;
   },
   invoke: (legs: {
     initial: () => Promise<string>;
@@ -61,7 +61,7 @@ export async function withBoundedSteer<T>(
   const owner = Object.freeze({ ...execution });
   const { text } = input;
   const limits = { ...input.limits };
-  const { db, jobs, publicGlobalPricing, transport } = deps;
+  const { db, jobs, pricing, transport } = deps;
   const { user, config } = req;
   const agent = takeBoundedPrimaryAgent(req, owner.agentId);
   if (
@@ -143,7 +143,6 @@ export async function withBoundedSteer<T>(
     maxTokens > steerMaxOutput ||
     !apiKey ||
     typeof apiKey !== 'string' ||
-    !publicGlobalPricing(apiKey) ||
     owner.signal.aborted
   )
     unsupported();
@@ -160,6 +159,8 @@ export async function withBoundedSteer<T>(
   let active = true;
   const spend = createSteerRunSpend(owner, limits, {
     apiKey,
+    pricing,
+    endpointTokenConfig: resolved.endpointTokenConfig,
     initialMessages: messages,
     attest: () => {
       const current = jobs.readLiveSteerExecution(owner.conversationId);
@@ -169,11 +170,10 @@ export async function withBoundedSteer<T>(
         current.signal !== owner.signal ||
         current.userId !== owner.userId ||
         current.tenantId !== owner.tenantId ||
-        !sameExecution(current, owner) ||
-        !publicGlobalPricing(apiKey)
+        !sameExecution(current, owner)
       )
         return;
-      return { path: 'primary', publicGlobalPricing: true, noTransportReplay: true };
+      return { path: 'primary', noTransportReplay: true };
     },
     signal,
     send: (request) => transport.send(request),

@@ -5,6 +5,8 @@ import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { OpenAIClientOptions } from '@librechat/agents';
 import type { ClientOptions } from 'openai';
 import type { LiveSteerExecution, createLiveSteerApproval } from './live';
+import type { TokenomicsDeps } from '~/endpoints/pricing';
+import type { EndpointTokenConfig } from '~/types';
 import { getProxyEnvConfig } from '~/utils/proxy';
 import { createSteerSpendLedger } from './ledger';
 import { sameExecution } from './live';
@@ -15,10 +17,34 @@ export const steerMaxOutput = 128_000;
 const url = `${steerBaseURL}/chat/completions`;
 // Provider caps: developers.openai.com/api/docs/models/gpt-5.4-mini.
 const maxInput = 272_000;
-// Highest public global text rates (Fast, uncached), in tenths of a microdollar/token.
-// developers.openai.com/api/docs/pricing
-const inputRate = 15;
-const outputRate = 90;
+/** Rates are USD per million tokens, so the products are already in microdollars. */
+export function resolveSteerBillingRates(
+  model: string,
+  endpoint: string,
+  inputLimit: number,
+  pricing: TokenomicsDeps,
+  endpointTokenConfig?: EndpointTokenConfig,
+): { input: number; output: number } {
+  const valueKey = pricing.getValueKey(model, endpoint);
+  let input = 0;
+  let output = 0;
+  // A billing tier can change with input length. Reserve the larger rate, even for a short call.
+  for (const inputTokenCount of [0, inputLimit]) {
+    const scope = { model, endpoint, valueKey, endpointTokenConfig, inputTokenCount };
+    const prompt = Math.abs(pricing.getMultiplier({ ...scope, tokenType: 'prompt' }));
+    input = Math.max(
+      input,
+      prompt,
+      Math.abs(pricing.getCacheMultiplier({ ...scope, cacheType: 'read' }) ?? prompt),
+      Math.abs(pricing.getCacheMultiplier({ ...scope, cacheType: 'write' }) ?? prompt),
+    );
+    output = Math.max(
+      output,
+      Math.abs(pricing.getMultiplier({ ...scope, tokenType: 'completion' })),
+    );
+  }
+  return { input, output };
+}
 
 export function hasSteerProviderOverrides(): boolean {
   return (
@@ -98,7 +124,6 @@ type Consume = Extract<
 >['consume'];
 type Attestation = {
   path: 'primary' | 'tool' | 'subagent' | 'fallback' | 'auxiliary';
-  publicGlobalPricing: boolean;
   noTransportReplay: boolean;
 };
 
@@ -111,7 +136,9 @@ export function createSteerRunSpend(
   deps: {
     apiKey: string;
     signal?: AbortSignal;
-    /** Verify the actual path, the credential's pricing, and the transport's replay contract. */
+    pricing: TokenomicsDeps;
+    endpointTokenConfig?: EndpointTokenConfig;
+    /** Verify the actual path and the transport's replay contract. */
     attest: (execution: Readonly<LiveSteerExecution>) => Attestation | undefined;
     initialMessages?: readonly SteerMessage[];
     send: (request: Request) => Promise<Response>;
@@ -132,16 +159,18 @@ export function createSteerRunSpend(
   ) {
     deny('SPEND_ROUTE');
   }
+  const rates = resolveSteerBillingRates(
+    owner.model,
+    owner.provider,
+    maxInput,
+    deps.pricing,
+    deps.endpointTokenConfig,
+  );
   const ledger = createSteerSpendLedger(limits);
   let continued = false;
   const checkRoute = (signal: AbortSignal): void => {
     const route = attest(owner);
-    if (
-      route?.path !== 'primary' ||
-      route.publicGlobalPricing !== true ||
-      route.noTransportReplay !== true ||
-      signal.aborted
-    ) {
+    if (route?.path !== 'primary' || route.noTransportReplay !== true || signal.aborted) {
       deny('SPEND_ROUTE');
     }
   };
@@ -196,7 +225,7 @@ export function createSteerRunSpend(
         )
           deny('SPEND_PAYLOAD');
         const bound = Math.ceil(
-          (maxInput * inputRate + result.data.max_completion_tokens * outputRate) / 10,
+          maxInput * rates.input + result.data.max_completion_tokens * rates.output,
         );
         if (approval != null) {
           const { scope } = approval;
