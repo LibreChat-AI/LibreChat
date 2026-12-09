@@ -1,3 +1,4 @@
+import { thinkReplayHash } from '@librechat/data-schemas';
 import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
@@ -15,7 +16,6 @@ import {
   omitReasoningReplayFromDelta,
   withoutServerRecords,
 } from './message';
-import { thinkReplayHash } from '@librechat/data-schemas';
 import { attachProviderItems } from './providerItems';
 import { sendEvent } from './events';
 
