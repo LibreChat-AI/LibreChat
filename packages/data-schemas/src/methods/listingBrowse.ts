@@ -245,8 +245,12 @@ function decodeCursor(raw: string | undefined, ordering: string): Decoded {
 
 export interface ListingBrowseMethods {
   browseListings: (params: BrowseListingsParams) => Promise<BrowseListingsResult>;
-  getPromotedListings: () => Promise<ListingRow[]>;
-  getListingDetail: (slug: string, viewer: ListingViewer) => Promise<ListingDetailResult>;
+  getPromotedListings: (options?: { max?: number }) => Promise<ListingRow[]>;
+  getListingDetail: (
+    slug: string,
+    viewer: ListingViewer,
+    options?: { maxVersions?: number },
+  ) => Promise<ListingDetailResult>;
   getListingAuthors: (
     ownerIds: ReadonlyArray<string | Types.ObjectId>,
   ) => Promise<Map<string, { name?: string; username?: string }>>;
@@ -396,7 +400,8 @@ export function createListingBrowseMethods(
           nextCursor: more
             ? encodeCursor({ v: CURSOR_VERSION, o: ordering, off: offset + limit })
             : null,
-          truncated: shared.truncated,
+          /** A capped candidate walk may have left matches unscored, so the page says it is partial. */
+          truncated: shared.truncated || rowsA.length >= size || rowsB.length >= size,
         },
       };
     }
@@ -464,11 +469,11 @@ export function createListingBrowseMethods(
   }
 
   /** Published promoted listings visible to the whole tenant, in rank order. */
-  async function getPromotedListings(): Promise<ListingRow[]> {
+  async function getPromotedListings(options: { max?: number } = {}): Promise<ListingRow[]> {
     return Listing()
       .find({ state: 'published', promoted: true, visibility: 'tenant' }, BROWSE_PROJECTION)
       .sort({ promotedRank: 1, _id: 1 })
-      .limit(LISTING_PROMOTED_CAP)
+      .limit(options.max ?? LISTING_PROMOTED_CAP)
       .lean<ListingRow[]>();
   }
 
@@ -481,6 +486,7 @@ export function createListingBrowseMethods(
   async function getListingDetail(
     slug: string,
     viewer: ListingViewer,
+    options: { maxVersions?: number } = {},
   ): Promise<ListingDetailResult> {
     const notFound = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
     const listing = await Listing()
@@ -493,22 +499,29 @@ export function createListingBrowseMethods(
       listing.ownerId.toString() === viewer.userId ||
       (listing.state === 'published' && listing.visibility === 'tenant');
     const Version = mongoose.models.ListingVersion as Model<IListingVersion>;
-    const [versions, allowed] = await Promise.all([
+    /** Only the shown version carries its payload; the history lists numbers and changelogs. */
+    const [versions, shown, allowed] = await Promise.all([
       Version.find(
         { listingId: listing._id, 'review.state': 'approved' },
-        {
-          version: 1,
-          createdAt: 1,
-          changelog: 1,
-          payload: 1,
-          capabilities: 1,
-          requires: 1,
-          approvedTools: 1,
-        },
+        { version: 1, createdAt: 1, changelog: 1 },
       )
         .sort({ version: -1 })
-        .limit(LISTING_VERSION_LIST_CAP)
+        .limit(options.maxVersions ?? LISTING_VERSION_LIST_CAP)
         .lean<VersionRow[]>(),
+      listing.latestVersionId
+        ? Version.findOne(
+            { _id: listing.latestVersionId, 'review.state': 'approved' },
+            {
+              version: 1,
+              createdAt: 1,
+              changelog: 1,
+              payload: 1,
+              capabilities: 1,
+              requires: 1,
+              approvedTools: 1,
+            },
+          ).lean<VersionRow>()
+        : null,
       open
         ? true
         : (async () => {
@@ -531,11 +544,8 @@ export function createListingBrowseMethods(
     if (!allowed) {
       return notFound;
     }
-    const { latestVersionId, ...row } = listing;
-    const latest =
-      versions.find((entry) => latestVersionId && entry._id?.equals(latestVersionId)) ??
-      versions[0] ??
-      null;
+    const { latestVersionId: _latest, ...row } = listing;
+    const latest = shown ?? null;
     return {
       ok: true,
       value: {

@@ -135,6 +135,10 @@ export const marketplaceConfigSchema = z
         maxSharedIds: z.number().int().min(1).max(20_000).default(1000),
         /** Listings a `q` search scores in memory. */
         maxSearchCandidates: z.number().int().min(1).max(5_000).default(500),
+        /** Listings the promoted rail shows. */
+        maxPromoted: z.number().int().min(1).max(200).default(24),
+        /** Approved versions a listing's history lists. */
+        maxVersions: z.number().int().min(1).max(500).default(50),
       })
       .strict()
       .prefault({}),
