@@ -306,6 +306,7 @@ describe('newer windows for existing families', () => {
     ['grok-4.6', 500000],
     ['x-ai/grok-4-5', 500000],
     ['deepseek-v3.2', 163840],
+    ['deepseek-flash', 1048576],
     ['deepseek-v4-flash', 1048576],
     ['glm-4.7', 204800],
     ['z-ai/glm-5.2', 1048576],
