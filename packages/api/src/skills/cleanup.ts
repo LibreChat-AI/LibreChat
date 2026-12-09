@@ -5,6 +5,7 @@ const CLEANUP_STEPS: DeleteSkillCleanupStep[] = [
   'skill_files',
   'upload_intents',
   'permissions',
+  'skill_revisions',
 ];
 
 /**

@@ -1,0 +1,190 @@
+import { Mongoose, Types } from 'mongoose';
+import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
+import type { CreatePendingSkillRevisionInput } from './skillRevision';
+import { tenantStorage } from '~/config/tenantContext';
+import { createMethods } from './index';
+import { createModels } from '~/models';
+import logger from '~/config/winston';
+
+logger.silent = true;
+
+const topologies = [
+  ['a standalone server', () => MongoMemoryServer.create()],
+  ['a replica set', () => MongoMemoryReplSet.create({ replSet: { count: 1 } })],
+] as const;
+
+describe.each(topologies)('skill revisions on %s', (_label, start) => {
+  const db = new Mongoose();
+  let server: { getUri: () => string; stop: () => Promise<unknown> };
+  let methods: ReturnType<typeof createMethods>;
+  const author = new Types.ObjectId().toString();
+  const editor = new Types.ObjectId().toString();
+  const newSkillId = () => new Types.ObjectId().toString();
+  const count = (filter: Record<string, unknown>) =>
+    db.connection.collection('skillrevisions').countDocuments(filter);
+
+  beforeAll(async () => {
+    server = await start();
+    await db.connect(server.getUri());
+    createModels(db);
+    await db.models.SkillRevision.init();
+    methods = createMethods(db, { removeAllPermissions: async () => undefined });
+  }, 60_000);
+
+  afterAll(async () => {
+    await db.disconnect();
+    await server.stop();
+  });
+
+  afterEach(async () => {
+    await Promise.all(
+      ['SkillRevision', 'Skill', 'SkillDeletion'].map((name) => db.models[name].deleteMany({})),
+    );
+  });
+
+  function pending(
+    skillId: string,
+    overrides: Partial<CreatePendingSkillRevisionInput> = {},
+  ): CreatePendingSkillRevisionInput {
+    return {
+      skillId,
+      author,
+      fromVersion: 1,
+      preImage: {
+        name: 'demo',
+        description: 'A demo skill.',
+        body: 'Original body',
+        frontmatter: {},
+        alwaysApply: false,
+      },
+      actor: 'agent',
+      userId: editor,
+      mode: 'review',
+      expiresAt: new Date(Date.now() + 86_400_000),
+      ...overrides,
+    };
+  }
+
+  /** A revision whose write happened: pending, then committed under the version it produced. */
+  async function committed(
+    skillId: string,
+    toVersion: number,
+    overrides: Partial<CreatePendingSkillRevisionInput> = {},
+  ) {
+    const { id, attemptId } = await methods.createPendingSkillRevision(
+      pending(skillId, { fromVersion: toVersion - 1, ...overrides }),
+    );
+    expect(await methods.commitSkillRevision({ skillId, attemptId, toVersion })).toBe(true);
+    return id;
+  }
+
+  it('lists committed revisions newest first without their content, and ignores pending ones', async () => {
+    const skillId = newSkillId();
+    const older = await committed(skillId, 2, { reason: 'User corrected the tone.' });
+    await committed(skillId, 3);
+    const inFlight = await methods.createPendingSkillRevision(pending(skillId, { fromVersion: 3 }));
+
+    const list = await methods.listSkillRevisions({ skillId });
+
+    expect(list.map((row) => row.toVersion)).toEqual([3, 2]);
+    expect(list[1]).toMatchObject({
+      id: older,
+      fromVersion: 1,
+      reason: 'User corrected the tone.',
+    });
+    expect(list[1]).not.toHaveProperty('preImage');
+    expect(await methods.listSkillRevisions({ skillId, before: 3 })).toHaveLength(1);
+    expect(await methods.getSkillRevision({ skillId, revisionId: inFlight.id })).toBeNull();
+    expect(await methods.getSkillRevision({ skillId, revisionId: older })).toMatchObject({
+      preImage: { name: 'demo', body: 'Original body', frontmatter: {}, alwaysApply: false },
+    });
+  });
+
+  it('commits one row per version and leaves a settled row alone', async () => {
+    const skillId = newSkillId();
+    const winner = await methods.createPendingSkillRevision(pending(skillId));
+    const loser = await methods.createPendingSkillRevision(pending(skillId, { userId: author }));
+
+    expect(
+      await methods.commitSkillRevision({ skillId, attemptId: winner.attemptId, toVersion: 2 }),
+    ).toBe(true);
+    expect(
+      await methods.commitSkillRevision({ skillId, attemptId: loser.attemptId, toVersion: 2 }),
+    ).toBe(false);
+    await methods.discardSkillRevision({ skillId, attemptId: loser.attemptId });
+    await methods.discardSkillRevision({ skillId, attemptId: winner.attemptId });
+
+    const list = await methods.listSkillRevisions({ skillId });
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: winner.id, userId: editor });
+    expect(await count({ skillId: new Types.ObjectId(skillId) })).toBe(1);
+  });
+
+  it('trims committed rows beyond the newest ones and never counts pending rows', async () => {
+    const skillId = newSkillId();
+    for (const version of [2, 3, 4, 5, 6]) await committed(skillId, version);
+    await methods.createPendingSkillRevision(pending(skillId, { fromVersion: 6 }));
+
+    expect(await methods.trimSkillRevisions({ skillId, keep: 3 })).toBe(2);
+
+    const list = await methods.listSkillRevisions({ skillId });
+    expect(list.map((row) => row.toVersion)).toEqual([6, 5, 4]);
+    expect(await count({ status: 'pending' })).toBe(1);
+    expect(await methods.trimSkillRevisions({ skillId, keep: 3 })).toBe(0);
+  });
+
+  it("keeps one tenant's revisions out of another's reach", async () => {
+    const skillId = newSkillId();
+    const id = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+      await committed(skillId, 2, { tenantId: 'tenant-a' });
+      return committed(skillId, 3, { tenantId: 'tenant-a' });
+    });
+
+    await tenantStorage.run({ tenantId: 'tenant-b' }, async () => {
+      expect(await methods.listSkillRevisions({ skillId })).toEqual([]);
+      expect(await methods.getSkillRevision({ skillId, revisionId: id })).toBeNull();
+      expect(await methods.deleteSkillRevision({ skillId, revisionId: id })).toBe(false);
+      expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(0);
+    });
+    await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+      expect(await methods.listSkillRevisions({ skillId })).toHaveLength(2);
+    });
+  });
+
+  it('removes the revisions of a skill with the skill and no one else', async () => {
+    const make = (name: string) =>
+      methods.createSkill({
+        name,
+        description: 'A skill under test.',
+        body: 'Body',
+        author: new Types.ObjectId(author),
+        authorName: 'Author',
+      });
+    const { skill: doomed } = await make('doomed');
+    const { skill: kept } = await make('kept');
+    const doomedId = doomed._id.toString();
+    await committed(doomedId, 2);
+    await methods.createPendingSkillRevision(pending(doomedId, { fromVersion: 2 }));
+    await committed(kept._id.toString(), 2);
+
+    await methods.deleteSkill(doomedId);
+    const result = await methods.finalizeSkillDeletion(doomedId);
+
+    expect(result).toMatchObject({ cleanupComplete: true, failedCleanupSteps: [] });
+    expect(await count({ skillId: doomed._id })).toBe(0);
+    expect(await count({ skillId: kept._id })).toBe(1);
+  });
+
+  it('unsets an erased user on every row that names them and nothing else', async () => {
+    const skillId = newSkillId();
+    await committed(skillId, 2, { userId: editor });
+    await committed(skillId, 3, { userId: author });
+
+    expect(await methods.scrubSkillRevisionUser(editor)).toBe(1);
+
+    const list = await methods.listSkillRevisions({ skillId });
+    expect(list.find((row) => row.toVersion === 2)).not.toHaveProperty('userId');
+    expect(list.find((row) => row.toVersion === 3)).toMatchObject({ userId: author });
+    expect(await methods.scrubSkillRevisionUser(editor)).toBe(0);
+  });
+});
