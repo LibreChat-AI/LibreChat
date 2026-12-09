@@ -1,45 +1,75 @@
 import React from 'react';
-import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ChannelProviderLinksPage,
   ChannelProviderSummary,
+  ChannelLinksRevoked,
+  ChannelLinksSummary,
   ChannelProviderLink,
+  ChannelLinkRevoked,
+  Agent,
 } from 'librechat-data-provider';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import Providers from './Providers';
 
-jest.mock('librechat-data-provider', () => {
-  const actual = jest.requireActual('librechat-data-provider');
-  return {
-    ...actual,
-    dataService: {
-      ...actual.dataService,
-      getChannelLinksSummary: jest.fn(),
-      getChannelProviderLinks: jest.fn(),
-      revokeChannelProviderLink: jest.fn(),
-      revokeChannelProviderLinks: jest.fn(),
-      getAgentById: jest.fn(),
-    },
-  };
+/**
+ * The HTTP boundary. Each endpoint answers through a handler with the data service's own
+ * arguments, so the real data service, URLs and response unwrapping run underneath.
+ */
+const api = {
+  getChannelLinksSummary: jest.fn<Promise<ChannelLinksSummary>, []>(),
+  getChannelProviderLinks: jest.fn<Promise<ChannelProviderLinksPage>, [string, string?, number?]>(),
+  revokeChannelProviderLink: jest.fn<Promise<ChannelLinkRevoked>, [string, string, string]>(),
+  revokeChannelProviderLinks: jest.fn<Promise<ChannelLinksRevoked>, [string, number]>(),
+  getAgentById: jest.fn<Promise<Partial<Agent>>, [{ agent_id: string }]>(),
+};
+
+const ok = <T,>(data: T): AxiosResponse<T> => ({
+  data,
+  status: 200,
+  statusText: 'OK',
+  headers: {},
+  config: { headers: new AxiosHeaders() },
 });
 
-/** Real English copy, so plural forms are checked as a reader sees them. */
-jest.mock('~/hooks', () => {
-  const { createInstance } = jest.requireActual('i18next');
-  const i18n = createInstance();
-  i18n.init({
-    lng: 'en',
-    initAsync: false,
-    interpolation: { escapeValue: false },
-    resources: { en: { translation: jest.requireActual('~/locales/en/translation.json') } },
+/** Path segments after `/api/channels/links/`, decoded. */
+const segments = (pathname: string) =>
+  pathname
+    .replace(/^\/api\/channels\/links\/?/, '')
+    .split('/')
+    .filter(Boolean)
+    .map(decodeURIComponent);
+
+function serve() {
+  jest.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    const { pathname, searchParams } = new URL(url, window.location.origin);
+    if (pathname === '/api/channels/links/summary') return ok(await api.getChannelLinksSummary());
+    const agent = pathname.match(/^\/api\/agents\/([^/]+)$/);
+    if (agent) return ok(await api.getAgentById({ agent_id: decodeURIComponent(agent[1]) }));
+    const [provider, extra] = segments(pathname);
+    if (pathname.startsWith('/api/channels/links/') && provider && !extra) {
+      const cursor = searchParams.get('cursor');
+      const limit = searchParams.get('limit');
+      if (limit != null)
+        return ok(await api.getChannelProviderLinks(provider, cursor ?? undefined, Number(limit)));
+      if (cursor != null) return ok(await api.getChannelProviderLinks(provider, cursor));
+      return ok(await api.getChannelProviderLinks(provider));
+    }
+    throw new Error(`Unexpected GET ${url}`);
   });
-  return { useLocalize: () => (key: string, options?: object) => i18n.t(key, options) };
-});
-
-const service = jest.mocked(dataService);
+  jest
+    .spyOn(axios, 'delete')
+    .mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
+      const data = (config?.data ?? {}) as { revision?: string; expectedActiveCount?: number };
+      const [provider, linkId] = segments(new URL(url, window.location.origin).pathname);
+      if (linkId)
+        return ok(await api.revokeChannelProviderLink(provider, linkId, String(data.revision)));
+      return ok(await api.revokeChannelProviderLinks(provider, Number(data.expectedActiveCount)));
+    });
+}
 
 const discord: ChannelProviderSummary = {
   provider: 'discord',
@@ -100,29 +130,30 @@ async function openDiscord(user: ReturnType<typeof userEvent.setup>) {
 }
 
 beforeEach(() => {
-  service.getChannelLinksSummary.mockResolvedValue({ providers: [discord, slack] });
-  service.getChannelProviderLinks.mockResolvedValue(
+  serve();
+  api.getChannelLinksSummary.mockResolvedValue({ providers: [discord, slack] });
+  api.getChannelProviderLinks.mockResolvedValue(
     page([link('d1'), link('d2'), link('d3', { state: 'revoked' })]),
   );
-  service.revokeChannelProviderLink.mockResolvedValue({
+  api.revokeChannelProviderLink.mockResolvedValue({
     provider: 'discord',
     linkId: 'd1',
     state: 'revoked',
     revision: 'next',
   });
-  service.revokeChannelProviderLinks.mockResolvedValue({ provider: 'discord', revokedCount: 3 });
+  api.revokeChannelProviderLinks.mockResolvedValue({ provider: 'discord', revokedCount: 3 });
 });
 
 describe('summary', () => {
   test('announces loading without presenting an empty section', () => {
-    service.getChannelLinksSummary.mockReturnValue(new Promise(() => {}));
+    api.getChannelLinksSummary.mockReturnValue(new Promise(() => {}));
     setup();
     expect(screen.getByRole('status')).toHaveTextContent('Checking this connection');
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
   });
 
   test('shows an error with a retry that loads the rows', async () => {
-    service.getChannelLinksSummary.mockRejectedValueOnce(new Error('offline'));
+    api.getChannelLinksSummary.mockRejectedValueOnce(new Error('offline'));
     const { user } = setup();
     expect(await screen.findByRole('alert')).toHaveTextContent('Couldn');
     await user.click(screen.getByRole('button', { name: 'Retry' }));
@@ -130,7 +161,7 @@ describe('summary', () => {
   });
 
   test('hides the whole section when no provider has links', async () => {
-    service.getChannelLinksSummary.mockResolvedValue({ providers: [] });
+    api.getChannelLinksSummary.mockResolvedValue({ providers: [] });
     const { container } = setup();
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
@@ -166,7 +197,7 @@ describe('manage dialog', () => {
   });
 
   test('pages with Load more and shows the filter only above five loaded rows', async () => {
-    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+    api.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor
         ? page([
             link('d5'),
@@ -185,7 +216,7 @@ describe('manage dialog', () => {
     expect(within(dialog).queryByPlaceholderText('Filter connections')).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Load more' }));
     expect(await within(dialog).findByText('Server unavailable')).toBeInTheDocument();
-    expect(service.getChannelProviderLinks).toHaveBeenLastCalledWith('discord', 'c2');
+    expect(api.getChannelProviderLinks).toHaveBeenLastCalledWith('discord', 'c2');
     expect(within(dialog).queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
     expect(within(dialog).getByText('#chan-d1 only')).toBeInTheDocument();
     await user.type(within(dialog).getByPlaceholderText('Filter connections'), 'chan-d4');
@@ -194,7 +225,7 @@ describe('manage dialog', () => {
   });
 
   test('a rate-limited page read says so instead of the generic error', async () => {
-    service.getChannelProviderLinks.mockRejectedValue(failure(429));
+    api.getChannelProviderLinks.mockRejectedValue(failure(429));
     const { user } = setup();
     const dialog = await openDiscord(user);
     expect(
@@ -203,17 +234,17 @@ describe('manage dialog', () => {
   });
 
   test('Retry after a failed Load more loads that page again', async () => {
-    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+    api.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor ? page([link('d5')]) : page([link('d1')], 'c2'),
     );
-    service.getChannelProviderLinks.mockImplementationOnce(async () => page([link('d1')], 'c2'));
-    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    api.getChannelProviderLinks.mockImplementationOnce(async () => page([link('d1')], 'c2'));
+    api.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: 'Load more' }));
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
     expect(await within(dialog).findByText('Guild d5')).toBeInTheDocument();
-    expect(service.getChannelProviderLinks.mock.calls).toEqual([
+    expect(api.getChannelProviderLinks.mock.calls).toEqual([
       ['discord', undefined],
       ['discord', 'c2'],
       ['discord', 'c2'],
@@ -221,32 +252,32 @@ describe('manage dialog', () => {
   });
 
   test('Retry after a failed refresh rereads the loaded pages instead of the next one', async () => {
-    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+    api.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor ? page([link('d5')]) : page([link('d1')], 'c2'),
     );
     const { user } = setup();
     const dialog = await openDiscord(user);
     await within(dialog).findByText('Guild d1');
     // A failed Load more, then a successful retry, then a failed reconciliation refresh.
-    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    api.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
     await user.click(within(dialog).getByRole('button', { name: 'Load more' }));
     await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
     await within(dialog).findByText('Guild d5');
-    service.revokeChannelProviderLink.mockRejectedValueOnce(failure(409));
-    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    api.revokeChannelProviderLink.mockRejectedValueOnce(failure(409));
+    api.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
     await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
     // The rejected revision stays on screen until a reread succeeds, so it cannot be resent.
     expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeDisabled();
     expect(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)).toBeEnabled();
-    const reads = service.getChannelProviderLinks.mock.calls.length;
-    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+    const reads = api.getChannelProviderLinks.mock.calls.length;
+    api.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
       cursor ? page([link('d5', { state: 'revoked' })]) : page([link('d1')], 'c2'),
     );
     await user.click(retry);
     await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull());
-    expect(service.getChannelProviderLinks.mock.calls.slice(reads)).toEqual([
+    expect(api.getChannelProviderLinks.mock.calls.slice(reads)).toEqual([
       ['discord', undefined],
       ['discord', 'c2'],
     ]);
@@ -255,7 +286,7 @@ describe('manage dialog', () => {
   });
 
   test('explains an unavailable row and offers no Disconnect for a revoked one', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(
+    api.getChannelProviderLinks.mockResolvedValue(
       page([
         link('d1', { state: 'unavailable', reason: 'binding_changed' }),
         link('d2', { state: 'revoked' }),
@@ -271,16 +302,16 @@ describe('manage dialog', () => {
   });
 
   test('holds Disconnect all until a summary that failed to refresh is read again', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    const counts = service.getChannelLinksSummary.getMockImplementation();
-    service.getChannelLinksSummary.mockRejectedValue(new Error('offline'));
+    const counts = api.getChannelLinksSummary.getMockImplementation();
+    api.getChannelLinksSummary.mockRejectedValue(new Error('offline'));
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
     expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeDisabled();
-    service.getChannelLinksSummary.mockImplementation(counts);
+    api.getChannelLinksSummary.mockImplementation(counts);
     await user.click(retry);
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeEnabled(),
@@ -288,7 +319,7 @@ describe('manage dialog', () => {
   });
 
   test('keeps focus on a row confirmation opened while Disconnect all was asking', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
@@ -301,7 +332,7 @@ describe('manage dialog', () => {
   });
 
   test('keeps focus on a newly opened confirmation when another row had one open', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d2/ }));
@@ -331,30 +362,30 @@ describe('manage dialog', () => {
       name: 'Disconnect Guild d1, #chan-d1 only',
     });
     await waitFor(() => expect(again).toHaveFocus());
-    expect(service.revokeChannelProviderLink).not.toHaveBeenCalled();
+    expect(api.revokeChannelProviderLink).not.toHaveBeenCalled();
 
     await user.click(again);
-    const summaryReads = service.getChannelLinksSummary.mock.calls.length;
-    service.getChannelProviderLinks.mockResolvedValue(
+    const summaryReads = api.getChannelLinksSummary.mock.calls.length;
+    api.getChannelProviderLinks.mockResolvedValue(
       page([link('d1', { state: 'revoked' }), link('d2'), link('d3', { state: 'revoked' })]),
     );
     await user.click(
       within(dialog).getByRole('button', { name: /^Confirm disconnecting Guild d1/ }),
     );
-    expect(service.revokeChannelProviderLink).toHaveBeenCalledWith('discord', 'd1', 'd1-r1');
+    expect(api.revokeChannelProviderLink).toHaveBeenCalledWith('discord', 'd1', 'd1-r1');
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d2/ })).toHaveFocus(),
     );
-    expect(service.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads);
+    expect(api.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads);
     expect(within(dialog).getAllByText('Revoked')).toHaveLength(2);
   });
 
   test('focuses the title when no later row can be disconnected', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1', { state: 'revoked' })]));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1', { state: 'revoked' })]));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     await waitFor(() =>
       expect(within(dialog).getByRole('heading', { name: 'Discord connections' })).toHaveFocus(),
@@ -366,41 +397,41 @@ describe('manage dialog', () => {
     [429, 'Too many requests. Try again in a moment.', false],
     [500, "Couldn't update the account link. Try again.", true],
   ])('a %s revocation keeps the row and says why', async (status, message, rereads) => {
-    service.revokeChannelProviderLink.mockRejectedValue(failure(status));
+    api.revokeChannelProviderLink.mockRejectedValue(failure(status));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
-    const pageReads = service.getChannelProviderLinks.mock.calls.length;
-    const summaryReads = service.getChannelLinksSummary.mock.calls.length;
+    const pageReads = api.getChannelProviderLinks.mock.calls.length;
+    const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(message);
     const ask = within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ });
     await waitFor(() => expect(ask).toHaveFocus());
     if (rereads) {
       await waitFor(() =>
-        expect(service.getChannelProviderLinks.mock.calls.length).toBeGreaterThan(pageReads),
+        expect(api.getChannelProviderLinks.mock.calls.length).toBeGreaterThan(pageReads),
       );
-      expect(service.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads);
+      expect(api.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads);
     } else {
-      expect(service.getChannelProviderLinks.mock.calls.length).toBe(pageReads);
-      expect(service.getChannelLinksSummary.mock.calls.length).toBe(summaryReads);
+      expect(api.getChannelProviderLinks.mock.calls.length).toBe(pageReads);
+      expect(api.getChannelLinksSummary.mock.calls.length).toBe(summaryReads);
     }
   });
 
   test('a conflict keeps revocation disabled until the reread settles', async () => {
-    service.revokeChannelProviderLink.mockRejectedValue(failure(409));
+    api.revokeChannelProviderLink.mockRejectedValue(failure(409));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
     let release = () => {};
-    service.getChannelProviderLinks.mockImplementationOnce(
+    api.getChannelProviderLinks.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           release = () => resolve(page([link('d1', { revision: 'd1-r2' }), link('d2')]));
         }),
     );
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
-    await waitFor(() => expect(service.getChannelProviderLinks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getChannelProviderLinks).toHaveBeenCalledTimes(2));
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
     for (const button of within(dialog).getAllByRole('button', { name: /Guild d/ }))
       expect(button).toBeDisabled();
@@ -412,12 +443,12 @@ describe('manage dialog', () => {
     await waitFor(() => expect(ask).toBeEnabled());
     await user.click(ask);
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
-    expect(service.revokeChannelProviderLink).toHaveBeenLastCalledWith('discord', 'd1', 'd1-r2');
+    expect(api.revokeChannelProviderLink).toHaveBeenLastCalledWith('discord', 'd1', 'd1-r2');
   });
 
   test('the dialog cannot be closed while a disconnect is in flight', async () => {
     let finish = () => {};
-    service.revokeChannelProviderLink.mockImplementationOnce(
+    api.revokeChannelProviderLink.mockImplementationOnce(
       () =>
         new Promise((_resolve, reject) => {
           finish = () => reject(failure(409));
@@ -437,19 +468,19 @@ describe('manage dialog', () => {
   });
 
   test('Load more waits for the reread after a disconnect', async () => {
-    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')], 'c2'));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')], 'c2'));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
     let release = () => {};
-    service.getChannelProviderLinks.mockImplementationOnce(
+    api.getChannelProviderLinks.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           release = () => resolve(page([link('d1', { state: 'revoked' }), link('d2')], 'c2'));
         }),
     );
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
-    await waitFor(() => expect(service.getChannelProviderLinks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getChannelProviderLinks).toHaveBeenCalledTimes(2));
     expect(within(dialog).getByRole('button', { name: 'Load more' })).toBeDisabled();
     release();
     await waitFor(() =>
@@ -470,14 +501,14 @@ describe('manage dialog', () => {
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toHaveFocus(),
     );
-    expect(service.revokeChannelProviderLinks).not.toHaveBeenCalled();
+    expect(api.revokeChannelProviderLinks).not.toHaveBeenCalled();
 
     await user.click(within(dialog).getByRole('button', { name: 'Disconnect all' }));
-    service.getChannelLinksSummary.mockResolvedValue({
+    api.getChannelLinksSummary.mockResolvedValue({
       providers: [{ ...discord, activeCount: 0, attentionCount: 0, status: 'inactive' }, slack],
     });
     await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
-    expect(service.revokeChannelProviderLinks).toHaveBeenCalledWith('discord', 3);
+    expect(api.revokeChannelProviderLinks).toHaveBeenCalledWith('discord', 3);
     await waitFor(() =>
       expect(within(dialog).getByRole('heading', { name: 'Discord connections' })).toHaveFocus(),
     );
@@ -499,7 +530,7 @@ describe('manage dialog', () => {
   });
 
   test('a single active link uses the singular confirmation', async () => {
-    service.getChannelLinksSummary.mockResolvedValue({
+    api.getChannelLinksSummary.mockResolvedValue({
       providers: [{ ...discord, activeCount: 1, attentionCount: 0, status: 'active' }],
     });
     const { user } = setup();
@@ -511,22 +542,22 @@ describe('manage dialog', () => {
   });
 
   test('a changed bulk revocation rereads both and says so', async () => {
-    service.revokeChannelProviderLinks.mockRejectedValue(failure(409));
+    api.revokeChannelProviderLinks.mockRejectedValue(failure(409));
     const { user } = setup();
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
-    const summaryReads = service.getChannelLinksSummary.mock.calls.length;
+    const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       'The link or channel changed',
     );
     await waitFor(() =>
-      expect(service.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads),
+      expect(api.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads),
     );
   });
 
   test('Slack rows name their agent, falling back to its id', async () => {
-    service.getChannelProviderLinks.mockResolvedValue({
+    api.getChannelProviderLinks.mockResolvedValue({
       provider: 'slack',
       nextCursor: null,
       items: [
@@ -559,11 +590,9 @@ describe('manage dialog', () => {
         }),
       ],
     });
-    service.getAgentById.mockImplementation(async ({ agent_id }) => {
+    api.getAgentById.mockImplementation(async ({ agent_id }) => {
       if (agent_id === 'agent_gone') throw new Error('gone');
-      return { id: agent_id, name: 'Support agent' } as Awaited<
-        ReturnType<typeof dataService.getAgentById>
-      >;
+      return { id: agent_id, name: 'Support agent' };
     });
     const { user } = setup();
     await user.click(await screen.findByRole('button', { name: 'Manage Slack connections' }));
