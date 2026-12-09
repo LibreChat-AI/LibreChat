@@ -63,7 +63,7 @@ describe.each(['standalone', 'replica set'])('Discord operator directory on %s',
         revision,
         generation: revision,
         credentialEpoch: 0,
-        state: 'active',
+        state: 'active' as const,
         name: 'Guild',
       };
       await guilds.create([

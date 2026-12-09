@@ -55,7 +55,7 @@ it('discovers every user link before awaited cleanup, retaining rows when cleanu
     { user, conversationId: 'one', shareId: 'one', messages: [], expiredAt: new Date(0) },
     { user, conversationId: 'two', shareId: 'two', messages: [] },
   ]);
-  const ids = rows.map((row) => row._id.toString()).sort();
+  const ids = rows.map((row: { _id: mongoose.Types.ObjectId }) => row._id.toString()).sort();
   const cleanup = jest.fn(async (found: string[]) => {
     expect(found.sort()).toEqual(ids);
     expect(await mongoose.models.SharedLink.countDocuments({ user })).toBe(2);

@@ -9,7 +9,7 @@ import {
   PermissionTypes,
   normalizeServerName,
 } from 'librechat-data-provider';
-import type { Model, ClientSession, RootFilterQuery } from 'mongoose';
+import type { Model, ClientSession, QueryFilter } from 'mongoose';
 import type {
   IRole,
   IUser,
@@ -1326,7 +1326,7 @@ export function createMCPAuthorityMethods(
           principalId: group._id,
         })),
       ]);
-      const resources: RootFilterQuery<IAclEntry>[] = [];
+      const resources: QueryFilter<IAclEntry>[] = [];
       if (serverIds.length > 0) {
         resources.push({ resourceType: ResourceType.MCPSERVER, resourceId: { $in: serverIds } });
       }

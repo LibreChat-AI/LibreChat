@@ -13,13 +13,6 @@ import {
   actionDelimiter,
 } from 'librechat-data-provider';
 import type {
-  UpdateWithAggregationPipeline,
-  RootFilterQuery,
-  QueryOptions,
-  UpdateQuery,
-  Model,
-} from 'mongoose';
-import type {
   CodeEnvironmentDocument,
   IAccessRole,
   IAclEntry,
@@ -27,6 +20,7 @@ import type {
   IAgent,
   IUser,
 } from '..';
+import type { QueryFilter, UpdateQuery, Model } from 'mongoose';
 import {
   createAgentMethods,
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
@@ -103,7 +97,10 @@ beforeAll(async () => {
     resourceType: string;
     resourceId: unknown;
   }) => {
-    await AclEntry.deleteMany({ resourceType, resourceId });
+    await AclEntry.deleteMany({
+      resourceType: resourceType as ResourceType,
+      resourceId: resourceId as mongoose.Types.ObjectId,
+    });
   };
 
   const aclEntryMethods = createAclEntryMethods(mongoose);
@@ -114,7 +111,7 @@ beforeAll(async () => {
     getActions,
     getSoleOwnedResourceIds,
     getUserPrincipals: async ({ userId }) => [
-      { principalType: 'user', principalId: new mongoose.Types.ObjectId(userId) },
+      { principalType: PrincipalType.USER, principalId: new mongoose.Types.ObjectId(userId) },
     ],
     findAccessibleResources,
     isExternalSkillId: (id) => externalSkillIds.has(id),
@@ -139,7 +136,7 @@ beforeAll(async () => {
   await mongoose.connect(mongoUri);
 
   await AccessRole.create({
-    accessRoleId: AccessRoleIds.AGENT_OWNER,
+    accessRoleId: String(AccessRoleIds.AGENT_OWNER),
     name: 'Owner',
     description: 'Full control over agents',
     resourceType: ResourceType.AGENT,
@@ -1500,7 +1497,7 @@ describe('Agent Methods', () => {
         resourceId: agent._id,
         accessRoleId: AccessRoleIds.AGENT_OWNER,
         grantedBy: authorId,
-      });
+      } as Partial<IAclEntry>);
 
       // Verify ACL entry exists
       const aclEntriesBefore = await AclEntry.find({
@@ -3795,7 +3792,7 @@ describe('Agent Methods', () => {
 
       const realFindOne = Agent.findOne.bind(Agent);
       const spy = jest.spyOn(Agent, 'findOne').mockImplementationOnce(((
-        filter: RootFilterQuery<IAgent>,
+        filter: QueryFilter<IAgent>,
       ) =>
         realFindOne(filter).then(async (agent) => {
           await new Promise((resolve) => setTimeout(resolve, 5));
@@ -5956,10 +5953,7 @@ describe('Agent Methods', () => {
           updateOneCalled = true;
           return Promise.reject(new Error('Database error'));
         }
-        return originalUpdateOne.apply(
-          Agent,
-          args as [update: UpdateQuery<IAgent> | UpdateWithAggregationPipeline],
-        );
+        return Reflect.apply(originalUpdateOne, Agent, args);
       });
 
       try {
@@ -6425,7 +6419,9 @@ describe('Support Contact Field', () => {
           authorName: 'Test Author',
         },
       ]);
-      const targetSkillIds = skillDocs.map((doc) => doc._id.toString());
+      const targetSkillIds = skillDocs.map((doc: { _id: mongoose.Types.ObjectId }) =>
+        doc._id.toString(),
+      );
       const scopedAgent = await createAgent({
         id: `agent_${uuidv4().slice(0, 12)}`,
         name: 'Scoped Agent',
@@ -6462,7 +6458,9 @@ describe('Support Contact Field', () => {
           authorName: 'Test Author',
         },
       ]);
-      const targetSkillIds = skillDocs.map((doc) => doc._id.toString());
+      const targetSkillIds = skillDocs.map((doc: { _id: mongoose.Types.ObjectId }) =>
+        doc._id.toString(),
+      );
       const scopedAgent = await createAgent({
         id: `agent_${uuidv4().slice(0, 12)}`,
         name: 'Scoped Agent',
@@ -8372,6 +8370,7 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
           resourceId: agentImported._id,
           permBits: OWNER_ACL_BITS,
           grantedBy: nullGranted._id,
+          // @ts-expect-error Mongoose create rejects null; this fixture covers legacy ACL data.
           grantedAt: null,
         });
         const imported = await AclEntry.create({
@@ -9367,14 +9366,7 @@ function mockFindOneAndUpdateError(errorOnCall = 1) {
     if (callCount === errorOnCall) {
       throw new Error('Database connection lost');
     }
-    return original.apply(
-      Agent,
-      args as [
-        filter?: RootFilterQuery<IAgent> | undefined,
-        update?: UpdateQuery<IAgent> | undefined,
-        options?: QueryOptions<IAgent> | null | undefined,
-      ],
-    );
+    return Reflect.apply(original, Agent, args);
   });
 
   return () => {

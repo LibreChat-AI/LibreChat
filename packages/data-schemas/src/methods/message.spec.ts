@@ -114,6 +114,8 @@ afterAll(async () => {
   await mongoServer?.stop();
 });
 
+const NO_PARENT: string = Constants.NO_PARENT;
+
 describe('Message Operations', () => {
   it('admits only one concurrent artifact edit and returns its revision @scenario:atomic', async () => {
     const ctx = { userId: 'writer' };
@@ -145,7 +147,7 @@ describe('Message Operations', () => {
     expect(() => createMessageMethods(unregistered as unknown as typeof mongoose)).not.toThrow();
   });
 
-  it.each([Constants.NO_PARENT, 'parent'])(
+  it.each([NO_PARENT, 'parent'])(
     'promotes all direct children to %s and preserves later turns and file grants',
     async (parentMessageId) => {
       const scope = { user: 'owner', conversationId: uuidv4() };
@@ -155,14 +157,14 @@ describe('Message Operations', () => {
         file_ids: ['private', 'shared'],
       });
       const ancestors =
-        parentMessageId === Constants.NO_PARENT
+        parentMessageId === NO_PARENT
           ? []
           : [
               (
                 await Message.create({
                   ...scope,
                   messageId: parentMessageId,
-                  parentMessageId: Constants.NO_PARENT,
+                  parentMessageId: NO_PARENT,
                 })
               )._id,
             ];
@@ -233,7 +235,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const rows = await Message.insertMany([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
       { ...scope, messageId: 'parent', parentMessageId: 'root' },
       { ...scope, messageId: 'private', parentMessageId: 'parent', playgroundOrigin: true },
       { ...scope, messageId: 'child', parentMessageId: 'private' },
@@ -258,7 +260,7 @@ describe('Message Operations', () => {
       const scope = { user: 'owner', conversationId: uuidv4() };
       await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
       const rows = await Message.insertMany([
-        { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+        { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
         { ...scope, messageId: 'private', parentMessageId: 'root', playgroundOrigin: true },
         { ...scope, messageId: 'middle', parentMessageId: 'private' },
         { ...scope, messageId: 'child', parentMessageId: 'middle' },
@@ -315,7 +317,7 @@ describe('Message Operations', () => {
       endpoint: EModelEndpoint.agents,
     });
     const messageId = uuidv4();
-    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     const records = mongoose.connection.collection('messageDeletionJournal');
     expect(await records.findOne({ expiredAt })).toMatchObject({ done: true });
@@ -328,7 +330,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const messageId = uuidv4();
-    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     const records = mongoose.connection.collection('messageDeletionJournal');
     expect(await records.findOne(scope)).not.toHaveProperty('expiredAt');
@@ -345,7 +347,7 @@ describe('Message Operations', () => {
     await tenantStorage.run({ tenantId: 'company' }, async () => {
       await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
       const messageId = uuidv4();
-      await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+      await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
       await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
     });
     const deadline = await runAsSystem(() =>
@@ -364,7 +366,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
     const messageId = uuidv4();
-    const row = await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    const row = await Message.create({ ...scope, messageId, parentMessageId: NO_PARENT });
     const share = await mongoose.models.SharedLink.create({
       ...scope,
       shareId: uuidv4(),
@@ -421,7 +423,7 @@ describe('Message Operations', () => {
     const first = await Message.create({
       ...scope,
       messageId: 'published',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     await Message.create({ ...scope, messageId: 'unpublished', parentMessageId: 'published' });
     const shareId = uuidv4();
@@ -474,7 +476,7 @@ describe('Message Operations', () => {
     const root = await Message.create({
       ...scope,
       messageId: 'root',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       files: [{ file_id }],
     });
     const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
@@ -502,7 +504,7 @@ describe('Message Operations', () => {
     const root = await Message.create({
       ...scope,
       messageId: 'root',
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
     const Share = mongoose.models.SharedLink;
@@ -521,7 +523,7 @@ describe('Message Operations', () => {
     await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' }, fence);
     expect(await Message.exists({ _id: root._id })).toBeNull();
     expect(await Message.findById(child._id)).toMatchObject({
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
     });
     expect(
       await mongoose.models.Conversation.exists({
@@ -538,7 +540,7 @@ describe('Message Operations', () => {
     [EModelEndpoint.openAI, 'after'],
   ] as const)('reconciles a %s reply saved %s child promotion', async (endpoint, order) => {
     const scope = { user: 'race-owner', conversationId: uuidv4() };
-    const target = { ...scope, messageId: uuidv4(), parentMessageId: String(Constants.NO_PARENT) };
+    const target = { ...scope, messageId: uuidv4(), parentMessageId: String(NO_PARENT) };
     await Message.create(target);
     const child = {
       ...scope,
@@ -573,7 +575,7 @@ describe('Message Operations', () => {
       await deletion;
     }
     expect(await Message.findOne({ ...scope, messageId: child.messageId })).toMatchObject({
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       text: child.text,
     });
     expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
@@ -586,7 +588,7 @@ describe('Message Operations', () => {
       _id: expect.any(String),
       ...scope,
       done: true,
-      parent: Constants.NO_PARENT,
+      parent: NO_PARENT,
       source: expect.anything(),
     });
   });
@@ -608,7 +610,7 @@ describe('Message Operations', () => {
           user,
           conversationId,
           messageId,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         });
         await deleteMessage({ user, conversationId, messageId });
       });
@@ -622,9 +624,9 @@ describe('Message Operations', () => {
   it('keeps a previously hidden branch private when promoting a root changes its depth', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const [root, hidden, published] = await Message.create([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT, text: 'remove' },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT, text: 'remove' },
       { ...scope, messageId: 'hidden', parentMessageId: 'root', text: 'unpublished' },
-      { ...scope, messageId: 'published', parentMessageId: Constants.NO_PARENT, text: 'published' },
+      { ...scope, messageId: 'published', parentMessageId: NO_PARENT, text: 'published' },
     ]);
     const shareId = uuidv4();
     await mongoose.models.SharedLink.create({
@@ -647,7 +649,7 @@ describe('Message Operations', () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const { deleteMessage } = createMessageMethods(mongoose);
     await Message.create([
-      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'root', parentMessageId: NO_PARENT },
       { ...scope, messageId: 'checkpoint', parentMessageId: 'root', summary: 'Earlier context' },
       { ...scope, messageId: 'later', parentMessageId: 'checkpoint' },
       { ...scope, messageId: 'sibling', parentMessageId: 'root' },
@@ -704,7 +706,7 @@ describe('Message Operations', () => {
       const target = await Message.create({
         ...scope,
         messageId: 'selected',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const row = {
         conversationId: scope.conversationId,
@@ -725,7 +727,7 @@ describe('Message Operations', () => {
         await expect(publish()).resolves.toBeNull();
         expect(await Message.exists({ ...scope, messageId: 'summary' })).toBeNull();
         const current = await mongoose.models.Conversation.findOne(scope);
-        row.parentMessageId = Constants.NO_PARENT;
+        row.parentMessageId = NO_PARENT;
         expect(await publish(current?.get('messageHistoryRevision'))).toBeTruthy();
       }
     },
@@ -738,7 +740,7 @@ describe('Message Operations', () => {
     await Message.create({
       ...scope,
       messageId,
-      parentMessageId: Constants.NO_PARENT,
+      parentMessageId: NO_PARENT,
       checkpointReservation: {
         token: 'crashed',
         scope: historyLeaseKey(scope.user, scope.conversationId),
@@ -752,7 +754,7 @@ describe('Message Operations', () => {
   it('revokes a delayed publication after validation and before its message write', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
-    await Message.create({ ...scope, messageId: 'earlier', parentMessageId: Constants.NO_PARENT });
+    await Message.create({ ...scope, messageId: 'earlier', parentMessageId: NO_PARENT });
     const methods = createMessageMethods(mongoose);
     const write = Message.collection.findOneAndUpdate.bind(Message.collection);
     const intercepted = jest
@@ -972,7 +974,7 @@ describe('Message Operations', () => {
         const query = original(...args);
         const execute = query.exec.bind(query);
         query.exec = async () => {
-          if (inject && (args[0] as Record<string, unknown>)?.__v != null) {
+          if (inject && query.getFilter().__v != null) {
             inject = false;
             await updateToolCallResult({
               userId: 'user123',
@@ -1698,7 +1700,8 @@ describe('Message Operations', () => {
     });
 
     it('should throw an error for unauthenticated user', async () => {
-      mockCtx.userId = null as unknown as string;
+      // @ts-expect-error Exercise an unauthenticated request.
+      mockCtx.userId = null;
       await expect(saveMessage(mockCtx, mockMessageData)).rejects.toThrow('User not authenticated');
     });
 
@@ -4947,7 +4950,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
           updatedAt: new Date(`2026-08-20T10:0${index}:00.000Z`),
-          subagentTask: { attemptKey: taskId, status: 'completed' },
+          subagentTask: { attemptKey: taskId, status: 'completed' as const },
         })),
         ...Array.from({ length: 9 }, (_, index) => ({
           user: 'user123',
@@ -4956,7 +4959,7 @@ describe('Message Operations', () => {
           isCreatedByUser: false,
           createdAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
           updatedAt: new Date(`2026-08-21T10:${String(index).padStart(2, '0')}:00.000Z`),
-          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' },
+          subagentTask: { attemptKey: `busy-${index}`, status: 'completed' as const },
         })),
       ]);
 
@@ -5682,38 +5685,38 @@ describe('Message Operations', () => {
       conversationId,
       user,
       pageSize = 25,
-      cursor = null as string | null,
+      cursor = null,
       sortBy = 'createdAt',
       sortDirection = 'desc',
     }: {
       conversationId: string;
       user: string;
       pageSize?: number;
-      cursor?: string | null;
+      cursor?: string | Date | null;
       sortBy?: string;
       sortDirection?: string;
     }) => {
       const sortOrder = sortDirection === 'asc' ? 1 : -1;
-      const sortField = ['createdAt', 'updatedAt'].includes(sortBy) ? sortBy : 'createdAt';
+      const sortField = sortBy === 'updatedAt' ? 'updatedAt' : 'createdAt';
       const cursorOperator = sortDirection === 'asc' ? '$gt' : '$lt';
 
       const filter: Record<string, unknown> = { conversationId, user };
       if (cursor) {
-        filter[sortField] = { [cursorOperator]: new Date(cursor) };
+        filter[sortField] = {
+          [cursorOperator]: cursor instanceof Date ? cursor : new Date(cursor),
+        };
       }
 
       const messages = await Message.find(filter)
         .sort({ [sortField]: sortOrder })
         .limit(pageSize + 1)
-        .lean();
+        .lean<Array<IMessage & { createdAt: Date; updatedAt: Date }>>();
 
-      let nextCursor: string | null = null;
+      let nextCursor: Date | null = null;
       if (messages.length > pageSize) {
         messages.pop(); // Remove extra item used to detect next page
         // Create cursor from the last RETURNED item (not the popped one)
-        nextCursor = (messages[messages.length - 1] as Record<string, unknown>)[
-          sortField
-        ] as string;
+        nextCursor = messages[messages.length - 1][sortField];
       }
 
       return { messages, nextCursor };
@@ -5939,7 +5942,7 @@ describe('Message Operations', () => {
       }
 
       // Fetch with pageSize 1
-      let cursor: string | null = null;
+      let cursor: Date | null = null;
       const allMessages: unknown[] = [];
 
       for (let page = 0; page < 5; page++) {
@@ -6093,7 +6096,7 @@ describe('Message Operations', () => {
         user: 'user123',
         conversationId,
         messageId: `${taskId}:user`,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
         sender: 'User',
         text: 'Do the work',
         endpoint: 'agents',
@@ -6240,7 +6243,7 @@ describe('Message Operations', () => {
             tenantId,
             conversationId,
             messageId: `${taskId}:user`,
-            parentMessageId: Constants.NO_PARENT,
+            parentMessageId: NO_PARENT,
             sender: 'User',
             text: 'Do the tenant work',
             endpoint: 'agents',
@@ -6398,7 +6401,7 @@ describe('Message Operations', () => {
         user: 'user123',
         conversationId: ordinaryConversationId,
         messageId: 'ordinary-task:user',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
         sender: 'User',
         text: 'An ordinary message with a colliding id.',
         endpoint: 'agents',

@@ -150,7 +150,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
             .lean();
           const records = await users
             .find({
-              _id: { $in: entries.map((entry) => entry.principalId) },
+              _id: { $in: entries.map((entry) => entry.principalId ?? null) },
               tenantId: tenantId ?? null,
               agentTriggerDeletionStartedAt: { $exists: false },
             })

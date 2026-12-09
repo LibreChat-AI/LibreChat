@@ -20,7 +20,7 @@ export async function finishDiscordConfirmation(
     linkId,
     revision,
     registrationGeneration: generation,
-    state: 'accepted',
+    state: 'accepted' as const,
     ...(epoch === 0
       ? { $or: [{ confirmationEpoch: { $exists: false } }, { confirmationEpoch: 0 }] }
       : { confirmationEpoch: epoch }),

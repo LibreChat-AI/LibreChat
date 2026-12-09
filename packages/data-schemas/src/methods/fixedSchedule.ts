@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { ClientSession, FilterQuery, Model } from 'mongoose';
+import type { ClientSession, QueryFilter, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { responseOwnerFilter, responseScopeKeys } from './responseScope';
@@ -52,7 +52,7 @@ export function fixedOccurrenceToken(ref: FixedOccurrence): string {
 const writer = new AsyncLocalStorage<Occurrence>();
 export const noFixedScheduleHold: { fixedScheduleHold: null } = { fixedScheduleHold: null };
 
-const eligible: FilterQuery<IConversation> = {
+const eligible: QueryFilter<IConversation> = {
   expiredAt: null,
   retentionDeadline: null,
   isTemporary: { $ne: true },

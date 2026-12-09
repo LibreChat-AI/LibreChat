@@ -142,7 +142,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       expiresAt: { $gt: now },
     };
     const claimed = await Model.findOneAndUpdate(
-      { ...mine, origin: { $type: 'string' }, subscription: draft.subscription },
+      { ...mine, origin: { $type: 'string' as const }, subscription: draft.subscription },
       { $set: { expiresAt } },
       { new: true },
     ).lean<WatchRecord>();
@@ -305,7 +305,7 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       const held = {
         subscription: draft.subscription,
         item: draft.item,
-        origin: { $type: 'string' },
+        origin: { $type: 'string' as const },
         ...(draft.tenantId ? { tenantId: draft.tenantId } : tenantPartitionFilter('Watch claim')),
       };
       // Two tries: the second follows the removal of a claim that had ended but that the TTL

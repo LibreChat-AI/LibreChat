@@ -51,7 +51,7 @@
     "@opentelemetry/instrumentation-express": "^0.56.0",
     "@opentelemetry/instrumentation-http": "^0.222.0",
     "@opentelemetry/instrumentation-ioredis": "^0.55.0",
-    "@opentelemetry/instrumentation-mongodb": "^0.60.0",
+    "@opentelemetry/instrumentation-mongodb": "^0.62.0",
     "@opentelemetry/instrumentation-mongoose": "^0.67.0",
     "@opentelemetry/instrumentation-undici": "^0.18.0",
     "@opentelemetry/resources": "^2.6.1",
@@ -101,8 +101,8 @@
     "memorystore": "^1.6.7",
     "mime": "^3.0.0",
     "module-alias": "^2.2.3",
-    "mongodb": "^6.14.2",
-    "mongoose": "^8.24.12",
+    "mongodb": "~7.9",
+    "mongoose": "^9.13.3",
     "multer": "^2.5.0",
     "nanoid": "^3.3.18",
     "node-fetch": "^2.7.0",
@@ -140,7 +140,7 @@
     "ajv": "8.18.0",
     "ajv-formats": "3.0.1",
     "jest": "^30.2.0",
-    "mongodb-memory-server": "^11.3.0",
+    "mongodb-memory-server": "^12.0.0",
     "nodemon": "^3.1.14",
     "supertest": "^7.1.0"
   }

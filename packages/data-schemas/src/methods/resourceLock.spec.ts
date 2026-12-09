@@ -188,7 +188,8 @@ describe('resource lease Mongo adapter', () => {
         build.mockResolvedValueOnce(undefined);
         jest.spyOn(models[0].collection, 'insertOne').mockRejectedValueOnce(failure);
       }
-      const methods = createResourceLockMethods(instances[0]);
+      // Keep the database clock off fake timers; this test only measures the readiness timer.
+      const methods = createResourceLockMethods(instances[0], readTime);
       await expect(
         methods.acquireResourceLock({ key: 'cleanup', ownerId: 'a', ttlMs: 30_000 }),
       ).rejects.toBe(failure);

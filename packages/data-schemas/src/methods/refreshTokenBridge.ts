@@ -1,4 +1,4 @@
-import type { DeleteResult, FilterQuery, Model, UpdateQuery } from 'mongoose';
+import type { DeleteResult, QueryFilter, Model, UpdateQuery } from 'mongoose';
 import type {
   IRefreshTokenBridge,
   RefreshTokenBridgeCreateData,
@@ -12,7 +12,7 @@ function bridgeFilter({
   oldRefreshTokenHash,
   userId,
   tenantId,
-}: RefreshTokenBridgeQuery): FilterQuery<IRefreshTokenBridge> {
+}: RefreshTokenBridgeQuery): QueryFilter<IRefreshTokenBridge> {
   return {
     oldRefreshTokenHash,
     userId,

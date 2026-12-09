@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type {
   AdminAuditLogEntry,
   AuditChainVerification,
@@ -245,8 +245,8 @@ function clampLimit(limit?: number): number {
  * they degrade to a partition scan. The primary listing combines `chainKey` with
  * `seq`/`createdAt` pagination, so the scan stays bounded by the date window.
  */
-function buildFilter(chainKey: string, filters: AuditLogFilters): FilterQuery<IAuditLog> {
-  const query: FilterQuery<IAuditLog> = { chainKey };
+function buildFilter(chainKey: string, filters: AuditLogFilters): QueryFilter<IAuditLog> {
+  const query: QueryFilter<IAuditLog> = { chainKey };
 
   if (filters.category && filters.category.length > 0) {
     query.category = oneOrIn(filters.category);
@@ -506,7 +506,7 @@ export function createAuditLogMethods(
       typeof filters.cursor === 'number' && Number.isFinite(filters.cursor)
         ? filters.cursor
         : undefined;
-    const paged: FilterQuery<IAuditLog> =
+    const paged: QueryFilter<IAuditLog> =
       cursorSeq !== undefined ? { ...base, seq: { $lt: cursorSeq } } : base;
     const offset =
       cursorSeq === undefined && filters.offset && filters.offset > 0
@@ -536,7 +536,7 @@ export function createAuditLogMethods(
   ): Promise<AdminAuditLogEntry | null> {
     if (!OBJECT_ID_RE.test(id)) return null;
     const AuditLog = model();
-    const query: FilterQuery<IAuditLog> = { _id: id, chainKey: auditChainKey(tenantId) };
+    const query: QueryFilter<IAuditLog> = { _id: id, chainKey: auditChainKey(tenantId) };
     const doc = await AuditLog.findOne(query).lean<IAuditLog>();
     return doc ? toWire(doc) : null;
   }

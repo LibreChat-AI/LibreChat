@@ -4,7 +4,7 @@ import { parseTextParts } from 'librechat-data-provider';
 import { MeiliSearch, MeiliSearchTimeOutError } from 'meilisearch';
 import type {
   CallbackWithoutResultAndOptionalError,
-  FilterQuery,
+  QueryFilter,
   Document,
   Schema,
   Query,
@@ -80,7 +80,7 @@ export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
   getSyncProgress(): Promise<SyncProgress>;
   processSyncBatch(
     index: Index<MeiliIndexable>,
-    documents: Array<Record<string, unknown>>,
+    documents: Array<Record<string, unknown> & { _id: Types.ObjectId }>,
   ): Promise<void>;
   cleanupExcludedMeiliIndex(scope?: { user: string; conversationId: string }): Promise<void>;
   cleanupMeiliIndex(
@@ -199,7 +199,7 @@ const createDetachedMeiliRunner = () => {
   };
 };
 
-const buildRetentionIndexableQuery = (schema: Schema): FilterQuery<unknown> => {
+const buildRetentionIndexableQuery = (schema: Schema): QueryFilter<unknown> => {
   if (hasSchemaPath(schema, 'isTemporary')) {
     return buildRetentionVisibilityFilter();
   }
@@ -212,7 +212,7 @@ const buildRetentionIndexableQuery = (schema: Schema): FilterQuery<unknown> => {
 const buildIndexableQuery = (
   schema: Schema,
   excludeFromIndexPath?: string,
-): FilterQuery<unknown> => {
+): QueryFilter<unknown> => {
   const retentionFilter = buildRetentionIndexableQuery(schema);
 
   if (excludeFromIndexPath == null) {
@@ -233,7 +233,7 @@ const buildIndexableQuery = (
  */
 export const buildExcludedIndexedQuery = (
   excludeFromIndexPath?: string,
-): FilterQuery<unknown> | null => {
+): QueryFilter<unknown> | null => {
   if (excludeFromIndexPath == null) {
     return null;
   }
@@ -338,8 +338,8 @@ const createMeiliMongooseModel = ({
 }: {
   client: MeiliSearch;
   index: Index<MeiliIndexable>;
-  getIndexableQuery: () => FilterQuery<unknown>;
-  getExcludedIndexedQuery: () => FilterQuery<unknown> | null;
+  getIndexableQuery: () => QueryFilter<unknown>;
+  getExcludedIndexedQuery: () => QueryFilter<unknown> | null;
   excludeFromIndexPath?: string;
   attributesToIndex: string[];
   primaryKey: string;
@@ -490,7 +490,7 @@ const createMeiliMongooseModel = ({
     static async getSyncProgress(this: SchemaWithMeiliMethods): Promise<SyncProgress> {
       const indexableQuery = getIndexableQuery();
       const excludedIndexedQuery = getExcludedIndexedQuery();
-      const needsIndexingQuery: FilterQuery<unknown> = {
+      const needsIndexingQuery: QueryFilter<unknown> = {
         $and: [
           indexableQuery,
           {
@@ -565,7 +565,7 @@ const createMeiliMongooseModel = ({
 
       while (hasMore) {
         const indexableQuery = getIndexableQuery();
-        const query: FilterQuery<unknown> = {
+        const query: QueryFilter<unknown> = {
           $and: [
             indexableQuery,
             {
@@ -584,7 +584,7 @@ const createMeiliMongooseModel = ({
           const documents = await this.find(query)
             .select(attributesToIndex.join(' ') + ' _meiliIndex')
             .limit(batchSize)
-            .lean();
+            .lean<Array<Record<string, unknown> & { _id: Types.ObjectId }>>();
 
           // Check if there are more documents to process
           if (documents.length === 0) {
@@ -623,7 +623,7 @@ const createMeiliMongooseModel = ({
     static async processSyncBatch(
       this: SchemaWithMeiliMethods,
       index: Index<MeiliIndexable>,
-      documents: Array<Record<string, unknown>>,
+      documents: Array<Record<string, unknown> & { _id: Types.ObjectId }>,
     ): Promise<void> {
       if (documents.length === 0) {
         return;
@@ -703,7 +703,7 @@ const createMeiliMongooseModel = ({
         const pendingExcludedDocuments = await this.find(excludedIndexedQuery)
           .select(primaryKey)
           .limit(batchSize)
-          .lean();
+          .lean<Array<Record<string, unknown>>>();
         if (pendingExcludedDocuments.length === 0) {
           break;
         }
@@ -768,7 +768,7 @@ const createMeiliMongooseModel = ({
 
           const existingDocs = await this.find({ ...query, ...getIndexableQuery() })
             .select(primaryKey)
-            .lean();
+            .lean<Array<Record<string, unknown>>>();
 
           const existingIds = new Set(
             existingDocs.map((doc: Record<string, unknown>) => doc[primaryKey]),
@@ -894,10 +894,10 @@ const createMeiliMongooseModel = ({
           $and: [getIndexableQuery(), { [primaryKey]: { $in: ids }, user: { $nin: [null, ''] } }],
         })
           .select(primaryKey)
-          .lean();
+          .lean<Array<Record<string, unknown> & { _id: Types.ObjectId }>>();
         if (owned.length > 0) {
           await this.updateMany(
-            { _id: { $in: owned.map((doc: Record<string, unknown>) => doc._id) } },
+            { _id: { $in: owned.map((doc) => doc._id) } },
             {
               $set: {
                 _meiliIndex: false,
@@ -1357,7 +1357,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
   );
 
   // Register Mongoose hooks
-  schema.pre('save', function (this: DocumentWithMeiliIndex, next) {
+  schema.pre('save', function (this: DocumentWithMeiliIndex) {
     if (hasSchemaPath(schema, 'isTemporary')) {
       captureExplicitTemporaryFlag(this);
     }
@@ -1374,11 +1374,9 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       this.markModified('_meiliIndex');
       this.markModified('_meiliIndexAttempted');
     }
-    next();
   });
 
-  schema.post('save', function (doc: DocumentWithMeiliIndex, next) {
-    next();
+  schema.post('save', function (doc: DocumentWithMeiliIndex) {
     if (typeof doc.postSaveHook === 'function') {
       runDetachedMeiliOperation(
         getOperationKey(doc),
@@ -1388,9 +1386,8 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
     }
   });
 
-  schema.pre('findOneAndUpdate', function (next) {
+  schema.pre('findOneAndUpdate', function () {
     if (queriesWithoutMeiliIndexing.has(this)) {
-      next();
       return;
     }
     const query = this as Query<unknown, unknown>;
@@ -1417,11 +1414,9 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
         queriesWithInjectedPrivatePath.add(query);
       }
     }
-    next();
   });
 
-  schema.post('updateOne', function (doc: DocumentWithMeiliIndex, next) {
-    next();
+  schema.post('updateOne', function (doc: DocumentWithMeiliIndex) {
     if (typeof doc.postUpdateHook === 'function') {
       runDetachedMeiliOperation(
         getOperationKey(doc),
@@ -1431,8 +1426,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
     }
   });
 
-  schema.post('deleteOne', function (doc: DocumentWithMeiliIndex, next) {
-    next();
+  schema.post('deleteOne', function (doc: DocumentWithMeiliIndex) {
     if (typeof doc.postRemoveHook === 'function') {
       runDetachedMeiliOperation(
         getOperationKey(doc),
@@ -1443,20 +1437,20 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
   });
 
   // Pre-deleteMany hook: remove corresponding documents from MeiliSearch when multiple documents are deleted.
-  schema.pre('deleteMany', async function (next) {
+  schema.pre('deleteMany', async function () {
     if (!meiliEnabled) {
-      return next();
+      return;
     }
 
     try {
-      const conditions = (this as Query<unknown, unknown>).getQuery();
+      const conditions = this.getFilter();
       const { batchSize, delayMs } = syncOptions;
 
       if (Object.prototype.hasOwnProperty.call(schema.obj, 'messages')) {
         const convoIndex = client.index('convos');
         const deletedConvos = await mongoose
           .model('Conversation')
-          .find(conditions as FilterQuery<unknown>)
+          .find(conditions)
           .select('conversationId')
           .lean();
 
@@ -1473,7 +1467,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
         const messageIndex = client.index('messages');
         const deletedMessages = await mongoose
           .model('Message')
-          .find(conditions as FilterQuery<unknown>)
+          .find(conditions)
           .select('messageId')
           .lean();
 
@@ -1485,7 +1479,6 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
           await Promise.all(promises);
         });
       }
-      return next();
     } catch (error) {
       if (meiliEnabled) {
         logger.error(
@@ -1493,17 +1486,13 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
           error,
         );
       }
-      return next();
     }
   });
 
   // Post-findOneAndUpdate hook
   schema.post(
     'findOneAndUpdate',
-    function (
-      res: DocumentWithMeiliIndex | { value: DocumentWithMeiliIndex | null } | null,
-      next: CallbackWithoutResultAndOptionalError,
-    ) {
+    function (res: DocumentWithMeiliIndex | { value: DocumentWithMeiliIndex | null } | null) {
       // `saveConvo` issues `findOneAndUpdate` with `includeResultMetadata: true`, so
       // the hook receives the raw `{ value, ok, lastErrorObject }` result instead of
       // the document. Unwrap `value` so indexing runs for that path too.
@@ -1525,7 +1514,6 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
 
       const version = findOneAndUpdateVersions.get(this);
       if (!meiliEnabled || !doc || !version) {
-        next();
         return;
       }
 
@@ -1534,7 +1522,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       const query = this as Query<unknown, DocumentWithMeiliIndex>;
       const { model } = query;
       const { session } = query.getOptions();
-      next();
+
       void runAfterTransaction(session ?? undefined, async () => {
         runDetachedMeiliOperation(
           key,

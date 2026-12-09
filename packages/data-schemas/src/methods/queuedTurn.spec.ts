@@ -2863,7 +2863,7 @@ describe('agent queued turn methods', () => {
         .sort('_id')
         .lean();
       const untouchedLanes = await Sequence.find({
-        laneId: { $in: untouched.map((turn) => turn.laneId) },
+        laneId: { $in: untouched.map((turn) => turn.laneId!) },
       })
         .sort('_id')
         .lean();
@@ -2885,7 +2885,7 @@ describe('agent queued turn methods', () => {
       await expect(methods.deletePreparedAgentQueuedTurnConversations(input)).resolves.toBe(2);
       await expect(Turn.find().sort('_id').lean()).resolves.toEqual(untouched);
       await expect(
-        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId) } })
+        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId!) } })
           .sort('_id')
           .lean(),
       ).resolves.toEqual(untouchedLanes);
