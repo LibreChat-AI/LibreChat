@@ -413,8 +413,9 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'claude-sonnet-4-5': { write: 3.75, read: 0.3 },
   'claude-sonnet-4-6': { write: 3.75, read: 0.3 },
   'claude-sonnet-5': { write: 2.5, read: 0.2 },
-  'claude-sonnet-5-5': { write: 2.5, read: 0.2 },
-  'claude-sonnet-5.5': { write: 2.5, read: 0.2 },
+  // Sonnet 5.5 cache reads are 0.05x base input ($0.10 per MTok), half the Sonnet 5 rate.
+  'claude-sonnet-5-5': { write: 2.5, read: 0.1 },
+  'claude-sonnet-5.5': { write: 2.5, read: 0.1 },
   'claude-opus-4': { write: 18.75, read: 1.5 },
   'claude-opus-4-5': { write: 6.25, read: 0.5 },
   'claude-opus-4-6': { write: 6.25, read: 0.5 },
