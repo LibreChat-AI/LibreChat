@@ -1,18 +1,18 @@
-import type { ContextEntry, ContextSource, SendSnapshot, TurnContextAgent } from './registry';
+import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
+import type { RenderedAnchor, TurnContextMessage } from './anchor';
 import type { SummarySegment } from '../contextUpdates';
 import type { LiveToolGroups, ToolPlan } from './tools';
-import type { TurnContextMessage } from './anchor';
 import {
-  ContextSourceKeys,
+  SEGMENT_KEY_PREFIX,
   getWithheldKeys,
-  renderAnchorText,
   findContextSource,
   compareContextKeys,
   collectLiveContext,
 } from './registry';
 import { findToolResets, isToolGroupKey, planTools } from './tools';
-import { createAnchor, reanchor, readEntries } from './anchor';
+import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
 import { summarySegmentAt } from '../contextUpdates';
+import { ContextPartKeys } from '../systemParts';
 
 /** A branch's last segment. */
 export interface Segment extends SummarySegment {
@@ -54,42 +54,6 @@ export interface TurnPlan {
   planTools: () => ToolPlan | undefined;
 }
 
-/** The system prompt text of a segment's anchor. */
-export interface RenderedAnchor {
-  block: string;
-  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
-  memoryBlock: string;
-  /** The anchored memory, for content inspection. */
-  memoryTexts: string[];
-}
-
-/** Renders an anchor for the system prompt, leaving out the withheld keys. */
-export function renderAnchor(
-  anchor: readonly ContextEntry[],
-  withheld: ReadonlySet<string>,
-  agent: TurnContextAgent,
-): RenderedAnchor {
-  const blocks: string[] = [];
-  let memory: string | undefined;
-  for (const { key, value } of anchor) {
-    if (value == null || withheld.has(key)) {
-      continue;
-    }
-    if (key === ContextSourceKeys.memory) {
-      memory = value;
-    }
-    const text = renderAnchorText(key, value, agent);
-    if (text !== '') {
-      blocks.push(text);
-    }
-  }
-  return {
-    block: blocks.join('\n\n'),
-    memoryBlock: memory != null ? renderAnchorText(ContextSourceKeys.memory, memory, agent) : '',
-    memoryTexts: memory != null ? [memory] : [],
-  };
-}
-
 function diffLive(
   known: ReadonlyMap<string, string>,
   live: ReadonlyMap<string, string>,
@@ -113,8 +77,7 @@ function diffLive(
       source.resets === true ||
       withheld.has(key) ||
       /** Unreachable for now, not switched off: the model keeps knowing it. */
-      (value == null && unavailable.has(key)) ||
-      (value == null && source.whenOff === 'silent')
+      (value == null && unavailable.has(key))
     ) {
       continue;
     }
@@ -175,7 +138,7 @@ function findResets(
   const reasons: string[] = [];
   for (const { key, value } of anchor) {
     if (findContextSource(key)?.resets === true && (live.get(key) ?? null) !== value) {
-      reasons.push(key.slice(ContextSourceKeys.segmentPrefix.length));
+      reasons.push(key.slice(SEGMENT_KEY_PREFIX.length));
     }
   }
   return toolGroups != null ? [...reasons, ...findToolResets(anchor, toolGroups)] : reasons;
@@ -204,7 +167,7 @@ function renderEntry(
     if (value == null) {
       return undefined;
     }
-    if (key === ContextSourceKeys.rag) {
+    if (key === ContextPartKeys.rag) {
       fold.ragTexts.push(value);
     }
     return source.renderUpdate(key, value, null, fold.snapshot.agent);
@@ -226,11 +189,11 @@ function renderEntry(
     fold.known.set(key, state);
     fold.lastSeen.set(key, state);
   }
-  if (fold.withheld.has(key) || (value == null && source.whenOff === 'silent')) {
+  if (fold.withheld.has(key)) {
     return undefined;
   }
   const line = source.renderUpdate(key, value, previous, fold.snapshot.agent, wasKnown, lastSeen);
-  if (key === ContextSourceKeys.memory && value != null) {
+  if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
   }
   return line;
@@ -356,16 +319,21 @@ export function planTurnContext({
     setRetrievedContext: (rag) => {
       const text = rag?.trim();
       if (text) {
-        live.set(ContextSourceKeys.rag, text);
+        live.set(ContextPartKeys.rag, text);
       } else {
-        live.delete(ContextSourceKeys.rag);
+        live.delete(ContextPartKeys.rag);
       }
     },
     lines: (message, i) => {
-      const entries =
-        i === currentIndex
-          ? (plan.currentEntries = diffLive(known, live, withheld, unavailable))
-          : readEntries(message.contextUpdates).sort((a, b) => compareContextKeys(a.key, b.key));
+      let entries: ContextEntry[];
+      if (i === currentIndex) {
+        entries = diffLive(known, live, withheld, unavailable);
+        plan.currentEntries = entries;
+      } else {
+        entries = readEntries(message.contextUpdates).sort((a, b) =>
+          compareContextKeys(a.key, b.key),
+        );
+      }
       const lines: string[] = [];
       for (const entry of entries) {
         plan.dispatch ||= isToolGroupKey(entry.key);

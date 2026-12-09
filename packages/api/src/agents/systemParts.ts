@@ -91,7 +91,9 @@ const CONTEXT_PARTS: PartSpec[] = [
  * Tool runtime context that is dated by the conversation start or lists the files available
  * to the conversation. Any other runtime key is treated as per-turn, so a new producer whose
  * text changes every turn cannot break the stable prefix by default; one that is stable
- * within a conversation is registered here.
+ * within a conversation is registered here. Wider than `CONVERSATION_CONTEXT_KEYS`
+ * (`contextUpdates.ts`, the dated keys only), which keeps the byte order of providers without a
+ * conversation block as it is.
  */
 const CONVERSATION_RUNTIME_KEYS = new Set<string>([
   Tools.web_search,

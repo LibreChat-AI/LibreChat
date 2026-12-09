@@ -945,16 +945,14 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const projection = [
-        options?.omitMessages ? '-messages' : '',
-        options?.contextAnchor ? '+contextAnchor' : '',
-      ]
-        .join(' ')
-        .trim();
-      return await Conversation.findOne(
-        { user, conversationId },
-        projection || undefined,
-      ).lean<IConversation>();
+      let projection: string | { messages: 0 } | undefined = options?.omitMessages
+        ? { messages: 0 }
+        : undefined;
+      /** A `select: false` field needs the string form; without it the query stays as before. */
+      if (options?.contextAnchor) {
+        projection = `${options.omitMessages ? '-messages ' : ''}+contextAnchor`;
+      }
+      return await Conversation.findOne({ user, conversationId }, projection).lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');

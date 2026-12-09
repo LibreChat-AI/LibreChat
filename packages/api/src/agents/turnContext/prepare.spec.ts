@@ -6,10 +6,9 @@ import {
   readConversationAnchor,
   withContextAnchorSelect,
   withContextAnchorRead,
-  applyResumedTurnContext,
   storePendingContextAnchor,
-  prepareResumedTurnContext,
 } from './prepare';
+import { applyResumedTurnContext, prepareResumedTurnContext } from './resume';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];
@@ -82,7 +81,9 @@ describe('prepareTurnContext', () => {
         ...agent(),
         id: 'agent_1',
         requestScopedConnections,
-        toolDefinitions: [{ name: 'search_mcp_files', description: 'Search.', serverName: 'files' }],
+        toolDefinitions: [
+          { name: 'search_mcp_files', description: 'Search.', serverName: 'files' },
+        ],
       } as Parameters<typeof prepareTurnContext>[0]['agent'],
     });
     expect(resolveMCPConfig).toHaveBeenCalledTimes(1);

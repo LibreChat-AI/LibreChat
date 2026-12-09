@@ -1310,11 +1310,11 @@ export async function initializeAgent(
       context: runtime.chatProjectContext,
       filters: appConfig?.filters,
     });
-    contributeContext(
-      agent,
-      ContextPartKeys.project,
-      formatChatProjectInstructions(runtime.chatProjectContext),
-    );
+    const projectInstructions = formatChatProjectInstructions(runtime.chatProjectContext);
+    /** An agent whose own tail already carries the project text keeps it once. */
+    if (!agent.additional_instructions?.includes(projectInstructions)) {
+      contributeContext(agent, ContextPartKeys.project, projectInstructions);
+    }
   }
 
   if (!db) {

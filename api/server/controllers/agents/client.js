@@ -4126,7 +4126,7 @@ class AgentClient extends BaseClient {
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
-      turnContextAnchor: staged.turnContextAnchor,
+      turnContextPin: staged.turnContextPin,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -4434,7 +4434,7 @@ class AgentClient extends BaseClient {
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
       invokedSkills: this.invokedSkillNames,
-      turnContextAnchor: this.turnContextPin,
+      turnContextPin: this.turnContextPin,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -5362,7 +5362,7 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
-   * @param {import('@librechat/api').TurnContextPin} [params.turnContextAnchor] - the paused turn's context anchor
+   * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -5381,7 +5381,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
-    turnContextAnchor,
+    turnContextPin,
     activityPhaseSnapshot,
     compactionSemanticIndex,
   }) {
@@ -5391,7 +5391,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
-    this.turnContextPin = turnContextAnchor;
+    this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5571,7 +5571,7 @@ class AgentClient extends BaseClient {
         req,
         agent: this.options.agent,
         conversationId: this.conversationId,
-        pin: turnContextAnchor,
+        pin: turnContextPin,
         db,
         resolveMCPConfig,
       });

@@ -6323,11 +6323,11 @@ describe('ResumableAgentController resume metadata', () => {
 
   it.each([
     [
-      'with the stable context lever on',
+      'with stableContext on',
       { endpoints: { agents: { promptCache: { stableContext: true } } } },
       { omitMessages: true, contextAnchor: true },
     ],
-    ['with the stable context lever off', {}, { omitMessages: true }],
+    ['with stableContext off', {}, { omitMessages: true }],
   ])('reads the stored conversation %s', async (_label, config, expectedOptions) => {
     mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
     const storedConversation = {

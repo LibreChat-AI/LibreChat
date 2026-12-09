@@ -11935,6 +11935,9 @@ describe('conversation context anchor', () => {
       'contextAnchor',
     );
     expect(await methods.getConvo(user, conversationId)).not.toHaveProperty('contextAnchor');
+    const omitted = await methods.getConvo(user, conversationId, { omitMessages: true });
+    expect(omitted).not.toHaveProperty('contextAnchor');
+    expect(omitted).not.toHaveProperty('messages');
     const scoped = await methods.getConvo(user, conversationId, {
       omitMessages: true,
       contextAnchor: true,

@@ -1,6 +1,6 @@
 import { Tools, isUsableSummaryPart } from 'librechat-data-provider';
 import type { ReusedUserMessage } from '~/messages/history';
-import type { ContextEntry } from './turnContext/registry';
+import type { IContextEntry } from '@librechat/data-schemas';
 import type { PromptCacheConfig } from './promptCache';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 
@@ -188,7 +188,7 @@ export function selectReusedUserMessage(
 /** The context changes a turn's user message announced, set on the request by the turn context. */
 export interface TurnContextUpdates {
   messageId: string;
-  entries: ContextEntry[];
+  entries: IContextEntry[];
 }
 
 type TurnTimestampRequest = {
@@ -220,7 +220,7 @@ export function getTurnSaveMetadata(
   req: TurnTimestampRequest | null | undefined,
   context: string,
   message?: { isCreatedByUser?: boolean; messageId?: string | null },
-): { context: string; createdAtOnInsert?: Date; contextUpdates?: ContextEntry[] } {
+): { context: string; createdAtOnInsert?: Date; contextUpdates?: IContextEntry[] } {
   if (message != null && message.isCreatedByUser !== true) {
     return { context };
   }

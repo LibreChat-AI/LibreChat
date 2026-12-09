@@ -2,7 +2,12 @@ import type { ContextEntry, TurnContextAgent } from './registry';
 import type { ContextAgent } from '../systemParts';
 import type { ToolPlan } from './tools';
 import { ContextPartKeys, contributeContext, setConversationContext } from '../systemParts';
-import { LEDGER_PART_KEYS, compareContextKeys, findContextSource } from './registry';
+import {
+  LEDGER_PART_KEYS,
+  renderAnchorText,
+  findContextSource,
+  compareContextKeys,
+} from './registry';
 import { applyToolPlan } from './tools';
 
 /** The fields of a history row the turn context reads. */
@@ -54,6 +59,42 @@ export function readEntries(entries: readonly ContextEntry[] | null | undefined)
       (entry.value === null || typeof entry.value === 'string') &&
       findContextSource(entry.key) != null,
   );
+}
+
+/** The system prompt text of a segment's anchor. */
+export interface RenderedAnchor {
+  block: string;
+  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
+  memoryBlock: string;
+  /** The anchored memory, for content inspection. */
+  memoryTexts: string[];
+}
+
+/** Renders an anchor for the system prompt, leaving out the withheld keys. */
+export function renderAnchor(
+  anchor: readonly ContextEntry[],
+  withheld: ReadonlySet<string>,
+  agent: TurnContextAgent,
+): RenderedAnchor {
+  const blocks: string[] = [];
+  let memory: string | undefined;
+  for (const { key, value } of anchor) {
+    if (value == null || withheld.has(key)) {
+      continue;
+    }
+    if (key === ContextPartKeys.memory) {
+      memory = value;
+    }
+    const text = renderAnchorText(key, value, agent);
+    if (text !== '') {
+      blocks.push(text);
+    }
+  }
+  return {
+    block: blocks.join('\n\n'),
+    memoryBlock: memory != null ? renderAnchorText(ContextPartKeys.memory, memory, agent) : '',
+    memoryTexts: memory != null ? [memory] : [],
+  };
 }
 
 /**

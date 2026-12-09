@@ -1230,7 +1230,11 @@ describe('Message Operations', () => {
         const [plain] = await getMessages({ messageId: 'msg123' });
         expect(plain).not.toHaveProperty('contextAnchor');
         const [pinned] = await getMessages({ messageId: 'msg123' }, 'messageId contextAnchor');
-        expect(pinned).toEqual({ _id: expect.anything(), messageId: 'msg123', contextAnchor: anchor });
+        expect(pinned).toEqual({
+          _id: expect.anything(),
+          messageId: 'msg123',
+          contextAnchor: anchor,
+        });
       });
     });
 
