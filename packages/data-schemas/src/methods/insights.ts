@@ -460,6 +460,9 @@ async function findUsers(
   return new Map(rows.map((user) => [user._id.toString(), user]));
 }
 
+/** A conversation as its owner sees it: ids are unique per owner, not per tenant. */
+type OwnedConversation = { _id: { conversationId: string; user: string } };
+
 function resolveScope(options: Scoped & { scope?: InsightsScope; agentIds?: string[] }) {
   const scope: InsightsScope = options.scope === 'all' ? 'all' : 'agents';
   const agentIds = [...new Set(options.agentIds ?? [])].sort((a, b) => a.localeCompare(b));
@@ -476,31 +479,52 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
 
   /**
    * Narrows `match` to conversations someone wrote in. Most carry their message ids; imports,
-   * forks and duplicates save their messages without them, so the few conversations with no ids
-   * are checked against the messages themselves, and only the real placeholders drop out.
+   * forks and duplicates save their messages without them, so the conversations with no ids are
+   * checked against the messages themselves, and only the real placeholders drop out.
+   *
+   * A conversation id is unique per owner, not per tenant, so conversations are read as pairs.
+   * Only the ones this request could count are read (its window, tenant and agents), through
+   * cursors rather than one `distinct` result, and the recovered ones are matched with a single
+   * `$in`; a placeholder sharing a recovered id under another owner, which is rare, is the only
+   * pair the match names.
    */
-  async function written(match: Record<string, unknown>, tenantId?: string) {
+  async function written(
+    match: Record<string, unknown>,
+    scope: InsightsScope,
+    agentIds: string[],
+    tenantId?: string,
+  ) {
     const { Conversation, Message } = models();
-    const bare = await Conversation.distinct('conversationId', {
-      ...match,
-      'messages.0': { $exists: false },
-    });
-    /** A conversation id is unique per owner, not per tenant, so a recovered conversation is
-     *  the pair: another person's messages under the same id never vouch for this one. */
-    const recovered: { _id: { conversationId: string; user: string } }[] =
-      bare.length > 0
+    const byPair = { $group: { _id: { conversationId: '$conversationId', user: '$user' } } };
+    const bare: OwnedConversation[] = await Conversation.aggregate([
+      ...scopedConversations({ ...match, 'messages.0': { $exists: false } }, scope, agentIds),
+      byPair,
+    ]);
+    const bareIds = [...new Set(bare.map(({ _id }) => _id.conversationId))];
+    const recovered: OwnedConversation[] =
+      bareIds.length > 0
         ? await Message.aggregate([
-            { $match: { ...tenantMatch(tenantId), conversationId: { $in: bare } } },
-            { $group: { _id: { conversationId: '$conversationId', user: '$user' } } },
+            { $match: { ...tenantMatch(tenantId), conversationId: { $in: bareIds } } },
+            byPair,
           ])
         : [];
-    return recovered.length > 0
-      ? /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
-        {
-          ...match,
-          $and: [{ $or: [withMessages, ...recovered.map(({ _id }) => _id)] }],
-        }
-      : { ...match, ...withMessages };
+    if (recovered.length === 0) {
+      return { ...match, ...withMessages };
+    }
+    const ids = new Set(recovered.map(({ _id }) => _id.conversationId));
+    const owners = new Set(recovered.map(({ _id }) => `${_id.conversationId}\n${_id.user}`));
+    const collisions = bare
+      .filter(
+        ({ _id }) =>
+          ids.has(_id.conversationId) && !owners.has(`${_id.conversationId}\n${_id.user}`),
+      )
+      .map(({ _id }) => _id);
+    const recoveredMatch = {
+      conversationId: { $in: [...ids] },
+      ...(collisions.length > 0 ? { $nor: collisions } : {}),
+    };
+    /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
+    return { ...match, $and: [{ $or: [withMessages, recoveredMatch] }] };
   }
 
   async function getInsights(options: InsightsOptions = {}): Promise<TInsightsResponse> {
@@ -528,6 +552,8 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         user: { $nin: [null, ''] },
         createdAt: both,
       },
+      scope,
+      agentIds,
       options.tenantId,
     );
     /** The agents scope drops subagent threads through its conversation join; the whole
@@ -892,6 +918,8 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
           user: { $nin: [null, ''] },
           createdAt: { $gte: from, $lte: to },
         },
+        scope,
+        agentIds,
         options.tenantId,
       ),
       scope,
