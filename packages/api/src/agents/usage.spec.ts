@@ -2085,6 +2085,39 @@ describe('getModelEndUsage', () => {
     ).toBe(usage_metadata);
   });
 
+  it('bills DeepSeek cache hits read from the raw usage, and keeps a count the SDK reported', async () => {
+    const response_metadata = {
+      usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 64, prompt_cache_miss_tokens: 36 },
+    };
+    const usage = getModelEndUsage({
+      usage_metadata: { input_tokens: 100, output_tokens: 5 },
+      response_metadata,
+    });
+    const reported = getModelEndUsage({
+      usage_metadata: {
+        input_tokens: 100,
+        output_tokens: 5,
+        input_token_details: { cache_read: 10 },
+      },
+      response_metadata,
+    });
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      collectedUsage: [{ ...usage, provider: 'deepseek' }],
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(expect.anything(), {
+      promptTokens: { input: 36, write: 0, read: 64 },
+      completionTokens: 5,
+    });
+    expect(reported?.input_token_details?.cache_read).toBe(10);
+  });
+
   it('returns undefined when the call reported no usage', () => {
     expect(getModelEndUsage(undefined)).toBeUndefined();
     expect(getModelEndUsage({ response_metadata: null })).toBeUndefined();
