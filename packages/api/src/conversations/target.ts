@@ -1,7 +1,7 @@
 import {
   getEndpointField,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   isEphemeralAgentId,
   resolveModelSpecEndpoint,
   resolveModelCatalogKey,
@@ -73,7 +73,7 @@ export async function resolveSavedSpecTarget(
     !stored.spec ||
     !isEphemeralAgentId(stored.agent_id) ||
     isAgentsEndpoint(stored.endpoint) ||
-    isAssistantsEndpoint(stored.endpoint) ||
+    isRetiredEndpoint(stored.endpoint) ||
     stored.assistant_id
   ) {
     return undefined;
@@ -88,9 +88,8 @@ export async function resolveSavedSpecTarget(
     !endpoint ||
     endpoint === stored.endpoint ||
     preset.agent_id ||
-    preset.assistant_id ||
     isAgentsEndpoint(endpoint) ||
-    isAssistantsEndpoint(endpoint)
+    isRetiredEndpoint(endpoint)
   ) {
     return undefined;
   }

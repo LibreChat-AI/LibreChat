@@ -4363,7 +4363,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
@@ -5194,7 +5194,7 @@ export function createConversationMethods(
 
   /**
    * Stamps a persisted assistant reply for paths that save the message directly
-   * (assistants threads, resumed runs, terminal abort re-saves) rather than through
+   * (resumed runs and terminal abort re-saves) rather than through
    * BaseClient's saveConvo payload.
    *
    * The same compare-and-set write `saveConvo` uses advances the reply version and clears the

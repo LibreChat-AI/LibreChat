@@ -75,7 +75,7 @@ const enrollmentPayload = {
 const enrollmentBody = JSON.stringify(enrollmentPayload);
 
 const turn = {
-  server: '/api/assistants/v2/chat',
+  server: '/api/agents/chat',
   payload: { text: 'Hello', conversationId: null, isContinued: false } as TPayload,
 };
 

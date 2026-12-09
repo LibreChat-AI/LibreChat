@@ -1,13 +1,6 @@
 import { useRef } from 'react';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useQuery, useQueries, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  QueryKeys,
-  dataService,
-  EModelEndpoint,
-  isAgentsEndpoint,
-  defaultOrderQuery,
-  defaultAssistantsVersion,
-} from 'librechat-data-provider';
 import type {
   Action,
   TPreset,
@@ -15,11 +8,6 @@ import type {
   ConversationListParams,
   MessagesListParams,
   MessagesListResponse,
-  AssistantListParams,
-  AssistantListResponse,
-  AssistantDocument,
-  TEndpointsConfig,
-  TCheckUserKeyResponse,
   SharedLinksListParams,
   SharedLinksResponse,
 } from 'librechat-data-provider';
@@ -399,127 +387,32 @@ export const useConversationTagsQuery = (
   );
 };
 
-/**
- * ASSISTANTS
- */
-
-/**
- * Hook for getting available LibreChat tools (excludes MCP tools)
- * For MCP tools, use `useMCPToolsQuery` from mcp-queries.ts
- */
+/** Gets the Agent builder's built-in tools; MCP tools have their own query. */
 export const useAvailableToolsQuery = <TData = t.TPlugin[]>(
-  endpoint: t.AssistantsEndpoint | EModelEndpoint.agents,
   config?: UseQueryOptions<t.TPlugin[], unknown, TData>,
 ): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!endpointsConfig?.[endpoint]?.userProvide;
-  const keyProvided = userProvidesKey ? !!keyExpiry?.expiresAt : true;
-  const enabled = isAgentsEndpoint(endpoint) ? true : !!endpointsConfig?.[endpoint] && keyProvided;
-  const version: string | number | undefined =
-    endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
   return useQuery<t.TPlugin[], unknown, TData>(
     [QueryKeys.tools],
-    () => dataService.getAvailableTools(endpoint, version),
+    () => dataService.getAvailableTools(),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
       refetchOnMount: false,
-      enabled,
       ...config,
     },
   );
 };
 
-/**
- * Hook for listing all assistants, with optional parameters provided for pagination and sorting
- */
-export const useListAssistantsQuery = <TData = AssistantListResponse>(
-  endpoint: t.AssistantsEndpoint,
-  params: Omit<AssistantListParams, 'endpoint'> = defaultOrderQuery,
-  config?: UseQueryOptions<AssistantListResponse, unknown, TData>,
-): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!(endpointsConfig?.[endpoint]?.userProvide ?? false);
-  const keyProvided = userProvidesKey ? !!(keyExpiry?.expiresAt ?? '') : true;
-  const enabled = !!endpointsConfig?.[endpoint] && keyProvided;
-  const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-  return useQuery<AssistantListResponse, unknown, TData>(
-    [QueryKeys.assistants, endpoint, params],
-    () => dataService.listAssistants({ ...params, endpoint }, version),
-    {
-      // Example selector to sort them by created_at
-      // select: (res) => {
-      //   return res.data.sort((a, b) => a.created_at - b.created_at);
-      // },
-      staleTime: 1000 * 5,
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-      refetchOnMount: false,
-      retry: false,
-      ...config,
-      enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
-    },
-  );
-};
-
-/**
- * Hook for retrieving user's saved Assistant Actions
- */
+/** Gets the user's saved Agent actions. */
 export const useGetActionsQuery = <TData = Action[]>(
-  endpoint: t.AssistantsEndpoint | EModelEndpoint.agents,
   config?: UseQueryOptions<Action[], unknown, TData>,
 ): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!endpointsConfig?.[endpoint]?.userProvide;
-  const keyProvided = userProvidesKey ? !!keyExpiry?.expiresAt : true;
-  const enabled =
-    (!!endpointsConfig?.[endpoint] && keyProvided) || endpoint === EModelEndpoint.agents;
-
   return useQuery<Action[], unknown, TData>([QueryKeys.actions], () => dataService.getActions(), {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: false,
     ...config,
-    enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
   });
-};
-
-/**
- * Hook for retrieving user's saved Assistant Documents (metadata saved to Database)
- */
-export const useGetAssistantDocsQuery = <TData = AssistantDocument[]>(
-  endpoint: t.AssistantsEndpoint | string,
-  config?: UseQueryOptions<AssistantDocument[], unknown, TData>,
-): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!(endpointsConfig?.[endpoint]?.userProvide ?? false);
-  const keyProvided = userProvidesKey ? !!(keyExpiry?.expiresAt ?? '') : true;
-  const enabled = !!endpointsConfig?.[endpoint] && keyProvided;
-  const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-
-  return useQuery<AssistantDocument[], unknown, TData>(
-    [QueryKeys.assistantDocs, endpoint],
-    () =>
-      dataService.getAssistantDocs({
-        endpoint,
-        version,
-      }),
-    {
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-      refetchOnMount: false,
-      ...config,
-      enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
-    },
-  );
 };
 
 /** STT/TTS */

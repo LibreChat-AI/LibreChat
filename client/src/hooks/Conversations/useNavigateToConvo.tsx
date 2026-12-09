@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSetAtom, getDefaultStore } from 'jotai';
 import { submissionByIndex } from '@librechat/chat/react';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import { useQueryClient, isCancelledError } from '@tanstack/react-query';
 import {
   QueryKeys,
@@ -295,7 +296,8 @@ const useNavigateToConvo = (index = 0) => {
     let convo = { ...conversation };
     const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
     const retiredSpec = hasRetiredSavedSpec(convo, endpointsConfig);
-    if (!retiredSpec && (!convo.endpoint || !endpointsConfig?.[convo.endpoint])) {
+    const readOnly = isRetiredEndpoint(convo.endpoint) || isRetiredEndpoint(convo.endpointType);
+    if (!readOnly && !retiredSpec && (!convo.endpoint || !endpointsConfig?.[convo.endpoint])) {
       /* undefined/removed endpoint edge case */
       const defaultEndpoint = getDefaultEndpoint({
         convoSetup: conversation,
@@ -358,6 +360,7 @@ const useNavigateToConvo = (index = 0) => {
       // A retired row cannot supply the target, but a compatible cached detail
       // can still open immediately and revalidate in the background.
       const recoveredTarget =
+        !readOnly &&
         retiredSpec &&
         cachedConvo?.spec === convo.spec &&
         cachedConvo?.endpoint &&

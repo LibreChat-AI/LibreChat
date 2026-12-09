@@ -2486,45 +2486,6 @@ describe('assertModelBoundContent', () => {
     ).toThrow('Submitted content contains a private value');
   });
 
-  it('blocks persisted Assistant function schemas under current policy', () => {
-    expect(() =>
-      assertModelBoundContent({
-        filters: {
-          toolArguments: {
-            pii: {
-              fields: ['arguments'],
-              starterPatterns: [],
-              customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
-            },
-          },
-        },
-        assistants: [
-          {
-            instructions: 'Safe instructions',
-            tools: [
-              {
-                type: 'function',
-                function: {
-                  name: 'submit_record',
-                  description: 'Submit a record',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      value: {
-                        type: 'string',
-                        description: 'Previously stored PRIVATE-ASSISTANT-SCHEMA',
-                      },
-                    },
-                  },
-                },
-              },
-            ],
-          },
-        ],
-      }),
-    ).toThrow('Submitted content contains a private value');
-  });
-
   it('blocks persisted action metadata and schemas under current policy', () => {
     const action = {
       metadata: {

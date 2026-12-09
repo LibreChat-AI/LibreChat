@@ -127,24 +127,6 @@ export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
   res.status(501).json({ code: 'STEER_UNSUPPORTED' });
 };
 
-export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {
-  const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (!requiresAssistantProtection(config)) {
-    return next();
-  }
-  res.status(400).json({
-    code:
-      config?.config?.outputProtection?.toolText != null
-        ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED
-        : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    error: ErrorTypes.CONTENT_FILTER_BLOCK,
-    message:
-      config?.config?.outputProtection?.toolText != null
-        ? 'Tool output protection is not supported on this endpoint.'
-        : 'Assistant reply protection is not supported on this endpoint.',
-  });
-};
-
 export function isAssistantProtectionError(error: unknown): boolean {
   return (
     error instanceof ProviderTextProtectionError && !(error instanceof ToolResultProtectionError)

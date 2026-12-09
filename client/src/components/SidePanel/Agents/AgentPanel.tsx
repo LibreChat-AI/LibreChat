@@ -32,7 +32,6 @@ import {
   removeCodeExecutionCaller,
   resolveModelCatalogKey,
   resolveStatefulCodeEnvironment,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
@@ -127,7 +126,7 @@ function getUpdateToastMessage(
   if (noVersionChange) {
     return localize('com_ui_no_changes');
   }
-  return localize('com_assistants_update_success_name', { name: name ?? localize('com_ui_agent') });
+  return localize('com_agents_update_success_name', { name: name ?? localize('com_ui_agent') });
 }
 
 /**
@@ -581,7 +580,6 @@ export default function AgentPanel() {
     () =>
       Object.keys(endpointsConfig ?? {}).filter(
         (key) =>
-          !isAssistantsEndpoint(key) &&
           (allowedProviders.size === 0 || allowedProviders.has(key)) &&
           key !== EModelEndpoint.agents,
       ),
@@ -955,7 +953,7 @@ export default function AgentPanel() {
       syncSavedStarters(data);
       setCurrentAgentId(data.id);
       showToast({
-        message: `${localize('com_assistants_create_success')} ${
+        message: `${localize('com_agents_create_success')} ${
           data.name ?? localize('com_ui_agent')
         }`,
       });

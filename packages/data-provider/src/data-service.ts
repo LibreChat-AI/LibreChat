@@ -116,7 +116,6 @@ import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';
 import * as sch from './types/schedules';
-import * as a from './types/assistants';
 import * as m from './types/mutations';
 import * as ag from './types/agents';
 import * as q from './types/queries';
@@ -897,124 +896,6 @@ export const getModels = async (endpoint?: string): Promise<t.TModelsConfig> => 
   return endpoint == null ? models : { [endpoint]: models[endpoint] ?? [] };
 };
 
-/* Assistants */
-
-export const createAssistant = ({
-  version,
-  ...data
-}: a.AssistantCreateParams): Promise<a.Assistant> => {
-  return request.post(endpoints.assistants({ version }), data);
-};
-
-export const getAssistantById = ({
-  endpoint,
-  assistant_id,
-  version,
-  model,
-}: {
-  endpoint: s.AssistantsEndpoint;
-  assistant_id: string;
-  version: number | string;
-  model?: string | null;
-}): Promise<a.Assistant> => {
-  return request.get(
-    endpoints.assistants({
-      path: encodeURIComponent(assistant_id),
-      options: model ? { model } : undefined,
-      endpoint,
-      version,
-    }),
-  );
-};
-
-export const updateAssistant = ({
-  assistant_id,
-  data,
-  version,
-}: {
-  assistant_id: string;
-  data: a.AssistantUpdateParams;
-  version: number | string;
-}): Promise<a.Assistant> => {
-  return request.patch(
-    endpoints.assistants({
-      path: assistant_id,
-      version,
-    }),
-    data,
-  );
-};
-
-export const deleteAssistant = ({
-  assistant_id,
-  model,
-  endpoint,
-  version,
-}: m.DeleteAssistantBody & { version: number | string }): Promise<void> => {
-  return request.delete(
-    endpoints.assistants({
-      path: assistant_id,
-      options: { model, endpoint },
-      version,
-    }),
-  );
-};
-
-export const listAssistants = (
-  params: a.AssistantListParams,
-  version: number | string,
-): Promise<a.AssistantListResponse> => {
-  return request.get(
-    endpoints.assistants({
-      version,
-      options: params,
-    }),
-  );
-};
-
-export function getAssistantDocs({
-  endpoint,
-  version,
-}: {
-  endpoint: s.AssistantsEndpoint | string;
-  version: number | string;
-}): Promise<a.AssistantDocument[]> {
-  if (!s.isAssistantsEndpoint(endpoint)) {
-    return Promise.resolve([]);
-  }
-  return request.get(
-    endpoints.assistants({
-      path: 'documents',
-      version,
-      options: { endpoint },
-      endpoint: endpoint as s.AssistantsEndpoint,
-    }),
-  );
-}
-
-/* Tools */
-
-export const getAvailableTools = (
-  _endpoint: s.AssistantsEndpoint | s.EModelEndpoint.agents,
-  version?: number | string,
-): Promise<s.TPlugin[]> => {
-  let path = '';
-  if (s.isAssistantsEndpoint(_endpoint)) {
-    const endpoint = _endpoint as s.AssistantsEndpoint;
-    path = endpoints.assistants({
-      path: 'tools',
-      endpoint: endpoint,
-      version: version ?? config.defaultAssistantsVersion[endpoint],
-    });
-  } else {
-    path = endpoints.agents({
-      path: 'tools',
-    });
-  }
-
-  return request.get(path);
-};
-
 /* MCP Tools - Decoupled from regular tools */
 
 export const getMCPTools = (): Promise<q.MCPServersResponse> => {
@@ -1234,17 +1115,6 @@ export const markFilesUsage = (body: f.TFilesUsageBody): Promise<f.TFilesUsageRe
 
 /* actions */
 
-export const updateAction = (data: m.UpdateActionVariables): Promise<m.UpdateActionResponse> => {
-  const { assistant_id, version, ...body } = data;
-  return request.post(
-    endpoints.assistants({
-      path: `actions/${assistant_id}`,
-      version,
-    }),
-    body,
-  );
-};
-
 export function getActions(): Promise<ag.Action[]> {
   return request.get(
     endpoints.agents({
@@ -1252,21 +1122,6 @@ export function getActions(): Promise<ag.Action[]> {
     }),
   );
 }
-
-export const deleteAction = async ({
-  assistant_id,
-  action_id,
-  model,
-  version,
-  endpoint,
-}: m.DeleteActionVariables & { version: number | string }): Promise<void> =>
-  request.delete(
-    endpoints.assistants({
-      path: `actions/${assistant_id}/${action_id}/${model}`,
-      version,
-      endpoint,
-    }),
-  );
 
 /**
  * Agents
@@ -1374,13 +1229,10 @@ export const getMarketplaceAgents = (params: ag.AgentListParams): Promise<ag.Age
 
 /* Tools */
 
-export const getAvailableAgentTools = (): Promise<s.TPlugin[]> => {
-  return request.get(
-    endpoints.agents({
-      path: 'tools',
-    }),
-  );
-};
+export const getAvailableAgentTools = (): Promise<s.TPlugin[]> =>
+  request.get(endpoints.agents({ path: 'tools' }));
+
+export const getAvailableTools = getAvailableAgentTools;
 
 /* Actions */
 
@@ -1465,18 +1317,6 @@ export const uploadAvatar = (data: FormData): Promise<f.AvatarUploadResponse> =>
   return request.postMultiPart(endpoints.avatar(), data);
 };
 
-export const uploadAssistantAvatar = (data: m.AssistantAvatarVariables): Promise<a.Assistant> => {
-  return request.postMultiPart(
-    endpoints.assistants({
-      isAvatar: true,
-      path: `${data.assistant_id}/avatar`,
-      options: { model: data.model, endpoint: data.endpoint },
-      version: data.version,
-    }),
-    data.formData,
-  );
-};
-
 export const uploadAgentAvatar = (data: m.AgentAvatarVariables): Promise<ag.Agent> => {
   return request.postMultiPart(
     `${endpoints.images()}/agents/${data.agent_id}/avatar`,
@@ -1525,7 +1365,6 @@ export const getCodeOutputDownload = async (url: string): Promise<AxiosResponse>
 export const deleteFiles = async (payload: {
   files: f.BatchFile[];
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: tl.EToolResources;
 }): Promise<f.DeleteFilesResponse> =>
   request.deleteWithOptions(endpoints.files(), {

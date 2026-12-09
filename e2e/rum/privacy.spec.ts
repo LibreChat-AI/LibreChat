@@ -161,7 +161,10 @@ for (const mode of ['proxy', 'direct'] as const) {
         {
           path: '/api/keys',
           method: 'PUT',
-          requestBody: JSON.stringify({ name: 'provider', value: secret }),
+          requestBody: JSON.stringify({
+            name: 'azureAssistants',
+            value: JSON.stringify({ apiKey: secret, baseURL: `https://archive.test/${secret}` }),
+          }),
           responseBody: JSON.stringify({ saved: true }),
           credential: true,
         },

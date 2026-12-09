@@ -49,7 +49,6 @@ export * from './mcp/catalog/store';
 export * from './mcp/catalog/recovery';
 export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
-export * from './mcp/assistants';
 export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
@@ -93,8 +92,6 @@ export * from './memory';
 export * from './modelSpecs';
 /* Agents */
 export * from './agents';
-/* Assistants */
-export * from './assistants';
 /* Actions */
 export * from './actions';
 /* Prompts */

@@ -631,7 +631,7 @@ function requiresSkillsDisable(scope: unknown): boolean {
 /**
  * Mirrors `TOOL_RESOURCE_KEYS` in `@librechat/api` — the subset of
  * `EToolResources` that actually carries `file_ids` on an agent document.
- * `code_interpreter` is excluded (it belongs to the Assistants API, not
+ * `code_interpreter` is excluded (it is a legacy resource key, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
 export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [

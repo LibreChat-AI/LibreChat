@@ -7,7 +7,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
  * land as one burst. Panels that need a catalog sooner call `activateCatalog`
  * and their own loading states cover the wait.
  */
-export type CatalogId = 'prompts' | 'mcpServers' | 'mcpTools' | 'models' | 'agents' | 'assistants';
+export type CatalogId = 'prompts' | 'mcpServers' | 'mcpTools' | 'models' | 'agents';
 
 /** Upper bound on how long warmup may wait behind a busy main thread. */
 const IDLE_TIMEOUT_MS = 2000;
@@ -18,7 +18,6 @@ const STAGGER_MS: Record<CatalogId, number> = {
   prompts: 0,
   models: 0,
   agents: 250,
-  assistants: 500,
   mcpServers: 250,
   mcpTools: 750,
 };
@@ -29,7 +28,6 @@ const ready: Record<CatalogId, boolean> = {
   prompts: false,
   models: false,
   agents: false,
-  assistants: false,
   mcpServers: false,
   mcpTools: false,
 };

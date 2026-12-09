@@ -8,7 +8,7 @@ import { useLocalize, TranslationKeys } from '~/hooks';
  * Sort options offered by the marketplace, in the order they appear in the dropdown.
  * Also the allowlist `Marketplace.tsx` validates the `?sort=` URL param against, so an
  * option missing here is unreachable even by direct link. Keep in sync with
- * `AgentSortOption` in `packages/data-provider/src/types/assistants.ts` (the shared type)
+ * `AgentSortOption` in `packages/data-provider/src/types/agents.ts` (the shared type)
  * and with the server-side allowlist in `api/server/controllers/agents/v1.js`.
  */
 export const SORT_OPTIONS: Array<{ value: t.AgentSortOption; labelKey: TranslationKeys }> = [

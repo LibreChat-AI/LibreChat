@@ -3,7 +3,7 @@ import type { TMessage, StoredContentPart, TextData } from 'librechat-data-provi
 import { splitMarkdownIntoBlocks } from './splitMarkdown';
 
 /** An editable part holds either a bare string or a `{ value, annotations }` object,
- *  which is how the Assistants thread sync stores a response that carries file
+ *  which can occur in saved responses that carry file
  *  citations. Reads and writes both go through this, so an edit lands in the same
  *  shape it was read from. */
 export const getPartValue = (part: StoredContentPart): string | TextData | undefined => {

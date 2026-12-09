@@ -8,14 +8,7 @@ import {
   resetCatalogWarmup,
 } from '../useCatalogWarmup';
 
-const CATALOG_IDS: CatalogId[] = [
-  'prompts',
-  'mcpServers',
-  'mcpTools',
-  'models',
-  'agents',
-  'assistants',
-];
+const CATALOG_IDS: CatalogId[] = ['prompts', 'mcpServers', 'mcpTools', 'models', 'agents'];
 
 let readyState: Record<CatalogId, boolean>;
 
@@ -24,7 +17,6 @@ function Harness({ authenticated }: { authenticated: boolean }) {
   readyState = {
     models: useCatalogReady('models'),
     agents: useCatalogReady('agents'),
-    assistants: useCatalogReady('assistants'),
     prompts: useCatalogReady('prompts'),
     mcpServers: useCatalogReady('mcpServers'),
     mcpTools: useCatalogReady('mcpTools'),
@@ -74,7 +66,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
 
     flushIdle();
@@ -84,7 +75,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
 
     act(() => {
@@ -118,7 +108,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
   });
 
@@ -180,7 +169,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
   });
 
@@ -199,7 +187,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
 
     view.rerender(<Harness authenticated={true} />);
@@ -226,7 +213,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
 
     /** The next session schedules and warms normally */
@@ -256,7 +242,6 @@ describe('useCatalogWarmup', () => {
       mcpTools: false,
       models: false,
       agents: false,
-      assistants: false,
     });
     flushIdle();
     act(() => {

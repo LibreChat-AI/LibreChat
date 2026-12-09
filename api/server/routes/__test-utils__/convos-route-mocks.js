@@ -279,8 +279,7 @@ module.exports = {
     CODE_APPROVAL_MODES: jest.requireActual('librechat-data-provider').CODE_APPROVAL_MODES,
     CacheKeys: { GEN_TITLE: 'GEN_TITLE' },
     EModelEndpoint: {
-      azureAssistants: 'azureAssistants',
-      assistants: 'assistants',
+      agents: 'agents',
     },
     ...overrides,
   }),
@@ -356,8 +355,6 @@ module.exports = {
         next();
       }),
     })),
-
-  assistantEndpoint: () => ({ initializeClient: jest.fn() }),
 
   subagentThreadStore: () => ({
     subscribeActivity: jest.fn(),

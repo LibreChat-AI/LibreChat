@@ -224,6 +224,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
     provisioning?: string[];
     deleting?: string;
     deletionPending?: boolean;
+    deletionComplete?: boolean;
   };
   object: 'file';
   embedded?: boolean;

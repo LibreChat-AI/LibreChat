@@ -176,9 +176,6 @@ describe('createErasureResolver', () => {
     expect(deps.processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
         user: { id: 'user-1', _id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
-        body: {},
-        query: {},
-        baseUrl: '',
       }),
       files,
     });

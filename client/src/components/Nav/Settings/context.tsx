@@ -115,7 +115,9 @@ export function useSettingsContext(): SettingsContextValue {
   const hasPromptsBool = hasPrompts === true;
   const engineSTT = useRecoilValue<string>(store.engineSTT);
   const engineTTS = useRecoilValue<string>(store.engineTTS);
-  const hasUserProvidedEndpoints = useProviderKeys().length > 0;
+  const providerKeys = useProviderKeys();
+  const hasUserProvidedEndpoints =
+    providerKeys.length > 0 || !!startupConfig?.archiveFileKeys?.length;
   const hasStatefulCodeSessions =
     agentsConfig?.capabilities.includes(AgentCapabilities.stateful_code_sessions) ?? false;
 

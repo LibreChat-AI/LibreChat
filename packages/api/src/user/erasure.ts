@@ -32,8 +32,8 @@ type ErasureMethods = Pick<
   | 'deleteFiles'
   | 'deleteToolCalls'
   | 'deleteUserAgents'
+  | 'deleteLegacyAssistants'
   | 'deleteAllAgentApiKeys'
-  | 'deleteAssistants'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
@@ -148,7 +148,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteAllUserMemories: DeleteUserRecords;
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
-  deleteAssistants(filter: UserFilter): Promise<unknown>;
+  deleteLegacyAssistants: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
@@ -529,7 +529,7 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteUserChatProjects(userId);
   await deps.deleteMessages({ user: userId });
   await ownership.deleteQueuedTurnsForUser(userId);
-  /** Before user keys: provider-stored files need the user's own assistants credentials. */
+  /** Before user keys: provider-stored files need the user's archive storage credentials. */
   const outcome = await deps.deleteStoredFiles(files);
   const deleted = new Set(outcome.deletedFileIds);
   if (outcome.failedFileIds.length > 0 || files.some((file) => !deleted.has(file.file_id))) {
@@ -563,11 +563,11 @@ async function runErasure<File extends ErasureSnapshot>(
       ? deps.deleteUserToolFavorites(userId)
       : deps.deleteUserToolFavorites(userId, params.deletionAttemptId),
     deps.deleteAllUserMemories(userId),
+    deps.deleteLegacyAssistants(userId),
   ]);
   await deps.deleteSharedLinks(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
-  await deps.deleteAssistants({ user: userId });
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
   await deleteUserMCPServers(userId, deps, tenantId);

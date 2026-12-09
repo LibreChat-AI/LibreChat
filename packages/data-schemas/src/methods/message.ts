@@ -1,8 +1,9 @@
-import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
 import {
   Constants,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
+  coveredByCompaction,
+  isRetiredEndpoint,
   isForcedTemporaryRetention,
   RetentionMode,
 } from 'librechat-data-provider';
@@ -4908,8 +4909,9 @@ export function createMessageMethods(
         .lean<IConversation>(),
     ]);
     if (
-      isAssistantsEndpoint(conversation?.endpointType ?? conversation?.endpoint) ||
-      isAssistantsEndpoint(stored?.endpoint)
+      isRetiredEndpoint(conversation?.endpoint) ||
+      isRetiredEndpoint(conversation?.endpointType) ||
+      isRetiredEndpoint(stored?.endpoint)
     )
       return 'assistants_history_locked';
     const interrupted = conversation?.messageDeletionInProgress;

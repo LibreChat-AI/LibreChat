@@ -968,19 +968,6 @@ endpoints:
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
-  # assistants:
-  #   disableBuilder: false # Disable Assistants Builder Interface by setting to `true`
-  #   pollIntervalMs: 3000  # Polling interval for checking assistant updates
-  #   timeoutMs: 180000  # Timeout for assistant operations
-  #   # Should only be one or the other, either `supportedIds` or `excludedIds`
-  #   supportedIds: ["asst_supportedAssistantId1", "asst_supportedAssistantId2"]
-  #   # excludedIds: ["asst_excludedAssistantId"]
-  #   # Only show assistants that the user created or that were created externally (e.g. in Assistants playground).
-  #   # privateAssistants: false # Does not work with `supportedIds` or `excludedIds`
-  #   # (optional) Models that support retrieval, will default to latest known OpenAI models that support the feature
-  #   retrievalModels: ["gpt-4-turbo-preview"]
-  #   # (optional) Assistant Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
-  #   capabilities: ["code_interpreter", "retrieval", "actions", "tools", "image_vision"]
   # agents:
   #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
   #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
@@ -1533,7 +1520,7 @@ endpoints:
   # anthropic:
   #   # (optional) Override the adaptive stream-smoothing cadence in milliseconds.
   #   # Agents SDK-backed providers smooth at 25ms by default; set 0 to disable
-  #   # smoothing. (Legacy Assistants/Ollama paths sleep this long per chunk instead.)
+  #   # smoothing. (The legacy Ollama path sleeps this long per chunk instead.)
   #   streamRate: 20
   #   # (optional) Title model for conversation titles
   #   titleModel: claude-3.5-haiku  # Use the visible model name (key from models config)
@@ -1850,8 +1837,8 @@ endpoints:
 #     - name: "coding-assistant"
 #       label: "Coding Assistant"
 #       description: "Specialized for coding tasks"
-#       group: "my-assistants"  # Custom string - doesn't match any endpoint, so creates its own group
-#       groupIcon: "https://example.com/icons/assistants.png"  # Icon URL for the group
+#       group: "my-specialists"  # Custom string - doesn't match any endpoint, so creates its own group
+#       groupIcon: "https://example.com/icons/specialists.png"  # Icon URL for the group
 #       preset:
 #         endpoint: "openAI"
 #         model: "gpt-4o"
@@ -1861,7 +1848,7 @@ endpoints:
 #     - name: "writing-assistant"
 #       label: "Writing Assistant"
 #       description: "Specialized for creative writing"
-#       group: "my-assistants"  # Same custom group name - both specs appear in same section
+#       group: "my-specialists"  # Same custom group name - both specs appear in same section
 #       # No need to set groupIcon again - the first spec's icon is used
 #       preset:
 #         endpoint: "anthropic"
@@ -1968,13 +1955,6 @@ endpoints:
 #   endpoints:
 #     agents:
 #       fileLimit: 10
-#     assistants:
-#       fileLimit: 5
-#       fileSizeLimit: 10  # Maximum size for an individual file in MB
-#       totalSizeLimit: 50  # Maximum total size for all files in a single request in MB
-#       supportedMimeTypes:
-#         - "image/.*"
-#         - "application/pdf"
 #     openAI:
 #       disabled: true  # Disables file uploading to the OpenAI endpoint
 #     default:
@@ -1995,9 +1975,6 @@ endpoints:
 #     maxWidth: 1900  # Maximum width for resized images (default: 1900)
 #     maxHeight: 1900  # Maximum height for resized images (default: 1900)
 #     quality: 0.92  # JPEG quality for compression (0.0-1.0, default: 0.92)
-# # See the Custom Configuration Guide for more information on Assistants Config:
-# # https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/assistants_endpoint
-
 # Web Search Configuration (optional)
 # Keys and URLs are usually `${ENV_VAR}` references. A literal value, or a key saved
 # through the admin config API (encrypted at rest), is used as a system credential.

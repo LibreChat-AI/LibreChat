@@ -274,7 +274,7 @@ export const preserveStreamedContentIdentity = (
       return finalContent;
     }
     /** A settled message can be re-delivered by a LATER final event (e.g. an
-     *  Assistants run resyncing prior turns): both sides arrive compact, but
+     *  a replay of prior turns): both sides arrive compact, but
      *  the current parts already carry stamps from their own settle. Carrying
      *  them forward keeps their keys stable forever, instead of silently
      *  reverting the identity this stamp exists to preserve. */

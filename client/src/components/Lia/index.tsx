@@ -25,7 +25,7 @@ interface LiaProps {
   /** Whether the welcome screen is showing. */
   landing: boolean;
   /** The latest send. Every endpoint sets it in the same update that adds the first message,
-   * unlike `isSubmitting`, which Assistants endpoints only raise once their stream opens. */
+   * including while the start request is in flight. */
   submission: TSubmission | null;
 }
 

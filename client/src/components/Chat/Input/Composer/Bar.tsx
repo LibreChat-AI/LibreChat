@@ -215,7 +215,7 @@ interface BarProps {
   canAttach: boolean;
   /** The composer box, which the palette anchors to instead of its own button. */
   anchorRef: React.RefObject<HTMLElement>;
-  /** Mirrors the old `showEphemeralBadges` gate: agents and assistants carry
+  /** Mirrors the old `showEphemeralBadges` gate: agents carry
    *  their own tool config, and a spec can suppress the row outright. */
   showTools: boolean;
   isSubmitting: boolean;

@@ -122,7 +122,6 @@ jest.mock('~/Providers/ChatTransportContext', () => ({
 
 jest.mock('~/Providers', () => ({
   __esModule: true,
-  useAssistantsMapContext: () => ({}),
   useAgentsMapContext: () => ({}),
 }));
 
