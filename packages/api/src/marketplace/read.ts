@@ -3,6 +3,7 @@ import {
   isListingKind,
   LISTING_SORTS,
   ListingErrorCodes,
+  getMarketplaceConfig,
   DEFAULT_LISTING_PAGE_SIZE,
   MAX_LISTING_PAGE_SIZE,
 } from 'librechat-data-provider';
@@ -133,6 +134,7 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           cursor: queryString(req.query.cursor),
           shared: flag(req.query.shared),
           mine: flag(req.query.mine),
+          ...getMarketplaceConfig(req.config?.config?.marketplace).browse,
         });
         if (!result.ok) {
           sendFailure(res, result.error.code);
