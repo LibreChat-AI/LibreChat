@@ -1,0 +1,243 @@
+import { randomUUID } from 'node:crypto';
+import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import {
+  isMarketplaceEnabled,
+  getMarketplaceConfig,
+  TAKEDOWN_STEPS,
+} from 'librechat-data-provider';
+import type { TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { ListingJobRecord } from '@librechat/data-schemas';
+import type { TakedownStep } from 'librechat-data-provider';
+import type { DistributedLock } from '~/cache/lock';
+import { getSafeErrorMetadata } from '~/utils/errors';
+
+/** What a step sees of its job: the listing, the kind of takedown, and its own progress. */
+export interface TakedownStepContext {
+  listingId: string;
+  disableCopies: boolean;
+  /** The last id this step finished, or undefined on its first run. */
+  cursor?: string;
+  /** Records progress so a retry resumes after `cursor`; false means the lease was lost. */
+  save: (cursor: string) => Promise<boolean>;
+}
+
+/**
+ * One takedown step. It must be idempotent and resumable from its cursor. A failure throws an
+ * error whose `code` is a stable identifier; the job stores only that code.
+ */
+export type TakedownStepHandler = (context: TakedownStepContext) => Promise<void>;
+
+export interface ListingJobRunnerDeps {
+  /** The job store; plain ids in and out. */
+  db: {
+    claimListingJob(owner: string, leaseMs: number): Promise<ListingJobRecord | null>;
+    saveListingJobCursor(params: {
+      jobId: string;
+      owner: string;
+      step: string;
+      cursor?: string;
+      done?: boolean;
+      leaseMs: number;
+    }): Promise<boolean>;
+    finishListingJob(params: {
+      jobId: string;
+      owner: string;
+      error?: string;
+      retryDelaysMs?: readonly number[];
+      refund?: boolean;
+    }): Promise<void>;
+    hideListing(listingId: string, reason?: string): Promise<boolean>;
+  };
+  /** Serializes work on one listing across replicas; an in-process lock without Redis. */
+  lock: DistributedLock;
+  /**
+   * Handlers by step. A step with no handler has nothing to do on this deployment yet: the
+   * links that install copies and materialize MCP servers register theirs.
+   */
+  steps: Partial<Record<TakedownStep, TakedownStepHandler>>;
+  leaseMs?: number;
+  intervalMs?: number;
+  /** Delay before each retry of a failed job; their count is the number of attempts. */
+  retryDelaysMs?: readonly number[];
+}
+
+const DEFAULT_LEASE_MS = 120_000;
+const DEFAULT_INTERVAL_MS = 30_000;
+const FALLBACK_ERROR = 'takedown_step_failed';
+
+function errorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : FALLBACK_ERROR;
+}
+
+export interface ListingJobRunner {
+  /** Claims and runs due jobs until none is left. Returns how many it finished or retried. */
+  runOnce: () => Promise<number>;
+  start: () => void;
+  stop: () => void;
+}
+
+/**
+ * Runs takedown jobs. Each job is claimed by lease as system work, then processed inside its own
+ * tenant under a per-listing lock, step by step in `TAKEDOWN_STEPS` order. A step already marked
+ * done is skipped, so a retry resumes where the last attempt stopped.
+ */
+export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRunner {
+  const leaseMs = deps.leaseMs ?? DEFAULT_LEASE_MS;
+  const intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
+  const owner = `listing-jobs:${randomUUID()}`;
+  let timer: NodeJS.Timeout | undefined;
+  let running = false;
+
+  async function process(job: ListingJobRecord): Promise<void> {
+    const listingId = job.listingId;
+    const key = `marketplace:listing-job:${job.tenantId ?? ''}:${listingId}`;
+    const token = await deps.lock.acquire(key, leaseMs);
+    if (!token) {
+      await deps.db.finishListingJob({
+        jobId: job.id,
+        owner,
+        error: 'listing_locked',
+        retryDelaysMs: deps.retryDelaysMs,
+        refund: true,
+      });
+      return;
+    }
+    /**
+     * Keeps the lock and the job's lease alive while a step runs, however long it takes; the
+     * steps' own cursor saves renew the lease too and report a lost one.
+     */
+    /** Set once a renewal finds the lock or the lease gone: another worker may own the job. */
+    let lost = false;
+    const heartbeat = setInterval(
+      () => {
+        /** Each renewal marks the lease lost as it settles, so a hung one cannot hide the other's failure. */
+        const watch = (renewal: Promise<unknown>) =>
+          renewal.then(
+            (value) => {
+              if (value === false) {
+                lost = true;
+              }
+            },
+            (error: unknown) => {
+              lost = true;
+              logger.warn(
+                '[marketplace] takedown lease renewal failed',
+                getSafeErrorMetadata(error),
+              );
+            },
+          );
+        void watch(deps.lock.extend(key, token, leaseMs));
+        void watch(deps.db.saveListingJobCursor({ jobId: job.id, owner, step: 'lease', leaseMs }));
+      },
+      Math.max(1_000, Math.floor(leaseMs / 3)),
+    );
+    heartbeat.unref?.();
+    const finish = (error?: string) =>
+      deps.db.finishListingJob({ jobId: job.id, owner, error, retryDelaysMs: deps.retryDelaysMs });
+    try {
+      /** The listing leaves browse before any step runs, even if the request stopped short. */
+      await deps.db.hideListing(listingId, job.reason);
+      for (const step of TAKEDOWN_STEPS) {
+        if (job.steps?.includes(step)) {
+          continue;
+        }
+        /** A worker that lost its lease starts no further step; the job's new owner runs it. */
+        if (lost) {
+          return;
+        }
+        const handler = deps.steps[step];
+        if (handler) {
+          await handler({
+            listingId,
+            disableCopies: job.disableCopies === true,
+            cursor: job.cursors?.[step],
+            save: (cursor) =>
+              deps.db.saveListingJobCursor({ jobId: job.id, owner, step, cursor, leaseMs }),
+          });
+        }
+        const kept = await deps.db.saveListingJobCursor({
+          jobId: job.id,
+          owner,
+          step,
+          done: true,
+          leaseMs,
+        });
+        if (!kept) {
+          return;
+        }
+      }
+      await finish();
+    } catch (error) {
+      logger.warn('[marketplace] takedown step failed', {
+        listingId,
+        ...getSafeErrorMetadata(error),
+      });
+      await finish(errorCode(error));
+    } finally {
+      clearInterval(heartbeat);
+      await deps.lock.release(key, token).catch(() => false);
+    }
+  }
+
+  async function runOnce(): Promise<number> {
+    let handled = 0;
+    for (;;) {
+      const job = await runAsSystem(() => deps.db.claimListingJob(owner, leaseMs));
+      if (!job) {
+        return handled;
+      }
+      await tenantStorage.run({ tenantId: job.tenantId }, () => process(job));
+      handled += 1;
+    }
+  }
+
+  async function tick(): Promise<void> {
+    if (running) {
+      return;
+    }
+    running = true;
+    try {
+      await runOnce();
+    } catch (error) {
+      logger.error('[marketplace] listing job sweep failed', getSafeErrorMetadata(error));
+    } finally {
+      running = false;
+    }
+  }
+
+  return {
+    runOnce,
+    start() {
+      if (timer) {
+        return;
+      }
+      timer = setInterval(() => void tick(), intervalMs);
+      timer.unref?.();
+      void tick();
+    },
+    stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    },
+  };
+}
+
+/**
+ * Starts the takedown sweep when Marketplace v2 is on, and nothing otherwise, so a deployment
+ * without the marketplace runs no extra timer or query.
+ */
+export function startListingJobs(
+  config: { marketplace?: TMarketplaceConfigInput } | undefined,
+  deps: ListingJobRunnerDeps,
+): ListingJobRunner | null {
+  if (!isMarketplaceEnabled(config)) {
+    return null;
+  }
+  const { leaseMs, intervalMs, retryDelaysMs } = getMarketplaceConfig(config?.marketplace).takedown;
+  const runner = createListingJobRunner({ leaseMs, intervalMs, retryDelaysMs, ...deps });
+  runner.start();
+  return runner;
+}

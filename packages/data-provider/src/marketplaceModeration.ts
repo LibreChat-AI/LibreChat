@@ -16,6 +16,10 @@ export const ModerationErrorCodes = {
 } as const;
 export type ModerationErrorCode = (typeof ModerationErrorCodes)[keyof typeof ModerationErrorCodes];
 
+/** The steps a takedown job runs, in order; the links that own each piece of work handle it. */
+export const TAKEDOWN_STEPS = ['mcpServer', 'copies', 'installs'] as const;
+export type TakedownStep = (typeof TAKEDOWN_STEPS)[number];
+
 /** Why a user reports a listing. */
 export const LISTING_REPORT_REASONS = [
   'malicious',
@@ -38,10 +42,19 @@ export const promoteListingRequestSchema = z
 export const reportListingRequestSchema = z
   .object({ reason: z.enum(LISTING_REPORT_REASONS), note: z.string().trim().max(2000).optional() })
   .strict();
+export const takedownListingRequestSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(1024),
+    /** Security takedown: disable every installed copy instead of leaving it with a banner. */
+    disableCopies: z.boolean().default(false),
+  })
+  .strict();
+
 export type TApproveVersionRequest = z.infer<typeof approveVersionRequestSchema>;
 export type TRejectVersionRequest = z.infer<typeof rejectVersionRequestSchema>;
 export type TPromoteListingRequest = z.infer<typeof promoteListingRequestSchema>;
 export type TReportListingRequest = z.infer<typeof reportListingRequestSchema>;
+export type TTakedownListingRequest = z.input<typeof takedownListingRequestSchema>;
 
 /** One pending version in the moderation queue. */
 export interface TReviewQueueItem {
@@ -125,4 +138,25 @@ export interface TListingReview {
   notes?: string;
   reviewedAt?: string;
   createdAt?: string;
+}
+
+export interface TListingJob {
+  type: 'takedown';
+  state: 'pending' | 'running' | 'done' | 'failed';
+  disableCopies: boolean;
+  steps: string[];
+  attempts: number;
+  lastError?: string;
+  updatedAt?: string;
+}
+
+/** An unfinished takedown with the listing it belongs to, for the moderators' jobs list. */
+export interface TIncompleteJob extends TListingJob {
+  id: string;
+  listing: { id: string; kind: ListingKind; slug: string; card: TListingCard } | null;
+}
+
+export interface TListingJobPage {
+  items: TIncompleteJob[];
+  nextCursor: string | null;
 }
