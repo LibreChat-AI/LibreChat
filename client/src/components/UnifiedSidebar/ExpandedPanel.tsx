@@ -306,11 +306,9 @@ function ExpandedPanel({
               <NavIconButton
                 key={link.id}
                 link={link}
-                isActive={
-                  link.id === 'insights'
-                    ? isInsightsRoute
-                    : !isInsightsRoute && link.id === selectedPanel
-                }
+                /* On the Insights page its row is the active one; elsewhere the open panel's
+                   row is, the Insights panel included. */
+                isActive={isInsightsRoute ? link.id === 'insights' : link.id === selectedPanel}
                 expanded={expanded ?? true}
                 setActive={setActive}
                 onExpand={onExpand}
