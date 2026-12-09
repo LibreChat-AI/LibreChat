@@ -54,6 +54,14 @@ jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider'),
   useGetStartupConfig: () => ({ data: { marketplaceModerator: false } }),
 }));
+jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+jest.mock('~/components/Agents/AgentGrid', () => ({
+  __esModule: true,
+  default: ({ category }: { category: string }) => <p>{`v1 agents in ${category}`}</p>,
+}));
 jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/hooks/Skills/useSkillActiveState', () => ({
   __esModule: true,
@@ -112,6 +120,18 @@ describe('Marketplace browse', () => {
 
     expect(await screen.findByText('Listing skill-1')).toBeInTheDocument();
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'skill' }));
+  });
+
+  it('lists the agents the v1 list API grants on the Agents tab only', async () => {
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
+    wrap(<Marketplace />);
+    await screen.findByText(en.com_marketplace_empty);
+    expect(screen.queryByText(en.com_marketplace_shared_with_you)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Agents' }));
+
+    expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
+    expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
   });
 });
 

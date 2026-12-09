@@ -88,17 +88,10 @@ const loadEventsRedirect = () =>
 const loadSearch = () =>
   importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
 
+/** Chooses between Marketplace v2 and the v1 page by the startup flag, so every
+ *  `/workspace/marketplace` address has one owner. */
 const loadMarketplace = () =>
-  importWithRecovery(() => import('./Marketplace')).then((m) => ({ Component: m.default }));
-
-const loadMarketplaceV2 = () =>
   importWithRecovery(() => import('./MarketplaceV2')).then((m) => ({ Component: m.default }));
-
-/** The moderation queue; the page sends anyone without `manage:marketplace` back. */
-const loadMarketplaceReview = () =>
-  importWithRecovery(() => import('~/components/Marketplace/Review')).then((m) => ({
-    Component: m.default,
-  }));
 
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
@@ -259,16 +252,20 @@ export const router = createBrowserRouter(
                   lazy: loadMarketplace,
                 },
                 {
+                  path: 'workspace/marketplace/l/:slug',
+                  lazy: loadMarketplace,
+                },
+                {
                   path: 'workspace/marketplace/v2',
-                  lazy: loadMarketplaceV2,
+                  element: <Moved to="/workspace/marketplace" />,
                 },
                 {
                   path: 'workspace/marketplace/v2/l/:slug',
-                  lazy: loadMarketplaceV2,
+                  element: <Moved to="/workspace/marketplace/l/:slug" />,
                 },
                 {
                   path: 'workspace/marketplace/v2/review',
-                  lazy: loadMarketplaceReview,
+                  element: <Moved to="/workspace/marketplace/review" />,
                 },
                 {
                   path: 'workspace/marketplace/:category',

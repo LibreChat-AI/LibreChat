@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Alert, Button, Skeleton, Spinner, Tabs, TabsList, TabsTrigger } from '@librechat/client';
 import { useReviewQueueQuery } from '~/data-provider/Marketplace/review';
-import { MARKETPLACE_V2_PATH } from '~/components/Workspace/paths';
+import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useGetStartupConfig } from '~/data-provider';
@@ -69,7 +69,7 @@ function Queue() {
 }
 
 /**
- * The moderation queue at `/workspace/marketplace/v2/review`. Only a caller holding
+ * The moderation queue at `/workspace/marketplace/review`. Only a caller holding
  * `manage:marketplace` reaches it: the startup config says so, and every route the page calls
  * checks again. Anyone else is sent back to the marketplace.
  */
@@ -80,7 +80,7 @@ export default function Review() {
   const [tab, setTab] = useState('queue');
 
   if (!isLoading && config?.marketplaceModerator !== true) {
-    return <Navigate to={MARKETPLACE_V2_PATH} replace />;
+    return <Navigate to={MARKETPLACE_PATH} replace />;
   }
   return (
     <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 overflow-y-auto p-4 md:p-6">
