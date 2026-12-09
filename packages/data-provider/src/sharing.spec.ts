@@ -28,6 +28,19 @@ describe('resolveSharingUpdate', () => {
     });
   });
 
+  it('turns on the group lookups when SHARE turns on a group scope a legacy role inherits', () => {
+    const result = resolveSharingUpdate(
+      { ...lookupsOff, [PermissionTypes.AGENTS]: { [Permissions.SHARE]: false } },
+      { [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true } },
+    );
+
+    expect(result.ok && result.value[PermissionTypes.PEOPLE_PICKER]).toEqual({
+      [Permissions.VIEW_USERS]: true,
+      [Permissions.VIEW_GROUPS]: true,
+      [Permissions.VIEW_ROLES]: true,
+    });
+  });
+
   it('refuses an update that turns a scope on and its lookup off', () => {
     const result = resolveSharingUpdate(lookupsOff, {
       [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
