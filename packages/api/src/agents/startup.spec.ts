@@ -16,6 +16,7 @@ import {
   recordAgentStartupMilestone,
   recordAgentStartupResult,
 } from '~/app/metrics';
+import { protectChatTelemetry } from '~/protection/telemetry';
 
 jest.mock('~/app/metrics', () => ({
   isMetricsConfigured: jest.fn(() => true),
@@ -278,6 +279,24 @@ describe('agentStartupTelemetryMiddleware', () => {
     expect(recordAgentStartupResult).toHaveBeenCalledTimes(2);
     agentStartupTelemetryMiddleware(createRequest(), createResponse() as Response, jest.fn());
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['error', 'missing'])('records startup failure when strict config returns %s', (mode) => {
+    const start = mockTracer(createSpan());
+    const req = createRequest();
+    const res = createResponse(503);
+    delete req.config;
+    const next = jest.fn();
+    const load = protectChatTelemetry((_req, _res, done) => {
+      done(mode === 'error' ? new Error('Config unavailable') : undefined);
+    }, agentStartupTelemetryMiddleware);
+    void load(req, res as Response, next);
+    res.emit('finish');
+    res.emit('close');
+    expect(next).toHaveBeenCalledWith(expect.any(Error));
+    expect(recordAgentStartupResult).toHaveBeenCalledTimes(1);
+    expect(recordAgentStartupResult).toHaveBeenCalledWith('error');
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('records the ACK without ending an accepted startup', () => {

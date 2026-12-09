@@ -85,7 +85,7 @@ export function bindProtectedTelemetry<Args extends unknown[], Result>(
 /** Use the existing strict config read; do not enter a content consumer while it is pending. */
 export function protectChatTelemetry(
   loadConfig: RequestHandler,
-  onResolved?: RequestHandler,
+  onSettled?: RequestHandler,
 ): RequestHandler {
   return (
     req: Parameters<RequestHandler>[0] & {
@@ -95,25 +95,24 @@ export function protectChatTelemetry(
     res,
     next,
   ) => {
-    if (req.method !== 'POST' || getProtectedTelemetryScope() != null) {
-      return loadConfig(req, res, next);
-    }
+    if (req.method !== 'POST') return loadConfig(req, res, next);
+    const existing = getProtectedTelemetryScope();
+    const proceed = (error?: unknown) => {
+      if (onSettled == null) return next(error);
+      return onSettled(req, res, (failure?: unknown) => next(error ?? failure));
+    };
     const tenantId = req.user?.tenantId;
     const active = context.active();
     const scoped = allowsProtectedTrace(tenantId)
       ? active
       : suppressTracing(trace.deleteSpan(active));
-    return withProtectedTelemetryScope({ tenantId }, () =>
+    return withProtectedTelemetryScope(existing ?? { tenantId }, () =>
       context.with(scoped, () =>
         loadConfig(req, res, (error?: unknown) => {
-          if (error != null) {
-            return next(error);
-          }
-          if (req.config == null) {
-            return next(new Error('Effective app configuration unavailable'));
-          }
-          const proceed = () => (onResolved == null ? next() : onResolved(req, res, next));
-          if (hasChatProtection(req.config)) {
+          if (error != null) return proceed(error);
+          if (req.config == null)
+            return proceed(new Error('Effective app configuration unavailable'));
+          if (existing != null || hasChatProtection(req.config)) {
             return proceed();
           }
           const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
