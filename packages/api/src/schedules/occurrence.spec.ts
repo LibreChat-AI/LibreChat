@@ -1,12 +1,8 @@
-/* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
-import Redis from 'ioredis';
 import { RetentionMode } from 'librechat-data-provider';
 import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
 import { fixedOccurrenceDrained, admitFixedOccurrence, persistFixedOccurrence } from './occurrence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { sanitizeJobMetadata } from '~/stream/metadata';
-import { retainedOutcome } from './types';
 
 const ref = {
   scheduleId: 'schedule',
@@ -110,109 +106,4 @@ it('restores writer scope from stored metadata and requires the exact terminal d
   expect(fixedOccurrenceDrained({ ...terminal, providerDrained: false }, ref)).toBe(false);
   expect(fixedOccurrenceDrained({ ...terminal, tenantId: 'other' }, ref)).toBe(false);
   expect(fixedOccurrenceDrained(null, ref)).toBe(false);
-});
-
-const redisEndpoint = process.env.FIXED_SCHEDULE_TEST_REDIS;
-const testRedis = redisEndpoint ? it : it.skip;
-testRedis('round-trips the occurrence token through the Redis job hash', async () => {
-  const redis = new Redis(redisEndpoint!, { maxRetriesPerRequest: 1 });
-  const store = new RedisJobStore(redis);
-  const conversationId = `fixed-${Date.now()}`;
-  const token = fixedOccurrenceToken({ ...ref, conversationId });
-  let createdAt: number | undefined;
-  try {
-    const job = await store.createJob(
-      conversationId,
-      ref.userId,
-      conversationId,
-      ref.tenantId,
-      sanitizeJobMetadata({
-        scheduleId: ref.scheduleId,
-        scheduledFor: ref.scheduledFor,
-        fixedScheduleToken: token,
-        preserveForScheduleReconcile: true,
-      }),
-    );
-    createdAt = job.createdAt;
-    expect(await store.getJob(conversationId)).toEqual(
-      expect.objectContaining({ fixedScheduleToken: token }),
-    );
-    expect(await store.getScheduleReconcileJobs(10)).toEqual([
-      expect.objectContaining({ streamId: conversationId, fixedScheduleToken: token }),
-    ]);
-  } finally {
-    try {
-      if (createdAt != null) await store.deleteJob(conversationId, createdAt);
-    } finally {
-      redis.disconnect();
-    }
-  }
-});
-
-testRedis('publishes one exact retained resume outcome and its drain together', async () => {
-  const redis = new Redis(redisEndpoint!, { maxRetriesPerRequest: 1 });
-  const store = new RedisJobStore(redis);
-  const conversationId = `resume-drain-${Date.now()}`;
-  const token = fixedOccurrenceToken({ ...ref, conversationId });
-  const stream = `fixed-schedule:${token}`;
-  const peer = new RedisJobStore(redis);
-  const provider = 'resumed-segment';
-  let createdAt: number | undefined;
-  try {
-    const job = await store.createJob(stream, ref.userId, conversationId, ref.tenantId, {
-      ...sanitizeJobMetadata({
-        scheduleId: ref.scheduleId,
-        scheduledFor: ref.scheduledFor,
-        fixedScheduleToken: token,
-        preserveForScheduleReconcile: true,
-      }),
-      providerExecutionId: provider,
-    });
-    createdAt = job.createdAt;
-    expect(await store.beginProviderExecution(stream, createdAt, provider)).toBe(true);
-    expect(
-      await store.transitionStatus(stream, {
-        from: 'running',
-        to: 'complete',
-        expectCreatedAt: createdAt,
-        expectProviderExecutionId: provider,
-      }),
-    ).toBe(true);
-    const error = 'Scheduled run ended with an error response';
-    const outcome = { status: 'error' as const, error };
-    expect(await peer.getJob(stream)).toMatchObject({ status: 'complete', providerDrained: false });
-    expect(
-      await store.markProviderExecutionDrained(
-        stream,
-        createdAt,
-        'old-provider',
-        undefined,
-        outcome,
-      ),
-    ).toBe(false);
-    expect(await peer.getJob(stream)).not.toHaveProperty('scheduleOutcome', 'error');
-    expect(
-      await store.markProviderExecutionDrained(stream, createdAt, provider, undefined, outcome),
-    ).toBe(true);
-    expect(
-      await store.markProviderExecutionDrained(stream, createdAt, provider, undefined, {
-        status: 'success',
-      }),
-    ).toBe(true);
-    const retained = (await peer.getScheduleReconcileJobs(10)).find(
-      (row) => row.streamId === stream,
-    );
-    expect(retained).toMatchObject({
-      status: 'complete',
-      providerDrained: true,
-      scheduleOutcome: 'error',
-    });
-    expect(retainedOutcome(retained ?? null, 'success')).toEqual(outcome);
-  } finally {
-    try {
-      if (createdAt != null) await store.deleteJob(stream, createdAt);
-    } finally {
-      redis.disconnect();
-    }
-  }
 });

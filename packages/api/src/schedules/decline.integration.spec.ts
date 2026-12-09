@@ -15,6 +15,7 @@ import {
 } from '@librechat/data-schemas';
 import type { FixedScheduleResume } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { RedisOptions } from 'ioredis';
 import type { IJobStoreV2, ScheduleProviderOwner } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
@@ -31,6 +32,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { clearRedisTestPrefix } from '~/stream/__tests__/helpers/redis';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { buildPendingAction } from '~/agents/hitl/policy';
 import { createFixedPauseReferences } from './reference';
@@ -201,16 +203,38 @@ it('releases only the fixed attempt that loses the in-memory generation CAS', as
   await expectRefusal(new InMemoryJobStore(), false, 0);
 });
 
-const endpoint = process.env.FIXED_SCHEDULE_TEST_REDIS;
-const testRedis = endpoint ? it : it.skip;
+/**
+ * The agents integration lane sets REDIS_URI and shares that Redis with every other suite, and these
+ * cases read global sets such as `stream:schedule_reconcile:v1` whole. Every client therefore carries a
+ * key prefix private to this file, and `afterEach` deletes whatever a Redis case wrote, passed or failed.
+ */
+const REDIS_URI = process.env.REDIS_URI;
+const keyPrefix = `decline-${randomUUID()}:`;
+const testRedis = REDIS_URI ? it : it.skip;
+let used = false;
+const open = (options: RedisOptions = {}) =>
+  new Redis(REDIS_URI!, { maxRetriesPerRequest: 0, ...options, keyPrefix });
+const connect = (options?: RedisOptions) => {
+  used = true;
+  return open(options);
+};
+
+afterEach(async () => {
+  if (!used) return;
+  used = false;
+  const redis = open();
+  try {
+    await clearRedisTestPrefix(redis, keyPrefix);
+  } finally {
+    redis.disconnect();
+  }
+});
+
 testRedis(
   'uses actual Redis CAS proof only when the write could not have been replayed',
   async () => {
     for (const replay of [false, true]) {
-      const redis = new Redis(endpoint!, {
-        autoResendUnfulfilledCommands: replay,
-        maxRetriesPerRequest: 0,
-      });
+      const redis = connect({ autoResendUnfulfilledCommands: replay });
       try {
         await expectRefusal(new RedisJobStore(redis), replay, replay ? 2 : 1);
       } finally {
@@ -223,7 +247,7 @@ testRedis(
 testRedis(
   'retries an exact failed private pause projection without publishing false drain',
   async () => {
-    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const redis = connect();
     const subscriber = redis.duplicate();
     const store = new RedisJobStore(redis);
     const transport = new RedisEventTransport(redis, subscriber);
@@ -338,7 +362,7 @@ testRedis(
 testRedis(
   'retries terminal receipt false and rejection with the exact owner after Redis CAS',
   async () => {
-    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const redis = connect();
     const subscriber = redis.duplicate();
     const store = new RedisJobStore(redis);
     const transport = new RedisEventTransport(redis, subscriber);
@@ -529,7 +553,7 @@ async function registration(owner: ReturnType<typeof context>, slot: number) {
 }
 
 testRedis('declines only the foreground attempt whose post-admission read failed', async () => {
-  const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+  const redis = connect();
   const store = new RedisJobStore(redis);
   const jobs = manager(store);
   const owner = context();
@@ -595,7 +619,7 @@ testRedis('declines only the foreground attempt whose post-admission read failed
 testRedis(
   'uses exact post-commit refusal proof and retains unconfirmed or started epochs',
   async () => {
-    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const redis = connect();
     try {
       for (const [failure, slot] of [
         ['shutdown', 36],
@@ -1748,7 +1772,7 @@ it.each(['success', 'interrupted', 'missing', 'certified'] as const)(
 
 for (const outcome of ['refused-create', 'refused-resume', 'racing-resume'] as const) {
   testRedis(`settles only a confirmed unstarted private execution (${outcome})`, async () => {
-    const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+    const redis = connect();
     try {
       await expectPrivateSettlement(outcome, redis);
     } finally {
@@ -1968,7 +1992,7 @@ it('settles private owner loss in memory only after exact host proof', async () 
 });
 
 testRedis('retains exact private owner-loss proof in Redis across settlement retries', async () => {
-  const redis = new Redis(endpoint!, { maxRetriesPerRequest: 0 });
+  const redis = connect();
   try {
     await expectPrivateOwnerLoss(redis);
   } finally {
