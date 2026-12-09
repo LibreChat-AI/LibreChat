@@ -59,7 +59,7 @@ describe.each(['standalone', 'replica set'])(
       generation: { start: jest.fn(), answer: jest.fn(), stop: jest.fn() },
       authorize: jest.fn(),
       canUse: jest.fn(),
-      key: () => Buffer.alloc(32, 1),
+      key: jest.fn((legacy: boolean) => Buffer.alloc(32, legacy ? 2 : 1)),
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
@@ -192,6 +192,24 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
     });
+
+    it.each([false, true])(
+      'starts a turn queued by an earlier release with the key it was queued under (legacy %s)',
+      async (legacy) => {
+        ask.authorize.mockResolvedValue(owner);
+        ask.generation.start.mockClear();
+        ask.generation.start.mockResolvedValue(receipt);
+        await submit(legacy ? '61' : '62', 'ask', new Date(), 60000, false, { legacy });
+        await scoped(() => mark(applicationId, legacy ? '61' : '62'));
+        request.mockResolvedValueOnce(Response.json({ id: '55' }));
+        await work();
+        expect(ask.generation.start).toHaveBeenCalledWith(
+          expect.anything(),
+          owner.agentId,
+          Buffer.alloc(32, legacy ? 2 : 1),
+        );
+      },
+    );
 
     it('persists a replaced generation receipt and hands off with the conversation link', async () => {
       const replacedReceipt = {

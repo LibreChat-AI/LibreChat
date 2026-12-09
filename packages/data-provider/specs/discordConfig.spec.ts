@@ -42,7 +42,7 @@ describe('Discord deployment policy', () => {
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
-      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 },
+      management: { readsPerMinute: 0, writesPerMinute: 0, metadataCacheMs: 0 },
       gateway: { enabled: gateway },
       nativeReviews,
     });
@@ -60,8 +60,8 @@ describe('Discord deployment policy', () => {
     ).toHaveProperty('personalLookupConcurrency', 4);
   });
 
-  it('accepts zero to disable each management guard', () => {
-    const management = { readsPerMinute: 0, writesPerMinute: 0, metadataCacheMs: 0 };
+  it('keeps each management guard off until a deployment sets it', () => {
+    const management = { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 };
     expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual(
       management,
     );

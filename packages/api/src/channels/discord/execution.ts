@@ -109,8 +109,15 @@ export function createDiscordExecutionRuntime(
         },
         authorize: createDiscordAskSender({ ...deps, canUse }),
         // The turn id must stay the same for a retried interaction across a CREDS_KEY rotation;
-        // the chat controller scopes it to the owner, so it needs no deployment secret.
-        key: () => askTurnKey,
+        // the chat controller scopes it to the owner, so it needs no deployment secret. A job
+        // queued before this release keeps the key it may already have started a turn with.
+        key: (legacy) => {
+          if (!legacy) return askTurnKey;
+          const secret = deps.credentialKey();
+          if (!secret || !/^[a-f0-9]{64}$/i.test(secret))
+            throw new Error('Discord ask key unavailable');
+          return discordConsentKey(secret);
+        },
         canUse,
         webBase: deps.webBase ?? '',
       },

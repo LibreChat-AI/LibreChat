@@ -82,7 +82,8 @@ export function createDiscordCommandWorker(deps: {
     ) => Promise<{ agentId: string; userId: string; revision: string } | null>;
     canUse: (userId: string, agentId: string) => Promise<boolean>;
     timing: () => Promise<{ workerPollMs: number; requestTimeoutMs: number }>;
-    key: () => Buffer;
+    /** The turn key; `legacy` for a job queued by a release before sealed payloads. */
+    key: (legacy: boolean) => Buffer;
     webBase: string;
   };
   dropped: () => void;
@@ -256,7 +257,7 @@ export function createDiscordCommandWorker(deps: {
                 generation: await generation.start(
                   { ...event, sender: owner },
                   access.agentId,
-                  key(),
+                  key(!job.encryptedPayload.startsWith('v4:')),
                 ),
               };
             } catch (error) {
