@@ -217,6 +217,27 @@ describe('Insights side panel', () => {
     expect(card).toHaveTextContent('com_insights_other_share');
     expect(card).toHaveTextContent('60%');
   });
+
+  it('tells apart agents that share a name in the scope picker', async () => {
+    const user = userEvent.setup();
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: {
+        ...insights,
+        agents: [
+          { id: 'agent_aaaaaa', name: 'Helper' },
+          { id: 'agent_bbbbbb', name: 'Helper' },
+        ],
+      },
+    }));
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    /** The list renders a window of rows; searching brings both namesakes into it. */
+    await user.type(await screen.findByPlaceholderText('com_insights_search_agents'), 'Helper');
+    expect(await screen.findByRole('option', { name: /Helper \(aaaaaa\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Helper \(bbbbbb\)/ })).toBeInTheDocument();
+  });
 });
 
 describe('Latest conversations', () => {

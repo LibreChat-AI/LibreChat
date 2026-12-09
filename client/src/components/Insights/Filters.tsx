@@ -97,11 +97,17 @@ export function ScopePicker({
         icon: <Bot className={icon} aria-hidden="true" />,
       },
     ];
+    const named = new Map<string, number>();
+    for (const agent of agents) {
+      named.set(agent.name, (named.get(agent.name) ?? 0) + 1);
+    }
     return [
       ...base,
       ...agents.map((agent) => ({
         value: `agent:${agent.id}`,
-        label: agent.name,
+        /** Two agents with one name are told apart by the end of their id. */
+        label:
+          (named.get(agent.name) ?? 0) > 1 ? `${agent.name} (${agent.id.slice(-6)})` : agent.name,
         icon: agentAvatar(agent),
       })),
     ];
