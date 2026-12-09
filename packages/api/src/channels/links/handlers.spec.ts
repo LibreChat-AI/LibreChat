@@ -238,16 +238,21 @@ test('summary counts each provider from the database and hides providers without
       totalCount: 5,
       status: 'attention',
     },
-    // No live binding slot exists in this database, so every unexpired active row needs attention.
+    // The waiting row, plus 306 whose binding read rejects it (as it does after an interrupted
+    // installer deletion): the summary applies the page's own rule, not a parallel predicate.
     {
       provider: 'discord',
       activeCount: 3,
-      attentionCount: 4,
+      attentionCount: 2,
       totalCount: 6,
       status: 'attention',
     },
   ]);
   expect(inspect).not.toHaveBeenCalled();
+  const { items } = (await get('/links/discord?limit=50').expect(200)).body;
+  expect(
+    items.filter(({ state }: { state: string }) => state === 'unavailable' || state === 'pending'),
+  ).toHaveLength(2);
   expect((await get('/links/summary', 'user-c').expect(200)).body).toEqual({ providers: [] });
 });
 
@@ -267,33 +272,15 @@ test('a Slack link whose agent access was revoked counts as needing attention', 
 });
 
 test('a disabled Discord deployment counts its live links as needing attention', async () => {
-  // One live link that passes the storage checks; only the access check decides its health.
-  const tally = jest
-    .spyOn(consent, 'tally')
-    .mockImplementation(async (_userId, _limit, _cap, usable) => ({
-      total: 1,
-      active: 1,
-      attention: (await usable?.('agent')) === false ? 1 : 0,
-    }));
-  try {
-    const healthy = (await get('/links/summary').expect(200)).body.providers;
-    expect(
-      healthy.find(({ provider }: { provider: string }) => provider === 'discord'),
-    ).toMatchObject({
-      attentionCount: 0,
-      status: 'active',
-    });
-    app = build(true, 200, false);
-    const disabled = (await get('/links/summary').expect(200)).body.providers;
-    expect(
-      disabled.find(({ provider }: { provider: string }) => provider === 'discord'),
-    ).toMatchObject({
-      attentionCount: 1,
-      status: 'attention',
-    });
-  } finally {
-    tally.mockRestore();
-  }
+  app = build(true, 200, false);
+  const { providers } = (await get('/links/summary').expect(200)).body;
+  expect(providers.find(({ provider }: { provider: string }) => provider === 'discord')).toEqual({
+    provider: 'discord',
+    activeCount: 3,
+    attentionCount: 4,
+    totalCount: 6,
+    status: 'attention',
+  });
 });
 
 test('Discord pages resolve destination names only for the rows of each page', async () => {

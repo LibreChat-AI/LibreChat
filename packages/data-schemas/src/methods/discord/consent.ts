@@ -1,14 +1,11 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
-import type { Types } from 'mongoose';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { createConsentModel } from '~/models/discord/consent';
-import { createBindingModel } from '~/models/discord/binding';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
-import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
 import { readServerTime } from './clock';
 
@@ -64,8 +61,6 @@ const fields =
   'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
 const objectId = z.string().regex(/^[a-f0-9]{24}$/);
 const bound = z.number().int().min(1).max(1000);
-/** Most rows one bulk link check scans; `tally` counts unchecked rows above it as attention. */
-export const linkSnapshotCap = 10_000;
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   const model = createConsentModel(db);
@@ -432,94 +427,49 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       };
     },
     /**
-     * Counts over every row. `attention` checks every unexpired active row against its binding
-     * slot, its guild and, when `usable` is given, the bound agent's access (asked once per agent),
-     * in keyset batches of `limit` up to `cap` rows; rows beyond that are unchecked and counted as
-     * needing attention.
+     * Stored counts over every row: `attention` is the unexpired accepted rows waiting for a
+     * code. Whether a live row is usable is the caller's rule; it reads them through `live`.
      */
-    async tally(
-      userId: string,
-      limit: number,
-      cap: number = linkSnapshotCap,
-      usable?: (agentId: string) => Promise<boolean>,
-    ): Promise<{ total: number; active: number; attention: number }> {
-      const size = bound.parse(limit);
+    async tally(userId: string): Promise<{ total: number; active: number; attention: number }> {
       const now = await readServerTime(db);
       const owner = { ...scope(), userId };
-      const live = { ...owner, state: 'active' as const, expiresAt: { $gt: now } };
-      const [total, count, waiting] = await Promise.all([
+      const [total, active, attention] = await Promise.all([
         model.countDocuments({ ...owner, state: listed }).read('primary'),
-        model.countDocuments(live).read('primary'),
+        model
+          .countDocuments({ ...owner, state: 'active', expiresAt: { $gt: now } })
+          .read('primary'),
         model
           .countDocuments({ ...owner, state: 'accepted', expiresAt: { $gt: now } })
           .read('primary'),
       ]);
-      const partition = tenant() ?? null;
-      const access = new Map<string, Promise<boolean>>();
-      const allowed = (agentId: string) => {
-        let pending = access.get(agentId);
-        if (!pending)
-          access.set(agentId, (pending = usable ? usable(agentId) : Promise.resolve(true)));
-        return pending;
+      return { total, active, attention };
+    },
+    /** Keyset page of the user's unexpired active rows by `_id`, for a caller's health check. */
+    async live(
+      userId: string,
+      input: { after?: string; limit: number },
+    ): Promise<{ rows: PersonalConsent[]; next: string | null }> {
+      const limit = bound.parse(input.limit);
+      const after = input.after === undefined ? undefined : objectId.parse(input.after);
+      const now = await readServerTime(db);
+      const found = await model
+        .find({
+          ...scope(),
+          userId,
+          state: 'active',
+          expiresAt: { $gt: now },
+          ...(after && { _id: { $gt: new db.Types.ObjectId(after) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .select(fields)
+        .read('primary')
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        rows: page.map(({ _id, ...row }) => row),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
       };
-      let moved = 0;
-      let seen = 0;
-      let after: Types.ObjectId | undefined;
-      while (seen < Math.min(count, cap)) {
-        const rows = await model
-          .find({ ...live, ...(after && { _id: { $gt: after } }) })
-          .sort({ _id: 1 })
-          .limit(Math.min(size, cap - seen))
-          .select('_id installationId channelId bindingRevision')
-          .read('primary')
-          .lean();
-        if (!rows.length) break;
-        seen += rows.length;
-        after = rows[rows.length - 1]._id;
-        const installations = [...new Set(rows.map((row) => row.installationId))];
-        const [slots, guilds] = await Promise.all([
-          createBindingModel(db)
-            .find({
-              tenantId: partition,
-              installationId: { $in: installations },
-              externalChannelId: { $in: [...new Set(rows.map((row) => row.channelId))] },
-            })
-            .select(
-              'installationId externalChannelId current.token current.installationRevision current.agentId',
-            )
-            .read('primary')
-            .lean(),
-          createGuildModel(db)
-            .find({ tenantId: partition, _id: { $in: installations }, state: 'active' })
-            .select('_id revision')
-            .read('primary')
-            .lean(),
-        ]);
-        const current = new Map(
-          slots.map((slot) => [slot.installationId + ':' + slot.externalChannelId, slot.current]),
-        );
-        // A reconnected guild gets a new revision; a binding granted under the old one no longer reads.
-        const revisions = new Map(guilds.map((guild) => [String(guild._id), guild.revision]));
-        const checks = await Promise.all(
-          rows.map(async (row) => {
-            const slot = current.get(row.installationId + ':' + row.channelId);
-            const revision = revisions.get(row.installationId);
-            if (
-              revision === undefined ||
-              slot?.token !== row.bindingRevision ||
-              slot?.installationRevision !== revision
-            )
-              return true;
-            // The page shows a link whose agent is no longer shared with the user as unavailable.
-            return !slot.agentId || !(await allowed(slot.agentId));
-          }),
-        );
-        moved += checks.filter(Boolean).length;
-        if (rows.length < size) break;
-      }
-      // Rows past the scan cap are unchecked, so they count as needing attention rather than
-      // letting the summary call them healthy.
-      return { total, active: count, attention: moved + waiting + Math.max(0, count - seen) };
     },
     /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
     async revocable(

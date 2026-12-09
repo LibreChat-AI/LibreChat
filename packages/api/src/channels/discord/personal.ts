@@ -66,7 +66,10 @@ function item(row: Row, projection: Projection): ChannelProviderLink {
 }
 
 export function createDiscordPersonalLinks(deps: {
-  consent: Pick<Consent, 'personal' | 'page' | 'tally' | 'revocable' | 'revoke' | 'revokeMany'>;
+  consent: Pick<
+    Consent,
+    'personal' | 'page' | 'tally' | 'live' | 'revocable' | 'revoke' | 'revokeMany'
+  >;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
   guilds: Pick<ReturnType<typeof createDiscordGuildStorage>, 'read'>;
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
@@ -154,6 +157,22 @@ export function createDiscordPersonalLinks(deps: {
       botToken,
     };
   }
+  /**
+   * The database half of the page's health rule, shared by the page, its recheck and the summary:
+   * why a live row is unusable, or undefined when its server, binding and agent access hold.
+   */
+  async function unusable(
+    row: Row,
+    reads: ReturnType<typeof page>,
+  ): Promise<ChannelLinkReason | undefined> {
+    const [binding, guild] = await Promise.all([reads.binding(row), reads.guild(row)]);
+    // A disconnected server is reported before a moved binding or lost access.
+    if (guild?.installationId !== row.installationId || guild.state !== 'active')
+      return 'server_disconnected';
+    if (!binding) return 'binding_changed';
+    if (!(await reads.access(binding.agentId))) return 'access_revoked';
+    return undefined;
+  }
   async function project(
     row: Row,
     provider: Pick<DiscordProviderClient, 'inspectChannel'>,
@@ -162,12 +181,10 @@ export function createDiscordPersonalLinks(deps: {
   ): Promise<Projection> {
     const link = stored(row);
     if (link.state !== 'unavailable') return link;
-    const [binding, guild] = await Promise.all([reads.binding(row), reads.guild(row)]);
-    // A disconnected server is reported before a moved binding or lost access.
-    if (guild?.installationId !== row.installationId || guild.state !== 'active')
-      return { ...link, reason: 'server_disconnected' };
-    if (!binding) return { ...link, reason: 'binding_changed' };
-    if (!(await reads.access(binding.agentId))) return { ...link, reason: 'access_revoked' };
+    const reason = await unusable(row, reads);
+    if (reason) return { ...link, reason };
+    const guild = await reads.guild(row);
+    if (!guild) return link;
     const app = await load(row.applicationId);
     if (!app) return link;
     const verified = await provider.inspectChannel({
@@ -217,19 +234,14 @@ export function createDiscordPersonalLinks(deps: {
       [...links.values()].map(async (entry) => {
         if (!entry.projection.destination) return;
         const { row } = entry;
-        const [binding, guild, application, loaded] = await Promise.all([
-          again.binding(row),
-          again.guild(row),
+        const [application, loaded] = await Promise.all([
           again.application(row.applicationId),
           load(row.applicationId),
         ]);
         let reason: ChannelLinkReason | undefined;
         if (!settings.enabled) reason = 'provider_disabled';
-        else if (guild?.installationId !== row.installationId || guild.state !== 'active')
-          reason = 'server_disconnected';
-        else if (!binding) reason = 'binding_changed';
-        else if (!(await again.access(binding.agentId))) reason = 'access_revoked';
-        else if (application?.revision !== loaded?.revision) reason = 'unknown';
+        else reason = await unusable(row, again);
+        if (!reason && application?.revision !== loaded?.revision) reason = 'unknown';
         if (reason) entry.projection = stored(row, reason);
       }),
     );
@@ -248,13 +260,41 @@ export function createDiscordPersonalLinks(deps: {
   }
   const links: ChannelLinkAdapter = {
     provider: 'discord',
+    /**
+     * Stored counts, plus the live rows the page's own health rule rejects. Up to `cap` live rows
+     * are checked in pages of `limit`, each binding, guild and agent read once; rows past the cap
+     * are unchecked and count as needing attention.
+     */
     async summary(principal, limit, cap) {
-      // A disabled deployment shows every live link as unavailable, so none of them is usable.
-      const { enabled } = await deps.readSettings();
-      const usable = enabled
-        ? (agentId: string) => deps.canUse(principal.userId, agentId)
-        : async () => false;
-      return summarize('discord', await deps.consent.tally(principal.userId, limit, cap, usable));
+      const [config, counts] = await Promise.all([
+        deps.readSettings(),
+        deps.consent.tally(principal.userId),
+      ]);
+      const reads = page(principal.userId);
+      let seen = 0;
+      let rejected = 0;
+      let after: string | undefined;
+      while (seen < Math.min(counts.active, cap)) {
+        const { rows, next } = await deps.consent.live(principal.userId, {
+          after,
+          limit: Math.min(limit, cap - seen),
+        });
+        if (!rows.length) break;
+        seen += rows.length;
+        // A disabled deployment shows every live link as unavailable.
+        const reasons = config.enabled
+          ? await mapWithConcurrency(rows, config.personalLookupConcurrency, (row) =>
+              unusable(row, reads),
+            )
+          : rows.map(() => 'provider_disabled');
+        rejected += reasons.filter(Boolean).length;
+        if (!next) break;
+        after = next;
+      }
+      return summarize('discord', {
+        ...counts,
+        attention: counts.attention + rejected + Math.max(0, counts.active - seen),
+      });
     },
     async page(principal, cursor, limit) {
       if (cursor !== undefined && !linkCursor.test(cursor))

@@ -4,7 +4,6 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createConsentModel } from '~/models/discord/consent';
-import { createBindingModel } from '~/models/discord/binding';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
 import { createDiscordConsentStorage } from './consent';
@@ -554,85 +553,25 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         await expect(storage.page(userId, { after: 'bad', limit: 2 })).rejects.toThrow();
       }));
 
-    it('counts active, attention and total rows from one binding and one guild query', () =>
+    it('counts stored states and pages only unexpired active rows', () =>
       scoped(async () => {
-        const live = row(userId, 'active');
-        const moved = {
-          ...row(userId, 'active'),
-          installationId: live.installationId,
-          channelId: '32',
-        };
-        const gone = row(userId, 'active');
-        // Reconnected: the guild is active again under a new revision the binding never saw.
-        const stale = row(userId, 'active');
-        const owner = operator();
-        const guilds = createGuildModel(db);
-        const guild = (
-          installationId: string,
-          state: 'active' | 'disconnected',
-          revision = 'r',
-        ) => ({
-          _id: installationId,
-          tenantId,
-          applicationId: live.applicationId,
-          guildId: live.guildId,
-          generation: randomUUID(),
-          credentialEpoch: 1,
-          applicationOwner: owner,
-          createdBy: owner,
-          state,
-          revision,
-        });
-        await guilds.create([
-          guild(live.installationId, 'active'),
-          guild(gone.installationId, 'disconnected'),
-          guild(stale.installationId, 'active', randomUUID()),
-        ]);
-        const slot = (value: typeof live, token: string) => ({
-          tenantId,
-          applicationId: value.applicationId,
-          guildId: value.guildId,
-          installationId: value.installationId,
-          externalChannelId: value.channelId,
-          installationOwner: owner,
-          applicationOwner: owner,
-          revision: token,
-          current: { agentId: 'agent', createdBy: owner, installationRevision: 'r', token },
-        });
-        await createBindingModel(db).collection.insertMany([
-          slot(live, live.bindingRevision),
-          slot(moved, randomUUID()),
-          slot(gone, gone.bindingRevision),
-          slot(stale, stale.bindingRevision),
-        ]);
+        const live = [row(userId, 'active'), row(userId, 'active'), row(userId, 'active')];
         await insert(
-          live,
-          moved,
-          gone,
-          stale,
+          ...live,
           row(userId, 'accepted'),
           row(userId, 'revoked'),
           row(userId, 'active', { expiresAt: new Date(Date.now() - 1000) }),
         );
-        const find = jest.spyOn(createBindingModel(db), 'find');
-        try {
-          expect(await storage.tally(userId, 200)).toEqual({ total: 7, active: 4, attention: 4 });
-          expect(find).toHaveBeenCalledTimes(1);
-        } finally {
-          find.mockRestore();
-        }
-        // Batches of one still check every live row against its slot and guild.
-        expect(await storage.tally(userId, 1)).toEqual({ total: 7, active: 4, attention: 4 });
-        expect(await storage.tally(operator(), 200)).toEqual({ total: 0, active: 0, attention: 0 });
-        // Agent sharing revoked: the otherwise healthy link needs attention; one check per agent.
-        const usable = jest.fn(async () => false);
-        expect(await storage.tally(userId, 200, 10_000, usable)).toEqual({
-          total: 7,
-          active: 4,
-          attention: 5,
+        expect(await storage.tally(userId)).toEqual({ total: 6, active: 3, attention: 1 });
+        expect(await storage.tally(operator())).toEqual({ total: 0, active: 0, attention: 0 });
+        const first = await storage.live(userId, { limit: 2 });
+        expect(first.rows.map((item) => item.linkId)).toEqual([live[0].linkId, live[1].linkId]);
+        expect(first.rows[0]).not.toHaveProperty('_id');
+        const second = await storage.live(userId, { after: first.next!, limit: 2 });
+        expect(second).toEqual({
+          rows: [expect.objectContaining({ linkId: live[2].linkId, state: 'active' })],
+          next: null,
         });
-        expect(usable).toHaveBeenCalledTimes(1);
-        expect(usable).toHaveBeenCalledWith('agent');
       }));
 
     it('revokes exactly the snapshot set and returns the modified count', () =>
@@ -694,7 +633,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         ];
         const live = [row(userId, 'active'), row(userId, 'active')];
         await insert(...history, ...live);
-        expect(await storage.tally(userId, 1)).toMatchObject({ total: 5, active: 2 });
+        expect(await storage.tally(userId)).toMatchObject({ total: 5, active: 2 });
         const first = await storage.revocable(userId, 1);
         expect(first.map((item) => item.revision)).toEqual([live[0].revision]);
         const second = await storage.revocable(userId, 1, first[0].id);
