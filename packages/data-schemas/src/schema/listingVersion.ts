@@ -8,6 +8,19 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
     listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
     version: { type: Number, required: true, min: 1 },
     kind: { type: String, enum: LISTING_KINDS, required: true },
+    card: {
+      type: new Schema(
+        {
+          name: { type: String, required: true, maxlength: 128 },
+          summary: { type: String, default: '', maxlength: 512 },
+          iconFileId: { type: String },
+          category: { type: String, default: '', maxlength: 64 },
+          tags: { type: [String], default: [] },
+        },
+        { _id: false },
+      ),
+      required: true,
+    },
     payload: { type: Schema.Types.Mixed, required: true },
     files: {
       type: [

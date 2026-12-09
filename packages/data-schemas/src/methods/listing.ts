@@ -2,7 +2,7 @@ import { Types } from 'mongoose';
 import { PrincipalType, ResourceType } from 'librechat-data-provider';
 import type { ListingVisibility } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IListing, IAclEntry } from '~/types';
+import type { IListing, IAclEntry, IListingBlob, IListingBlobDocument } from '~/types';
 
 /** What the share policy needs to decide on a listing grant. */
 export type ListingShareView = Pick<IListing, '_id' | 'kind' | 'state' | 'ownerId'>;
@@ -42,6 +42,10 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     attempts?: number,
   ) => Promise<ListingVisibility | null>;
   lowerListingVisibility: (id: string | Types.ObjectId) => Promise<void>;
+  saveListingBlobs: (
+    blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
+  ) => Promise<void>;
+  getListingBlob: (sha256: string) => Promise<string | null>;
 } {
   /** The listing fields the share policy reads, or `null` for an unknown or malformed id. */
   async function getListingById(id: string | Types.ObjectId): Promise<ListingShareView | null> {
@@ -124,7 +128,52 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     );
   }
 
-  return { getListingById, syncListingVisibility, lowerListingVisibility };
+  /** Stores each text once per tenant by its hash; an existing blob is left as it is. */
+  async function saveListingBlobs(
+    blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
+  ): Promise<void> {
+    const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
+    const unique = [...new Map([...blobs].reverse().map((blob) => [blob.sha256, blob])).values()];
+    if (unique.length === 0) {
+      return;
+    }
+    try {
+      /** `insertMany` runs the tenant plugin's stamp; `bulkWrite` would bypass it. */
+      await ListingBlob.insertMany(
+        unique.map((blob) => ({
+          sha256: blob.sha256,
+          content: blob.content,
+          bytes: Buffer.byteLength(blob.content, 'utf8'),
+        })),
+        { ordered: false },
+      );
+    } catch (error) {
+      const { code, writeErrors } = error as {
+        code?: number;
+        writeErrors?: Array<{ code?: number; err?: { code?: number } }> | { code?: number };
+      };
+      const errors = [writeErrors ?? []].flat();
+      const duplicate = (err: { code?: number; err?: { code?: number } }) =>
+        (err.code ?? err.err?.code) === 11000;
+      if (!(errors.length > 0 ? errors.every(duplicate) : code === 11000)) {
+        throw error;
+      }
+    }
+  }
+
+  async function getListingBlob(sha256: string): Promise<string | null> {
+    const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
+    const blob = await ListingBlob.findOne({ sha256 }).lean<Pick<IListingBlob, 'content'>>();
+    return blob?.content ?? null;
+  }
+
+  return {
+    getListingById,
+    syncListingVisibility,
+    lowerListingVisibility,
+    saveListingBlobs,
+    getListingBlob,
+  };
 }
 
 export type ListingMethods = ReturnType<typeof createListingMethods>;
