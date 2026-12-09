@@ -60,11 +60,15 @@ export function isChatTelemetryCandidate(method?: string, url?: string): boolean
     : isChatReplayRequest(method, url);
 }
 
-export const protectChatReplayTelemetry: RequestHandler = (req, _res, next) => {
-  if (!isChatReplayRequest(req.method, req.originalUrl)) return next();
+export function runWithReplayProtection<T>(run: () => T): T {
   const active = context.active();
   const scoped = allowsProtectedTrace() ? active : suppressTracing(trace.deleteSpan(active));
-  return withProtectedTelemetryScope({}, () => context.with(scoped, next));
+  return withProtectedTelemetryScope({}, () => context.with(scoped, run));
+}
+
+export const protectChatReplayTelemetry: RequestHandler = (req, _res, next) => {
+  if (!isChatReplayRequest(req.method, req.originalUrl)) return next();
+  return runWithReplayProtection(next);
 };
 
 /** Socket and transport callbacks can be invoked outside the registering request. */

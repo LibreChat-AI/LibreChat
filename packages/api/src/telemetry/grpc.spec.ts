@@ -6,6 +6,7 @@ import { fixedOccurrenceToken, logger, runAsSystem, tenantStorage } from '@libre
 import type { sendUnaryData, ServerUnaryCall, ServiceDefinition } from '@grpc/grpc-js';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { Redis } from 'ioredis';
 import {
   bindProtectedTelemetry,
   protectChatReplayTelemetry,
@@ -13,7 +14,9 @@ import {
 } from '../protection/telemetry';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { createFixedStreamHandler, FIXED_STREAM_HEADER } from '../schedules/stream';
+import { RedisEventTransport } from '../stream/implementations/RedisEventTransport';
 import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
+import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { createFixedPauseReferences } from '../schedules/reference';
 import { observeToolExecution } from './tools';
@@ -194,6 +197,45 @@ async function fixedReplay(): Promise<void> {
   expect(subscription.unsubscribe).toHaveBeenCalledTimes(1);
 }
 
+async function redisReplay(): Promise<void> {
+  const socket = Object.assign(new EventEmitter(), {
+    subscribe: async () => undefined,
+    unsubscribe: async () => undefined,
+  });
+  const transport = new RedisEventTransport(
+    createMockPublisher() as unknown as Redis,
+    socket as unknown as Redis,
+  );
+  try {
+    const protectedStream = 'protected-redis-gap';
+    const ordinaryStream = 'ordinary-redis-gap';
+    await Promise.all(
+      [protectedStream, ordinaryStream].map(async (stream) => {
+        let delivered!: () => void;
+        const received = new Promise<void>((resolve) => {
+          delivered = resolve;
+        });
+        const subscribe = () => transport.subscribe(stream, { onChunk: delivered });
+        if (stream === protectedStream) {
+          await replay('tenant-a', async () => {
+            await subscribe().ready;
+          });
+        } else {
+          await subscribe().ready;
+        }
+        socket.emit(
+          'message',
+          `stream:{${stream}}:events`,
+          JSON.stringify({ type: 'chunk', seq: 1, data: {} }),
+        );
+        await received;
+      }),
+    );
+  } finally {
+    transport.destroy();
+  }
+}
+
 function emitCanary(value: string): void {
   trace.getTracer('librechat.grpc.spec').startSpan(`${value}-span`).end();
   logger.child({ tenantId: 'tenant-b' }).error(`${value}-log`, {
@@ -338,6 +380,7 @@ describe('OTLP/gRPC export', () => {
       });
       socket.emit('close');
       await fixedReplay();
+      await redisReplay();
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -414,6 +457,7 @@ describe('OTLP/gRPC export', () => {
       'protected-reattach',
       'protected-replay-close',
       'protected-fixed-close',
+      'protected-redis-gap',
       'protected-prompts',
       'protected-agentInstructions',
       'protected-conversationStarters',
@@ -423,6 +467,7 @@ describe('OTLP/gRPC export', () => {
       expect(logs.includes(canary)).toBe(false);
       expect(spans.includes(canary)).toBe(false);
     }
+    expect(logs.includes('ordinary-redis-gap')).toBe(true);
     for (const canary of ['ordinary-b', 'recovered-a']) {
       expect(logs.includes(`${canary}-log`)).toBe(true);
       expect(spans.includes(`${canary}-span`)).toBe(true);
