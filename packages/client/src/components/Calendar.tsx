@@ -239,10 +239,12 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
     });
   };
 
-  const onKeyDown = (event: React.KeyboardEvent) => {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    /** Right to left, a week runs from the right, so the arrows follow what is seen. */
+    const sideways = getComputedStyle(event.currentTarget).direction === 'rtl' ? -1 : 1;
     const steps: Record<string, () => Date> = {
-      ArrowLeft: () => addDays(focused, -1),
-      ArrowRight: () => addDays(focused, 1),
+      ArrowLeft: () => addDays(focused, -sideways),
+      ArrowRight: () => addDays(focused, sideways),
       ArrowUp: () => addDays(focused, -7),
       ArrowDown: () => addDays(focused, 7),
       Home: () => addDays(focused, -((focused.getDay() - weekStart + 7) % 7)),

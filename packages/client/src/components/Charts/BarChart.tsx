@@ -77,9 +77,13 @@ export const BarChart: React.FC<BarChartProps> = ({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const last = count - 1;
+    const back = Math.max(0, (active ?? last + 1) - 1);
+    const forward = Math.min(last, (active ?? -1) + 1);
+    /** Right to left, the columns run from the right, so the arrows follow what is seen. */
+    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
     const moves: Record<string, number> = {
-      ArrowLeft: Math.max(0, (active ?? last + 1) - 1),
-      ArrowRight: Math.min(last, (active ?? -1) + 1),
+      ArrowLeft: rtl ? forward : back,
+      ArrowRight: rtl ? back : forward,
       Home: 0,
       End: last,
     };
