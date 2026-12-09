@@ -16,7 +16,6 @@ import type {
 import type { TMessageChatContext, TMessageProps } from '../../react/messages/types';
 import type { MessageCopy } from '../../react/messages/host';
 import type { TAskFunction } from '../../core';
-import { useCopyLifecycle } from '../../react/messages/copy';
 import { useMessagesHost } from '../../react/messages/host';
 import { useMessagePartsHost } from '../../react/host';
 
@@ -113,11 +112,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     regenerate(message, { addedConvo: getAddedConvo() });
   }, [chatContext, isCreatedByUser, message, regenerate, getAddedConvo]);
 
-  const { copyToClipboard: copy, canCopy } = messagesHost.useMessageCopy({
-    message,
-    searchResults,
-  });
-  const copyToClipboard = useCopyLifecycle(message, copy);
+  const { copyToClipboard, canCopy } = messagesHost.useMessageCopy({ message, searchResults });
 
   const getCanCopy = useCallback(() => canCopy, [canCopy]);
 

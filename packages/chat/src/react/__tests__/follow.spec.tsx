@@ -7,11 +7,9 @@ import { Constants, StepTypes, StepEvents, ContentTypes, QueryKeys } from 'libre
 import type { TMessage, ChatEvent } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatStream, ChatTransport, ChatStreamStatus } from '../../core';
-import type { ChatLifecycle } from '../../core/lifecycle';
 import type { FollowChatOptions } from '../follow';
 import { MAX_RETRIES, getReconnectDelay } from '../../core';
 import { ABSENT_RETRIES, useFollowChat } from '../follow';
-import { ChatLifecycleProvider } from '../lifecycle';
 
 type TestStream = ChatStream & { push(event: ChatEvent): void; closed: boolean };
 
@@ -148,15 +146,10 @@ const settle = () =>
     await new Promise((resolve) => setTimeout(resolve, 40));
   });
 
-const setup = (
-  initial: Partial<FollowChatOptions> & Pick<FollowChatOptions, 'transport'>,
-  lifecycle?: ChatLifecycle,
-) => {
+const setup = (initial: Partial<FollowChatOptions> & Pick<FollowChatOptions, 'transport'>) => {
   const queryClient = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <ChatLifecycleProvider value={lifecycle}>{children}</ChatLifecycleProvider>
-    </QueryClientProvider>
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
   const loadMessages = jest.fn(async () => [brief]);
   const view = renderHook((props: FollowChatOptions) => useFollowChat(props), {
@@ -169,8 +162,7 @@ const setup = (
 describe('useFollowChat', () => {
   it('shows the stored messages and opens no stream when nothing is running', async () => {
     const { transport } = createTransport(idle);
-    const onConversationOpened = jest.fn();
-    const { result, loadMessages, queryClient } = setup({ transport }, { onConversationOpened });
+    const { result, loadMessages, queryClient } = setup({ transport });
 
     expect(result.current.isLoading).toBe(true);
     await waitFor(() => expect(result.current.isLoading).toBe(false));
@@ -178,7 +170,6 @@ describe('useFollowChat', () => {
     expect(result.current.messages).toEqual([brief]);
     expect(result.current.status).toBe('ready');
     expect(loadMessages).toHaveBeenCalledTimes(1);
-    expect(onConversationOpened.mock.calls).toEqual([[{ conversationId: 'thread-1' }]]);
     expect(transport.reconnectToStream).not.toHaveBeenCalled();
     expect(queryClient.getQueryData([QueryKeys.messages, 'thread-1'])).toEqual([brief]);
   });

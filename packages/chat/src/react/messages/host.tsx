@@ -154,7 +154,7 @@ export type MessageCopyInput = {
 
 /** A row's copy action: `copyToClipboard` flips `setIsCopied` on while the copied state shows. */
 export type MessageCopy = {
-  copyToClipboard: (setIsCopied: Dispatch<SetStateAction<boolean>>) => boolean | void;
+  copyToClipboard: (setIsCopied: Dispatch<SetStateAction<boolean>>) => void;
   canCopy: boolean;
 };
 

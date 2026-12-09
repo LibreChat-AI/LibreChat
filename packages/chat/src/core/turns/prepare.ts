@@ -1,7 +1,6 @@
 import { createPayload } from 'librechat-data-provider';
 import type { TMessage, TSubmission, EventSubmission } from 'librechat-data-provider';
 import type { ChatPrepareRequest, ChatPreparedRequest } from '../chat';
-import type { ChatMessageSource } from '../lifecycle';
 import type { TResData } from './types';
 import {
   mergeErrorMessages,
@@ -20,7 +19,6 @@ import { resolveErrorTurn } from './errors';
  */
 export type SubmittedTurn = {
   submission: TSubmission;
-  source?: ChatMessageSource;
   messages: TMessage[];
 };
 
@@ -31,7 +29,7 @@ export type SubmittedTurnRequest = Pick<ChatPrepareRequest, 'trigger' | 'input' 
  * Which of a `Chat`'s three requests a built turn is. A continuation and a regeneration name
  * the reply they produce; a submitted message carries its text and the parent it answers.
  */
-export function describeSubmittedTurn({ submission, source }: SubmittedTurn): SubmittedTurnRequest {
+export function describeSubmittedTurn({ submission }: SubmittedTurn): SubmittedTurnRequest {
   const { userMessage, initialResponse } = submission;
   if (submission.isContinued === true) {
     return { trigger: 'continue-message', messageId: initialResponse?.messageId };
@@ -43,7 +41,6 @@ export function describeSubmittedTurn({ submission, source }: SubmittedTurn): Su
     trigger: 'submit-message',
     input: {
       parts: [{ type: 'text', text: userMessage.text ?? '' }],
-      ...(source != null && { source }),
       metadata: { parentMessageId: userMessage.parentMessageId ?? undefined },
     },
   };

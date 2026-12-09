@@ -5,7 +5,6 @@ import type { TMessage, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { MarkdownVariant } from '../../react/messages/host';
 import { MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
-import { useCopyLifecycle } from '../../react/messages/copy';
 
 type THoverButtons = {
   message: TMessage;
@@ -24,8 +23,7 @@ export default function MinimalHoverButtons({
   const localize = useLocalize();
   const { useMessageCopy } = useMessagesHost();
   const [isCopied, setIsCopied] = useState(false);
-  const { copyToClipboard: copy, canCopy } = useMessageCopy({ message, searchResults, variant });
-  const copyToClipboard = useCopyLifecycle(message, copy);
+  const { copyToClipboard, canCopy } = useMessageCopy({ message, searchResults, variant });
 
   return (
     <div className="text-text-tertiary visible mt-1 flex justify-center gap-1 self-end lg:justify-start">

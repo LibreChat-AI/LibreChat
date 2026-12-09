@@ -1,14 +1,14 @@
 import { createChatBackend } from '@librechat/chat';
+import type { TMessage } from '@librechat/chat';
 import { EModelEndpoint } from '@librechat/chat/host';
 
 const chatId = 'fixture-chat';
 const endpoint = EModelEndpoint.agents;
 
-export async function cycle(): Promise<string> {
+export async function cycle(): Promise<Pick<TMessage, 'messageId' | 'conversationId' | 'content'>> {
   const transport = createChatBackend({
     baseUrl: `${window.location.origin}/deployment/`,
     headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
-    extendPayload: () => ({ context: { source: 'fixture' }, text: 'must not override' }),
   });
   const [history, agents, messages, models] = await Promise.all([
     transport.listConversations(),
@@ -61,5 +61,13 @@ export async function cycle(): Promise<string> {
   resumed.close();
   if (final.value?.type !== 'final' || final.value.data.terminalStatus !== 'aborted')
     throw new Error('Abort frame missing');
-  return 'started, streamed, resumed, aborted';
+  const { responseMessage } = final.value.data;
+  if (!responseMessage?.messageId || !responseMessage.conversationId || !responseMessage.content) {
+    throw new Error('Backend reply missing');
+  }
+  return {
+    messageId: responseMessage.messageId,
+    conversationId: responseMessage.conversationId,
+    content: responseMessage.content,
+  };
 }

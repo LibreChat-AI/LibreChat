@@ -79,4 +79,6 @@ test('packed transport starts, streams, replays, and aborts with authentication'
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await page.getByRole('button', { name: 'Run protocol' }).click();
   await expect(page.locator('#protocol')).toHaveText('started, streamed, resumed, aborted');
+  await expect(page.getByText('Backend reply')).toBeVisible();
+  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
 });

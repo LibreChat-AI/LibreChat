@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
@@ -11,30 +11,14 @@ import fr from '@librechat/chat/locales/fr.json' with { type: 'json' };
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
-import type { ChatLifecycle } from '../../core/lifecycle';
-import type { ChatRenderers } from './renderers';
-import { ChatLifecycleProvider } from '../../react/lifecycle';
-import { MessagePartsHostProvider } from '../../react/host';
-import { createRendererHost } from './renderers';
 
 export type ChatRootProps = {
   children: ReactNode;
-  lifecycle?: ChatLifecycle;
-  /** An optional React Query v4 client. Otherwise this root owns a private cache. */
-  queryClient?: QueryClient;
-  /** Cards rendered for server tool results and recognized UI resources. */
-  renderers?: ChatRenderers;
   theme?: { mode?: 'light' | 'dark' | 'system'; definition?: ThemeDefinition };
 };
 
 /** Owns the state, translations, drag surface and portals of one embedded chat. */
-export function ChatRoot({
-  children,
-  theme,
-  queryClient,
-  renderers,
-  lifecycle,
-}: ChatRootProps): ReactElement {
+export function ChatRoot({ children, theme }: ChatRootProps): ReactElement {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [resources] = useState(() => {
     const i18n = createInstance();
@@ -49,14 +33,7 @@ export function ChatRoot({
   return (
     <div ref={setRoot} className="librechat bg-surface-primary font-sans">
       {root && (
-        <Scope
-          root={root}
-          resources={resources}
-          theme={theme}
-          queryClient={queryClient}
-          lifecycle={lifecycle}
-          renderers={renderers}
-        >
+        <Scope root={root} resources={resources} theme={theme}>
           {children}
         </Scope>
       )}
@@ -67,9 +44,6 @@ export function ChatRoot({
 function Scope({
   root,
   resources,
-  queryClient,
-  lifecycle,
-  renderers,
   theme,
   children,
 }: ChatRootProps & {
@@ -85,10 +59,9 @@ function Scope({
       rootElement: root,
     }),
   );
-  const host = useMemo(() => renderers && createRendererHost(renderers), [renderers]);
   return (
     <Provider store={resources.store}>
-      <QueryClientProvider client={queryClient ?? resources.query}>
+      <QueryClientProvider client={resources.query}>
         <DndProvider manager={manager}>
           <I18nextProvider i18n={resources.i18n}>
             <ThemeProvider
@@ -96,15 +69,7 @@ function Scope({
               initialTheme={theme?.mode}
               themeDefinition={theme?.definition}
             >
-              <PortalProvider container={root}>
-                <ChatLifecycleProvider value={lifecycle}>
-                  {host ? (
-                    <MessagePartsHostProvider host={host}>{children}</MessagePartsHostProvider>
-                  ) : (
-                    children
-                  )}
-                </ChatLifecycleProvider>
-              </PortalProvider>
+              <PortalProvider container={root}>{children}</PortalProvider>
             </ThemeProvider>
           </I18nextProvider>
         </DndProvider>

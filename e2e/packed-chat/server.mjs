@@ -50,12 +50,9 @@ async function handle(req, res, next) {
   }
   if (req.method === 'POST' && url.pathname === `${base}/agents`) {
     const payload = await body(req);
-    if (
-      payload.text !== 'Hello' ||
-      payload.conversationId !== id ||
-      payload.context?.source !== 'fixture'
-    )
+    if (payload.text !== 'Hello' || payload.conversationId !== id || 'context' in payload) {
       return json(res, 400, {});
+    }
     active = true;
     statusRead = false;
     streamed = false;
@@ -72,7 +69,28 @@ async function handle(req, res, next) {
       return json(res, 400, {});
     }
     active = false;
-    send(resumed, { final: true, terminalStatus: 'aborted' });
+    send(resumed, {
+      final: true,
+      terminalStatus: 'aborted',
+      responseMessage: {
+        messageId: 'fixture-reply',
+        conversationId: id,
+        isCreatedByUser: false,
+        content: [
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'lookup-1',
+              name: 'lookup_records',
+              args: '{}',
+              output: 'Found 3 records',
+              runStepStatus: 'completed',
+            },
+          },
+          { type: 'text', text: '**Backend reply**' },
+        ],
+      },
+    });
     resumed.end();
     return json(res, 200, { success: true });
   }

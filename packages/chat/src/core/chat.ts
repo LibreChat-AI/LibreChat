@@ -25,7 +25,6 @@ import type {
   ChatResumeSelection,
   ChatTransportError,
 } from './types';
-import type { ChatLifecycle, ChatMessageSource } from './lifecycle';
 import { isRetryableNetworkError } from './resumable/start';
 import { SerialJobExecutor } from './executor';
 import { markApproval } from './pending';
@@ -52,7 +51,6 @@ export interface ChatState {
  */
 export type SendMessageInput = {
   parts: UITextPart[];
-  source?: ChatMessageSource;
   metadata?: Partial<Pick<UIMessageMetadata, 'parentMessageId'>>;
 };
 
@@ -143,7 +141,6 @@ export type ChatInit = {
   /** The conversation id, or `new` before the server created one. */
   id: string;
   state: ChatState;
-  lifecycle?: ChatLifecycle;
   transport: ChatTransport;
   /**
    * Builds the request body, and the optimistic messages, for a turn. AI SDK:
@@ -1115,20 +1112,6 @@ export class Chat {
    * chat holds no frame-backed identity for the generation.
    */
   async stop(): Promise<ChatStopResult> {
-    const result = await this.stopActive();
-    if (result.status !== 'idle') {
-      this.callHost(this.init.lifecycle?.onStop, {
-        conversationId:
-          result.status === 'stopped'
-            ? (result.conversationId ?? this.conversation)
-            : this.conversation,
-        outcome: result.status,
-      });
-    }
-    return result;
-  }
-
-  private async stopActive(): Promise<ChatStopResult> {
     if (this.disposed) {
       /** A disposed chat leaves the server's generation running, as dispose does. */
       return { status: 'idle' };
@@ -1983,27 +1966,17 @@ export class Chat {
       active.sent = true;
       active.sentUnder = this.conversation;
       this.latestStart = active;
-      const sending = this.init.transport.sendMessages({
-        ...options,
-        trigger: request.trigger,
-        chatId: this.conversation,
-        messageId: request.messageId,
-        payload: prepared.payload,
-        abortSignal: signal,
-      });
-      if (request.trigger === 'submit-message') {
-        this.callHost(this.init.lifecycle?.onSubmit, {
-          conversationId: active.sentUnder,
-          source: request.input?.source ?? 'programmatic',
-        });
-      } else if (request.trigger === 'regenerate-message') {
-        this.callHost(this.init.lifecycle?.onRegenerate, {
-          conversationId: active.sentUnder,
+      const result = await openUntilAborted(
+        this.init.transport.sendMessages({
+          ...options,
+          trigger: request.trigger,
+          chatId: this.conversation,
           messageId: request.messageId,
-        });
-      }
-      const result = await openUntilAborted(sending, signal, (sent) =>
-        this.dropLateStart(active, sent),
+          payload: prepared.payload,
+          abortSignal: signal,
+        }),
+        signal,
+        (sent) => this.dropLateStart(active, sent),
       );
       if (signal.aborted) {
         this.dropLateStart(active, result);
@@ -2616,7 +2589,6 @@ export class Chat {
       this.conversation === Constants.NEW_CONVO
     ) {
       this.conversation = conversationId;
-      this.callHost(this.init.lifecycle?.onConversationCreated, { conversationId });
     }
   }
 
@@ -2663,12 +2635,6 @@ export class Chat {
     if (outcome.kind === 'error') {
       this.callHost(this.init.onError, outcome.error);
     }
-    this.callHost(this.init.lifecycle?.onReplySettled, {
-      conversationId: reportedConversation ?? this.conversation,
-      messageId: message?.messageId,
-      outcome:
-        outcome.kind === 'complete' ? 'success' : outcome.kind === 'abort' ? 'aborted' : 'error',
-    });
     this.callHost(this.init.onFinish, {
       message,
       messages,

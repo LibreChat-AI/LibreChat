@@ -508,12 +508,12 @@ import '@librechat/chat/standalone.css';
 
 ### Supported public API
 
-| Entry                            | Supported exports                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------ |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                   |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatRenderers`, `ChatToolCardProps`, `ChatResourceCardProps` |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                        |
+| Entry                            | Supported exports                                        |
+| -------------------------------- | -------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions` |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`                              |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                              |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                      |
 
 Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
 and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
@@ -528,31 +528,10 @@ after installing the candidate over the previous published `next`, when one exis
 
 Server compatibility is based on capabilities, not the server's version label. No other server
 release or protocol version has been certified. The fixture uses a mock server, not a live release.
-The adapter reads `/api/convos`, `/api/messages/:id`, and `/api/agents`, and uses `/api/agents/chat`
+The adapter reads `/api/convos`, `/api/messages/:id`, `/api/agents`, and `/api/models`, and uses `/api/agents/chat`
 for generation start, SSE, status, resume, and abort. Pass the server URL, including any deployment
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
 another origin must allow these requests and headers from the host origin.
-
-### Host integration
-
-- `headers` runs on every request, including stream attachments and retries. Return the current
-  bearer token and any additional headers the server accepts.
-- `extendPayload` adds JSON fields to each generation start. Existing send fields win, and retries
-  reuse the same body. It does not extend status, abort, or history requests.
-- `ChatRoot.renderers` accepts React components keyed by exact tool name or recognized UI-resource
-  URI. Registrations are local to that root. They render backend data and do not execute tools.
-- `ChatRoot.theme` maps the host's appearance to LibreChat theme roles. `ChatRoot.queryClient`
-  optionally accepts a React Query v4 client; otherwise the root uses a private cache.
-
-- `ChatRoot.lifecycle` observes submit source, reply settlement, successful copy, regenerate, stop,
-  and conversation open or creation. Callbacks receive identifiers and outcomes, not credentials,
-  message text, or analytics configuration.
-
-Browser tools currently use LibreChat's Responses API: declare a client function, wait for a
-server-returned call, and submit `function_call_output` tied to the prior response and call IDs.
-The chat generation protocol has no browser-tool pause yet. Its equivalent needs a distinct,
-server-declared pause and an authenticated result submission bound to the pending generation and
-call. A custom renderer alone does not authorize browser execution.
 
 ### Full chat migration
 
@@ -567,5 +546,6 @@ call. A custom renderer alone does not authorize browser execution.
   file previews, tool-result hydration, approvals and supported result cards. Use the same event
   applier in both surfaces. The host does not register or run tools.
 
-The full embed will use these host integration points. The low-level components above are not
-a substitute for that surface.
+The full embed will take only a backend URL, a request header hook, and theme mapping. Tool
+calls, results, and UI resources come from the backend and use the same package renderers as
+LibreChat. The low-level components above are not a substitute for that full surface.

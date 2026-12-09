@@ -2,6 +2,7 @@ import { StrictMode, useState } from 'react';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { styled } from 'styled-components';
+import { ContentParts } from '@librechat/chat/components';
 import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
@@ -34,6 +35,7 @@ function Controls() {
   const { resolvedMode, setTheme } = useTheme();
   const [content, setContent] = useState(initial.content);
   const [status, setStatus] = useState('');
+  const [reply, setReply] = useState<Awaited<ReturnType<typeof cycle>>>();
   const [menu, setMenu] = useState(false);
   return (
     <>
@@ -46,11 +48,28 @@ function Controls() {
       </button>
       <button onClick={() => setContent((text) => text + '\n\n$x^2$')}>Add math</button>
       <button
-        onClick={() => void cycle().then(setStatus, (error: Error) => setStatus(error.message))}
+        onClick={() =>
+          void cycle().then(
+            (reply) => {
+              setReply(reply);
+              setStatus('started, streamed, resumed, aborted');
+            },
+            (error: Error) => setStatus(error.message),
+          )
+        }
       >
         Run protocol
       </button>
       <output id="protocol">{status}</output>
+      {reply && (
+        <ContentParts
+          {...reply}
+          isCreatedByUser={false}
+          showThinking={false}
+          isLast
+          isSubmitting={false}
+        />
+      )}
       <DropdownPopup
         menuId="fixture-menu"
         isOpen={menu}
