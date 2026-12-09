@@ -31,6 +31,12 @@ export interface RangeCalendarProps {
 const dayMs = 24 * 60 * 60 * 1000;
 
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+/** The same day a number of months away, held to that month's last day: January 31 goes to the
+ *  end of February, not into March. */
+const inMonth = (date: Date, months: number) => {
+  const last = new Date(date.getFullYear(), date.getMonth() + months + 1, 0).getDate();
+  return new Date(date.getFullYear(), date.getMonth() + months, Math.min(date.getDate(), last));
+};
 const addDays = (date: Date, days: number) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 const addMonths = (date: Date, months: number) =>
@@ -215,8 +221,8 @@ export const RangeCalendar: React.FC<RangeCalendarProps> = ({
       ArrowDown: () => addDays(focused, 7),
       Home: () => addDays(focused, -((focused.getDay() - weekStart + 7) % 7)),
       End: () => addDays(focused, 6 - ((focused.getDay() - weekStart + 7) % 7)),
-      PageUp: () => new Date(focused.getFullYear(), focused.getMonth() - 1, focused.getDate()),
-      PageDown: () => new Date(focused.getFullYear(), focused.getMonth() + 1, focused.getDate()),
+      PageUp: () => inMonth(focused, -1),
+      PageDown: () => inMonth(focused, 1),
     };
     const step = steps[event.key];
     if (!step) {
