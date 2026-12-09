@@ -88,9 +88,16 @@ test('uses a bundled deployment theme and its packaged font', async ({ page }) =
   page.on('response', (response) => {
     if (response.request().resourceType() === 'font' && response.ok()) fonts.push(response.url());
   });
+  const config = page.waitForResponse(
+    (response) => new URL(response.url()).pathname.endsWith('/api/config'),
+    { timeout: 8000 },
+  );
   await page.goto('/?theme=bundled');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   const scope = page.locator('.librechat');
+  const response = await config;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({ interface: { theme: 'clickhouse' } });
   await expect(scope).toHaveAttribute('data-theme', 'clickhouse');
   await expect(page.getByTestId('theme-font')).toHaveCSS('font-family', /Inconsolata/);
   await expect.poll(() => fonts.some((url) => /inconsolata/i.test(url))).toBe(true);

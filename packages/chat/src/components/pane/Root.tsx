@@ -1,14 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { createDragDropManager } from 'dnd-core';
-import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import en from '@librechat/chat/locales/en.json' with { type: 'json' };
 import fr from '@librechat/chat/locales/fr.json' with { type: 'json' };
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librechat/client';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
@@ -78,8 +77,6 @@ function Scope({
   );
 }
 
-let startupId = 0;
-
 function DeploymentTheme({
   root,
   theme,
@@ -87,16 +84,25 @@ function DeploymentTheme({
   children,
 }: ChatRootProps & { root: HTMLElement }): ReactElement {
   const override = useMemo(() => resolveDeploymentTheme(theme), [theme]);
-  const key = useMemo(() => ({ id: ++startupId }), [backend]);
-  const { data } = useQuery({
-    queryKey: [QueryKeys.startupConfig, key.id],
-    queryFn: ({ signal }) => backend?.getStartupConfig(signal),
-    enabled: backend != null && override == null,
-    retry: false,
-  });
-  const deployment = useMemo(() => resolveDeploymentTheme(data?.interface?.theme), [data]);
+  const [loaded, setLoaded] = useState<{ backend: typeof backend; definition?: ThemeDefinition }>();
+  useEffect(() => {
+    if (!backend || override) return;
+    const controller = new AbortController();
+    void backend.getStartupConfig(controller.signal).then(
+      (config) => {
+        if (!controller.signal.aborted) {
+          setLoaded({ backend, definition: resolveDeploymentTheme(config?.interface?.theme) });
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) setLoaded({ backend });
+      },
+    );
+    return () => controller.abort();
+  }, [backend, override]);
+  const definition = override ?? (loaded?.backend === backend ? loaded?.definition : undefined);
   return (
-    <ThemeProvider target={root} themeDefinition={override ?? deployment}>
+    <ThemeProvider target={root} themeDefinition={definition}>
       {children}
     </ThemeProvider>
   );
