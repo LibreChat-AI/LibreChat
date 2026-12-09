@@ -40,6 +40,43 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     await server?.stop();
   });
 
+  it('deletes the original before sending a private access-change notice', async () => {
+    request
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(await worker()({ ...call('changed'), revokePublic: true })).toEqual({ state: 'ok' });
+    expect(request.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['https://discord.com/api/v10/webhooks/123/changed/messages/@original', 'DELETE'],
+      ['https://discord.com/api/v10/webhooks/123/changed', 'POST'],
+    ]);
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+      flags: 64,
+      content: 'This answer could not be delivered because access changed.',
+      allowed_mentions: { parse: [] },
+    });
+  });
+  it('skips the followup after an unconfirmed deletion or token expiry', async () => {
+    request.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    expect(await worker()({ ...call('lost'), revokePublic: true })).toEqual({ state: 'discard' });
+    expect(await worker()({ ...call('expired', 0), revokePublic: true })).toEqual({
+      state: 'discard',
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it('edits the original with a text attachment and suppresses mentions', async () => {
+    request.mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(
+      await worker()({ ...call('long'), reply: { content: 'Preview', attachment: 'Full text' } }),
+    ).toEqual({ state: 'ok' });
+    const form = request.mock.calls[0][1]?.body;
+    expect(form).toBeInstanceOf(FormData);
+    if (!(form instanceof FormData)) throw new Error('Expected multipart body');
+    expect(JSON.parse(String(form.get('payload_json'))).allowed_mentions.parse).toEqual([]);
+    const file = form.get('files[0]');
+    expect(file).toBeInstanceOf(Blob);
+    if (!(file instanceof Blob)) throw new Error('Expected answer attachment');
+    expect(await file.text()).toBe('Full text');
+  });
   it('backs off one token on a shared 429 and sends other private replies without mentions', async () => {
     const run = worker();
     request.mockResolvedValueOnce(

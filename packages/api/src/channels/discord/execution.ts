@@ -16,9 +16,10 @@ import type {
   createDiscordManagementRuntime,
   createDiscordManagementSettingsReader,
 } from './runtime';
+import { createDiscordAskOwner, createDiscordCommandAuthority } from './commandAuthority';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createDiscordCommandService, discordConsentKey } from './commands';
-import { createDiscordCommandAuthority } from './commandAuthority';
+import { createDiscordAskGeneration } from './generation';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
@@ -64,6 +65,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
+      generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
       logger: { warn: (message: string, metadata?: Record<string, string>) => void };
     },
@@ -81,6 +83,28 @@ export function createDiscordExecutionRuntime(
   const work = createDiscordCommandWorker({
     effects: deps.effects(async () => (await settings()).discord?.inbox ?? {}),
     webhook,
+    ...(deps.generation && {
+      ask: {
+        generation: createDiscordAskGeneration(deps.generation),
+        timing: async () => {
+          const policy = (await settings()).discord;
+          if (!policy?.enabled) throw new Error('Discord disabled');
+          return {
+            workerPollMs: policy.ingress.workerPollMs,
+            requestTimeoutMs: policy.requestTimeoutMs,
+          };
+        },
+        authorize: createDiscordAskOwner({ ...deps, canUse }),
+        key: () => {
+          const secret = deps.credentialKey();
+          if (!secret || !/^[a-f0-9]{64}$/i.test(secret))
+            throw new Error('Discord ask key unavailable');
+          return discordConsentKey(secret);
+        },
+        canUse,
+        webBase: deps.webBase ?? '',
+      },
+    }),
     execute: (event, fence) => {
       const key = deps.credentialKey();
       if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');

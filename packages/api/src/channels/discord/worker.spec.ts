@@ -9,6 +9,7 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
 
@@ -35,8 +36,24 @@ describe.each(['standalone', 'replica set'])(
       if (value.command === 'confirm') linked = true;
       return { content: linked ? 'Linked' : 'Not linked' };
     });
+    const owner = { userId: 'owner', revision: randomUUID(), agentId: 'agent' };
+    const receipt = {
+      conversationId: randomUUID(),
+      streamId: 'stream',
+      generationCreatedAt: 4,
+      agentId: 'agent',
+    };
+    const ask = {
+      generation: { start: jest.fn(), answer: jest.fn(), stop: jest.fn() },
+      authorize: jest.fn(),
+      canUse: jest.fn(),
+      key: () => Buffer.alloc(32, 1),
+      webBase: 'https://chat.test',
+      timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
+    };
     const work = createDiscordCommandWorker({
       effects,
+      ask,
       execute,
       dropped,
       encrypt: encryptCredential,
@@ -62,11 +79,21 @@ describe.each(['standalone', 'replica set'])(
     };
     const submit = async (
       eventId: string,
-      command: 'status' | 'confirm',
+      command: 'status' | 'confirm' | 'ask',
       now = new Date(),
       ttl = 60000,
+      visible = true,
     ) => {
-      const event = { ...shape, command, eventId, token: 'private-' + eventId };
+      const event = {
+        ...shape,
+        command,
+        eventId,
+        token: 'private-' + eventId,
+        ...(command === 'ask' && {
+          ask: { prompt: 'question', public: visible },
+          ...(visible && { askOwner: owner }),
+        }),
+      };
       const payload = await encryptCredential(JSON.stringify(event));
       return scoped(() =>
         inbox.submit(
@@ -78,8 +105,9 @@ describe.each(['standalone', 'replica set'])(
               channelId: shape.channelId,
             },
             eventId,
-            confirmation: command === 'confirm',
+            confirmation: command === 'confirm' || command === 'ask',
             awaitFlush: true,
+            publicReply: command === 'ask' && visible,
             bodyHash: 'ab'.repeat(32),
             encryptedPayload: payload,
             expiresAt: new Date(+now + ttl),
@@ -99,12 +127,133 @@ describe.each(['standalone', 'replica set'])(
       await db.models.DiscordInbox.collection.deleteMany({});
       request.mockReset();
       execute.mockClear();
+      ask.generation.answer.mockClear();
       dropped.mockClear();
       linked = false;
     });
     afterAll(async () => {
       await db.disconnect();
       await mongo?.stop();
+    });
+
+    it.each([false, true])(
+      'prevents billable work when the original ACK never landed (public %s)',
+      async (visible) => {
+        ask.generation.start.mockClear();
+        ask.authorize.mockResolvedValue(owner);
+        await submit('48', 'ask', new Date(Date.now() - 3500), 60000, visible);
+        request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+        await work();
+        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+        expect(ask.generation.start).not.toHaveBeenCalled();
+        expect(dropped).toHaveBeenCalledTimes(1);
+      },
+    );
+    it('runs a private fallback with worker authorization and preserves its owner for delivery', async () => {
+      ask.authorize.mockResolvedValue(owner);
+      ask.generation.start.mockResolvedValue(receipt);
+      ask.generation.answer.mockResolvedValue({ content: 'Private answer' });
+      await submit('47', 'ask', new Date(), 60000, false);
+      await scoped(() => mark(applicationId, '47'));
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(ask.generation.start).toHaveBeenCalledWith(
+        expect.objectContaining({ ask: { prompt: 'question', public: false }, askOwner: owner }),
+        owner.agentId,
+        expect.any(Buffer),
+      );
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
+    });
+
+    it('persists a replaced generation receipt and hands off with the conversation link', async () => {
+      const replacedReceipt = {
+        conversationId: receipt.conversationId,
+        agentId: owner.agentId,
+        replaced: true as const,
+      };
+      const expectedLink =
+        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+      ask.authorize.mockResolvedValue(owner);
+      ask.generation.start.mockResolvedValue(replacedReceipt);
+      ask.generation.answer.mockResolvedValue({ content: expectedLink });
+      await submit('49', 'ask', new Date(), 60000, true);
+      await scoped(() => mark(applicationId, '49'));
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(ask.generation.answer).toHaveBeenCalledWith(
+        replacedReceipt,
+        owner.userId,
+        'https://chat.test',
+        false,
+        undefined,
+      );
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
+      expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(expectedLink);
+    });
+
+    it.each(['consent', 'binding', 'agent access'])(
+      'withdraws a public deferred response after %s changes',
+      async (reason) => {
+        ask.generation.start.mockResolvedValue(receipt);
+        ask.generation.stop.mockClear();
+        ask.authorize.mockResolvedValueOnce(owner).mockResolvedValue(null);
+        ask.canUse.mockResolvedValue(reason !== 'agent access');
+        request.mockResolvedValueOnce(Response.json({ id: '55' }));
+        await submit('35', 'ask');
+        await scoped(() => mark(applicationId, '35'));
+        expect(await work()).toBe(true);
+        request
+          .mockResolvedValueOnce(new Response(null, { status: 204 }))
+          .mockResolvedValueOnce(Response.json({ id: '55' }));
+        expect(await work()).toBe(true);
+        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+          'GET',
+          'DELETE',
+          'POST',
+        ]);
+        expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({ flags: 64 });
+        expect(ask.generation.stop).toHaveBeenCalledTimes(reason === 'agent access' ? 1 : 0);
+        expect(ask.generation.answer).not.toHaveBeenCalled();
+      },
+    );
+
+    it('delivers a safe failure once when generation admission is permanently rejected', async () => {
+      ask.generation.start.mockRejectedValueOnce(
+        new AgentTriggerExecutionError('private reason', {
+          mode: 'fire',
+          certainty: 'definite',
+          retryable: false,
+        }),
+      );
+      ask.authorize.mockResolvedValue(owner);
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await submit('37', 'ask');
+      await scoped(() => mark(applicationId, '37'));
+      await work();
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(request.mock.calls[1][1]?.method).toBe('PATCH');
+      expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
+        'The agent could not start this answer.',
+      );
+    });
+
+    it('does not count normal generation polls as failed webhook deliveries', async () => {
+      ask.generation.start.mockResolvedValue(receipt);
+      ask.generation.answer.mockResolvedValue(null);
+      ask.authorize.mockResolvedValue(owner);
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await submit('36', 'ask');
+      await scoped(() => mark(applicationId, '36'));
+      await work();
+      await work();
+      const saved = await db.models.DiscordInbox.collection.findOne({ eventId: '36' });
+      expect(saved?.availableAt).toBeInstanceOf(Date);
+      expect(saved?.attempts ?? 0).toBe(0);
     });
 
     it('lets a later status observe a confirmed effect while its private delivery backs off', async () => {

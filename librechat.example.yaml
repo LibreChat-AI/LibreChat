@@ -975,6 +975,12 @@ endpoints:
   #   # (optional) Assistant Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   capabilities: ["code_interpreter", "retrieval", "actions", "tools", "image_vision"]
   # agents:
+  #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
+  #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
+  #   channels:
+  #     enabled: false
+  #     discord:
+  #       enabled: false
   #   # Optional primary-model execution for remote SDK agents. Budgets are per process.
   #   # Restart to change budgets; workers must support builderModel: 1.
   #   # Initial protected-chat admission also requires modelAdmission: 1 on workers.
