@@ -65,7 +65,7 @@ func newGatewayMetrics() *gatewayMetrics {
 		traceExports: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "langfuse_fanout_trace_exports_total",
 			Help: "Total trace export attempts through the Langfuse fanout gateway.",
-		}, []string{"destination", "result", "tenant_id"}),
+		}, []string{"destination", "result", "librechat_tenant_id"}),
 		mediaDivergence: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "langfuse_fanout_media_divergence_total",
 			Help: "Media fanout upstream response divergence by kind. Values are counts only; no media IDs or URLs are exposed.",

@@ -1095,7 +1095,7 @@ func TestTraceProxyRecordsPrometheusMetrics(t *testing.T) {
 	}
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",result="success",tenant_id="tenant-123"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",librechat_tenant_id="tenant-123",result="success"} 1`) {
 		t.Fatalf("missing trace export metric:\n%s", metrics)
 	}
 	if !strings.Contains(metrics, `langfuse_fanout_upstream_requests_total{destination="collector",operation="trace_collector",status_class="2xx"} 1`) {
@@ -1126,7 +1126,7 @@ func TestTraceProxyBoundsTenantMetricLabels(t *testing.T) {
 		labels := make(map[string]struct{}, len(family.Metric))
 		for _, metric := range family.Metric {
 			for _, label := range metric.Label {
-				if label.GetName() == "tenant_id" {
+				if label.GetName() == "librechat_tenant_id" {
 					labels[label.GetValue()] = struct{}{}
 				}
 			}
@@ -1148,7 +1148,7 @@ func TestTraceProxyBoundsUnknownDestinationLabel(t *testing.T) {
 	gw.recordTraceExport(route{destination: "attacker-controlled"}, "error", "tenant-123")
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="central",result="error",tenant_id="tenant-123"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="central",librechat_tenant_id="tenant-123",result="error"} 1`) {
 		t.Fatalf("missing bounded trace destination metric:\n%s", metrics)
 	}
 }
@@ -1213,7 +1213,7 @@ func TestMalformedTenantTraceRecordsErrorMetric(t *testing.T) {
 	}
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",result="error",tenant_id="<unknown>"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",librechat_tenant_id="<unknown>",result="error"} 1`) {
 		t.Fatalf("missing invalid trace export metric:\n%s", metrics)
 	}
 }
