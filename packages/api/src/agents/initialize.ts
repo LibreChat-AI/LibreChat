@@ -1518,7 +1518,17 @@ export async function initializeAgent(
    * tool loading, then reuse the results below when expanding allowed tools.
    */
   const hasSkillAccess = (accessibleSkillIds?.length ?? 0) > 0;
-  const skillAuthoringAvailable = skillsGranted && params.skillAuthoringAvailable === true;
+  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
+  const temporaryTurn = isTemporaryTurn(
+    params.req ?? {
+      body: runtime.requestBody,
+      config: runtime.appConfig,
+      resolvedConversation: runtime.resolvedConversation,
+    },
+  );
+  /** A temporary turn is offered no skill authoring, as it is offered no memory tools. */
+  const skillAuthoringAvailable =
+    skillsGranted && params.skillAuthoringAvailable === true && !temporaryTurn;
   let manualSkillPrimes: ResolvedManualSkill[] | undefined;
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
@@ -2659,14 +2669,6 @@ export async function initializeAgent(
    * A temporary turn never changes stored memories, so it registers neither tool.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
-  const temporaryTurn = isTemporaryTurn(
-    params.req ?? {
-      body: runtime.requestBody,
-      config: runtime.appConfig,
-      resolvedConversation: runtime.resolvedConversation,
-    },
-  );
   const inlineMemoryRegistered =
     params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {
