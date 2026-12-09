@@ -4,6 +4,7 @@ import type { SearchTokenField } from '~/utils/search';
 import {
   searchTokenIndexes,
   computeSearchTokenSet,
+  buildSearchTokenFilter,
   USER_SEARCH_TOKEN_FIELDS,
   GROUP_SEARCH_TOKEN_FIELDS,
 } from '~/utils/search';
@@ -13,6 +14,8 @@ import logger from '~/config/winston';
 const DEFAULT_BATCH_SIZE = 500;
 /** Upper bound on the startup probe, in case it runs before the token indexes exist. */
 const STARTUP_PROBE_MAX_TIME_MS = 5_000;
+/** A one-word query: the startup check plans the filter people search builds for it. */
+const PLAN_PROBE_QUERY = 'a';
 
 const SEARCH_TOKEN_COLLECTIONS: ReadonlyArray<{
   name: string;
@@ -21,6 +24,17 @@ const SEARCH_TOKEN_COLLECTIONS: ReadonlyArray<{
   { name: 'users', fields: USER_SEARCH_TOKEN_FIELDS },
   { name: 'groups', fields: GROUP_SEARCH_TOKEN_FIELDS },
 ];
+
+/** What the startup check found for one collection. */
+interface SearchTokenCheck {
+  name: string;
+  /** Documents lack tokens, or the token indexes are missing. */
+  pending: boolean;
+  /** The server plans people search as a collection scan although the indexes exist. */
+  scanned?: boolean;
+  /** Amazon DocumentDB reports its query planner version in explain output. */
+  version?: unknown;
+}
 
 export interface SearchTokenBackfillResult {
   /** Documents whose token fields are missing or no longer match their source, per collection. */
@@ -32,6 +46,16 @@ export interface SearchTokenBackfillResult {
 /** Index-bound: each branch seeks one token index on its missing-key bounds. */
 function missingTokens(fields: readonly SearchTokenField[]): Document {
   return { $or: fields.map((field) => ({ [field.tokens]: { $exists: false } })) };
+}
+
+/** Whether any stage of an explain plan reads the whole collection. */
+function scans(plan: unknown): boolean {
+  if (plan == null || typeof plan !== 'object') {
+    return false;
+  }
+  return Object.entries(plan).some(
+    ([key, value]) => (key === 'stage' && value === 'COLLSCAN') || scans(value),
+  );
 }
 
 function sameTokens(stored: unknown, expected: string[]): boolean {
@@ -135,11 +159,17 @@ export async function backfillSearchTokens(
  *
  * The indexes are checked first, so the probe for a token-less document only
  * runs once they exist and it can seek them; `maxTimeMS` bounds it regardless.
+ *
+ * Once they exist, it also asks the server to plan (not run) the filter people
+ * search builds, and warns when that plan still scans the collection. Amazon
+ * DocumentDB's query planner v1 uses an index for `$regex` only through
+ * `hint()`, which names one index, so the multi-field word-prefix filter scans
+ * there; planner v2 (cluster parameter `plannerVersion`) uses the indexes.
  */
 export async function warnOnMissingSearchTokens(connection: Connection): Promise<void> {
   try {
-    const pending = await Promise.all(
-      SEARCH_TOKEN_COLLECTIONS.map(async ({ name, fields }) => {
+    const checks = await Promise.all(
+      SEARCH_TOKEN_COLLECTIONS.map(async ({ name, fields }): Promise<SearchTokenCheck | null> => {
         const collection = connection.db!.collection(name);
         const indexes = await collection.indexes().catch((error: { codeName?: string }) => {
           /** No collection yet: nothing to search, nothing to migrate. */
@@ -155,21 +185,58 @@ export async function warnOnMissingSearchTokens(connection: Connection): Promise
         const unindexed = fields.some((field) =>
           searchTokenIndexes(field).some((index) => !built.has(JSON.stringify(index))),
         );
-        /** Without the indexes the probe below would scan; the warning is already due. */
+        /** Without the indexes the probes below would scan; the warning is already due. */
         if (unindexed) {
-          return name;
+          return { name, pending: true };
         }
-        const unmigrated = await collection.findOne(missingTokens(fields), {
-          projection: { _id: 1 },
-          maxTimeMS: STARTUP_PROBE_MAX_TIME_MS,
-        });
-        return unmigrated != null ? name : null;
+        const filter = buildSearchTokenFilter(fields, PLAN_PROBE_QUERY);
+        /**
+         * Planned, never run: one candidate index per `$or` branch leaves no trial to execute.
+         * No `maxTimeMS`, since explain honours it only on the outer command, a form DocumentDB
+         * does not document. Async, so a synchronous throw also lands in the `catch` below.
+         */
+        const plan = async () =>
+          filter ? collection.find(filter).limit(1).explain('queryPlanner') : null;
+        const [unmigrated, explain] = await Promise.all([
+          collection.findOne(missingTokens(fields), {
+            projection: { _id: 1 },
+            maxTimeMS: STARTUP_PROBE_MAX_TIME_MS,
+          }),
+          /** An engine that cannot explain the filter still gets the token warning above. */
+          plan().catch((error: unknown) => {
+            logger.error(`[SearchTokenMigration] Failed to plan people search on ${name}:`, error);
+            return null;
+          }),
+        ]);
+        const planner: Document | undefined = explain?.queryPlanner;
+        return {
+          name,
+          pending: unmigrated != null,
+          scanned: scans(planner?.winningPlan),
+          version: planner?.plannerVersion,
+        };
       }),
     );
-    const names = pending.filter((name): name is string => name != null);
+    const names = checks.flatMap((check) => (check?.pending ? [check.name] : []));
     if (names.length > 0) {
       logger.warn(
         `[SearchTokenMigration] Some ${names.join(' and ')} lack search tokens or their indexes; people search scans the collection until you run: npm run migrate:search-tokens`,
+      );
+    }
+    const scanned = checks.flatMap((check) => (check?.scanned ? [check] : []));
+    if (scanned.length > 0) {
+      const version = scanned.find((check) => check.version != null)?.version;
+      /**
+       * The remedy is known only for DocumentDB planner v1. MongoDB 4.4 and older also report
+       * planner version 1 and DocumentDB documents no cheaper identity signal, so the advice
+       * names the engine it applies to instead of guessing it.
+       */
+      const remedy =
+        version == null || version === 1
+          ? ' If this is Amazon DocumentDB, its query planner v1 uses an index for $regex only with hint(): set the cluster parameter plannerVersion to 2.0.'
+          : '';
+      logger.warn(
+        `[SearchTokenMigration] The database plans people search on ${scanned.map((check) => check.name).join(' and ')} as a collection scan although the search token indexes exist${version != null ? ` (query planner version ${version})` : ''}.${remedy}`,
       );
     }
   } catch (error) {
