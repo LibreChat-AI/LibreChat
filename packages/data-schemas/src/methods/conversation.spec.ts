@@ -4998,8 +4998,9 @@ describe('Conversation Operations', () => {
       }));
       await Conversation.insertMany(conversations);
 
+      const originalDistinct = Conversation.distinct.bind(Conversation);
       const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
-        Conversation.distinct(field, filter);
+        originalDistinct(field, filter);
       const distinctFilters: ArchiveDistinctFilter[] = [];
       const distinctSpy = jest.spyOn(Conversation, 'distinct').mockImplementation(((
         field: string,
@@ -5040,12 +5041,13 @@ describe('Conversation Operations', () => {
 
       /** The chats carry no project when the sweep captures them, so the destination is
        * reachable only through the marker: nothing in the loop ever saw it. */
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5067,8 +5069,9 @@ describe('Conversation Operations', () => {
         });
         return result;
       }) as typeof Conversation.updateMany);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
       const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
-        Conversation.distinct(field, filter);
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
@@ -5275,12 +5278,13 @@ describe('Conversation Operations', () => {
         endpoint: EModelEndpoint.openAI,
       });
 
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5334,12 +5338,13 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5363,8 +5368,9 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
       const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
-        Conversation.distinct(field, filter);
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('transient project discovery failure'))
@@ -5399,12 +5405,13 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5428,8 +5435,9 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
       const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
-        Conversation.distinct(field, filter);
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
@@ -5467,12 +5475,13 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5524,12 +5533,13 @@ describe('Conversation Operations', () => {
         lastConversationId: conversations[conversations.length - 1].conversationId,
       });
 
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
@@ -5578,12 +5588,13 @@ describe('Conversation Operations', () => {
       /** The chat carries no project when the sweep captures it and the write never
        * reports a modified count, so the marker is the only thing left that knows the
        * archive happened at all. */
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
       const updateMany = (
         filter: QueryFilter<IConversation>,
         update: UpdateQuery<IConversation>,
         options?: QueryOptions<IConversation>,
       ) =>
-        Conversation.updateMany(
+        originalUpdateMany(
           filter,
           update,
           options as mongoose.MongooseUpdateQueryOptions<IConversation>,
