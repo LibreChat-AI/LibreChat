@@ -398,6 +398,8 @@ type SaveConversationContext = {
   isTemporary?: boolean;
   expiredAt?: Date;
   interfaceConfig?: AppConfig['interfaceConfig'];
+  /** Approved title for this exact new session, including an error-only first turn. */
+  initialSession?: { conversationId: string; title: string };
   /** A subscription fire must still be current at the first write, with this destination. */
   initialProject?: {
     id: string | null;
@@ -426,7 +428,6 @@ export interface ConversationMethods {
       unsetFields?: Record<string, number>;
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
-      titleOnInsert?: string;
       preserveUpdatedAt?: boolean;
       titleSource?: 'manual' | 'generated';
       /** Same-tenant persisted agent already resolved by the request layer. */
@@ -2578,7 +2579,14 @@ export function createConversationMethods(
    * Saves a conversation to the database.
    */
   async function saveConvo(
-    { userId, isTemporary, expiredAt, interfaceConfig, initialProject }: SaveConversationContext,
+    {
+      userId,
+      isTemporary,
+      expiredAt,
+      interfaceConfig,
+      initialProject,
+      initialSession,
+    }: SaveConversationContext,
     {
       conversationId,
       newConversationId,
@@ -2863,7 +2871,10 @@ export function createConversationMethods(
           ? metadata.initialAgentId
           : null;
 
-      const titleOnInsert = canUpsert ? metadata?.titleOnInsert : undefined;
+      const titleOnInsert =
+        canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
+          ? initialSession.title
+          : undefined;
       if (titleOnInsert) {
         delete update.title;
         delete unsetFields.title;
