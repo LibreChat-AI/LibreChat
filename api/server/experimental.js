@@ -72,6 +72,7 @@ const {
   createClusteredFileSweep,
   createRequestSanitizer,
   createStartupReadiness,
+  createServerReadinessSettings,
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
@@ -406,11 +407,6 @@ if (cluster.isMaster) {
    */
   const app = express();
   app.locals.automationsUnavailable = 'clustered';
-  const readiness = createStartupReadiness({
-    useRedis: cacheConfig.USE_REDIS,
-    ioredis: ioredisClient,
-    keyv: keyvRedisClient,
-  });
   app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
@@ -534,6 +530,26 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
+      appConfig?.config,
+      {
+        socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+        clientId: process.env.OPENID_CLIENT_ID,
+        clientSecret: process.env.OPENID_CLIENT_SECRET,
+        issuer: process.env.OPENID_ISSUER,
+        scope: process.env.OPENID_SCOPE,
+        sessionSecret: process.env.OPENID_SESSION_SECRET,
+        usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+      },
+    );
+    const readiness = createStartupReadiness(
+      {
+        useRedis: cacheConfig.USE_REDIS,
+        ioredis: ioredisClient,
+        keyv: keyvRedisClient,
+      },
+      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
+    );
     registerShutdownTask(
       'Meili retention',
       startMeiliRetention(appConfig?.config?.meiliRetention, {
@@ -723,7 +739,7 @@ if (cluster.isMaster) {
     }
 
     if (isEnabled(ALLOW_SOCIAL_LOGIN)) {
-      await configureSocialLogins(app, appConfig);
+      await configureSocialLogins(app, appConfig, openIdReadiness);
     }
 
     app.use(capabilityContextMiddleware);
