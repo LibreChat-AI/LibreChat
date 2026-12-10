@@ -4,7 +4,11 @@ import type {
   SkillRevisionActor,
   SkillLearningHoldReason,
 } from 'librechat-data-provider';
-import type { SkillRevisionMethods, ISkillRevisionPreImage } from '@librechat/data-schemas';
+import type {
+  SkillRevisionMethods,
+  ISkillRevisionPreImage,
+  SkillSuggestionOutcome,
+} from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -238,7 +242,7 @@ export async function storeSkillSuggestion(
     context: SkillRevisionContext & { held: SkillLearningHoldReason };
     revisions: { retentionDays: number; maxPerSkill: number };
   },
-): Promise<{ id: string } | { full: true }> {
+): Promise<SkillSuggestionOutcome> {
   const { skill, proposed, context, revisions } = params;
   return deps.createSkillSuggestion({
     skillId: skill._id,

@@ -1326,6 +1326,8 @@ const initializeClientWithProvider = async ({
       {
         id: agent.id,
         author: agent.author,
+        /** The skill learning gate checks who else can edit a stored agent by this id. */
+        _id: agent._id,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
@@ -1662,6 +1664,7 @@ const initializeClientWithProvider = async ({
         return copyToolApprovalAdmissionMetadata(
           {
             id: metadata.id,
+            _id: metadata._id,
             author: metadata.author,
             name: metadata.name,
             description: metadata.description,

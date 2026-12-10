@@ -71,15 +71,16 @@ export type CreateSkillSuggestionInput = {
   maxPerSkill: number;
 };
 
+/** What storing a suggestion did. */
+export type SkillSuggestionOutcome = { id: string } | { full: true } | { gone: true };
+
 export interface SkillRevisionMethods {
   /**
    * Stores an edit held for the author. The skill is not written. A skill whose queue already
    * holds `maxPerSkill` open suggestions takes no more (`full`): suggestions the author has not
-   * seen are never dropped for newer ones.
+   * seen are never dropped for newer ones. A skill being deleted takes none (`gone`).
    */
-  createSkillSuggestion: (
-    input: CreateSkillSuggestionInput,
-  ) => Promise<{ id: string } | { full: true }>;
+  createSkillSuggestion: (input: CreateSkillSuggestionInput) => Promise<SkillSuggestionOutcome>;
   /** A skill's suggestions without their content, newest first. */
   listSkillSuggestions: (params: { skillId: string }) => Promise<SkillSuggestionSummary[]>;
   getSkillSuggestion: (params: {
@@ -274,7 +275,7 @@ export function createSkillRevisionMethods(
 
   async function createSkillSuggestion(
     input: CreateSkillSuggestionInput,
-  ): Promise<{ id: string } | { full: true }> {
+  ): Promise<SkillSuggestionOutcome> {
     const skillId = new ObjectId(input.skillId);
     /** Abandoned claims are open again, so they count; a live approval's row does not. */
     const open = await model().countDocuments({ skillId, ...openSuggestion() });
@@ -314,6 +315,18 @@ export function createSkillRevisionMethods(
     if (!kept.some((open) => open._id.equals(row._id))) {
       await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
       return { full: true };
+    }
+    /**
+     * A deletion that started meanwhile may already have removed the skill's rows, and nothing
+     * would clean this one up; checked after the insert so either side sees the other.
+     */
+    const live = await mongoose.models.Skill.exists({
+      _id: skillId,
+      deletingAt: { $exists: false },
+    });
+    if (!live) {
+      await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
+      return { gone: true };
     }
     return { id: String(row._id) };
   }

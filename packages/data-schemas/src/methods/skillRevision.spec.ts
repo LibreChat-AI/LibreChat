@@ -209,8 +209,16 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
   });
 
   describe('suggestions', () => {
-    const store = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
-      methods.createSkillSuggestion({
+    /** Suggestions need a live skill; the tests only care that one exists. */
+    const store = async (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) => {
+      await db.connection
+        .collection('skills')
+        .updateOne(
+          { _id: new Types.ObjectId(skillId) },
+          { $setOnInsert: { name: 'demo' } },
+          { upsert: true },
+        );
+      return methods.createSkillSuggestion({
         skillId,
         author,
         fromVersion: 1,
@@ -223,6 +231,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         maxPerSkill: 20,
         ...overrides,
       });
+    };
     const suggest = async (
       skillId: string,
       overrides: Partial<CreateSkillSuggestionInput> = {},
@@ -265,6 +274,16 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(await store(skillId, { maxPerSkill: 3 })).toEqual({ full: true });
       const list = await methods.listSkillSuggestions({ skillId });
       expect(list.map((row) => row.id)).toEqual([ids[2], ids[1], ids[0]]);
+    });
+
+    it('stores nothing for a skill whose deletion has started', async () => {
+      const skillId = newSkillId();
+      await db.connection
+        .collection('skills')
+        .insertOne({ _id: new Types.ObjectId(skillId), name: 'demo', deletingAt: new Date() });
+
+      expect(await store(skillId)).toEqual({ gone: true });
+      expect(await count({ skillId: new Types.ObjectId(skillId) })).toBe(0);
     });
 
     it('keeps the cap when suggestions race for the last slot', async () => {
