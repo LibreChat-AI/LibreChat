@@ -76,7 +76,8 @@ it('inspects the exact canonical bytes and rejects unsafe, oversized and assista
   }
 });
 
-const postgres = process.env.PG_TEST_URL ? describe : describe.skip;
+const databaseUrl = process.env.PG_TEST_URL;
+const postgres = databaseUrl ? describe : describe.skip;
 postgres('protected search with disposable PostgreSQL', () => {
   const id = `protected_search_${randomBytes(8).toString('hex')}`;
   const options = {
@@ -86,7 +87,8 @@ postgres('protected search with disposable PostgreSQL', () => {
     queryTimeoutMs: 5000,
     idleTimeoutMs: 1000,
   };
-  const env = process.env.PG_TEST_URL ?? '';
+  // Jest evaluates the body of skipped suites, but never runs their hooks.
+  const env = databaseUrl ?? 'postgresql://postgres@127.0.0.1:5432/postgres';
   const admin = createPostgresDatabase({ ...options, connectionString: env });
   const fixture = new URL(env);
   fixture.pathname = `/${id}`;
