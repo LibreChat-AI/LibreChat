@@ -949,8 +949,19 @@ describe('Action header boundaries', () => {
     'Proxy-Connection',
     'X-API-Key',
   ])('rejects a protected header parameter on save: %s', (name) => {
-    const result = validateAndParseOpenAPISpec(spec(name), 'x-api-key');
+    const result = validateAndParseOpenAPISpec(spec(name), 'x-api-key', true);
     expect(result.status).toBe(false);
+  });
+
+  it('loads an existing spec with a protected parameter and registers other operations', () => {
+    const stored = JSON.parse(spec('Authorization')) as OpenAPIV3.Document;
+    stored.paths['/other'] = {
+      get: { operationId: 'other', responses: { 200: { description: 'OK' } } },
+    };
+    const result = validateAndParseOpenAPISpec(JSON.stringify(stored));
+    expect(result.status).toBe(true);
+    const { requestBuilders } = openapiToFunction(stored);
+    expect(Object.keys(requestBuilders)).toEqual(['read', 'other']);
   });
 
   it('accepts ordinary header parameters', () => {

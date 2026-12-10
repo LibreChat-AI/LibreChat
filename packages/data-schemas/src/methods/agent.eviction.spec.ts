@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { CacheKeys, AUTH_USER_DOC_BY_ID_PREFIX } from 'librechat-data-provider';
 import type { CacheStore, IUser } from '~/types';
 import { buildAuthUserDocEvictionFenceKey } from '~/utils/eviction';
+import { runAsSystem } from '~/config/tenantContext';
 import { createModels } from '~/models';
 import { createMethods } from './index';
 
@@ -163,6 +164,91 @@ describe('agent action credential cleanup', () => {
     expect(await mongoose.models.Action.countDocuments({ agent_id: 'agent_deleted' })).toBe(0);
     expect(await mongoose.models.Token.countDocuments({ identifier: /action_deleted/ })).toBe(0);
     expect(await mongoose.models.Token.countDocuments({ identifier: /action_kept/ })).toBe(2);
+  });
+
+  it("keeps another tenant's actions and tokens when deleting a same-ID agent", async () => {
+    const author = new mongoose.Types.ObjectId();
+    const shared = 'agent_shared';
+    for (const tenantId of ['tenant-a', 'tenant-b']) {
+      await mongoose.models.Agent.create({
+        id: shared,
+        tenantId,
+        name: shared,
+        author,
+        provider: 'test',
+        model: 'test-model',
+      });
+      await mongoose.models.Action.create({
+        agent_id: shared,
+        action_id: 'action_shared',
+        tenantId,
+        user: author,
+        metadata: { domain: 'https://example.test' },
+      });
+      await mongoose.models.Token.create({
+        userId: author,
+        tenantId,
+        type: 'oauth',
+        identifier: `${author}:action_shared`,
+        token: 'fixture',
+        expiresAt: new Date(Date.now() + 3600000),
+      });
+    }
+    await runAsSystem(() => methods.deleteAgent({ id: shared, tenantId: 'tenant-a' }));
+    expect(
+      await mongoose.models.Action.countDocuments({ agent_id: shared, tenantId: 'tenant-a' }),
+    ).toBe(0);
+    expect(
+      await mongoose.models.Action.countDocuments({ agent_id: shared, tenantId: 'tenant-b' }),
+    ).toBe(1);
+    expect(
+      await mongoose.models.Token.countDocuments({ tenantId: 'tenant-b', type: 'oauth' }),
+    ).toBe(1);
+  });
+
+  it("keeps another tenant's actions during bulk owner erasure in system context", async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const other = new mongoose.Types.ObjectId();
+    await mongoose.models.Agent.create([
+      {
+        id: 'agent_shared',
+        tenantId: 'tenant-a',
+        name: 'A',
+        author: owner,
+        provider: 'test',
+        model: 'test-model',
+      },
+      {
+        id: 'agent_shared',
+        tenantId: 'tenant-b',
+        name: 'B',
+        author: other,
+        provider: 'test',
+        model: 'test-model',
+      },
+    ]);
+    for (const tenantId of ['tenant-a', 'tenant-b']) {
+      await mongoose.models.Action.create({
+        agent_id: 'agent_shared',
+        action_id: 'action_shared',
+        tenantId,
+        user: tenantId === 'tenant-a' ? owner : other,
+        metadata: { domain: 'https://example.test' },
+      });
+      await mongoose.models.Token.create({
+        userId: tenantId === 'tenant-a' ? owner : other,
+        tenantId,
+        type: 'oauth',
+        identifier: `${owner}:action_shared`,
+        token: 'fixture',
+        expiresAt: new Date(Date.now() + 3600000),
+      });
+    }
+    await runAsSystem(() => methods.deleteUserAgents(owner.toString()));
+    expect(await mongoose.models.Action.countDocuments({ tenantId: 'tenant-a' })).toBe(0);
+    expect(await mongoose.models.Action.countDocuments({ tenantId: 'tenant-b' })).toBe(1);
+    expect(await mongoose.models.Token.countDocuments({ tenantId: 'tenant-a' })).toBe(0);
+    expect(await mongoose.models.Token.countDocuments({ tenantId: 'tenant-b' })).toBe(1);
   });
 
   it('clears actions and tokens on bulk owner deletion', async () => {

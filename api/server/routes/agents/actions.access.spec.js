@@ -385,6 +385,25 @@ describe('Action writes and agent-mediated MCP access', () => {
     ).toBe(0);
   });
 
+  it('finishes credential cleanup on retry after a failed token deletion', async () => {
+    const action = await createOAuthAction();
+    const remove = jest.spyOn(db, 'deleteTokens').mockRejectedValue(new Error('fixture failure'));
+    const path = `/api/agents/actions/${agent.id}/${action.action_id}`;
+    try {
+      const first = await request(app).delete(path);
+      expect(first.status).toBe(500);
+      expect((await db.getAgent({ id: agent.id })).actions).toEqual([]);
+      expect(await mongoose.models.Token.countDocuments({ userId: actorId })).toBe(2);
+      expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(1);
+    } finally {
+      remove.mockRestore();
+    }
+    const retry = await request(app).delete(path);
+    expect(retry.status).toBe(200);
+    expect(await mongoose.models.Token.countDocuments({ userId: actorId })).toBe(0);
+    expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(0);
+  });
+
   it('does not delete an Action after a conflicting agent write', async () => {
     expect((await postAction('https://api.example.test')).status).toBe(200);
     const action = await mongoose.models.Action.findOne({ agent_id: agent.id });

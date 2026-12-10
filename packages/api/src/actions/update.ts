@@ -5,6 +5,7 @@ import {
   validateAndParseOpenAPISpec,
 } from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
+import type { Response } from 'express';
 import type { ActionToolLike } from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
 import { mergeAgentActionTools } from './tools';
@@ -219,6 +220,7 @@ export function planActionSave({
     !validateAndParseOpenAPISpec(
       planned.metadata.raw_spec,
       planned.metadata.auth?.custom_auth_header,
+      true,
     ).status
   ) {
     return {
@@ -229,16 +231,79 @@ export function planActionSave({
   return { ok: true, value: { ...planned, isNew: !existing } };
 }
 
+/** Sends an approved save error at the request boundary before the route writes anything. */
+export function planActionSaveForRequest(
+  params: Parameters<typeof planActionSave>[0],
+  res: Response,
+): (PlannedAgentActionUpdate & { isNew: boolean }) | null {
+  const result = planActionSave(params);
+  if (result.ok) return result.value;
+  res.status(400).json({ message: result.error.message });
+  return null;
+}
+
 export async function deleteActionAndCredentials(
   actionId: string,
   agentId: string,
   deps: {
     deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
     deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+    getActions: (
+      query: { actionId: string; agentId: string },
+      sensitive: boolean,
+    ) => Promise<
+      Array<{
+        action_id: string;
+      }>
+    >;
   },
 ): Promise<boolean> {
+  const actions = await deps.getActions({ actionId, agentId }, true);
+  if (!actions.some((action) => action.action_id === actionId)) return false;
   await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
   return Boolean(await deps.deleteAction({ actionId, agentId }));
+}
+
+export async function deleteActionForRequest(
+  params: {
+    agentId: string;
+    actionId: string;
+    actions: string[];
+    tools: string[];
+    userId: string;
+  },
+  deps: {
+    updateAgent: (
+      query: { id: string },
+      data: { tools: string[]; actions: string[] },
+      options: { updatingUserId: string; forceVersion: true; preserveMCPAccess: true },
+    ) => Promise<unknown>;
+    deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
+    deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+    getActions: (
+      query: { actionId: string; agentId: string },
+      sensitive: boolean,
+    ) => Promise<
+      Array<{
+        action_id: string;
+      }>
+    >;
+  },
+): Promise<'deleted' | 'missing'> {
+  const { agentId, actionId, actions, tools, userId } = params;
+  const { actions: updated, domain } = removeAgentActionRef(actions, actionId);
+  if (domain) {
+    const updatedTools = tools.filter(
+      (tool) => !(tool && (tool.includes(domain) || tool.includes(actionId))),
+    );
+    await deps.updateAgent(
+      { id: agentId },
+      { tools: updatedTools, actions: updated },
+      { updatingUserId: userId, forceVersion: true, preserveMCPAccess: true },
+    );
+  }
+  const deleted = await deleteActionAndCredentials(actionId, agentId, deps);
+  return deleted ? 'deleted' : 'missing';
 }
 
 export function removeAgentActionRef(

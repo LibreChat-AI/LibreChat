@@ -4,9 +4,8 @@ const { logger } = require('@librechat/data-schemas');
 const {
   generateCheckAccess,
   getAgentActionWriteStatus,
-  planActionSave,
-  deleteActionAndCredentials,
-  removeAgentActionRef,
+  planActionSaveForRequest,
+  deleteActionForRequest,
   isActionDomainAllowed,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
@@ -188,23 +187,23 @@ router.post(
       }
 
       const { actions: agentActions = [], tools: agentTools = [], author: agent_author } = agent;
-      const result = planActionSave({
-        agentId: agent_id,
-        requestedActionId,
-        storedAction,
-        agentActions,
-        agentTools,
-        incomingFunctions: functions,
-        incomingMetadata: metadata,
-        encodedDomain,
-        legacyDomain,
-        previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
-        createId: nanoid,
-      });
-      if (!result.ok) {
-        return res.status(400).json({ message: result.error.message });
-      }
-      const plannedUpdate = result.value;
+      const plannedUpdate = planActionSaveForRequest(
+        {
+          agentId: agent_id,
+          requestedActionId,
+          storedAction,
+          agentActions,
+          agentTools,
+          incomingFunctions: functions,
+          incomingMetadata: metadata,
+          encodedDomain,
+          legacyDomain,
+          previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
+          createId: nanoid,
+        },
+        res,
+      );
+      if (!plannedUpdate) return;
       const action_id = plannedUpdate.actionId;
 
       if (
@@ -314,32 +313,22 @@ router.delete(
         return res.status(404).json({ message: 'Agent not found for deleting action' });
       }
 
-      const { tools = [], actions = [] } = agent;
-
-      const { actions: updatedActions, domain: storedDomain } = removeAgentActionRef(
-        actions,
-        action_id,
+      const deleted = await deleteActionForRequest(
+        {
+          agentId: agent_id,
+          actionId: action_id,
+          actions: agent.actions ?? [],
+          tools: agent.tools ?? [],
+          userId: req.user.id,
+        },
+        {
+          updateAgent: db.updateAgent,
+          getActions: db.getActions,
+          deleteAction: db.deleteAction,
+          deleteTokens: db.deleteTokens,
+        },
       );
-
-      if (!storedDomain) {
-        return res.status(400).json({ message: 'No domain provided' });
-      }
-
-      const updatedTools = tools.filter(
-        (tool) => !(tool && (tool.includes(storedDomain) || tool.includes(action_id))),
-      );
-
-      // Force version update since actions are being removed
-      await db.updateAgent(
-        { id: agent_id },
-        { tools: updatedTools, actions: updatedActions },
-        { updatingUserId: req.user.id, forceVersion: true, preserveMCPAccess: true },
-      );
-      const deleted = await deleteActionAndCredentials(action_id, agent_id, {
-        deleteAction: db.deleteAction,
-        deleteTokens: db.deleteTokens,
-      });
-      if (!deleted) {
+      if (deleted === 'missing') {
         logger.warn('[Agent Action Delete] No matching action document found', {
           action_id,
           agent_id,

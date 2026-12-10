@@ -2243,26 +2243,31 @@ export function createAgentMethods(
     return ids.map(String);
   }
 
-  async function removeActionCredentials(ids: string[]): Promise<void> {
+  async function removeActionCredentials(ids: string[], tenantId: string | null): Promise<void> {
     if (!ids.length) return;
     const Action = mongoose.models.Action;
     const Token = mongoose.models.Token;
-    const actions = await Action.find({ agent_id: { $in: ids } })
+    const actions = await Action.find({ agent_id: { $in: ids }, tenantId })
       .select('action_id')
       .lean();
     await Promise.all(
       actions.flatMap((action) => {
         const escaped = (action.action_id as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return [
-          Token.deleteMany({ type: 'oauth', identifier: { $regex: `^[^:]+:${escaped}$` } }),
+          Token.deleteMany({
+            type: 'oauth',
+            tenantId,
+            identifier: { $regex: `^[^:]+:${escaped}$` },
+          }),
           Token.deleteMany({
             type: 'oauth_refresh',
+            tenantId,
             identifier: { $regex: `^[^:]+:${escaped}:refresh$` },
           }),
         ];
       }),
     );
-    await Action.deleteMany({ agent_id: { $in: ids } });
+    await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
   /**
@@ -2273,7 +2278,7 @@ export function createAgentMethods(
     const User = mongoose.models.User as Model<unknown>;
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
-      await removeActionCredentials([agent.id]);
+      await removeActionCredentials([agent.id], agent.tenantId ?? null);
       await Agent.deleteOne({ _id: agent._id });
     }
     if (agent) {
@@ -2384,7 +2389,9 @@ export function createAgentMethods(
         await evictAuthUserDocsForUsers(deps.getCache, holders);
       }
 
-      await removeActionCredentials(allAgents.map((agent) => agent.id));
+      for (const [tenant, ids] of idsByTenant) {
+        await removeActionCredentials(ids, tenant);
+      }
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
