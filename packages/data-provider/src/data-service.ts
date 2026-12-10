@@ -2060,6 +2060,27 @@ export function deleteSkillFile(
   return request.delete(endpoints.skillFile(skillId, relativePath));
 }
 
+export function listSkillRevisions(skillId: string): Promise<sk.TSkillRevisionsResponse> {
+  return request.get(endpoints.skillRevisions(skillId));
+}
+
+export function getSkillRevision(skillId: string, revisionId: string): Promise<sk.TSkillRevision> {
+  return request.get(endpoints.skillRevision(skillId, revisionId));
+}
+
+/** Writes the revision's content back to the skill; resolves to the updated skill. */
+export function restoreSkillRevision(
+  variables: sk.TRestoreSkillRevisionVariables,
+): Promise<sk.TUpdateSkillResponse> {
+  return request.post(endpoints.restoreSkillRevision(variables.skillId, variables.revisionId), {
+    expectedVersion: variables.expectedVersion,
+  });
+}
+
+export function deleteSkillRevision(skillId: string, revisionId: string): Promise<void> {
+  return request.delete(endpoints.skillRevision(skillId, revisionId));
+}
+
 /* -------------------------------------------------------------------------- */
 /* Skill Tree (nodes) — phase 2 backend                                       */
 /* -------------------------------------------------------------------------- */

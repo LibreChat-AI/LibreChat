@@ -1,7 +1,18 @@
 const { createSkillsHandlers } = require('@librechat/api');
 const { isValidObjectIdString } = require('@librechat/data-schemas');
 const { PermissionBits } = require('librechat-data-provider');
-const { createSkill, updateSkill, deleteSkillFile } = require('~/models');
+const {
+  createSkill,
+  updateSkill,
+  deleteSkillFile,
+  createPendingSkillRevision,
+  commitSkillRevision,
+  discardSkillRevision,
+  trimSkillRevisions,
+  listSkillRevisions,
+  getSkillRevision,
+  deleteSkillRevision,
+} = require('~/models');
 const {
   findAccessibleResources,
   findPubliclyAccessibleResources,
@@ -26,6 +37,13 @@ function getSkillsHandlers() {
     deleteSkillById,
     listSkillFiles: skillDbMethods.listSkillFiles,
     deleteSkillFile,
+    createPendingSkillRevision,
+    commitSkillRevision,
+    discardSkillRevision,
+    trimSkillRevisions,
+    listSkillRevisions,
+    getSkillRevision,
+    deleteSkillRevision,
     getSkillFileByPath: skillDbMethods.getSkillFileByPath,
     updateSkillFileContent: skillDbMethods.updateSkillFileContent,
     getStrategyFunctions: getSkillStrategyFunctions,
