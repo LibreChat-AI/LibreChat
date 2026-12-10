@@ -55,6 +55,15 @@ export default function Suggestions({ skill, hour12 }: { skill: TSkill; hour12: 
     [i18n.language, hour12],
   );
   const suggestions = query.data?.suggestions ?? [];
+  /** A failed read must not pass for an empty queue: the author would never see the edits. */
+  if (query.isError && suggestions.length === 0) {
+    return (
+      <ErrorCard
+        message={localize('com_ui_skill_suggestions_error')}
+        action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
+      />
+    );
+  }
   if (suggestions.length === 0) {
     return null;
   }

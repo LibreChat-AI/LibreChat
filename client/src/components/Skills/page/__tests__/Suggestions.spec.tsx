@@ -128,4 +128,17 @@ describe('Suggestions', () => {
     );
     await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
   });
+
+  it('shows a retry instead of an empty queue when the list fails to load', async () => {
+    mockList.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({
+      suggestions: [suggestion],
+    });
+    mount();
+    expect(await screen.findByText('com_ui_skill_suggestions_error')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() =>
+      expect(screen.queryByText('com_ui_skill_suggestions_error')).not.toBeInTheDocument(),
+    );
+    expect(mockList).toHaveBeenCalledTimes(2);
+  });
 });

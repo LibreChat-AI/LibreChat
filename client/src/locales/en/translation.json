@@ -3127,6 +3127,7 @@
   "com_ui_skill_suggestion_stale": "The skill changed since this was suggested, so it was discarded.",
   "com_ui_skill_suggestion_unchanged": "This suggestion matches the skill as it is now.",
   "com_ui_skill_suggestions": "Suggestions",
+  "com_ui_skill_suggestions_error": "Couldn't load suggestions for this skill.",
   "com_ui_skill_view_mode": "Show the file as",
   "com_ui_skill_write": "Write",
   "com_ui_skills_toggle_files": "Toggle files for {{0}}",
