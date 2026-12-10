@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
+import { logger, getTenantId } from '@librechat/data-schemas';
 import type { AppConfig, UserRecord } from '@librechat/data-schemas';
 import type {
   GetAppConfig,
@@ -72,7 +72,7 @@ export async function provisionLdapUser({
   if (!account) {
     const result = await withBootstrapRole(
       {
-        empty: (await countUsersForBootstrap()) === 0,
+        empty: !getTenantId() && (await countUsersForBootstrap()) === 0,
         count: countUsersForBootstrap,
         lock: withUserBootstrapLock,
         limits: appConfig.registration?.bootstrap,

@@ -407,6 +407,13 @@ describe('provisionLdapUser', () => {
     });
   }
 
+  it('creates the first LDAP user in an empty tenant as USER', async () => {
+    const result = await tenantStorage.run({ tenantId: 'tenant-a' }, () => ldapLogin(null));
+
+    expect(result.user).toEqual(expect.objectContaining({ role: SystemRoles.USER }));
+    expect(getAppConfig).toHaveBeenCalledWith(roleConfigRead(SystemRoles.USER));
+  });
+
   it('creates the first deployment user as ADMIN, under the ADMIN role config', async () => {
     const result = await ldapLogin(null);
 
