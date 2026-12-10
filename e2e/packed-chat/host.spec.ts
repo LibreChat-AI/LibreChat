@@ -661,3 +661,33 @@ test('rechecks status when a replacement leaves no saved conversation', async ({
   await expect.poll(() => probes, { timeout: 15_000 }).toBe(2);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('runs the whole packed panel without host-owned chat orchestration', async ({ page }) => {
+  await page.goto('/?theme=panel');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Stored reply')).toBeVisible();
+  await expect(page.getByRole('button', { name: /notes\.txt/ })).toBeVisible();
+  await page
+    .getByRole('combobox', { name: 'Sélectionner un agent' })
+    .selectOption('fixture-second');
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.fill('Send parity');
+  await field.press('Enter');
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+  const finish = await page.request.post('/deployment/api/fixture/finish', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
+  await expect(field).toHaveValue('');
+});

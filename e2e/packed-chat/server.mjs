@@ -17,6 +17,7 @@ const initial = {
   parentMessageId: '00000000-0000-0000-0000-000000000000',
   isCreatedByUser: false,
   content: [{ type: 'text', text: 'Stored reply' }],
+  files: [{ file_id: 'fixture-document', filename: 'notes.txt', type: 'text/plain' }],
 };
 let parityRows = [initial];
 let finishParity;
