@@ -84,6 +84,11 @@ export * from './middleware';
 export * from './security';
 /* Content protection */
 export * from './protection';
+/* Protected search */
+export * from './search/live';
+export type { SearchCandidate, SearchOwner } from './search/projection';
+export type { SearchKey } from './search/replacement';
+export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
 /* Memory */

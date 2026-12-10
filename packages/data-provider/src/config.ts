@@ -5932,6 +5932,10 @@ export const meiliRetentionSchema = z
 
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
+  protectedSearch: z
+    .object({ enabled: z.boolean().default(false) })
+    .strict()
+    .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),

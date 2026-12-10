@@ -323,6 +323,7 @@ export {
 } from './checkpoints/limits';
 export * from './postgres/backend';
 export * from './postgres/pool';
+export * from './postgres/search';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';
