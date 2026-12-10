@@ -630,7 +630,7 @@ function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): 
   };
 }
 
-/** Gives back an automatic slot the hook reserved but the write did not use. */
+/** Gives back an automatic slot the hook granted but the write did not use. */
 function release(state: SkillLearningState, toolCallId: string): void {
   state.slots.delete(toolCallId);
 }
@@ -654,14 +654,12 @@ async function holdReason({
   deps,
   row,
   agentId,
-  slot,
 }: {
   req: ServerRequest;
   state: SkillLearningState;
   deps: SkillLearningDeps;
   row: SkillLearningTarget;
   agentId?: string;
-  slot: boolean;
 }): Promise<SkillLearningHoldReason | undefined> {
   const userId = req.user?.id;
   const skillId = row._id.toString();
@@ -678,9 +676,6 @@ async function holdReason({
   }
   if (state.taint != null) {
     return 'tainted';
-  }
-  if (!slot) {
-    return 'turn_cap';
   }
   const taint = await checkBranch(state);
   if (taint === 'unresolved') {
@@ -744,16 +739,8 @@ function createDecision({
       state.ledger.delete(id);
       return { decision: 'deny', reason: 'Skills cannot be changed in a temporary chat' };
     }
-    /**
-     * Hooks of one batch run concurrently, so the per-turn cap is reserved before the first
-     * await. Only a targeted `SKILL.md` edit can apply unreviewed.
-     */
+    /** Only a targeted `SKILL.md` edit can apply unreviewed. */
     const candidate = input.toolName === EDIT_FILE_TOOL_NAME && isSkillMdPath(path, name);
-    const slot = candidate && state.slots.size < state.config.maxAutomaticEditsPerTurn;
-    if (slot) {
-      state.slots.add(id);
-    }
-    let kept = false;
     try {
       const rows = await deps.findSkillsByName(name);
       const ids = new Set<string>();
@@ -789,9 +776,14 @@ function createDecision({
       if (!automatic) {
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'review' });
       }
-      const held = candidate
-        ? await holdReason({ req, state, deps, row: target, agentId, slot })
-        : 'file';
+      let held = candidate ? await holdReason({ req, state, deps, row: target, agentId }) : 'file';
+      /**
+       * Hooks of one batch run concurrently, so the per-turn cap is taken with a check and an add
+       * that no await separates, once every other rule has passed.
+       */
+      if (!held && state.slots.size >= state.config.maxAutomaticEditsPerTurn) {
+        held = 'turn_cap';
+      }
       if (held) {
         logger.info('[skillLearning] skill_learning_held', {
           skillId: target._id.toString(),
@@ -801,7 +793,7 @@ function createDecision({
         });
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: held });
       }
-      kept = true;
+      state.slots.add(id);
       state.ledger.set(id, { name, ids, agentId, verdict: 'automatic', reason: 'review' });
       return {};
     } catch (error) {
@@ -810,10 +802,6 @@ function createDecision({
         message: error instanceof Error ? error.name : 'unknown',
       });
       return ask(state, id, { name, agentId, verdict: 'ask', reason: 'unresolved' });
-    } finally {
-      if (slot && !kept) {
-        release(state, id);
-      }
     }
   };
 }
