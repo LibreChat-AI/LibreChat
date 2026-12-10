@@ -677,7 +677,9 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await field.fill('Send parity');
   await field.press('Enter');
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
-  await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
+  await expect(
+    page.getByText(/(?:Préparation de|Appel de|Running) lookup_records/).first(),
+  ).toBeVisible();
   const finish = await page.request.post('/deployment/api/fixture/finish', {
     headers: {
       Authorization: 'Bearer fixture-token',

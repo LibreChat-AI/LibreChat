@@ -22,6 +22,7 @@ const initial = {
 let parityRows = [initial];
 let finishParity;
 let earlyAbort = false;
+let holdTool = false;
 
 const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
 function json(res, code, body) {
@@ -178,16 +179,18 @@ async function handle(req, res, next) {
         usage: null,
       },
     });
-    send(res, {
-      event: 'on_run_step_completed',
-      data: {
-        result: {
-          id: 'lookup-step',
-          index: 1,
-          tool_call: { ...tool, output: 'Records found' },
+    if (!holdTool) {
+      send(res, {
+        event: 'on_run_step_completed',
+        data: {
+          result: {
+            id: 'lookup-step',
+            index: 1,
+            tool_call: { ...tool, output: 'Records found' },
+          },
         },
-      },
-    });
+      });
+    }
     const finish = (reconcile) => {
       const reply = {
         conversationId: parityId,
@@ -275,6 +278,7 @@ async function handle(req, res, next) {
       )
         return json(res, 400, {});
       earlyAbort = payload.fixtureEarlyAbort === true;
+      holdTool = payload.fixtureHoldTool === true;
       parityRows = [
         initial,
         {

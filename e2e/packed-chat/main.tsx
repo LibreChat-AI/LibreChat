@@ -167,9 +167,9 @@ function App() {
           baseUrl={`${location.origin}/deployment`}
           sessionKey="fixture-session"
           headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
-          extendPayload={() => ({ fixtureContext: 'external' })}
+          extendPayload={() => ({ fixtureContext: 'external', fixtureHoldTool: true })}
           slots={{
-            renderApp: (resource) => <section aria-label="Host card">{resource.name}</section>,
+            renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
           }}
         />
       )}

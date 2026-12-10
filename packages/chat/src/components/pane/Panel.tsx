@@ -196,6 +196,7 @@ function Rows({
             isCreatedByUser={message.isCreatedByUser}
             showThinking={false}
             isLast={index === rows.length - 1}
+            isLatestMessage={index === rows.length - 1}
             isSubmitting={recovering && index === rows.length - 1 && !message.isCreatedByUser}
           />
         </Fragment>
