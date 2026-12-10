@@ -708,6 +708,8 @@ describe('message route conversation ownership filters', () => {
         hit('plain'),
         hit('empty'),
         hit('moved'),
+        hit('private'),
+        hit('prefix'),
         {
           messageId: 'hidden-convo',
           conversationId: 'convo-2',
@@ -725,6 +727,13 @@ describe('message route conversation ownership filters', () => {
       { messageId: 'plain', conversationId, text: 'current question', isCreatedByUser: true },
       { messageId: 'empty', conversationId, text: '' },
       { messageId: 'moved', conversationId: 'other-convo', text: 'other text' },
+      { messageId: 'private', conversationId, text: 'private text', privacyRevision: 'revision' },
+      {
+        messageId: 'prefix',
+        conversationId,
+        text: 'display prefix',
+        finish_reason: 'assistant_output_blocked',
+      },
       {
         messageId: 'structured',
         conversationId,
@@ -738,7 +747,6 @@ describe('message route conversation ownership filters', () => {
         playgroundTurn: 'turn',
         playgroundSequence: 4,
         trigger: { kind: 'event' },
-        privacyRevision: 'current-revision',
       },
     ]);
 
@@ -749,7 +757,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       {
         user: authenticatedUserId,
-        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved'] },
+        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved', 'private', 'prefix'] },
         $or: [
           { isTemporary: false, expiredAt: null },
           { isTemporary: false, expiredAt: { $gt: expect.any(Date) } },
@@ -771,7 +779,6 @@ describe('message route conversation ownership filters', () => {
           isCreatedByUser: false,
           endpoint: 'agents',
           iconURL: 'current-icon',
-          privacyRevision: 'current-revision',
         },
         {
           messageId: 'plain',
