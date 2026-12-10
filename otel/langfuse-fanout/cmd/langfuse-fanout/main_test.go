@@ -632,11 +632,11 @@ func TestUploadPlanStoreErrorsUseGenericResponses(t *testing.T) {
 		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to store media upload plan")
 	})
 
-	t.Run("take", func(t *testing.T) {
+	t.Run("claim", func(t *testing.T) {
 		t.Parallel()
 
 		store := newFakeUploadPlanStore()
-		store.takeErr = sensitiveErr
+		store.claimErr = sensitiveErr
 		gw := newTestGatewayWithStore("http://central.invalid", nil, store)
 
 		req := httptest.NewRequest(http.MethodPut, mediaUploadProxyPath+"abcdef1234", strings.NewReader("hello"))
@@ -644,6 +644,39 @@ func TestUploadPlanStoreErrorsUseGenericResponses(t *testing.T) {
 		gw.handle(resp, req)
 
 		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to load media upload plan")
+	})
+
+	t.Run("ack", func(t *testing.T) {
+		t.Parallel()
+
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+
+		store := newFakeUploadPlanStore()
+		store.ackErr = sensitiveErr
+		id := uploadIDVersion + "abcd"
+		if err := store.Put(t.Context(), id, uploadPlan{
+			ExpiresAt: time.Now().Add(time.Hour),
+			Destinations: []uploadDestination{{
+				Name:      centralName,
+				UploadURL: upstream.URL + "/upload",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		gw := newTestGatewayWithStore(upstream.URL, nil, store)
+		gw.cfg.client = upstream.Client()
+		req := httptest.NewRequest(http.MethodPut, mediaUploadProxyPath+id, strings.NewReader("hello"))
+		resp := httptest.NewRecorder()
+		gw.handle(resp, req)
+
+		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to complete media upload plan")
+		claim, err := store.Claim(t.Context(), id, time.Second)
+		if err != nil || claim.retryAfter <= 0 {
+			t.Fatal("an uncertain acknowledgement should leave the claim to expire")
+		}
 	})
 }
 
@@ -714,7 +747,7 @@ func TestMediaUploadIsOneTime(t *testing.T) {
 	}
 }
 
-func TestMediaUploadOversizeRestoresPlanForRetry(t *testing.T) {
+func TestMediaUploadOversizeReleasesPlanForRetry(t *testing.T) {
 	t.Parallel()
 
 	var uploads int
@@ -776,7 +809,7 @@ func TestUploadContentTypeRejectsUnsupportedTypes(t *testing.T) {
 	}
 }
 
-func TestMediaUploadUnsupportedContentTypeRestoresPlanForRetry(t *testing.T) {
+func TestMediaUploadUnsupportedContentTypeReleasesPlanForRetry(t *testing.T) {
 	t.Parallel()
 
 	var uploads int
@@ -1404,16 +1437,18 @@ func newUploadURLPath(t *testing.T, value string) string {
 }
 
 type fakeUploadPlanStore struct {
-	mu    sync.Mutex
-	plans map[string]uploadPlan
+	mu     sync.Mutex
+	plans  map[string]uploadPlan
+	claims map[string]uploadClaim
 
-	putErr  error
-	takeErr error
-	pingErr error
+	putErr   error
+	claimErr error
+	ackErr   error
+	pingErr  error
 }
 
 func newFakeUploadPlanStore() *fakeUploadPlanStore {
-	return &fakeUploadPlanStore{plans: map[string]uploadPlan{}}
+	return &fakeUploadPlanStore{plans: map[string]uploadPlan{}, claims: map[string]uploadClaim{}}
 }
 
 func (s *fakeUploadPlanStore) Put(_ context.Context, uploadID string, plan uploadPlan) error {
@@ -1426,15 +1461,50 @@ func (s *fakeUploadPlanStore) Put(_ context.Context, uploadID string, plan uploa
 	return nil
 }
 
-func (s *fakeUploadPlanStore) Take(_ context.Context, uploadID string) (uploadPlan, bool, error) {
-	if s.takeErr != nil {
-		return uploadPlan{}, false, s.takeErr
+func (s *fakeUploadPlanStore) Claim(_ context.Context, uploadID string, lease time.Duration) (uploadClaim, error) {
+	if !validUploadID(uploadID) {
+		return uploadClaim{}, nil
+	}
+	if s.claimErr != nil {
+		return uploadClaim{}, s.claimErr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	plan, ok := s.plans[uploadID]
-	delete(s.plans, uploadID)
-	return plan, ok, nil
+	if !ok || !time.Now().Before(plan.ExpiresAt) {
+		return uploadClaim{}, nil
+	}
+	if wait := time.Until(s.claims[uploadID].deadline); wait > 0 {
+		return uploadClaim{retryAfter: wait}, nil
+	}
+	token, err := randomID()
+	if err != nil {
+		return uploadClaim{}, err
+	}
+	deadline := time.Now().Add(lease)
+	if plan.ExpiresAt.Before(deadline) {
+		deadline = plan.ExpiresAt
+	}
+	claim := uploadClaim{plan: plan, token: token, deadline: deadline}
+	s.claims[uploadID] = claim
+	return claim, nil
+}
+
+func (s *fakeUploadPlanStore) Finish(_ context.Context, uploadID, token string, ack bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claim := s.claims[uploadID]
+	if claim.token != token || !time.Now().Before(claim.deadline) {
+		return false, nil
+	}
+	if ack && s.ackErr != nil {
+		return false, s.ackErr
+	}
+	if ack {
+		delete(s.plans, uploadID)
+	}
+	delete(s.claims, uploadID)
+	return true, nil
 }
 
 func (s *fakeUploadPlanStore) Ping(_ context.Context) error {
