@@ -1,5 +1,12 @@
 import { v4 } from 'uuid';
-import { PermissionBits, codeOutputDownload, fileDownload } from 'librechat-data-provider';
+import {
+  PermissionBits,
+  codeOutputDownload,
+  fileDownload,
+  messageToolCallPart,
+  TOOL_CALL_PREVIEWS_PARAM,
+  TOOL_CALL_PREVIEWS_VERSION,
+} from 'librechat-data-provider';
 import type {
   AgentListResponse,
   ConversationListResponse,
@@ -7,6 +14,8 @@ import type {
   TPayload,
   TModelsConfig,
   TStartupConfig,
+  ToolCallPartParams,
+  ToolCallPartResponse,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
@@ -29,7 +38,12 @@ export type ChatBackend = ChatTransport & {
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
   downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
   downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
-  loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
+  loadMessages(
+    conversationId: string,
+    signal?: AbortSignal,
+    options?: { toolPreviews?: boolean },
+  ): Promise<TMessage[]>;
+  getToolCallPart?(params: ToolCallPartParams, signal?: AbortSignal): Promise<ToolCallPartResponse>;
 };
 
 export function createChatBackend({
@@ -124,9 +138,15 @@ export function createChatBackend({
       if (!url) throw new Error('Invalid code output download path');
       return download(url, signal);
     },
-    loadMessages(conversationId, signal) {
+    getToolCallPart(params, signal) {
+      return request(messageToolCallPart(params, base), undefined, signal);
+    },
+    loadMessages(conversationId, signal, options) {
+      const query = options?.toolPreviews
+        ? `?${TOOL_CALL_PREVIEWS_PARAM}=${TOOL_CALL_PREVIEWS_VERSION}`
+        : '';
       return request(
-        `${base}/api/messages/${encodeURIComponent(conversationId)}`,
+        `${base}/api/messages/${encodeURIComponent(conversationId)}${query}`,
         undefined,
         signal,
       );

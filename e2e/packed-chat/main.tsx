@@ -174,7 +174,7 @@ function App() {
         />
       )}
       {mounted && scenario !== 'panel' && (
-        <ChatRoot backend={backend} theme={override}>
+        <ChatRoot backend={backend} theme={override} sessionKey="fixture-session">
           <LazyImportProvider value={lazy}>
             {scenario === 'session' ? (
               <SessionHistory />

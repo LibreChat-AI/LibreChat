@@ -87,6 +87,7 @@ export {
   apiBaseUrl,
   chatResume,
   fixedScheduleStream,
+  messageToolCallPart,
   sharedFileDownload,
   fileDownload,
   codeOutputDownload,

@@ -51,7 +51,7 @@ export function ChatPanel({
   );
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
-    <ChatRoot key={key} backend={backend} theme={theme}>
+    <ChatRoot key={key} backend={backend} theme={theme} sessionKey={sessionKey}>
       <MediaBaseContext.Provider value={baseUrl.replace(/\/+$/, '')}>
         <Downloads backend={backend}>
           <Panel

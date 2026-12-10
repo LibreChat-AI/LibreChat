@@ -1273,7 +1273,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
         void this.flushControlReceipts(scopeId, taskId).catch((error) => {
           logger.warn('[subagentThreads] Failed to retry child control receipts', error);
         });
-      }),
+      }, 'subagent'),
       this.controlReceiptRetryMs,
     );
     this.controlPersistenceRetryTimers.set(key, timer);
@@ -2134,7 +2134,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
             if (releaseContext) runtime.signal.removeEventListener('abort', releaseContext);
             releaseContext?.();
           });
-        }),
+        }, 'subagent'),
       });
     } catch (error) {
       releaseContext?.();
