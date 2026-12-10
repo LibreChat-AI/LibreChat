@@ -276,9 +276,26 @@ test('sends from the packed composer and reloads tool and MCP cards from history
     'aria-current',
     'true',
   );
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const send = page.getByTestId('composer-send-button');
+  await field.fill('Send parity');
+  await expect(send).toBeDisabled();
+  await field.press('Enter');
+  await expect(field).toHaveValue('Send parity');
   await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
-  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
-  await page.getByTestId('send-button').click();
+  await expect(send).toBeEnabled();
+  await field.press('End');
+  await field.press('Shift+Enter');
+  await expect(field).toHaveValue('Send parity\n');
+  await field.fill('Send parity');
+  await page.route('**/deployment/api/agents/chat/agents', (route) => route.fulfill({ status: 400 }), {
+    times: 1,
+  });
+  await field.press('Enter');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(field).toHaveValue('Send parity');
+  await send.click();
+  await expect(send).toBeDisabled();
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
   await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
   const finish = await page.request.post('/deployment/api/fixture/finish', {
@@ -291,6 +308,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   });
   expect(finish.ok()).toBe(true);
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(field).toHaveValue('');
   await expect(page.getByTestId('custom-result')).toHaveText('Custom summary');
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();

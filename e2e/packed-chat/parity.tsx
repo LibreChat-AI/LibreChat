@@ -1,12 +1,7 @@
 import { createEventApplier } from '@librechat/chat';
 import { useEffect, useRef, useState } from 'react';
-import {
-  ComposerField,
-  ContentParts,
-  SendButton,
-  extendPartRenderers,
-} from '@librechat/chat/components';
-import { ChatHistory, EModelEndpoint } from '@librechat/chat/host';
+import { ContentParts, extendPartRenderers } from '@librechat/chat/components';
+import { ChatComposer, ChatHistory, EModelEndpoint } from '@librechat/chat/host';
 import type { ChatBackend, TMessage } from '@librechat/chat';
 import type { ContentPartsSlots } from '@librechat/chat/components';
 
@@ -29,10 +24,8 @@ export function Parity({ backend }: { backend: ChatBackend }) {
   const [messages, setMessages] = useState<TMessage[]>([]);
   const [agent, setAgent] = useState('');
   const [id, setId] = useState('');
-  const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const ref = useRef<HTMLTextAreaElement>(null);
   const active = useRef<AbortController>();
 
   useEffect(() => {
@@ -73,10 +66,11 @@ export function Parity({ backend }: { backend: ChatBackend }) {
     }
   }
 
-  async function send() {
-    if (!agent || !id || sending) return;
-    const leaf = messages.at(-1);
-    if (!leaf || leaf.conversationId !== id) return;
+  const leaf = messages.at(-1);
+  const ready = !!agent && !!id && leaf?.conversationId === id && !sending;
+
+  async function send(text: string): Promise<boolean> {
+    if (!ready || !leaf) return false;
     const request = begin();
     const applier = createEventApplier();
     let rows = messages;
@@ -90,6 +84,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
       },
     };
     setSending(true);
+    let accepted = false;
     try {
       const result = await backend.sendMessages({
         chatId: id,
@@ -100,13 +95,13 @@ export function Parity({ backend }: { backend: ChatBackend }) {
           agent_id: agent,
           conversationId: id,
           parentMessageId: leaf.messageId,
-          text: draft,
+          text,
           isContinued: false,
           isTemporary: false,
         },
       });
       if (result.status !== 'stream') throw new Error('Expected stream');
-      setDraft('');
+      accepted = true;
       try {
         for await (const event of result.stream) {
           if (request.signal.aborted) return;
@@ -124,10 +119,11 @@ export function Parity({ backend }: { backend: ChatBackend }) {
         result.stream.close();
       }
     } catch {
-      if (!request.signal.aborted) setError('Could not send message');
+      if (accepted && !request.signal.aborted) setError('Could not complete generation');
     } finally {
       if (!request.signal.aborted) setSending(false);
     }
+    return accepted;
   }
 
   return (
@@ -170,23 +166,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
         />
       ))}
       {error && <p role="alert">{error}</p>}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-      >
-        <ComposerField
-          textAreaRef={ref}
-          ariaLabel="Message"
-          value={draft}
-          listening={false}
-          dictationActive={false}
-          locked={false}
-          textareaProps={{ value: draft, onChange: (event) => setDraft(event.target.value) }}
-        />
-        <SendButton disabled={!agent || !id || messages.length === 0 || sending} text={draft} />
-      </form>
+      <ChatComposer ready={ready} onSend={send} />
     </>
   );
 }
