@@ -44,7 +44,7 @@ function Transcript({
     staleTime: Infinity,
     refetchOnReconnect: false,
   });
-  if (query.isError) {
+  if (!query.data && query.isError) {
     return (
       <div className="text-text-primary">
         <p role="alert">{localize('com_ui_conversation_load_error')}</p>
@@ -58,7 +58,7 @@ function Transcript({
     return <p role="status">{localize('com_ui_loading')}</p>;
   }
   return (
-    <Recovery backend={backend} id={conversationId} initial={query.data}>
+    <Recovery backend={backend} id={conversationId} initial={query.data} refetch={query.refetch}>
       {children}
     </Recovery>
   );
@@ -68,14 +68,39 @@ function Recovery({
   backend,
   id,
   initial,
+  refetch,
   children,
 }: Pick<ChatTranscriptProps, 'backend' | 'children'> & {
   id: string;
   initial: TMessage[];
+  refetch: () => Promise<{ data?: TMessage[]; isError: boolean }>;
 }): ReactElement {
+  const [seed] = useState(initial);
   const [chat, setChat] = useState<Chat>();
+  const [refreshing, setRefreshing] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState<() => void>(() => () => undefined);
   useEffect(() => {
-    let messages = initial;
+    let messages = seed;
+    let disposed = false;
+    async function reconcile() {
+      if (disposed) return;
+      setRefreshing(true);
+      setFailed(false);
+      try {
+        const result = await refetch();
+        if (disposed) return;
+        if (result.isError || !result.data) {
+          setFailed(true);
+          return;
+        }
+        await follow.setMessages(result.data);
+      } catch {
+        if (!disposed) setFailed(true);
+      } finally {
+        if (!disposed) setRefreshing(false);
+      }
+    }
     const state: ChatState = {
       status: 'ready',
       connection: 'idle',
@@ -88,13 +113,17 @@ function Recovery({
       },
     };
     const applier = createEventApplier();
+    let refreshingFromReconnect = false;
     const follow = new Chat({
       id,
       state,
       transport: {
-        reconnectToStream(request) {
+        async reconnectToStream(request) {
           applier.reset();
-          return backend.reconnectToStream(request);
+          const stream = await backend.reconnectToStream(request);
+          refreshingFromReconnect = !stream && !request.abortSignal?.aborted;
+          if (refreshingFromReconnect) await reconcile();
+          return stream;
         },
         sendMessages: () => Promise.reject(new Error('Transcript cannot send messages')),
         abort: () => Promise.reject(new Error('Transcript cannot stop a generation')),
@@ -103,16 +132,23 @@ function Recovery({
         throw new Error('Transcript cannot prepare a turn');
       },
       applyEvent: applier.applyEvent,
+      onFinish({ isSettled }) {
+        if (isSettled && !refreshingFromReconnect) void reconcile();
+      },
     });
     setChat(follow);
+    setRetry(() => () => void reconcile());
     void follow.resumeStream();
     return () => {
+      disposed = true;
       follow.dispose();
       applier.reset();
     };
-  }, [backend, id, initial]);
+  }, [backend, id, refetch, seed]);
   return chat ? (
-    <Live chat={chat}>{children}</Live>
+    <Live chat={chat} refreshing={refreshing} failed={failed} retry={retry}>
+      {children}
+    </Live>
   ) : (
     <>{children({ messages: initial, recovering: true })}</>
   );
@@ -120,9 +156,15 @@ function Recovery({
 
 function Live({
   chat,
+  refreshing,
+  failed,
+  retry,
   children,
 }: {
   chat: Chat;
+  refreshing: boolean;
+  failed: boolean;
+  retry: () => void;
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
@@ -132,17 +174,21 @@ function Live({
     () => chat.version,
     () => chat.version,
   );
-  const recovering = chat.connection !== 'idle';
+  const recovering = refreshing || chat.connection !== 'idle';
   return (
     <>
       {children({ messages: chat.messages, recovering })}
-      {chat.status === 'error' && (
+      {(failed || chat.status === 'error') && (
         <div className="text-text-primary">
           <p role="alert">{localize('com_ui_conversation_load_error')}</p>
           <Button
             type="button"
             disabled={recovering}
             onClick={() => {
+              if (failed) {
+                retry();
+                return;
+              }
               chat.clearError();
               void chat.resumeStream();
             }}

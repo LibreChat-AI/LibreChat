@@ -301,7 +301,9 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
 });
 
-test('loads a saved transcript and reattaches to a running generation', async ({ page }) => {
+test('reattaches to a running generation and reloads a reconciliation-only final', async ({
+  page,
+}) => {
   const headers = {
     Authorization: 'Bearer fixture-token',
     'X-Tenant': 'fixture-tenant',
@@ -328,7 +330,34 @@ test('loads a saved transcript and reattaches to a running generation', async ({
   await expect(page.getByText('Stored reply')).toBeVisible();
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
   await expect(page.getByText('Send parity', { exact: true })).toHaveCount(1);
-  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  const finish = await page.request.post('/deployment/api/fixture/finish?reconcile', {
+    headers,
+    data: {},
+  });
   expect(finish.ok()).toBe(true);
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
+});
+
+test('reloads history when the generation finishes before attachment', async ({ page }) => {
+  let finished = false;
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) => {
+    finished = true;
+    return route.fulfill({ json: { active: false } });
+  });
+  await page.route('**/deployment/api/messages/fixture-parity', (route) => {
+    if (!finished) return route.continue();
+    return route.fulfill({
+      json: [
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'finished-reply',
+          content: [{ type: 'text', text: 'Reply saved before attachment' }],
+          isCreatedByUser: false,
+        },
+      ],
+    });
+  });
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Reply saved before attachment')).toBeVisible();
 });

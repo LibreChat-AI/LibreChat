@@ -96,7 +96,7 @@ async function handle(req, res, next) {
   }
   if (req.method === 'POST' && url.pathname === `${api}/fixture/finish`) {
     if (!finishParity) return json(res, 409, {});
-    finishParity();
+    finishParity(url.searchParams.has('reconcile'));
     return json(res, 200, { success: true });
   }
   if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
@@ -155,7 +155,7 @@ async function handle(req, res, next) {
         },
       },
     });
-    const finish = () => {
+    const finish = (reconcile) => {
       const reply = {
         conversationId: parityId,
         messageId: 'parity-reply',
@@ -205,6 +205,17 @@ async function handle(req, res, next) {
         ],
       };
       parityRows.push(reply);
+      if (reconcile) {
+        send(res, {
+          final: true,
+          terminalStatus: 'complete',
+          reconcile: true,
+          reconcileReason: 'terminal_payload_missing',
+          conversation: { conversationId: parityId },
+        });
+        res.end();
+        return;
+      }
       send(res, {
         final: true,
         terminalStatus: 'complete',
