@@ -134,6 +134,7 @@ import {
   checkAutomaticWrite,
   authorizeSkillWrite,
   logSkillLearningApplied,
+  markAutomaticWriteApplied,
 } from '~/skills/learning';
 import {
   noteToolApprovalDispatch,
@@ -3790,6 +3791,7 @@ async function writeSkillMd({
     };
     const allowed = await checkAutomaticWrite({
       req,
+      toolCallId: tc.id,
       name: skillName,
       check: {
         before: split(skill.body),
@@ -3882,6 +3884,7 @@ async function writeSkillMd({
       ...(reviewed.held != null && { held: reviewed.held }),
     };
     options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillLearning: stamp });
+    markAutomaticWriteApplied(req, tc.id);
     logSkillLearningApplied(stamp, reviewed.origin);
   }
   const summary = `Updated ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD} (${content.length} chars).`;

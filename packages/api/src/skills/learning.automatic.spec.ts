@@ -205,6 +205,20 @@ describe('automatic skill learning', () => {
     expect(run.state.ledger.get('call_2')?.reason).toBe('tainted');
   });
 
+  it('frees the slot of a cleared edit that ended without writing', async () => {
+    const { hook, run, signal } = setup({ learning: { maxAutomaticEditsPerTurn: 1 } });
+    expect(await hook(edit('call_1'), signal)).toEqual({});
+    await run.track(
+      {
+        toolName: 'edit_file',
+        toolInput: { path: 'skills/style/SKILL.md' },
+        toolUseId: 'call_1',
+      } as never,
+      signal as never,
+    );
+    expect(await hook(edit('call_2'), signal)).toEqual({});
+  });
+
   it('applies at most the per-turn cap from one parallel batch', async () => {
     const { hook, run, signal } = setup();
     const outputs = await Promise.all(
@@ -239,7 +253,12 @@ describe('automatic skill learning', () => {
 describe('checkAutomaticWrite', () => {
   const before = { block: '\nname: style\ndescription: Titles', body: 'Use short titles.\n' };
   const check = (after: typeof before, countToday = async () => 0) =>
-    checkAutomaticWrite({ req: makeReq(), name: 'style', check: { before, after, countToday } });
+    checkAutomaticWrite({
+      req: makeReq(),
+      toolCallId: 'call_1',
+      name: 'style',
+      check: { before, after, countToday },
+    });
 
   it('treats differently formatted but equal frontmatter as unchanged', async () => {
     expect(

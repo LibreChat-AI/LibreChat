@@ -81,8 +81,10 @@ export interface SkillLearningState {
   ledger: Map<string, SkillLearningEntry>;
   /** The agent the user talks to; only its writes can apply unreviewed. */
   primaryAgentId?: string;
-  /** Automatic writes this turn has reserved. */
-  slots: number;
+  /** Tool calls holding one of the turn's automatic slots. */
+  slots: Set<string>;
+  /** Tool calls whose automatic write landed; their slots stay taken. */
+  applied: Set<string>;
   /** First untrusted source seen during the turn; sticky. */
   taint?: TaintSource;
   /** Memoized branch check, run on the first automatic candidate only. */
@@ -341,7 +343,8 @@ export function resolveSkillLearningRun({
       primaryAgentId: primary?.id,
       temporary: isTemporaryTurn(req),
       ledger: new Map(),
-      slots: 0,
+      slots: new Set(),
+      applied: new Set(),
       shared: new Map(),
     };
     states.set(req, state);
@@ -358,9 +361,17 @@ export function resolveSkillLearningRun({
   const decide = createDecision({ req, state, scopes, deps: resolvedDeps });
   const admissionHook: HookCallback<'PreToolUse'> = async () => ({ decision: 'ask' });
   const current = state;
-  const track = (async (input: { toolName: string; toolInput?: Record<string, unknown> }) => {
+  const track = (async (input: {
+    toolName: string;
+    toolInput?: Record<string, unknown>;
+    toolUseId?: string;
+  }) => {
     if (current.taint == null && !isTrustedTool(req, current, input.toolName, input.toolInput)) {
       current.taint = 'tool';
+    }
+    /** A cleared call that ended without writing (no match, conflict, error) frees its slot. */
+    if (input.toolUseId != null && !current.applied.has(input.toolUseId)) {
+      release(current, input.toolUseId);
     }
     return {};
   }) as SkillLearningRun['track'];
@@ -620,8 +631,16 @@ function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): 
 }
 
 /** Gives back an automatic slot the hook reserved but the write did not use. */
-function release(state: SkillLearningState): void {
-  state.slots = Math.max(0, state.slots - 1);
+function release(state: SkillLearningState, toolCallId: string): void {
+  state.slots.delete(toolCallId);
+}
+
+/** Records that a cleared automatic write landed, so its slot stays taken for the turn. */
+export function markAutomaticWriteApplied(
+  req: ServerRequest | undefined,
+  toolCallId: string,
+): void {
+  getSkillLearningState(req)?.applied.add(toolCallId);
 }
 
 /**
@@ -646,12 +665,13 @@ async function holdReason({
 }): Promise<SkillLearningHoldReason | undefined> {
   const userId = req.user?.id;
   const skillId = row._id.toString();
+  /** Ownership first: whoever makes the call, another user's edit stays theirs to approve. */
+  if (userId == null || row.author?.toString() !== userId) {
+    return 'collaborator';
+  }
   /** An unattributed call cannot be shown to come from the agent the user talks to. */
   if (agentId == null || agentId !== state.primaryAgentId) {
     return 'subagent';
-  }
-  if (userId == null || row.author?.toString() !== userId) {
-    return 'collaborator';
   }
   if (row.alwaysApply === true) {
     return 'always_apply';
@@ -729,9 +749,9 @@ function createDecision({
      * await. Only a targeted `SKILL.md` edit can apply unreviewed.
      */
     const candidate = input.toolName === EDIT_FILE_TOOL_NAME && isSkillMdPath(path, name);
-    const slot = candidate && state.slots < state.config.maxAutomaticEditsPerTurn;
+    const slot = candidate && state.slots.size < state.config.maxAutomaticEditsPerTurn;
     if (slot) {
-      state.slots++;
+      state.slots.add(id);
     }
     let kept = false;
     try {
@@ -792,7 +812,7 @@ function createDecision({
       return ask(state, id, { name, agentId, verdict: 'ask', reason: 'unresolved' });
     } finally {
       if (slot && !kept) {
-        release(state);
+        release(state, id);
       }
     }
   };
@@ -896,7 +916,7 @@ export function authorizeSkillWrite({
     automatic &&
     (mode !== 'automatic' || state?.taint != null || (req != null && foreignSkill(req)));
   if (stale) {
-    release(state as SkillLearningState);
+    release(state as SkillLearningState, toolCallId);
     state?.ledger.delete(toolCallId);
     return {
       ok: false,
@@ -926,10 +946,12 @@ export function authorizeSkillWrite({
  */
 export async function checkAutomaticWrite({
   req,
+  toolCallId,
   name,
   check,
 }: {
   req?: ServerRequest;
+  toolCallId: string;
   name: string;
   check: AutomaticWriteCheck;
 }): Promise<{ ok: true } | { ok: false; reason: SkillLearningHoldReason; error: string }> {
@@ -937,7 +959,7 @@ export async function checkAutomaticWrite({
   const config = state?.config ?? readConfig(req);
   const refuse = (reason: SkillLearningHoldReason, error: string) => {
     if (state) {
-      release(state);
+      release(state, toolCallId);
     }
     logger.info('[skillLearning] skill_learning_held', { reason, stage: 'handler' });
     return { ok: false as const, reason, error };

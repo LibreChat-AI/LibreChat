@@ -41,7 +41,7 @@ import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { extractInvokedSkillsFromPayload } from './run';
-import { shouldGuideSkill } from '~/skills/learning';
+import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
 
@@ -818,6 +818,8 @@ export async function primeInvokedSkills(
       });
       skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation, { guidance }));
       resolvedSkills.push(r.value);
+      /** History primes resolve by name, so the gate checks the record that actually ran. */
+      noteSkillUsed(deps.req, r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));
     }
