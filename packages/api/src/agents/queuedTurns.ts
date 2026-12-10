@@ -30,6 +30,7 @@ import type { AgentTriggerDeliveryFailure } from './triggers/engine';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
@@ -1067,7 +1068,7 @@ function createAgentQueuedTurnScheduler({
     }
   };
 
-  const recoverPass = (): Promise<{ repaired: number; idle: boolean }> => {
+  const recoverPass = withDetachedTelemetry((): Promise<{ repaired: number; idle: boolean }> => {
     if (recovery != null) {
       return recovery;
     }
@@ -1258,7 +1259,7 @@ function createAgentQueuedTurnScheduler({
       },
     );
     return task;
-  };
+  });
   const recover = async (): Promise<number> => (await recoverPass()).repaired;
 
   return {
@@ -1286,8 +1287,9 @@ function createAgentQueuedTurnScheduler({
           intervalMs: recoveryIntervalMs,
           maxIdleIntervalMs,
           scan: async () => (await recoverPass()).idle,
-          onError: (error) =>
-            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error);
+          }),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
         if (!stopped) {

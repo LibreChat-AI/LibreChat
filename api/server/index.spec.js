@@ -71,6 +71,7 @@ jest.mock(
       shutdown: jest.fn(),
     })),
     protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
     protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),

@@ -44,6 +44,7 @@ import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
@@ -558,7 +559,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     }
   };
 
-  const recoverPurges = (): Promise<boolean> => {
+  const recoverPurges = withDetachedTelemetry((): Promise<boolean> => {
     if (deps.methods == null || stopping) {
       return Promise.resolve(false);
     }
@@ -688,7 +689,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       });
     purgeRecoveryPromise = current;
     return current;
-  };
+  });
 
   const startPurgeRecovery = (): void => {
     void purgeRecoveryLoop?.start();
@@ -699,34 +700,36 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
    * claim pass always runs: a matching delivery may already be due here without
    * having moved. Best effort: a missed expedite only means the delivery
    * re-checks at its backoff instead of immediately. */
-  const expediteCompletions = (
-    input: AgentTriggerCompletionExpedite,
-    sourceIds: readonly string[] = 'user' in input && input.taskIds != null
-      ? [SUBAGENT_COMPLETION_SOURCE]
-      : COMPLETION_WAKEUP_SOURCES,
-  ): void => {
-    const expedite = deps.methods?.expediteAgentTriggerDeliveries;
-    if (expedite == null || !deliveryReady || stopping) {
-      return;
-    }
-    void runAsSystem(() =>
-      expedite({
-        ...('user' in input
-          ? {
-              user: input.user,
-              conversationId: input.conversationId,
-              ...(input.taskIds != null && { taskIds: input.taskIds }),
-            }
-          : { deliveryKeys: input.deliveryKeys }),
-        sourceIds,
-        now: new Date(),
-      }),
-    )
-      .then(() => deliveryEngine?.wake())
-      .catch((error) =>
-        logger.warn('[agent-triggers] failed to expedite waiting completion deliveries:', error),
-      );
-  };
+  const expediteCompletions = withDetachedTelemetry(
+    (
+      input: AgentTriggerCompletionExpedite,
+      sourceIds: readonly string[] = 'user' in input && input.taskIds != null
+        ? [SUBAGENT_COMPLETION_SOURCE]
+        : COMPLETION_WAKEUP_SOURCES,
+    ): void => {
+      const expedite = deps.methods?.expediteAgentTriggerDeliveries;
+      if (expedite == null || !deliveryReady || stopping) {
+        return;
+      }
+      void runAsSystem(() =>
+        expedite({
+          ...('user' in input
+            ? {
+                user: input.user,
+                conversationId: input.conversationId,
+                ...(input.taskIds != null && { taskIds: input.taskIds }),
+              }
+            : { deliveryKeys: input.deliveryKeys }),
+          sourceIds,
+          now: new Date(),
+        }),
+      )
+        .then(() => deliveryEngine?.wake())
+        .catch((error) =>
+          logger.warn('[agent-triggers] failed to expedite waiting completion deliveries:', error),
+        );
+    },
+  );
 
   let unsubscribeGenerationSettled: (() => void) | undefined;
 
@@ -784,8 +787,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
             ceilingMs: options.idleCeilingMs,
           }),
           scan: recoverPurges,
-          onError: (error) =>
-            logger.error('[agent-triggers] durable delivery maintenance failed:', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.error('[agent-triggers] durable delivery maintenance failed:', error);
+          }),
         });
         await methods.ensureAgentTriggerDeliveryIndexes();
         if (stopping || isShutdownInProgress()) {
