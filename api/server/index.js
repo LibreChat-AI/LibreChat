@@ -18,6 +18,7 @@ const {
   createRoleChangeSource,
   createSearchSourceStorage,
   createSearchOwnerReader,
+  createPostgresDatabase,
   createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
@@ -333,6 +334,7 @@ const startServer = async () => {
       readConfig: getAppConfig,
       warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
     },
+    createPostgresDatabase,
     process.env.PROTECTED_SEARCH_POSTGRES_URL,
   );
   registerShutdownTask(

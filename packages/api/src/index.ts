@@ -86,11 +86,8 @@ export * from './security';
 export * from './protection';
 /* Protected search */
 export * from './search/live';
-export {
-  mountProtectedSearch,
-  readProtectedSearch,
-  sendProtectedSearchAvailability,
-} from './search/route';
+export { mountProtectedSearch } from './search/mount';
+export { sendMessageSearch, createSearchAvailability } from './search/route';
 export type { SearchCandidate, SearchOwner } from './search/projection';
 export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';

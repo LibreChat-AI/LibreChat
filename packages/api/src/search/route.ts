@@ -1,43 +1,7 @@
-import { createPostgresDatabase } from '@librechat/data-schemas';
-import type { AppConfig } from '@librechat/data-schemas';
-import type { Request, Response } from 'express';
+import type { Request, Response, RequestHandler } from 'express';
 import type { SearchHost } from './host';
-import { ProtectedSearchUnavailable, startProtectedSearchHost } from './host';
-import { registerShutdownTask } from '../app/shutdown';
 
-const key = 'librechatProtectedSearch';
-const healthKey = 'librechatProtectedSearchAvailable';
-
-type HostOptions = Omit<Parameters<typeof startProtectedSearchHost>[0], 'config' | 'open'>;
-
-export async function mountProtectedSearch(
-  app: { locals: Record<string, unknown> },
-  config: AppConfig,
-  options: HostOptions,
-  connectionString?: string,
-): Promise<void> {
-  const host = await startProtectedSearchHost({
-    ...options,
-    config: config.config.protectedSearch,
-    open: () =>
-      connectionString
-        ? createPostgresDatabase({
-            connectionString,
-            max: 6,
-            maxWaiting: 24,
-            acquireTimeoutMs: 2_000,
-            queryTimeoutMs: 10_000,
-            idleTimeoutMs: 5_000,
-          })
-        : undefined,
-  });
-  if (!host) return;
-  if (config.config.protectedSearch?.enabled === true) {
-    app.locals[key] = host;
-    app.locals[healthKey] = host.available;
-  }
-  registerShutdownTask('protected search', () => host.close());
-}
+export const protectedSearchKey = 'librechatProtectedSearch';
 
 function isHost(value: unknown): value is SearchHost {
   return (
@@ -49,18 +13,20 @@ function isHost(value: unknown): value is SearchHost {
 }
 
 /** Leave the legacy read untouched unless this deployment selected the protected lane. */
-export async function readProtectedSearch(
+export async function sendMessageSearch(
   req: Request & { user?: { id?: string; tenantId?: string } },
   res: Response,
   query: string,
   limit: number,
-): Promise<boolean> {
-  const host: unknown = req.app.locals[key];
-  if (!isHost(host)) return false;
+  legacy: () => Promise<object>,
+): Promise<Response> {
+  const host: unknown = req.app.locals[protectedSearchKey];
+  if (!isHost(host)) return res.status(200).json(await legacy());
   try {
     const tenantId = req.user?.tenantId;
     const userId = req.user?.id;
-    if (!tenantId || !userId) throw new ProtectedSearchUnavailable();
+    if (!tenantId || !userId)
+      return res.status(503).json({ error: 'Protected search is unavailable' });
     const rows = await host.search({ tenantId, userId }, query, limit);
     const messages = rows.map(({ messageId, conversationId, text }) => ({
       messageId,
@@ -68,15 +34,15 @@ export async function readProtectedSearch(
       text,
       isCreatedByUser: true,
     }));
-    res.status(200).json({ messages, nextCursor: null });
+    return res.status(200).json({ messages, nextCursor: null });
   } catch {
-    res.status(503).json({ error: 'Protected search is unavailable' });
+    return res.status(503).json({ error: 'Protected search is unavailable' });
   }
-  return true;
 }
 
-export function sendProtectedSearchAvailability(req: Request, res: Response): boolean {
-  if (!isHost(req.app.locals[key])) return false;
-  res.send(req.app.locals[healthKey] === true);
-  return true;
+export function createSearchAvailability(legacy: () => Promise<boolean>): RequestHandler {
+  return async (req, res) => {
+    const host: unknown = req.app.locals[protectedSearchKey];
+    res.send(isHost(host) ? host.available : await legacy());
+  };
 }

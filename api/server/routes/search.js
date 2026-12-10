@@ -1,29 +1,31 @@
 const express = require('express');
 const { MeiliSearch } = require('meilisearch');
-const { isEnabled, sendProtectedSearchAvailability } = require('@librechat/api');
+const { isEnabled, createSearchAvailability } = require('@librechat/api');
 const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 
 const router = express.Router();
 
 router.use(requireJwtAuth);
 
-router.get('/enable', async function (req, res) {
-  if (sendProtectedSearchAvailability(req, res)) return;
-  if (!isEnabled(process.env.SEARCH)) {
-    return res.send(false);
-  }
+router.get(
+  '/enable',
+  createSearchAvailability(async () => {
+    if (!isEnabled(process.env.SEARCH)) {
+      return false;
+    }
 
-  try {
-    const client = new MeiliSearch({
-      host: process.env.MEILI_HOST,
-      apiKey: process.env.MEILI_MASTER_KEY,
-    });
+    try {
+      const client = new MeiliSearch({
+        host: process.env.MEILI_HOST,
+        apiKey: process.env.MEILI_MASTER_KEY,
+      });
 
-    const { status } = await client.health();
-    return res.send(status === 'available');
-  } catch {
-    return res.send(false);
-  }
-});
+      const { status } = await client.health();
+      return status === 'available';
+    } catch {
+      return false;
+    }
+  }),
+);
 
 module.exports = router;

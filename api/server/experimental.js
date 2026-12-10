@@ -25,6 +25,7 @@ const {
   createRoleChangeSource,
   createSearchSourceStorage,
   createSearchOwnerReader,
+  createPostgresDatabase,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
@@ -566,6 +567,7 @@ if (cluster.isMaster) {
         readConfig: getAppConfig,
         warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
       },
+      createPostgresDatabase,
       process.env.PROTECTED_SEARCH_POSTGRES_URL,
     );
     registerShutdownTask(
