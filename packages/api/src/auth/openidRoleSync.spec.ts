@@ -151,6 +151,26 @@ describe('getOpenIdRolesForOpenIdSync', () => {
     ).resolves.toEqual(['group-a']);
   });
 
+  it('uses the verified API audience for access roles without accepting a different audience', async () => {
+    const input = {
+      options: { ...options, claimSource: 'access' as const },
+      audience: 'remote-agent-api',
+      decodeToken: () => ({}),
+    };
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        ...input,
+        accessClaims: { aud: 'remote-agent-api', roles: ['STANDARD-USER'] },
+      }),
+    ).resolves.toEqual(['STANDARD-USER']);
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        ...input,
+        accessClaims: { aud: 'other-resource', roles: ['STANDARD-USER'] },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it('decodes only the configured access token source', async () => {
     const decodeToken = jest.fn((token: string) => ({ token, aud: 'role-resource' }));
 

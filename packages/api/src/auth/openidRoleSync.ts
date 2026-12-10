@@ -38,6 +38,7 @@ type OpenIdRolesForOpenIdSyncInput = {
   options: OpenIdRoleSyncOptions;
   accessToken?: string;
   accessClaims?: unknown;
+  audience?: string;
   idToken?: string;
   claims?: unknown;
   userinfo?: unknown;
@@ -125,6 +126,7 @@ export async function getOpenIdRolesForOpenIdSync({
   options,
   accessToken,
   accessClaims,
+  audience,
   idToken,
   claims,
   userinfo,
@@ -145,7 +147,14 @@ export async function getOpenIdRolesForOpenIdSync({
       break;
   }
 
-  if (options.claimSource === 'access' && source && !hasOpenIDRoleAudience(source)) {
+  if (
+    options.claimSource === 'access' &&
+    source &&
+    !hasOpenIDRoleAudience(
+      source,
+      audience ? { OPENID_ROLE_TOKEN_AUDIENCE: audience } : process.env,
+    )
+  ) {
     logger.warn(
       '[openidRoleSync] Access token audience does not match the configured role audience; skipping role sync',
     );
