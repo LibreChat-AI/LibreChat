@@ -107,6 +107,30 @@ function isToolObject(value: unknown): value is Tool {
   return typeof type === 'string' && type !== '';
 }
 
+// The HTTP byte limit alone allows many tiny JSON values. Bound the work before
+// provider serialization and prompt-cache canonicalization allocate their own copies.
+const FUNCTION_SCHEMA_MAX_VALUES = 50_000;
+const FUNCTION_SCHEMA_MAX_DEPTH = 64;
+
+function spendSchemaBudget(value: unknown, budget: { remaining: number }, depth = 0): boolean {
+  if (depth > FUNCTION_SCHEMA_MAX_DEPTH || --budget.remaining < 0) return false;
+  if (value == null || typeof value !== 'object') return true;
+  if (Array.isArray(value)) {
+    if (value.length > budget.remaining) return false;
+    for (const entry of value) {
+      if (!spendSchemaBudget(entry, budget, depth + 1)) return false;
+    }
+    return true;
+  }
+  const object = value as Record<string, unknown>;
+  for (const key in object) {
+    if (Object.hasOwn(object, key) && !spendSchemaBudget(object[key], budget, depth + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Why the request's `tools` cannot be declared, or undefined when they can.
  *
@@ -124,6 +148,7 @@ export function validateClientTools(tools: unknown): string | undefined {
   }
 
   const names = new Set<string>();
+  const schemaBudget = { remaining: FUNCTION_SCHEMA_MAX_VALUES };
   for (let i = 0; i < tools.length; i++) {
     const tool: unknown = tools[i];
     if (!isToolObject(tool)) {
@@ -149,6 +174,9 @@ export function validateClientTools(tools: unknown): string | undefined {
     }
     if (parameters != null && (typeof parameters !== 'object' || Array.isArray(parameters))) {
       return `function tool parameters must be a JSON Schema object: ${name}`;
+    }
+    if (parameters != null && !spendSchemaBudget(parameters, schemaBudget)) {
+      return 'function tool parameters exceed the allowed schema size or depth';
     }
     if (tool.strict != null && typeof tool.strict !== 'boolean') {
       return `function tool strict must be a boolean: ${name}`;

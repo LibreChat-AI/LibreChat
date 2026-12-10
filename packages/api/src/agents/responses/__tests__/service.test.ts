@@ -1441,6 +1441,36 @@ describe('reported tools and tool_choice', () => {
     ]);
   });
 
+  it('rejects a combined schema that exceeds the structural work limit at ingress', () => {
+    const tools = ['first', 'second'].map((name) => ({
+      type: 'function',
+      name,
+      parameters: { type: 'object', examples: Array(30_000).fill({}) },
+    }));
+    expect(
+      validateResponseRequest({ model: 'agent_test', input: 'hi', tools: tools.slice(0, 1) }),
+    ).toMatchObject({ valid: true });
+    const validation = validateResponseRequest({ model: 'agent_test', input: 'hi', tools });
+    expect(validation.valid).toBe(false);
+    if (!validation.valid) {
+      expect(validation.error).toBe(
+        'function tool parameters exceed the allowed schema size or depth',
+      );
+    }
+  });
+
+  it('rejects deep schemas before downstream recursive processing', () => {
+    let schema: object = { type: 'string' };
+    for (let level = 0; level < 65; level++) schema = { anyOf: [schema] };
+    expect(
+      validateResponseRequest({
+        model: 'agent_test',
+        input: 'hi',
+        tools: [{ type: 'function', name: 'lookup', parameters: schema }],
+      }),
+    ).toMatchObject({ valid: false });
+  });
+
   it('rejects a malformed tools entry at ingress', () => {
     expect(
       validateResponseRequest({ model: 'agent_test', input: 'hi', tools: ['submit_sql'] }),
