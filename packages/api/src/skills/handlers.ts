@@ -57,12 +57,12 @@ import type { SkillDeletionProgress } from './deletion';
 import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
+import { withSkillRevision, recoverSkillRevision } from './revisions';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
 import { resolveSkillFilePathParam } from './path';
 import { deleteSkillWithRetry } from './cleanup';
-import { withSkillRevision, recoverSkillRevision } from './revisions';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
 
