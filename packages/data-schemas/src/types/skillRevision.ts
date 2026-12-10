@@ -13,7 +13,6 @@ import type { Document, Types } from 'mongoose';
 /** `applying` is a suggestion one approval has claimed; no other approval or dismissal can take it. */
 export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested' | 'applying';
 
-
 /** The skill fields a revision preserves: what restoring it writes back. */
 export interface ISkillRevisionPreImage {
   name: string;
