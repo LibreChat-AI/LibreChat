@@ -3808,19 +3808,21 @@ async function writeSkillMd({
      * A skill stored without frontmatter keeps that shape: the generated block would carry a
      * description derived from the new body, which an automatic edit must not change.
      */
-    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
-    if (plain) {
-      content = raw;
-    }
     /**
      * An automatic edit changes the instructions only. The stored description and settings are
      * written back as they are, since the YAML in the body can be stale (the skill page saves
-     * settings without rewriting it) and the body would otherwise re-derive them.
+     * settings without rewriting it) and the body would otherwise re-derive them. A queued
+     * suggestion keeps what the edited YAML says, for the author to review.
      */
-    parsedContent = {
+    const stored = {
       description: skill.description ?? parsedContent.description,
       alwaysApply: skill.alwaysApply === true,
     };
+    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
+    if (plain) {
+      content = raw;
+      parsedContent = stored;
+    }
     const allowed = await checkAutomaticWrite({
       req,
       toolCallId: tc.id,
@@ -3840,6 +3842,8 @@ async function writeSkillMd({
         return errorResult(tc, allowed.error);
       }
       suggested = allowed.reason;
+    } else {
+      parsedContent = stored;
     }
   }
   if (reviewed && revisions && userId && suggested != null) {
