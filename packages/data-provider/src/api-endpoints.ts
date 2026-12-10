@@ -140,9 +140,9 @@ const withToolCallIdentity = (
   return query === '' ? path : `${path}?${query}`;
 };
 
-export const messageToolCallPart = (params: q.ToolCallPartParams) =>
+export const messageToolCallPart = (params: q.ToolCallPartParams, baseUrl = BASE_URL) =>
   withToolCallIdentity(
-    `${messagesRoot}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
+    `${baseUrl}/api/messages/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
     params,
   );
 

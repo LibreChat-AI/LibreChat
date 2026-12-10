@@ -162,7 +162,7 @@ function App() {
         <output id="store">{String(flag)}</output>
       </Host>
       {mounted && (
-        <ChatRoot backend={backend} theme={override}>
+        <ChatRoot backend={backend} theme={override} sessionKey="fixture-session">
           <LazyImportProvider value={lazy}>
             {scenario === 'session' ? (
               <SessionHistory />

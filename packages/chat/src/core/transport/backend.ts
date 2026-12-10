@@ -1,5 +1,10 @@
 import { v4 } from 'uuid';
-import { PermissionBits } from 'librechat-data-provider';
+import {
+  PermissionBits,
+  messageToolCallPart,
+  TOOL_CALL_PREVIEWS_PARAM,
+  TOOL_CALL_PREVIEWS_VERSION,
+} from 'librechat-data-provider';
 import type {
   AgentListResponse,
   ConversationListResponse,
@@ -7,6 +12,8 @@ import type {
   TPayload,
   TModelsConfig,
   TStartupConfig,
+  ToolCallPartParams,
+  ToolCallPartResponse,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
@@ -27,7 +34,12 @@ export type ChatBackend = ChatTransport & {
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
-  loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
+  loadMessages(
+    conversationId: string,
+    signal?: AbortSignal,
+    options?: { toolPreviews?: boolean },
+  ): Promise<TMessage[]>;
+  getToolCallPart?(params: ToolCallPartParams, signal?: AbortSignal): Promise<ToolCallPartResponse>;
 };
 
 export function createChatBackend({
@@ -103,9 +115,15 @@ export function createChatBackend({
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
       return request(`${base}/api/models${query}`, undefined, signal);
     },
-    loadMessages(conversationId, signal) {
+    getToolCallPart(params, signal) {
+      return request(messageToolCallPart(params, base), undefined, signal);
+    },
+    loadMessages(conversationId, signal, options) {
+      const query = options?.toolPreviews
+        ? `?${TOOL_CALL_PREVIEWS_PARAM}=${TOOL_CALL_PREVIEWS_VERSION}`
+        : '';
       return request(
-        `${base}/api/messages/${encodeURIComponent(conversationId)}`,
+        `${base}/api/messages/${encodeURIComponent(conversationId)}${query}`,
         undefined,
         signal,
       );
