@@ -400,6 +400,22 @@ describe('resolveHeaders', () => {
     ).toEqual({ 'X-End-User-Id': "id:oid-$$-$&-$`-$'-${TEST_API_KEY}" });
   });
 
+  it('never substitutes legacy reserved custom credential names', () => {
+    const headers = {
+      'X-Identity': '{{LIBRECHAT_OPENID_NEW}}',
+      'X-Other': '{{LIBRECHAT_AGENT_NEW}}',
+    };
+    expect(
+      resolveHeaders({
+        headers,
+        customUserVars: {
+          LIBRECHAT_OPENID_NEW: 'forged-token',
+          LIBRECHAT_AGENT_NEW: 'forged-agent',
+        },
+      }),
+    ).toEqual(headers);
+  });
+
   it('should prevent customUserVars from spoofing IDONTHESOURCE', () => {
     const headers = { 'X-End-User-Id': '{{LIBRECHAT_USER_IDONTHESOURCE}}' };
     const customUserVars = { LIBRECHAT_USER_IDONTHESOURCE: 'spoofed-oid' };
