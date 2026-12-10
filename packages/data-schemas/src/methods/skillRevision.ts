@@ -87,11 +87,16 @@ export interface SkillRevisionMethods {
   claimSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
-  }) => Promise<SkillSuggestionRecord | null>;
-  /** Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. */
+  }) => Promise<(SkillSuggestionRecord & { claim: Date }) | null>;
+  /**
+   * Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. Only
+   * the holder of `claim` can end it, so an approval that outlived its lease cannot touch a
+   * later one's claim.
+   */
   releaseSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
+    claim: Date;
     discard: boolean;
   }) => Promise<void>;
   /**
@@ -102,6 +107,8 @@ export interface SkillRevisionMethods {
   commitSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
+    /** The claim this approval holds. */
+    claim: Date;
     toVersion: number;
     userId: string;
     /** Retention of the revision the approval records, counted from now. */
@@ -327,27 +334,30 @@ export function createSkillRevisionMethods(
   async function claimSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
-  }): Promise<SkillSuggestionRecord | null> {
+  }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return null;
     }
+    const claim = new Date();
     const row = await model()
       .findOneAndUpdate(
         {
           _id: new ObjectId(params.suggestionId),
           skillId: new ObjectId(params.skillId),
-          ...openSuggestion(),
+          ...openSuggestion(claim.getTime()),
         },
-        { $set: { status: 'applying', claimedAt: new Date() } },
+        { $set: { status: 'applying', claimedAt: claim } },
         { returnDocument: 'after' },
       )
       .lean();
-    return toSuggestionRecord(row as RevisionRow | null);
+    const record = toSuggestionRecord(row as RevisionRow | null);
+    return record ? { ...record, claim } : null;
   }
 
   async function releaseSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
+    claim: Date;
     discard: boolean;
   }): Promise<void> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
@@ -357,6 +367,7 @@ export function createSkillRevisionMethods(
       _id: new ObjectId(params.suggestionId),
       skillId: new ObjectId(params.skillId),
       status: 'applying' as const,
+      claimedAt: params.claim,
     };
     if (params.discard) {
       await model().deleteOne(filter);
@@ -368,6 +379,7 @@ export function createSkillRevisionMethods(
   async function commitSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
+    claim: Date;
     toVersion: number;
     userId: string;
     expiresAt: Date;
@@ -381,6 +393,7 @@ export function createSkillRevisionMethods(
           _id: new ObjectId(params.suggestionId),
           skillId: new ObjectId(params.skillId),
           status: 'applying',
+          claimedAt: params.claim,
         },
         {
           $set: {

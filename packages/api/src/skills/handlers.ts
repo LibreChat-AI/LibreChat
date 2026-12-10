@@ -983,10 +983,11 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
+      const { claim } = suggestion;
       let settled = false;
       const release = async (discard: boolean) => {
         settled = true;
-        await releaseSkillSuggestion({ skillId: id, suggestionId, discard });
+        await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard });
       };
       let result: UpdateSkillResult;
       try {
@@ -1050,13 +1051,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
             const committed = await commitSkillSuggestion({
               skillId: id,
               suggestionId,
+              claim,
               toVersion: result.skill.version,
               userId,
               /** The approved edit is kept as long as any other: retention counts from now. */
               expiresAt: new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000),
             });
             if (!committed) {
-              await releaseSkillSuggestion({ skillId: id, suggestionId, discard: true });
+              await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: true });
             } else {
               await trimSkillRevisions({ skillId: id, keep: revisions.maxPerSkill });
             }
@@ -1070,7 +1072,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       } finally {
         /** An unexpected failure before the write leaves the suggestion in the queue. */
         if (!settled) {
-          await releaseSkillSuggestion({ skillId: id, suggestionId, discard: false }).catch(
+          await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: false }).catch(
             () => undefined,
           );
         }

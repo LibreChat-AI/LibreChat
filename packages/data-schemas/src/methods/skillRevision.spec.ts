@@ -256,7 +256,8 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     it('reopens a claim an approval left behind once its lease passes', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
-      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).not.toBeNull();
+      const first = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      expect(first).not.toBeNull();
       expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
 
       await db.models.SkillRevision.updateOne(
@@ -265,7 +266,17 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       );
 
       expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(1);
-      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).not.toBeNull();
+      const second = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      expect(second).not.toBeNull();
+
+      /* The first approval, still running past its lease, cannot end the second one's claim. */
+      await methods.releaseSkillSuggestion({
+        skillId,
+        suggestionId: a.id,
+        claim: first!.claim,
+        discard: true,
+      });
+      expect(await count({ _id: new Types.ObjectId(a.id), status: 'applying' })).toBe(1);
     });
 
     it('commits a claimed suggestion once, credited to the approver, and dismisses others', async () => {
@@ -273,14 +284,18 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       const a = await suggest(skillId);
       const b = await suggest(skillId);
 
-      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).not.toBeNull();
+      const claimA = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      expect(claimA).not.toBeNull();
       expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).toBeNull();
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: a.id })).toBe(false);
-      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: b.id })).not.toBeNull();
+      const claimB = await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
+      expect(claimB).not.toBeNull();
+      const claim = (id: string) => (id === a.id ? claimA! : claimB!).claim;
       expect(
         await methods.commitSkillSuggestion({
           skillId,
           suggestionId: a.id,
+          claim: claim(a.id),
           toVersion: 2,
           userId: author,
           expiresAt: new Date(Date.now() + 86_400_000),
@@ -290,6 +305,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         await methods.commitSkillSuggestion({
           skillId,
           suggestionId: a.id,
+          claim: claim(a.id),
           toVersion: 2,
           userId: author,
           expiresAt: new Date(Date.now() + 86_400_000),
@@ -299,12 +315,18 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         await methods.commitSkillSuggestion({
           skillId,
           suggestionId: b.id,
+          claim: claim(b.id),
           toVersion: 2,
           userId: author,
           expiresAt: new Date(Date.now() + 86_400_000),
         }),
       ).toBe(false);
-      await methods.releaseSkillSuggestion({ skillId, suggestionId: b.id, discard: false });
+      await methods.releaseSkillSuggestion({
+        skillId,
+        suggestionId: b.id,
+        claim: claim(b.id),
+        discard: false,
+      });
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(true);
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(false);
 
