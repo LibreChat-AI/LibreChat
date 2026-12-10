@@ -19,7 +19,15 @@ const mongoose = require('mongoose');
 const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
-const { logger, runAsSystem, createRoleChangeSource } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  createRoleChangeSource,
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+  createPostgresDatabase,
+} = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const mongoSanitize = require('express-mongo-sanitize');
@@ -64,6 +72,7 @@ const {
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
+  mountProtectedSearch,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
   createSdkFileHost,
@@ -549,6 +558,19 @@ if (cluster.isMaster) {
         keyv: keyvRedisClient,
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
+    );
+    await mountProtectedSearch(
+      app,
+      appConfig,
+      {
+        storage: createSearchSourceStorage(mongoose),
+        readOwner: createSearchOwnerReader(mongoose),
+        readTitles: createSearchTitleReader(mongoose),
+        readConfig: getAppConfig,
+        warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
+      },
+      createPostgresDatabase,
+      process.env.PROTECTED_SEARCH_POSTGRES_URL,
     );
     registerShutdownTask(
       'Meili retention',

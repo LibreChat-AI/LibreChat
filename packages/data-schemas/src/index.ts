@@ -12,7 +12,11 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
-export { createSearchSourceStorage } from './methods/searchSource';
+export {
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+} from './methods/searchSource';
 export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,
@@ -327,6 +331,7 @@ export {
 export * from './postgres/backend';
 export * from './postgres/pool';
 export * from './postgres/search';
+export * from './postgres/searchOwners';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';

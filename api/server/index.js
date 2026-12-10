@@ -16,6 +16,10 @@ const {
   logger,
   runAsSystem,
   createRoleChangeSource,
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+  createPostgresDatabase,
   createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
@@ -86,6 +90,7 @@ const {
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
+  mountProtectedSearch,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
   createCodeApiUploadRegistry,
@@ -320,6 +325,19 @@ const startServer = async () => {
       sessionSecret: process.env.OPENID_SESSION_SECRET,
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
+  );
+  await mountProtectedSearch(
+    app,
+    appConfig,
+    {
+      storage: createSearchSourceStorage(mongoose),
+      readOwner: createSearchOwnerReader(mongoose),
+      readTitles: createSearchTitleReader(mongoose),
+      readConfig: getAppConfig,
+      warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
+    },
+    createPostgresDatabase,
+    process.env.PROTECTED_SEARCH_POSTGRES_URL,
   );
   registerShutdownTask(
     'Meili retention',

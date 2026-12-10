@@ -5967,10 +5967,33 @@ export const meiliRetentionSchema = z
   })
   .strict();
 
+export const DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS = 60_000;
+
+export const protectedSearchPoolSchema = z
+  .object({
+    max: z.number().int().min(1).max(100).default(6),
+    maxWaiting: z.number().int().min(1).max(1_000).default(24),
+    acquireTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(2_000),
+    queryTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(10_000),
+    idleTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(5_000),
+  })
+  .strict();
+
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
   protectedSearch: z
-    .object({ enabled: z.boolean().default(false) })
+    .object({
+      enabled: z.boolean().default(false),
+      intervalMs: z.number().int().min(1_000).max(3_600_000).default(15_000),
+      batchSize: z.number().int().min(1).max(100).default(8),
+      startupRetryMaxMs: z
+        .number()
+        .int()
+        .min(1_000)
+        .max(3_600_000)
+        .default(DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS),
+      pool: protectedSearchPoolSchema.optional(),
+    })
     .strict()
     .optional(),
   persistence: persistenceConfigSchema,

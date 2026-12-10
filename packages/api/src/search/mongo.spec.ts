@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { destinationPolicyVersion } from 'librechat-data-provider';
-import { createModels, createSearchSourceStorage, tenantStorage } from '@librechat/data-schemas';
+import {
+  createModels,
+  createSearchSourceStorage,
+  createSearchTitleReader,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { DestinationEvidence, DestinationWrite } from 'librechat-data-provider';
 import type { IndexedMessage, SearchSource } from './replacement';
 import type { SearchOwner } from './projection';
@@ -66,6 +71,49 @@ afterEach(async () => {
 afterAll(async () => {
   await db.disconnect();
   await server?.stop();
+});
+
+it('reads only current titles owned by the requested tenant and user in one batch', async () => {
+  await conversations().insertMany([
+    {
+      ...key,
+      tenantId: owner.tenantId,
+      user: owner.userId,
+      isTemporary: false,
+      title: 'Current title',
+    },
+    {
+      conversationId: 'peer',
+      tenantId: owner.tenantId,
+      user: 'peer',
+      isTemporary: false,
+      title: 'Private title',
+    },
+    {
+      conversationId: 'foreign',
+      tenantId: 'tenant-b',
+      user: owner.userId,
+      isTemporary: false,
+      title: 'Foreign title',
+    },
+    {
+      conversationId: key.conversationId,
+      tenantId: 'tenant-b',
+      user: owner.userId,
+      isTemporary: false,
+      title: 'Foreign collision',
+    },
+  ]);
+  const find = jest.spyOn(db.model('Conversation'), 'find');
+  try {
+    const read = createSearchTitleReader(db);
+    await expect(
+      tenantStorage.run(owner, () => read(owner, [key.conversationId, 'peer', 'foreign'])),
+    ).resolves.toEqual(new Map([[key.conversationId, 'Current title']]));
+    expect(find).toHaveBeenCalledTimes(1);
+  } finally {
+    find.mockRestore();
+  }
 });
 
 it('pins hydration and rebuild reads to primary despite the connection preference', async () => {
