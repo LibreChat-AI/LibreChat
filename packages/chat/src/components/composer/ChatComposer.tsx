@@ -41,7 +41,7 @@ export function ChatComposer({ ready, enterToSend, onSend }: ChatComposerProps):
         onChange={(text) => set({ ...state, text, failed: false })}
         onSubmit={() => void send()}
         canSubmit={canSubmit}
-        disabled={state.pending}
+        readOnly={state.pending}
         submitOnEnter={enterToSend}
         ariaLabel={localize('com_ui_message_input')}
         submitLabel={localize('com_nav_send_message')}

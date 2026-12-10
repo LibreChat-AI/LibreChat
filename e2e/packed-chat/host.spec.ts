@@ -294,7 +294,8 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await field.press('Enter');
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(field).toHaveValue('Send parity');
-  await send.click();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(send).toBeDisabled();
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
   await expect(page.getByTestId('tool-call')).toContainText('lookup_records');
@@ -309,6 +310,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   expect(finish.ok()).toBe(true);
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(field).toHaveValue('');
+  await expect(field).toBeFocused();
   await expect(page.getByTestId('custom-result')).toHaveText('Custom summary');
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();
