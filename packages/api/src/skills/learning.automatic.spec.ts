@@ -205,6 +205,14 @@ describe('automatic skill learning', () => {
     expect(run.state.ledger.get('call_2')?.reason).toBe('tainted');
   });
 
+  it('applies alongside an operator deployment skill but not a synced one', async () => {
+    const { req, hook, signal } = setup();
+    noteSkillUsed(req, { id: 'deployment:house-style', name: 'house-style', source: 'deployment' });
+    expect(await hook(edit('call_1'), signal)).toEqual({});
+    noteSkillUsed(req, { _id: 'skill_8', name: 'synced', author: USER, source: 'github' });
+    expect((await hook(edit('call_2'), signal)).decision).toBe('ask');
+  });
+
   it('frees the slot of a cleared edit that ended without writing', async () => {
     const { hook, run, signal } = setup({ learning: { maxAutomaticEditsPerTurn: 1 } });
     expect(await hook(edit('call_1'), signal)).toEqual({});

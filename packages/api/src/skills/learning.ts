@@ -592,10 +592,14 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
   return state.branchTaint;
 }
 
-/** Whether any skill the request used is someone else's or externally managed. */
+/** Whether any skill the request used is someone else's or synced from outside (GitHub, Notion). */
 function foreignSkill(req: ServerRequest): boolean {
   const userId = req.user?.id;
   for (const skill of usedByRequest.get(req)?.values() ?? []) {
+    /** Deployment skills come from the operator, like the agent's instructions. */
+    if (skill.source === 'deployment') {
+      continue;
+    }
     if (
       skill.author?.toString() !== userId ||
       (skill.source != null && skill.source !== 'inline')
