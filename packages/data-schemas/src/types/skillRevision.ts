@@ -43,6 +43,9 @@ export interface ISkillRevision {
   reason?: string;
   /** Why an edit in `automatic` mode was held for review; absent when it applied on its own. */
   held?: SkillLearningHoldReason;
+  /** `automatic`: an agent edit applied without review. `review`: a person approved it. Rows
+   *  from before this field existed carry neither. */
+  verdict?: 'automatic' | 'review';
   /** The TTL index removes the row once this passes. */
   expiresAt: Date;
   createdAt?: Date;

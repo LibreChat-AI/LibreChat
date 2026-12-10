@@ -32,6 +32,8 @@ export interface SkillRevisionContext {
   reason?: string;
   /** Why an edit in `automatic` mode was held for review first. */
   held?: SkillLearningHoldReason;
+  /** Whether an agent edit applied without review or after a person approved it. */
+  verdict?: 'automatic' | 'review';
 }
 
 /** The outcome of a compare-and-swap write, as `updateSkill` reports it. */
@@ -100,6 +102,7 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     agentId: context.agentId,
     reason: context.reason,
     held: context.held,
+    verdict: context.verdict,
     expiresAt: new Date(Date.now() + revisions.retentionDays * DAY_MS),
   });
 

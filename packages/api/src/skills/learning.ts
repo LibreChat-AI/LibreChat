@@ -25,6 +25,7 @@ const WRITE_TOOLS: readonly string[] = [CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NA
 const WRITE_TOOL_SET = new Set(WRITE_TOOLS);
 const SKILL_MD = 'SKILL.md';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 /** Why a skill write was held for review; stable codes the card and Settings can show. */
 export type SkillLearningReason = 'review' | 'required' | SkillLearningHoldReason;
@@ -59,6 +60,8 @@ export interface SkillLearningBranch {
   messages?: ReadonlyArray<unknown> | null;
   /** Files by message id, as the client attached them to the branch. */
   files?: Readonly<Record<string, ReadonlyArray<unknown> | null | undefined>> | null;
+  /** The branch starts at a compaction checkpoint, so its earlier turns are only a summary. */
+  compacted?: boolean;
 }
 
 /** Why a conversation counts as having read content from outside it. */
@@ -446,7 +449,8 @@ function scanBranch(
 ): { taint?: TaintSource; skillIds: Set<string> } {
   const skillIds = new Set<string>();
   const loaded = new Set<string>();
-  if (branch?.messages == null) {
+  /** A compacted branch keeps only a summary of its earlier turns, whose sources are unknown. */
+  if (branch?.messages == null || branch.compacted === true) {
     return { taint: 'unknown', skillIds };
   }
   for (const files of Object.values(branch.files ?? {})) {
@@ -465,6 +469,9 @@ function scanBranch(
       }
       if (part.type != null && UNTRUSTED_PART_TYPES.has(part.type)) {
         return 'files';
+      }
+      if (part.type === 'summary') {
+        return 'unknown';
       }
       const call = part.tool_call;
       if (call?.name == null) {
@@ -578,13 +585,34 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
     }
     const used = usedByRequest.get(req) ?? new Map<string, UsedSkill>();
     const unknown = [...scan.skillIds].filter((id) => !used.has(id));
-    if (unknown.length > 0) {
-      const rows = (await deps.getSkillsByIds?.(unknown)) ?? [];
-      if (rows.length !== unknown.length) {
-        return 'skill';
+    /** The catalog puts every active skill's description in the prompt, loaded or not. Ids that
+     *  are not database ids are operator deployment skills. */
+    const catalog = new Set<string>();
+    for (const agent of agents) {
+      for (const id of agent.accessibleSkillIds ?? []) {
+        const key = id.toString();
+        if (OBJECT_ID.test(key) && !used.has(key)) {
+          catalog.add(key);
+        }
       }
-      for (const row of rows) {
+    }
+    const lookup = [...new Set([...unknown, ...catalog])];
+    if (lookup.length > 0) {
+      const rows = (await deps.getSkillsByIds?.(lookup)) ?? [];
+      const byId = new Map(rows.map((row) => [row._id.toString(), row]));
+      for (const id of unknown) {
+        const row = byId.get(id);
+        /** A skill an earlier turn loaded that can no longer be identified may be anyone's. */
+        if (!row) {
+          return 'skill';
+        }
         noteSkillUsed(req, row);
+      }
+      for (const id of catalog) {
+        const row = byId.get(id);
+        if (row && row.source !== 'deployment' && row.author?.toString() !== userId) {
+          return 'skill';
+        }
       }
     }
     return foreignSkill(req) ? 'skill' : undefined;
@@ -637,6 +665,20 @@ function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): 
 /** Gives back an automatic slot the hook granted but the write did not use. */
 function release(state: SkillLearningState, toolCallId: string): void {
   state.slots.delete(toolCallId);
+}
+
+/**
+ * Records that files reached the model mid-turn (a steer with attachments), which no tool hook
+ * sees, so no later edit in the turn applies unreviewed.
+ */
+export function noteSkillLearningFiles(
+  req: ServerRequest | undefined,
+  files: readonly unknown[],
+): void {
+  const state = getSkillLearningState(req);
+  if (state && files.length > 0) {
+    state.taint ??= 'files';
+  }
 }
 
 /** Records that a cleared automatic write landed, so its slot stays taken for the turn. */

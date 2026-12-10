@@ -72,6 +72,7 @@ const {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   resolveSkillLearningRun,
+  noteSkillLearningFiles,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
   collectAttachedCodeEnvironmentAgentIds,
@@ -502,6 +503,7 @@ class AgentClient extends BaseClient {
 
   admitSteerAttachments(files, steerId) {
     const modelBoundFiles = files.filter(isModelBoundAttachmentFile);
+    noteSkillLearningFiles(this.options.req, modelBoundFiles);
     assertModelBoundContent({
       onTraversalFailure: reportLocatorTraversalFailure,
       filters: this.options.req?.config?.filters,
@@ -4484,7 +4486,11 @@ class AgentClient extends BaseClient {
         deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
         conversationId: this.conversationId,
         messageId: this.responseMessageId,
-        branch: { messages: payload, files: this.message_file_map },
+        branch: {
+          messages: payload,
+          files: this.message_file_map,
+          compacted: this.previous_summary != null,
+        },
       });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,

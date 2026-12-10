@@ -3654,6 +3654,8 @@ async function writeSkillMd({
   content: string;
   signal?: AbortSignal;
 }): AuthoringResult {
+  /** The text as the model wrote it, before a frontmatter block is generated for it. */
+  const raw = content;
   const normalized = normalizeSkillMdContent(content, skillName);
   if (normalized.status === 'error') {
     return errorResult(tc, normalized.error);
@@ -3663,7 +3665,7 @@ async function writeSkillMd({
   if (structured.error) {
     return errorResult(tc, structured.error);
   }
-  const parsedContent = parseSkillMdUpdate(content);
+  let parsedContent = parseSkillMdUpdate(content);
   const filtered = filteredSkillResult(tc, req, {
     name: skillName,
     description: parsedContent.description,
@@ -3789,6 +3791,15 @@ async function writeSkillMd({
         ? { block: null, body: text }
         : { block: parts.block, body: parts.body };
     };
+    /**
+     * A skill stored without frontmatter keeps that shape: the generated block would carry a
+     * description derived from the new body, which an automatic edit must not change.
+     */
+    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
+    if (plain) {
+      content = raw;
+      parsedContent = { description: skill.description ?? parsedContent.description };
+    }
     const allowed = await checkAutomaticWrite({
       req,
       toolCallId: tc.id,
@@ -3856,6 +3867,7 @@ async function writeSkillMd({
               actor: 'agent',
               userId,
               mode: reviewed.mode,
+              verdict: reviewed.automatic ? 'automatic' : 'review',
               ...(reviewed.held != null && { held: reviewed.held }),
               ...reviewed.origin,
             },

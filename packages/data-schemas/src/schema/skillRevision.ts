@@ -39,6 +39,7 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     mode: { type: String, enum: skillLearningModes, required: true },
     reason: { type: String, maxlength: SKILL_REVISION_REASON_MAX_LENGTH },
     held: { type: String, enum: skillLearningHoldReasons },
+    verdict: { type: String, enum: ['automatic', 'review'] },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true, minimize: false },

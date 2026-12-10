@@ -38,6 +38,8 @@ export type CreatePendingSkillRevisionInput = {
   reason?: string;
   /** Why an edit in `automatic` mode was held for review first. */
   held?: SkillLearningHoldReason;
+  /** Whether the agent edit applied without review or after a person approved it. */
+  verdict?: 'automatic' | 'review';
   /** When the TTL index may remove the row, whatever its status. */
   expiresAt: Date;
 };
@@ -92,8 +94,8 @@ export interface SkillRevisionMethods {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A committed agent edit that applied without review, as the daily cap counts it. */
-function isAutomatic(row: Pick<RevisionRow, 'actor' | 'mode' | 'held'>): boolean {
-  return row.actor === 'agent' && row.mode === 'automatic' && row.held == null;
+function isAutomatic(row: Pick<RevisionRow, 'actor' | 'verdict'>): boolean {
+  return row.actor === 'agent' && row.verdict === 'automatic';
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -143,6 +145,7 @@ export function createSkillRevisionMethods(
       mode: input.mode,
       reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
       held: input.held,
+      verdict: input.verdict,
       expiresAt: input.expiresAt,
     });
     return { id: String(row._id), attemptId };
@@ -186,7 +189,7 @@ export function createSkillRevisionMethods(
     const rows = await model()
       .find({ skillId, status: 'committed' })
       .sort({ toVersion: -1 })
-      .select('_id actor mode held createdAt')
+      .select('_id actor verdict createdAt')
       .lean();
     const beyond = rows
       .slice(params.keep)
@@ -265,8 +268,7 @@ export function createSkillRevisionMethods(
       status: 'committed',
       createdAt: { $gte: params.since },
       actor: 'agent',
-      mode: 'automatic',
-      held: { $exists: false },
+      verdict: 'automatic',
     });
   }
 

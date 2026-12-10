@@ -3,6 +3,7 @@ import type { SkillLearningDeps, SkillLearningTarget, SkillLearningBranch } from
 import type { ServerRequest } from '~/types';
 import {
   noteSkillUsed,
+  noteSkillLearningFiles,
   checkAutomaticWrite,
   authorizeSkillWrite,
   resolveSkillLearningRun,
@@ -143,6 +144,24 @@ describe('automatic skill learning', () => {
       { agent: { ...AGENT, providerWebSearch: true } },
       'tainted',
     ],
+    [
+      'a compacted branch, whose earlier turns survive only as a summary',
+      { branch: { messages: [], compacted: true } },
+      'tainted',
+    ],
+    [
+      "another author's skill in the agent's catalog",
+      {
+        agent: { ...AGENT, accessibleSkillIds: ['skill_1', '0123456789abcdef01234567'] },
+        deps: {
+          ...makeDeps(),
+          getSkillsByIds: async () => [
+            { _id: '0123456789abcdef01234567', author: 'user_2', source: 'inline' },
+          ],
+        },
+      },
+      'tainted',
+    ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
   ])('asks instead for %s', async (_label, options, reason) => {
@@ -211,6 +230,12 @@ describe('automatic skill learning', () => {
     expect(await hook(edit('call_1'), signal)).toEqual({});
     noteSkillUsed(req, { _id: 'skill_8', name: 'synced', author: USER, source: 'github' });
     expect((await hook(edit('call_2'), signal)).decision).toBe('ask');
+  });
+
+  it('stops applying once a steer brings files into the turn', async () => {
+    const { req, hook, signal } = setup();
+    noteSkillLearningFiles(req, [{ file_id: 'f' }]);
+    expect((await hook(edit(), signal)).decision).toBe('ask');
   });
 
   it('frees the slot of a cleared edit that ended without writing', async () => {
