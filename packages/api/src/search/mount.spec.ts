@@ -1,7 +1,8 @@
 import express from 'express';
 import request from 'supertest';
-import { protectedSearchPoolSchema } from 'librechat-data-provider';
+import { configSchema, protectedSearchPoolSchema } from 'librechat-data-provider';
 import { createSearchAvailability, sendMessageSearch } from './route';
+import { startProtectedSearchHost } from './host';
 import { mountProtectedSearch } from './mount';
 
 const options = {
@@ -46,7 +47,15 @@ it('passes configured pool options to the caller factory and withholds on failur
   await mountProtectedSearch(
     app,
     {
-      config: { protectedSearch: { enabled: true, intervalMs: 1000, batchSize: 1, pool } },
+      config: {
+        protectedSearch: {
+          enabled: true,
+          intervalMs: 1000,
+          batchSize: 1,
+          startupRetryMaxMs: 60_000,
+          pool,
+        },
+      },
     },
     options,
     open,
@@ -64,3 +73,39 @@ it('passes configured pool options to the caller factory and withholds on failur
   await request(app).get('/enable').expect(200, 'false');
   expect(legacy).not.toHaveBeenCalled();
 });
+
+it.each<[number, number[]]>([
+  [1000, [1000, 2000, 2500, 2500]],
+  [5000, [2500, 2500]],
+])(
+  'caps the startup retry delays independently of the %i ms rebuild interval',
+  async (intervalMs, delays) => {
+    jest.useFakeTimers();
+    const open = jest.fn(() => {
+      throw new Error('PostgreSQL unavailable');
+    });
+    const config = configSchema.parse({
+      version: '1.0.0',
+      protectedSearch: { enabled: true, intervalMs, startupRetryMaxMs: 2500 },
+    }).protectedSearch;
+    try {
+      const host = await startProtectedSearchHost({ ...options, config, open });
+      if (!host) throw new Error('Expected a fail-closed host');
+      try {
+        for (const [index, delay] of delays.entries()) {
+          await jest.advanceTimersByTimeAsync(delay - 1);
+          expect(open).toHaveBeenCalledTimes(index + 1);
+          await jest.advanceTimersByTimeAsync(1);
+          expect(open).toHaveBeenCalledTimes(index + 2);
+          expect(host.available).toBe(false);
+        }
+      } finally {
+        await host.close();
+      }
+      await jest.advanceTimersByTimeAsync(2500);
+      expect(open).toHaveBeenCalledTimes(delays.length + 1);
+    } finally {
+      jest.useRealTimers();
+    }
+  },
+);

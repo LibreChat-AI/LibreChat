@@ -5964,6 +5964,8 @@ export const meiliRetentionSchema = z
   })
   .strict();
 
+export const DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS = 60_000;
+
 export const protectedSearchPoolSchema = z
   .object({
     max: z.number().int().min(1).max(100).default(6),
@@ -5981,6 +5983,12 @@ export const configSchema = z.object({
       enabled: z.boolean().default(false),
       intervalMs: z.number().int().min(1_000).max(3_600_000).default(15_000),
       batchSize: z.number().int().min(1).max(100).default(8),
+      startupRetryMaxMs: z
+        .number()
+        .int()
+        .min(1_000)
+        .max(3_600_000)
+        .default(DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS),
       pool: protectedSearchPoolSchema.optional(),
     })
     .strict()

@@ -47,6 +47,7 @@ it('does not construct the adapter without explicit opt-in', () => {
   const resolvePolicy = jest.fn(async (): Promise<SearchPolicy | undefined> => undefined);
   const config = configSchema.parse({ version: '1.0.0', protectedSearch: {} });
   expect(config.protectedSearch?.enabled).toBe(false);
+  expect(config.protectedSearch?.startupRetryMaxMs).toBe(60_000);
   const deps = { db, candidates, resolvePolicy };
   expect(createProtectedSearch(deps)).toBeUndefined();
   expect(createProtectedSearch({ ...deps, config: config.protectedSearch })).toBeUndefined();
@@ -198,7 +199,10 @@ postgres('protected search with disposable PostgreSQL', () => {
   });
 
   it('refuses a privileged connection and recovers durable enrollment across hosts', async () => {
-    const config = { enabled: true, intervalMs: 1000, batchSize: 8 };
+    const config = configSchema.parse({
+      version: '1.0.0',
+      protectedSearch: { enabled: true, intervalMs: 1000, batchSize: 8 },
+    }).protectedSearch;
     const source = {
       read: async () => [{ ...key, id: 'row', text: 'approved apple', isCreatedByUser: true }],
       async *scan() {

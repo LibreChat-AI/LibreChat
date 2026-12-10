@@ -1,5 +1,9 @@
 import { createPostgresSearchOwners, tenantStorage } from '@librechat/data-schemas';
-import { isForcedTemporaryRetention, messageFilterPiiSchema } from 'librechat-data-provider';
+import {
+  DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS,
+  isForcedTemporaryRetention,
+  messageFilterPiiSchema,
+} from 'librechat-data-provider';
 import type { AppConfig, PostgresDatabase, SearchSourceStorage } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfigUserLike, GetAppConfigOptions } from '../app/service';
@@ -47,8 +51,8 @@ export async function startProtectedSearchHost(options: Options): Promise<Search
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
   let closed = false;
-  let delay = options.config?.intervalMs ?? 15_000;
-  const ceiling = Math.max(delay, 60_000);
+  const ceiling = options.config?.startupRetryMaxMs ?? DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS;
+  let delay = Math.min(options.config?.intervalMs ?? 15_000, ceiling);
 
   async function initialize(): Promise<boolean> {
     let db: PostgresDatabase | undefined;
