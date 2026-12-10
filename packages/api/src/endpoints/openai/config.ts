@@ -259,11 +259,12 @@ export function getOpenAIConfig(
   }
 
   const configOptions: t.OpenAIConfiguration = {};
+  let defaultHeaders: Record<string, string> | undefined;
   if (baseURL) {
     configOptions.baseURL = baseURL;
   }
   if (useOpenRouter || isVercel) {
-    configOptions.defaultHeaders = Object.assign(
+    defaultHeaders = Object.assign(
       {
         'HTTP-Referer': 'https://librechat.ai',
         'X-Title': 'LibreChat',
@@ -273,7 +274,10 @@ export function getOpenAIConfig(
       headers,
     );
   } else if (headers) {
-    configOptions.defaultHeaders = headers;
+    defaultHeaders = headers;
+  }
+  if (defaultHeaders) {
+    configOptions.defaultHeaders = defaultHeaders;
   }
 
   if (defaultQuery) {
@@ -316,9 +320,7 @@ export function getOpenAIConfig(
       responsesURL.hash = '';
       configOptions.baseURL = responsesURL.toString();
 
-      const headers: Record<string, string> = {
-        ...(configOptions.defaultHeaders as Record<string, string> | undefined),
-      };
+      const headers: Record<string, string> = { ...defaultHeaders };
       setLiteralHeader(headers, 'api-key', apiKey);
       configOptions.defaultHeaders = headers;
       configOptions.defaultQuery = {
