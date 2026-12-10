@@ -28,6 +28,9 @@ import {
   getConfigEntryIdentity,
   unsetConfigPaths,
   getConfigRevision,
+  parseConfigRevision,
+  getPlatformSectionFingerprint,
+  verifiedPlatformSections,
   isConfigEntryError,
   isConfigRecordPath,
   pruneEmptyAncestors,
@@ -63,6 +66,7 @@ import {
   MAX_CONFIG_PATH_DEPTH,
   getDefaultConfigPriority,
   BASE_CONFIG_PRINCIPAL_ID,
+  SystemCapabilities,
   isConfigRevisionConflict,
   ConfigRevisionConflictError,
   isConfigOverrideStateEmpty,
@@ -965,7 +969,11 @@ export interface AdminConfigDeps {
     user: CapabilityUser,
     sections: ConfigSection[],
   ) => Promise<{ broad: boolean; sections: Set<string> }>;
-  hasCapability?: (user: CapabilityUser, capability: SystemCapability) => Promise<boolean>;
+  hasCapability?: (
+    user: CapabilityUser,
+    capability: SystemCapability,
+    options?: { platformOnly?: boolean },
+  ) => Promise<boolean>;
   getAppConfig?: (options?: {
     role?: string;
     userId?: string;
@@ -1205,6 +1213,7 @@ export function redactConfigForResponse(config: ConfigRecord): ConfigResponse {
     safeConfig.overrides = withoutStoredSecretBindings(safeConfig.overrides);
     redactConfigSecrets(safeConfig.overrides, { previewPlaintext: true });
   }
+  delete safeConfig.platformSections;
   return { ...safeConfig, revision: getConfigRevision(config) };
 }
 
@@ -2638,6 +2647,58 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     isLangfusePromptSyncAvailable = () => false,
   } = deps;
 
+  /** Trust is minted from the platform capability, never from a request body or tenant role. */
+  async function canStampPlatform(user: CapabilityUser): Promise<boolean> {
+    return hasCapability(user, SystemCapabilities.MANAGE_CONFIGS, { platformOnly: true });
+  }
+
+  function stampSections(
+    stored: ConfigRecord | null,
+    draft: ConfigDraft,
+    platform: boolean,
+    principalType: PrincipalType,
+    principalId: string,
+    tenantId: string | undefined,
+    revision: ConfigRevision,
+  ): ConfigDraft {
+    const baseInTenant = tenantId != null && isBaseConfigPrincipal({ principalType, principalId });
+    const previous = baseInTenant
+      ? {}
+      : verifiedPlatformSections(
+          {
+            overrides: stored?.overrides ?? {},
+            tombstones: stored?.tombstones ?? [],
+            configVersion: stored?.configVersion,
+          },
+          stored?.platformSections,
+        );
+    const version =
+      revision === ABSENT_CONFIG_REVISION
+        ? 1
+        : (parseConfigRevision(revision)?.configVersion ?? 0) + 1;
+    const sections = new Set([
+      ...Object.keys(stored?.overrides ?? {}),
+      ...Object.keys(draft.overrides),
+      ...(stored?.tombstones ?? []).map(getTopLevelSection),
+      ...draft.tombstones.map(getTopLevelSection),
+    ]);
+    const stamps: Record<string, string> = {};
+    for (const section of sections) {
+      const before =
+        stored &&
+        getPlatformSectionFingerprint(section, {
+          overrides: stored.overrides ?? {},
+          tombstones: stored.tombstones ?? [],
+        });
+      const after = getPlatformSectionFingerprint(section, draft);
+      const changed = before !== after;
+      if ((platform && changed && !baseInTenant) || (!changed && previous[section])) {
+        stamps[section] = `${version}:${after}`;
+      }
+    }
+    return Object.keys(stamps).length > 0 ? { ...draft, platformSections: stamps } : draft;
+  }
+
   const envAllowlist = parseEnvAllowlist(overrideEnvAllowlist);
 
   const emitAudit = createAdminAuditEmitter({
@@ -2802,6 +2863,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     expectedRevision: ConfigRevision | undefined,
     scope: WriteScope,
     loadedBase?: AppConfig,
+    platform = false,
   ): Promise<ConfigMutationOutcome<RemovalResult>> {
     const paths = getRemovalPaths(target);
     const needsBase =
@@ -2812,11 +2874,28 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       ? (loadedBase ?? (await getBaseAppConfig(scope.tenantId)))
       : undefined;
     const base: Partial<TCustomConfig> = baseConfig?.config ?? {};
+    let current: ConfigRecord | null = null;
     return runConfigMutation<RemovalResult>(
       {
-        read: () => readScopedConfig(principalType, principalId, scope),
+        read: async () => {
+          current = await readScopedConfig(principalType, principalId, scope);
+          return current;
+        },
         write: (draft, revision) =>
-          writeConfigDocument(principalType, principalId, draft, revision),
+          writeConfigDocument(
+            principalType,
+            principalId,
+            stampSections(
+              current,
+              draft,
+              platform,
+              principalType,
+              principalId,
+              scope.tenantId,
+              revision,
+            ),
+            revision,
+          ),
       },
       async (stored) => {
         if (!stored && !removal.tombstone) {
@@ -2880,8 +2959,11 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     return getAppConfig({ tenantId, baseOnly: true });
   }
 
-  function getEnvPolicy(baseYaml: Partial<TCustomConfig>): EnvReferencePolicy {
-    return createEnvReferencePolicy({ config: baseYaml, allowlist: envAllowlist });
+  function getEnvPolicy(
+    baseYaml: Partial<TCustomConfig>,
+    sections?: ReadonlySet<string>,
+  ): EnvReferencePolicy {
+    return createEnvReferencePolicy({ config: baseYaml, allowlist: envAllowlist, sections });
   }
 
   /**
@@ -3163,9 +3245,13 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       base: ConfigRecord | null,
     ) => Promise<ConfigMutationPlan<T>>,
     expectedRevision: ConfigRevision | undefined,
+    platform = false,
   ): Promise<FloorOutcome<T>> {
     const readsBase = yaml != null && !isBaseConfigPrincipal({ principalType, principalId });
-    const attempt: { base: ConfigRecord | null } = { base: null };
+    const attempt: { base: ConfigRecord | null; stored: ConfigRecord | null } = {
+      base: null,
+      stored: null,
+    };
     const floorOver = (base: ConfigRecord | null): Partial<TCustomConfig> => {
       if (yaml == null) {
         return {};
@@ -3180,10 +3266,24 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             readsBase ? readActiveBase(scope.tenantId) : null,
           ]);
           attempt.base = base;
+          attempt.stored = stored;
           return stored;
         },
         write: (draft, revision) =>
-          writeConfigDocument(principalType, principalId, draft, revision),
+          writeConfigDocument(
+            principalType,
+            principalId,
+            stampSections(
+              attempt.stored,
+              draft,
+              platform,
+              principalType,
+              principalId,
+              scope.tenantId,
+              revision,
+            ),
+            revision,
+          ),
       },
       (stored) => plan(stored, floorOver(attempt.base), attempt.base),
       { expectedRevision },
@@ -3570,7 +3670,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         }
       }
 
-      const envPolicy = getEnvPolicy(baseYaml);
+      const envPolicy = getEnvPolicy(
+        baseYaml,
+        hasBroadManage ? undefined : new Set(overrideSections),
+      );
       const envIssues = getEnvReferenceIssues(filteredOverrides, envPolicy);
       if (envIssues.length > 0) {
         return invalidOverrideResponse(res, envIssues);
@@ -3676,6 +3779,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             };
           },
           expected.value,
+          await canStampPlatform(user),
         );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
@@ -3933,7 +4037,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         }
       }
 
-      const envPolicy = getEnvPolicy(baseYaml);
+      const envPolicy = getEnvPolicy(
+        baseYaml,
+        hasBroadManage ? undefined : new Set(managedSections),
+      );
       const envIssues = validEntries.flatMap(({ target, value }) =>
         getEnvReferenceIssues(value, envPolicy, target.segments),
       );
@@ -4041,6 +4148,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             };
           },
           expected.value,
+          await canStampPlatform(user),
         );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
@@ -4245,6 +4353,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           expected.value,
           scope,
           mcpBase,
+          await canStampPlatform(user),
         );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
@@ -4375,6 +4484,8 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             { tombstone: false },
             expected.value,
             await resolveWriteScope(principalType, principalId),
+            undefined,
+            await canStampPlatform(user),
           );
           if (!outcome.written && outcome.result.status !== 200) {
             return removalStopResponse(res, outcome.result);
@@ -4544,7 +4655,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           : resolveWriteReadAccess(user, hasBroadManage, managedSections),
       ]);
       const baseYaml: Partial<TCustomConfig> = baseConfig?.config ?? {};
-      const envPolicy = getEnvPolicy(baseYaml);
+      const envPolicy = getEnvPolicy(
+        baseYaml,
+        hasBroadManage ? undefined : new Set(managedSections),
+      );
       for (const change of changes) {
         if (
           change.op === 'rename' &&
@@ -4775,6 +4889,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           baseYaml,
           plan,
           expected.value,
+          await canStampPlatform(user),
         );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);

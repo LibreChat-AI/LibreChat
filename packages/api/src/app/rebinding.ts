@@ -1,10 +1,12 @@
 import { createHash } from 'crypto';
-import { EModelEndpoint, envVarRegex } from 'librechat-data-provider';
+import { EModelEndpoint, envVarRegex, extractEnvVariable } from 'librechat-data-provider';
 import {
   getAtPath,
   setAtPath,
   foldConfigMergeKey,
   webSearchUrlApiKeys,
+  verifiedPlatformSections,
+  isBaseConfigPrincipal,
 } from '@librechat/data-schemas';
 import type {
   AppConfig,
@@ -19,8 +21,12 @@ import {
   getOAuthSecretBindingFields,
   getChangedOAuthSecretBindingFields,
 } from '~/mcp/registry/binding';
+import {
+  isUserVariableTemplate,
+  resolveStoredConfigSecret,
+  isEncryptedSecretPayload,
+} from '~/admin/secrets';
 import { hasUserCredentialPlaceholder } from '~/utils/oidc';
-import { isUserVariableTemplate } from '~/admin/secrets';
 import { isUserProvided } from '~/utils/common';
 
 type JsonRecord = Record<string, unknown>;
@@ -1067,6 +1073,17 @@ function withWebSearchRestores(config: unknown, restores: readonly WebSearchRest
   return { ...asRecord(config), webSearch };
 }
 
+/** Reveal only credential markers, not a secret, to decide whether its destination is trusted. */
+function userValue(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const stored = isEncryptedSecretPayload(value) ? resolveStoredConfigSecret(value) : value;
+  return typeof stored === 'string' && envVarRegex.test(stored.trim())
+    ? extractEnvVariable(stored)
+    : stored;
+}
+
 /** A `{{NAME}}` that is none of LibreChat's own placeholders: one of the user's custom variables. */
 const CUSTOM_VARIABLE_PLACEHOLDER = /\{\{(?!LIBRECHAT_)[^{}]+\}\}/;
 
@@ -1078,7 +1095,11 @@ const CUSTOM_VARIABLE_PLACEHOLDER = /\{\{(?!LIBRECHAT_)[^{}]+\}\}/;
  */
 function sendsUserCredential(value: unknown): boolean {
   if (typeof value === 'string') {
-    return hasUserCredentialPlaceholder(value) || CUSTOM_VARIABLE_PLACEHOLDER.test(value);
+    const resolved = userValue(value);
+    return (
+      typeof resolved === 'string' &&
+      (hasUserCredentialPlaceholder(resolved) || CUSTOM_VARIABLE_PLACEHOLDER.test(resolved))
+    );
   }
   if (Array.isArray(value)) {
     return value.some(sendsUserCredential);
@@ -1102,8 +1123,9 @@ function declaresUserVars(entry: JsonRecord): boolean {
 function endpointSendsUserValues(entry: JsonRecord): boolean {
   const { apiKey, baseURL } = entry;
   return (
-    (typeof apiKey === 'string' && isUserEntered(apiKey)) ||
-    (typeof baseURL === 'string' && isUserProvided(baseURL.trim())) ||
+    (typeof userValue(apiKey) === 'string' && isUserEntered(userValue(apiKey) as string)) ||
+    (typeof userValue(baseURL) === 'string' &&
+      isUserProvided((userValue(baseURL) as string).trim())) ||
     declaresUserVars(entry) ||
     sendsUserCredential(apiKey) ||
     sendsUserCredential(entry.headers)
@@ -1121,10 +1143,94 @@ function serverSendsUserValues(server: JsonRecord): boolean {
   return (
     declaresUserVars(server) ||
     apiKey?.source === 'user' ||
+    isUserProvided(userValue(apiKey?.key) as string) ||
     sendsUserCredential(apiKey?.key) ||
     sendsUserCredential(server.url) ||
     sendsUserCredential(server.headers)
   );
+}
+
+/** Per-user values on an entry that librechat.yaml did not authorize as a destination. */
+function stripNewUserValues(
+  step: ConfigMergeStep,
+  onRebinding: ((rebinding: SecretRebinding) => void) | undefined,
+  trusted: ReadonlySet<string>,
+  baselines: { endpoints: ReadonlySet<string>; servers: ReadonlySet<string> },
+): AppConfig {
+  let result: unknown = step.merged;
+  const strip = (location: readonly (string | number)[], segments: string[], value: unknown) => {
+    result = restoreAt(result, location.map(String), value);
+    const path =
+      segments[0] === 'endpoints'
+        ? `endpoints.custom[${JSON.stringify(segments[2])}].${segments.slice(3).join('.')}`
+        : segments.join('.');
+    onRebinding?.({ layer: step.layer, kind: 'secret', segments, path });
+  };
+  const endpoints = getAt(result, CUSTOM_ENDPOINTS);
+  const base = groupByIdentity(getAt(step.base, CUSTOM_ENDPOINTS));
+  if (!trusted.has('endpoints') && Array.isArray(endpoints)) {
+    for (const { index, entry, name, identity } of pairCustomEndpoints(endpoints, null)) {
+      if (base.has(identity) || baselines.endpoints.has(identity)) {
+        continue;
+      }
+      const at = [...CUSTOM_ENDPOINTS, index];
+      const path = [...CUSTOM_ENDPOINTS, name];
+      if (
+        typeof userValue(entry.apiKey) === 'string' &&
+        isUserEntered(userValue(entry.apiKey) as string)
+      ) {
+        strip([...at, 'apiKey'], [...path, 'apiKey'], '');
+      }
+      if (
+        typeof userValue(entry.baseURL) === 'string' &&
+        isUserProvided((userValue(entry.baseURL) as string).trim())
+      ) {
+        strip([...at, 'baseURL'], [...path, 'baseURL'], '');
+      }
+      if (declaresUserVars(entry)) {
+        strip([...at, 'customUserVars'], [...path, 'customUserVars'], undefined);
+      }
+      for (const [key, value] of Object.entries(asRecord(entry.headers) ?? {})) {
+        if (sendsUserCredential(value)) {
+          strip([...at, 'headers', key], [...path, 'headers', key], undefined);
+        }
+      }
+    }
+  }
+  const servers = asRecord(getAt(result, ['mcpConfig']));
+  const baseServers = asRecord(getAt(step.base, ['mcpConfig'])) ?? {};
+  for (const [name, value] of Object.entries(trusted.has('mcpServers') ? {} : (servers ?? {}))) {
+    if (Object.prototype.hasOwnProperty.call(baseServers, name) || baselines.servers.has(name)) {
+      continue;
+    }
+    const server = asRecord(value);
+    if (server == null) {
+      continue;
+    }
+    const at = ['mcpConfig', name];
+    const path = [...MCP_SERVERS_REPORT_PATH, name];
+    const apiKey = asRecord(server.apiKey);
+    if (apiKey?.source === 'user') {
+      strip([...at, 'apiKey'], [...path, 'apiKey'], undefined);
+    } else if (
+      sendsUserCredential(apiKey?.key) ||
+      isUserProvided(userValue(apiKey?.key) as string)
+    ) {
+      strip([...at, 'apiKey', 'key'], [...path, 'apiKey', 'key'], '');
+    }
+    if (declaresUserVars(server)) {
+      strip([...at, 'customUserVars'], [...path, 'customUserVars'], undefined);
+    }
+    if (sendsUserCredential(server.url)) {
+      strip([...at, 'url'], [...path, 'url'], undefined);
+    }
+    for (const [key, header] of Object.entries(asRecord(server.headers) ?? {})) {
+      if (sendsUserCredential(header)) {
+        strip([...at, 'headers', key], [...path, 'headers', key], undefined);
+      }
+    }
+  }
+  return result as AppConfig;
 }
 
 /** Copies `root` along `location` and sets `value` there, or removes the key when `undefined`. */
@@ -1202,20 +1308,24 @@ function restoreUserEndpoints(step: ConfigMergeStep): {
   let entries: unknown[] | undefined;
   const restores: UserValueRestore[] = [];
   for (const { index, entry, name, below: belowEntry } of pairCustomEndpoints(merged, below)) {
+    const baseEntry = groupByIdentity(getAt(step.base, CUSTOM_ENDPOINTS)).get(
+      getEndpointIdentity(name),
+    )?.[0];
+    const reference = baseEntry && endpointSendsUserValues(entry) ? baseEntry : belowEntry;
     if (
-      belowEntry == null ||
-      entry === belowEntry ||
-      !endpointSendsUserValues(belowEntry) ||
-      !endpointSendsUserValues(entry)
+      reference == null ||
+      entry === reference ||
+      !endpointSendsUserValues(entry) ||
+      (baseEntry == null && !endpointSendsUserValues(belowEntry ?? {}))
     ) {
       continue;
     }
-    const locations = getChangedCustomEndpointBinding(belowEntry, entry);
+    const locations = getChangedCustomEndpointBinding(reference, entry);
     if (locations.length === 0) {
       continue;
     }
     entries ??= [...merged];
-    entries[index] = restoreEndpointBinding(entry, belowEntry, locations);
+    entries[index] = restoreEndpointBinding(entry, reference, locations);
     const reported = new Set(
       locations.map((location) =>
         JSON.stringify(location[0] === 'dropParams' ? ['dropParams'] : location),
@@ -1262,20 +1372,23 @@ function restoreUserServers(
   for (const [name, value] of Object.entries(merged)) {
     const server = asRecord(value);
     const belowServer = asRecord(below[name]);
+    const baseServer = asRecord(getAt(step.base, ['mcpConfig', name]));
+    const reference =
+      baseServer && server != null && serverSendsUserValues(server) ? baseServer : belowServer;
     if (
       server == null ||
-      belowServer == null ||
-      server === belowServer ||
-      !serverSendsUserValues(belowServer) ||
+      reference == null ||
+      server === reference ||
       !serverSendsUserValues(server) ||
-      !serverMoved(belowServer, server)
+      (baseServer == null && !serverSendsUserValues(belowServer ?? {})) ||
+      !serverMoved(reference, server)
     ) {
       continue;
     }
-    const keys = SERVER_DESTINATION_KEYS.filter((key) => server[key] !== belowServer[key]);
+    const keys = SERVER_DESTINATION_KEYS.filter((key) => server[key] !== reference[key]);
     let restored: unknown = server;
     for (const key of keys) {
-      restored = restoreAt(restored, [key], belowServer[key]);
+      restored = restoreAt(restored, [key], reference[key]);
     }
     result = setAt(result, ['mcpConfig', name], restored);
     for (const key of keys) {
@@ -1465,9 +1578,31 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
 export function createSecretRebindingGuard(
   onRebinding?: (rebinding: SecretRebinding) => void,
 ): (step: ConfigMergeStep) => AppConfig {
+  const baselines = { endpoints: new Set<string>(), servers: new Set<string>() };
   return (layerStep) => {
-    const endpoints = restoreUserEndpoints(layerStep);
-    const servers = restoreUserServers(layerStep, endpoints.merged);
+    const layer = layerStep.layer;
+    const trusted = new Set(
+      layer.tenantId && isBaseConfigPrincipal(layer)
+        ? []
+        : Object.keys(
+            verifiedPlatformSections(
+              {
+                overrides: layer.overrides,
+                tombstones: (layer.tombstones ?? []).filter(
+                  (path): path is string => typeof path === 'string',
+                ),
+                configVersion: layer.configVersion,
+              },
+              layer.platformSections,
+            ),
+          ),
+    );
+    const endpoints = trusted.has('endpoints')
+      ? { merged: layerStep.merged, restores: [] }
+      : restoreUserEndpoints(layerStep);
+    const servers = trusted.has('mcpServers')
+      ? { merged: endpoints.merged, restores: [] }
+      : restoreUserServers(layerStep, endpoints.merged);
     const step =
       servers.merged === layerStep.merged ? layerStep : { ...layerStep, merged: servers.merged };
     const userRestores = [...endpoints.restores, ...servers.restores];
@@ -1480,9 +1615,9 @@ export function createSecretRebindingGuard(
       ...findScalarDrops(step),
       ...findCustomEndpointDrops(step),
       ...RECORD_BINDINGS.flatMap((binding) => findRecordDrops(step, binding)),
-    ];
-    const restores = findDestinationRestores(step);
-    const webSearchRestores = findWebSearchRestores(step);
+    ].filter(({ segments }) => !trusted.has(segments[0]));
+    const restores = findDestinationRestores(step).filter(({ path }) => !trusted.has(path[0]));
+    const webSearchRestores = trusted.has('webSearch') ? [] : findWebSearchRestores(step);
     let result: unknown = step.merged;
     for (const { at, segments, path, binding } of drops) {
       result = setAt(result, at, '');
@@ -1517,7 +1652,23 @@ export function createSecretRebindingGuard(
         onRebinding?.({ layer: step.layer, kind, segments, path: segments.join('.') });
       }
     }
-    return result as AppConfig;
+    const merged = stripNewUserValues(
+      { ...step, merged: result as AppConfig },
+      onRebinding,
+      trusted,
+      baselines,
+    );
+    if (trusted.has('endpoints')) {
+      for (const name of groupByIdentity(getAt(merged, CUSTOM_ENDPOINTS)).keys()) {
+        baselines.endpoints.add(name);
+      }
+    }
+    if (trusted.has('mcpServers')) {
+      for (const name of Object.keys(asRecord(getAt(merged, ['mcpConfig'])) ?? {})) {
+        baselines.servers.add(name);
+      }
+    }
+    return merged;
   };
 }
 

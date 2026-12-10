@@ -34,6 +34,10 @@ const configSchema: Schema<IConfig> = new Schema<IConfig>(
       type: [String],
       default: [],
     },
+    platformSections: {
+      type: Map,
+      of: String,
+    },
     isActive: {
       type: Boolean,
       default: true,

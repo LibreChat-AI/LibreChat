@@ -2,6 +2,8 @@ import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, PrincipalModel } from 'librechat-data-provider';
 import type { ConfigRecord } from '~/app/store';
+import { getPlatformSectionFingerprint, getConfigRevision } from '~/app/store';
+import { encodeStoredKeys, CONFIG_KEY_ENCODING_VERSION } from './encoding';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createConfigMethods, createConfigStore } from './config';
 import { resetTenantStrictCache } from '~/tenant/policy';
@@ -24,6 +26,49 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await mongoose.models.Config.deleteMany({});
+});
+
+describe('platform section provenance', () => {
+  it('round-trips encoded override keys and invalidates stale provenance after a legacy write', async () => {
+    const principal = { principalType: PrincipalType.ROLE, principalId: 'provenance' };
+    const store = createConfigStore(mongoose);
+    const overrides = {
+      endpoints: { custom: [{ name: 'A.B', models: { default: ['gpt-4.1'] } }] },
+    };
+    const stamp = `1:${getPlatformSectionFingerprint('endpoints', { overrides, tombstones: [] })}`;
+    const draft = {
+      principalModel: PrincipalModel.ROLE,
+      priority: 10,
+      overrides,
+      tombstones: [],
+      isActive: true,
+      platformSections: { endpoints: stamp },
+    };
+    const created = await store.write(principal, draft, 'absent');
+    expect(created.platformSections).toEqual({ endpoints: stamp });
+    await mongoose.models.Config.collection.updateOne(
+      { principalId: principal.principalId },
+      {
+        $set: { overrides: encodeStoredKeys(overrides), keyEncoding: CONFIG_KEY_ENCODING_VERSION },
+      },
+    );
+    expect((await store.read(principal))?.platformSections).toEqual({ endpoints: stamp });
+
+    const changed = await store.write(
+      principal,
+      {
+        ...draft,
+        platformSections: { endpoints: `2:${getPlatformSectionFingerprint('endpoints', draft)}` },
+      },
+      getConfigRevision(created),
+    );
+    expect(changed.platformSections?.endpoints).toMatch(/^2:/);
+    await mongoose.models.Config.collection.updateOne(
+      { principalId: principal.principalId },
+      { $set: { configVersion: 3 } },
+    );
+    expect((await store.read(principal))?.platformSections).toEqual({});
+  });
 });
 
 describe('restoreConfig', () => {

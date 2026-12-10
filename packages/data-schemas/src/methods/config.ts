@@ -26,6 +26,7 @@ import {
   createConfigOperations,
   getConfigRevision,
   parseConfigRevision,
+  verifiedPlatformSections,
   isConfigRevisionConflict,
 } from '~/app/store';
 import {
@@ -52,6 +53,7 @@ interface StoredConfig {
   isActive?: boolean;
   configVersion?: number | null;
   keyEncoding?: number;
+  platformSections?: Record<string, string> | Map<string, string>;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;
@@ -73,6 +75,12 @@ function toRecord(document: StoredConfig): ConfigRecord {
     isActive: document.isActive === true,
     configVersion: document.configVersion ?? 0,
   };
+  record.platformSections = verifiedPlatformSections(
+    record,
+    document.platformSections instanceof Map
+      ? Object.fromEntries(document.platformSections)
+      : document.platformSections,
+  );
   if (document.tenantId != null) {
     record.tenantId = document.tenantId;
   }
@@ -300,12 +308,20 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
     draft: ConfigDraft,
     expected: ConfigRevision,
   ): Promise<ConfigRecord> {
+    const version =
+      expected === ABSENT_CONFIG_REVISION
+        ? 1
+        : (parseConfigRevision(expected)?.configVersion ?? 0) + 1;
     const fields = (keys: StoredKeys): Record<string, unknown> => ({
       principalModel: draft.principalModel,
       priority: draft.priority,
       overrides: keys.overrides,
       tombstones: [...draft.tombstones],
       isActive: draft.isActive,
+      platformSections: verifiedPlatformSections(
+        { ...draft, configVersion: version },
+        draft.platformSections,
+      ),
       ...(keys.encoded ? { keyEncoding: CONFIG_KEY_ENCODING_VERSION } : {}),
     });
     if (expected === ABSENT_CONFIG_REVISION) {
@@ -315,7 +331,7 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
     if (!filter) {
       throw new ConfigRevisionConflictError();
     }
-    const configVersion = (parseConfigRevision(expected)?.configVersion ?? 0) + 1;
+    const configVersion = version;
     const updated = await storeKeys(draft.overrides ?? {}, (keys) =>
       model()
         .findOneAndUpdate(
