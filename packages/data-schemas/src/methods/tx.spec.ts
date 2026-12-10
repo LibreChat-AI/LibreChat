@@ -528,6 +528,16 @@ describe('getMultiplier', () => {
     }
   });
 
+  it('should price a GPT vendor variant at its base release rate until it has its own entry', () => {
+    for (const model of ['gpt-daybreak-blue-6-sol', 'openai/gpt-daybreak-blue-6.1-sol']) {
+      expect(getValueKey(model)).toBe('gpt-6-sol');
+      expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(tokenValues['gpt-6-sol'].prompt);
+      expect(getMultiplier({ model, tokenType: 'completion' })).toBe(
+        tokenValues['gpt-6-sol'].completion,
+      );
+    }
+  });
+
   it('should resolve gpt-6-astra to its own key rather than a gpt-6 prefix', () => {
     for (const model of [
       'gpt-6-astra',

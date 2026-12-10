@@ -1,6 +1,11 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { EndpointTokenConfig } from '~/types';
-import { getModelMaxTokens, findMatchingPattern, matchModelName } from './tokens';
+import {
+  matchModelName,
+  getModelMaxTokens,
+  getModelTokenValue,
+  findMatchingPattern,
+} from './tokens';
 
 describe('Bedrock OpenAI context windows', () => {
   const models = [
@@ -218,6 +223,58 @@ describe('GPT point releases', () => {
   it('leave unknown families unresolved', () => {
     expect(getModelMaxTokens('gpt-7.1-sol', EModelEndpoint.openAI)).toBeUndefined();
     expect(findMatchingPattern('gpt-6.1-nova', { 'gpt-6-sol': 1 })).toBeNull();
+  });
+});
+
+describe('GPT vendor variants', () => {
+  it.each([
+    ['gpt-daybreak-blue-6-sol', 'gpt-6-sol'],
+    ['gpt-daybreak-blue-6-luna', 'gpt-6-luna'],
+    ['gpt-daybreak-blue-5.6-sol', 'gpt-5.6'],
+    ['gpt-daybreak-blue-6.2-sol', 'gpt-6-sol'],
+    ['gpt-daybreak-blue-6.1-terra', 'gpt-6.1-terra'],
+  ])('resolve %s through its base release to %s', (model, key) => {
+    expect(matchModelName(model, EModelEndpoint.custom)).toBe(key);
+    expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(1050000);
+    expect(getModelMaxTokens(model, EModelEndpoint.agents)).toBe(1050000);
+  });
+
+  it('resolve vendor-prefixed and snapshot ids', () => {
+    for (const model of [
+      'openai/gpt-daybreak-blue-6-sol',
+      'daybreak/gpt-daybreak-blue-6-sol',
+      'gpt-daybreak-blue-6-sol-2026-11-01',
+    ]) {
+      expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(1050000);
+    }
+    expect(getModelMaxTokens('us.openai.gpt-daybreak-blue-6-sol', EModelEndpoint.bedrock)).toBe(
+      950000,
+    );
+  });
+
+  it('prefer an explicit entry for the variant over its base release', () => {
+    expect(findMatchingPattern('gpt-daybreak-blue-6-sol', { 'gpt-6-sol': 1 })).toBe('gpt-6-sol');
+    expect(
+      findMatchingPattern('gpt-daybreak-blue-6-sol', {
+        'gpt-6-sol': 1,
+        'gpt-daybreak-blue-6-sol': 2,
+      }),
+    ).toBe('gpt-daybreak-blue-6-sol');
+    const override: EndpointTokenConfig = {
+      'gpt-daybreak-blue-6-sol': { context: 64000, prompt: 1, completion: 1 },
+    };
+    expect(getModelMaxTokens('gpt-daybreak-blue-6-sol', EModelEndpoint.custom, override)).toBe(
+      64000,
+    );
+  });
+
+  it('use the base release from an endpoint token config and leave unknown ids on its default', () => {
+    const config: Record<string, number> = { system_default: 8000, 'gpt-6-sol': 900000 };
+    expect(getModelTokenValue('gpt-daybreak-blue-6-sol', config)).toBe(900000);
+    for (const model of ['daybreak-blue-6-sol', 'gpt-daybreak-blue-7-sol', 'chatgpt-blue-6-sol']) {
+      expect(getModelTokenValue(model, config)).toBe(8000);
+    }
+    expect(getModelMaxTokens('gpt-daybreak-blue-7-sol', EModelEndpoint.custom)).toBeUndefined();
   });
 });
 
