@@ -2,17 +2,25 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
+import { Constants } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMethods, createModels } from '@librechat/data-schemas';
+import {
+  createMethods,
+  createModels,
+  createFixedScheduleHold,
+  withGenerationWrites,
+} from '@librechat/data-schemas';
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { TitleMarker, TitleTasks } from './task';
 import type { ServerRequest } from '~/types';
 import type { TitleOwner } from './stream';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { TitleStream, titleKey, titleStreamId } from './stream';
+import { createConversationClaims } from '~/schedules/claim';
 import { createTitleStreamHandler } from './route';
 import { createTitleService } from './service';
 import { createTitleTasks } from './task';
+import { admitTurnTitle } from './turn';
 
 type Methods = Pick<
   ConversationMethods,
@@ -26,7 +34,9 @@ beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
-  methods = createMethods(mongoose);
+  methods = createMethods(mongoose, {
+    claimFixedScheduleWrite: createFixedScheduleHold(mongoose).claim,
+  });
 });
 
 afterAll(async () => {
@@ -166,6 +176,59 @@ describe('title task', () => {
     ]);
     expect(store.has(titleKey(target))).toBe(false);
     expect(legacy.get(`${target.userId}-${target.conversationId}`)).toBe('Late Title');
+  });
+
+  it('saves an automatic title generated after the finished turn releases its claim', async () => {
+    const { tasks } = setup();
+    const target = owner();
+    await createRow(target);
+    const held = heldTitle();
+    const acquire = createConversationClaims({
+      ...createMethods(mongoose),
+      claimFixedScheduleWrite: createFixedScheduleHold(mongoose).claim,
+    });
+    await withGenerationWrites(async () => {
+      const claim = await acquire({
+        user: target.userId,
+        conversationId: target.conversationId,
+        fixed: false,
+      });
+      const title = await admitTurnTitle(
+        {
+          tasks,
+          generate: (_req, input) => {
+            if (!input.signal) throw new Error('Expected the title task signal');
+            return held.generate(input.signal);
+          },
+        },
+        { user: { id: target.userId }, body: { text: 'First message' } },
+        {
+          conversationId: target.conversationId,
+          parentMessageId: String(Constants.NO_PARENT),
+          isNewConvo: true,
+        },
+      );
+      if (!title) throw new Error('Expected a title task');
+      const done = deferred<void>();
+      try {
+        title.finish({
+          timing: 'final',
+          stopped: false,
+          client: { titleConvo: jest.fn() },
+          ready: Promise.resolve(),
+        });
+        title.afterTitle(() => done.resolve());
+        await waitFor(() => held.generate.mock.calls.length === 1);
+        await title.release();
+      } finally {
+        await claim.release();
+        held.release('Late Title');
+        await done.promise;
+      }
+      expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+        'Late Title',
+      );
+    });
   });
 
   it('cancels a generation that outlives its own deadline', async () => {
