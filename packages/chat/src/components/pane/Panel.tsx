@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, useLocalize } from '@librechat/client';
-import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import type { TMessage } from 'librechat-data-provider';
+import { Constants, ContentTypes, QueryKeys } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { ContentPartsSlots } from '../contentTypes';
@@ -146,9 +146,10 @@ function Panel({
               ready={!!send && !!agent && !recovering}
               onSend={async (text) => {
                 if (!send) return false;
+                const rows = branch(messages);
                 const accepted = await send(
                   text,
-                  branch(messages).at(-1)?.messageId ?? Constants.NO_PARENT,
+                  rows[rows.length - 1]?.messageId ?? Constants.NO_PARENT,
                 );
                 if (accepted)
                   void client.invalidateQueries({
@@ -167,13 +168,17 @@ function Panel({
 function branch(messages: TMessage[]): TMessage[] {
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   const rows: TMessage[] = [];
-  let row = messages.at(-1);
+  let row: TMessage | undefined = messages[messages.length - 1];
   while (row) {
     rows.push(row);
     byId.delete(row.messageId);
     row = byId.get(row.parentMessageId ?? '');
   }
   return rows.reverse();
+}
+
+function content(message: TMessage): StoredContentPart[] {
+  return message.content ?? [{ type: ContentTypes.TEXT, text: message.text }];
 }
 
 function Rows({
@@ -193,7 +198,7 @@ function Rows({
           <ContentParts
             messageId={message.messageId}
             conversationId={message.conversationId}
-            content={message.content ?? [{ type: 'text', text: message.text }]}
+            content={content(message)}
             attachments={message.attachments}
             slots={slots}
             isCreatedByUser={message.isCreatedByUser}
