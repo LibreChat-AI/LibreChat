@@ -300,3 +300,35 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
 });
+
+test('loads a saved transcript and reattaches to a running generation', async ({ page }) => {
+  const headers = {
+    Authorization: 'Bearer fixture-token',
+    'X-Tenant': 'fixture-tenant',
+    'X-LibreChat-Generation-Protocol': '2',
+  };
+  const start = await page.request.post('/deployment/api/agents/chat/agents', {
+    headers,
+    data: {
+      conversationId: 'fixture-parity',
+      agent_id: 'fixture-second',
+      text: 'Send parity',
+      parentMessageId: 'prior',
+      fixtureContext: 'external',
+    },
+  });
+  expect(start.ok()).toBe(true);
+  await page.route(
+    '**/deployment/api/messages/fixture-parity',
+    (route) => route.fulfill({ status: 503 }),
+    { times: 1 },
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Stored reply')).toBeVisible();
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  await expect(page.getByText('Send parity', { exact: true })).toHaveCount(1);
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+});

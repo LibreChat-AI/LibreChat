@@ -252,6 +252,13 @@ async function handle(req, res, next) {
     resumed = undefined;
     return json(res, 200, { ...generation, conversationId: id });
   }
+  if (req.method === 'GET' && url.pathname === `${base}/status/${parityId}`) {
+    return json(res, 200, {
+      ...parityGeneration,
+      active: parityRows.length === 2,
+      createdAt: parityGeneration.generationCreatedAt,
+    });
+  }
   if (req.method === 'GET' && url.pathname === `${base}/status/${id}`) {
     statusRead = streamed;
     return json(res, 200, { ...generation, active, createdAt: generation.generationCreatedAt });

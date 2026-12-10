@@ -95,12 +95,13 @@ describe('createGenerationTransport', () => {
 
   it('attaches to the running generation, replayed from its start and fenced on its epoch', async () => {
     const { transport, getStatus, attachments } = setup();
-    const opening = transport.reconnectToStream({ chatId: 'thread 1' });
+    const { signal } = new AbortController();
+    const opening = transport.reconnectToStream({ chatId: 'thread 1', abortSignal: signal });
     await flush();
     attachments[0].emit({ type: 'open' });
     const stream = await opening;
 
-    expect(getStatus).toHaveBeenCalledWith('thread 1');
+    expect(getStatus).toHaveBeenCalledWith('thread 1', signal);
     const url = new URL(attachments[0].request.url, 'http://localhost');
     expect(url.pathname).toBe('/api/agents/chat/stream/thread%201');
     expect(Object.fromEntries(url.searchParams)).toEqual({

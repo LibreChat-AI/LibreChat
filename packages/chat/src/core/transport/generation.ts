@@ -47,7 +47,7 @@ export type GenerationTransportInit = {
    */
   wire: () => WireTransport;
   /** Reads a conversation's generation state from the status route. */
-  getStatus: (conversationId: string) => Promise<ChatStreamStatus>;
+  getStatus: (conversationId: string, signal?: AbortSignal) => Promise<ChatStreamStatus>;
   /**
    * POSTs a turn to the generation route and resolves to the server's start response, the way
    * the app's transport does for main chat (auth refresh included). With it the transport starts
@@ -351,7 +351,7 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
       return startTurn(init.start, init.wire, baseUrl, request);
     },
     async reconnectToStream(request: ChatReconnectRequest) {
-      const status = await init.getStatus(request.chatId);
+      const status = await init.getStatus(request.chatId, request.abortSignal);
       if (!status.active || request.abortSignal?.aborted === true) {
         return null;
       }

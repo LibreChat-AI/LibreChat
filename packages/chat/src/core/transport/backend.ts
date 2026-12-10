@@ -69,7 +69,8 @@ export function createChatBackend({
     wire: () => createSSETransport({ headers }),
     start: ({ payload }, options) =>
       request(`${path}/${encodeURIComponent(payload.endpoint ?? '')}`, payload, options?.signal),
-    getStatus: (id) => request<ChatStreamStatus>(`${path}/status/${encodeURIComponent(id)}`),
+    getStatus: (id, signal) =>
+      request<ChatStreamStatus>(`${path}/status/${encodeURIComponent(id)}`, undefined, signal),
     abort: ({ chatId, streamId, generationCreatedAt }) =>
       request<ChatAbortResult>(`${path}/abort`, {
         conversationId: chatId,
