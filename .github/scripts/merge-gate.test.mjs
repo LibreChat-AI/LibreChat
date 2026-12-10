@@ -203,7 +203,7 @@ test('a merge group runs every job in full and only the codegraph selector is sk
   for (const suite of SUITES) {
     const workflow = workflows[suite.workflow];
     const jobs = simulate(workflow, mergeGroup(), {
-      outputs: { [SELECT]: { api_run: 'false', client_run: 'false', mcp_run: 'false' } },
+      outputs: { [SELECT]: { api_run: 'false', client_run: 'false' } },
     });
     assert.deepEqual(skipped(jobs), SELECT in workflow.jobs ? [SELECT] : [], suite.workflow);
     assert.equal(gatePasses(suite, jobs), true, suite.workflow);
@@ -228,8 +228,9 @@ test('a merge group gate fails when any job fails, is cancelled or is skipped', 
 
 test('the Playwright merge group matrix is the pull request profile with no lane narrowed', () => {
   const workflow = workflows['playwright-mock.yml'];
-  const selector = workflow.jobs[SELECT].steps.find((step) => step.id === 'sel');
-  const profile = JSON.parse(selector.env.FULL_INCLUDE);
+  const profile = JSON.parse(
+    workflow.jobs.e2e_shards.strategy.matrix.match(/fromJSON\('([^']+)'\)/)[1],
+  );
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(queued.e2e_shards.matrix, profile);
   assert.equal(profile.include.length, 40);
@@ -242,8 +243,12 @@ test('the Playwright merge group matrix is the pull request profile with no lane
     'shard_timings',
     'tooling_select',
   ]);
-  const opened = simulate(workflow, pullRequest('opened'));
-  assert.deepEqual(opened.e2e_shards.matrix, profile);
+  /** Without a selector, a push to a pull request runs what opening it runs. */
+  for (const action of ['opened', 'synchronize']) {
+    const run = simulate(workflow, pullRequest(action));
+    assert.deepEqual(run.e2e_shards.matrix, profile, action);
+    assert.deepEqual(skipped(run), [], action);
+  }
   const nightly = simulate(workflow, { event_name: 'schedule', event: {} });
   assert.equal(nightly.e2e_shards.matrix.include.length, 46);
   /** A night whose head a push run already passed runs the Redis shards alone. */

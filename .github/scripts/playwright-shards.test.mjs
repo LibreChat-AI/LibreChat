@@ -248,7 +248,7 @@ function shardStep(shard) {
  */
 function runStep(
   t,
-  { files, shard, reserve = '', skip = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
+  { files, shard, reserve = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
 ) {
   const dir = scratch(t);
   mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
@@ -281,7 +281,6 @@ function runStep(
       env: {
         ...process.env,
         PATH: [join(dir, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
-        E2E_SKIP: skip,
         E2E_SHARD_RESERVE: reserve,
         E2E_CONFIG: config,
         E2E_SHARD_TIMINGS: JSON.stringify({ files: recorded }),
