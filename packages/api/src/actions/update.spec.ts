@@ -34,6 +34,7 @@ import {
   legacyActionDomainEncode,
   planAgentActionUpdate,
   getAgentActionWriteStatus,
+  resolveAgentActionId,
 } from './update';
 
 const specFor = (serverUrl: string, operationId = 'echoMessage'): string =>
@@ -160,4 +161,24 @@ describe('buildActionOAuthTokenDeleteQueries', () => {
     expect(accessQuery.identifier.test('user-1:actionx1')).toBe(false);
     expect(refreshQuery.identifier.test('user-1:action.1:refresh')).toBe(true);
   });
+});
+
+describe('resolveAgentActionId', () => {
+  it('keeps only a stored action still referenced by its agent', () => {
+    expect(
+      resolveAgentActionId(
+        'old',
+        { agent_id: 'agent' },
+        'agent',
+        ['domain_action_old'],
+        () => 'fresh',
+      ),
+    ).toBe('old');
+  });
+  it.each([undefined, { agent_id: 'other' }, { agent_id: 'agent' }])(
+    'rotates an unowned or unreferenced identifier',
+    (stored) => {
+      expect(resolveAgentActionId('old', stored, 'agent', [], () => 'fresh')).toBe('fresh');
+    },
+  );
 });

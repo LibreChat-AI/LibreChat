@@ -5,6 +5,9 @@ const {
   generateCheckAccess,
   getAgentActionWriteStatus,
   planAgentActionUpdate,
+  resolveAgentActionId,
+  hasProtectedActionParameters,
+  deleteActionAndCredentials,
   isActionDomainAllowed,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
@@ -124,7 +127,10 @@ router.post(
 
       // SECURITY: Validate the OpenAPI spec and extract the server URL
       if (metadata.raw_spec) {
-        const validationResult = validateAndParseOpenAPISpec(metadata.raw_spec);
+        const validationResult = validateAndParseOpenAPISpec(
+          metadata.raw_spec,
+          metadata.auth?.custom_auth_header,
+        );
         if (!validationResult.status || !validationResult.serverUrl) {
           return res.status(400).json({
             message: validationResult.message || 'Invalid OpenAPI specification',
@@ -165,7 +171,6 @@ router.post(
       const legacyDomain = legacyActionDomainEncode(metadata.domain);
 
       const requestedActionId = _action_id;
-      const action_id = requestedActionId ?? nanoid();
       const initialPromises = [];
 
       // Permissions already validated by middleware - load agent directly
@@ -188,17 +193,24 @@ router.post(
       }
 
       const { actions: agentActions = [], tools: agentTools = [], author: agent_author } = agent;
+      const action_id = resolveAgentActionId(
+        requestedActionId,
+        storedAction,
+        agent_id,
+        agentActions,
+        nanoid,
+      );
       const plannedUpdate = planAgentActionUpdate({
         agentActions,
         agentTools,
         incomingFunctions: functions,
         incomingMetadata: metadata,
         actionId: action_id,
-        requestedActionId,
+        requestedActionId: action_id === requestedActionId ? requestedActionId : undefined,
         encodedDomain,
         legacyDomain,
         previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
-        storedAction,
+        storedAction: action_id === requestedActionId ? storedAction : undefined,
       });
 
       if (
@@ -208,6 +220,10 @@ router.post(
         })
       ) {
         return;
+      }
+
+      if (hasProtectedActionParameters(plannedUpdate.metadata)) {
+        return res.status(400).json({ message: 'Invalid OpenAPI specification' });
       }
 
       if (plannedUpdate.requiresCredentialRefresh) {
@@ -248,14 +264,14 @@ router.post(
         metadata: plannedUpdate.metadata,
         agent_id,
       };
-      if (!actions_result || !actions_result.length) {
+      if (action_id !== requestedActionId) {
         // For new actions, use the agent owner's user ID
         actionUpdateData.user = agent_author || req.user.id;
       }
 
       /** @type {Action} */
       const updatedAction = await db.updateAction(
-        { actionId: requestedActionId ?? action_id, agentId: agent_id },
+        { actionId: action_id, agentId: agent_id },
         actionUpdateData,
       );
 
@@ -333,7 +349,10 @@ router.delete(
         { tools: updatedTools, actions: updatedActions },
         { updatingUserId: req.user.id, forceVersion: true, preserveMCPAccess: true },
       );
-      const deleted = await db.deleteAction({ actionId: action_id, agentId: agent_id });
+      const deleted = await deleteActionAndCredentials(action_id, agent_id, {
+        deleteAction: db.deleteAction,
+        deleteTokens: db.deleteTokens,
+      });
       if (!deleted) {
         logger.warn('[Agent Action Delete] No matching action document found', {
           action_id,

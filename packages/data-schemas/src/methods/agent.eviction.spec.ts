@@ -17,7 +17,7 @@ const cache: CacheStore = {
 const originalMode = process.env.AUTH_USER_CACHE_MODE;
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   methods = createMethods(mongoose, {
@@ -132,5 +132,44 @@ describe('agent favorite cleanup evicts cached auth users', () => {
     expect(distinct).not.toHaveBeenCalled();
     distinct.mockRestore();
     expectCached(holder, holderKey);
+  });
+});
+
+describe('agent action credential cleanup', () => {
+  async function seed(id: string, actionId: string, author: mongoose.Types.ObjectId) {
+    await createAgent(id, author);
+    await mongoose.models.Action.create({
+      agent_id: id,
+      action_id: actionId,
+      user: author,
+      metadata: { domain: 'https://example.test' },
+    });
+    for (const type of ['oauth', 'oauth_refresh']) {
+      await methods.createToken({
+        userId: author,
+        type,
+        identifier: `${author}:${actionId}${type === 'oauth_refresh' ? ':refresh' : ''}`,
+        token: 'fixture',
+        expiresIn: 3600,
+      });
+    }
+  }
+
+  it('clears action documents and tokens when deleting an agent', async () => {
+    const author = new mongoose.Types.ObjectId();
+    await seed('agent_deleted', 'action_deleted', author);
+    await seed('agent_kept', 'action_kept', author);
+    await methods.deleteAgent({ id: 'agent_deleted' });
+    expect(await mongoose.models.Action.countDocuments({ agent_id: 'agent_deleted' })).toBe(0);
+    expect(await mongoose.models.Token.countDocuments({ identifier: /action_deleted/ })).toBe(0);
+    expect(await mongoose.models.Token.countDocuments({ identifier: /action_kept/ })).toBe(2);
+  });
+
+  it('clears actions and tokens on bulk owner deletion', async () => {
+    const author = new mongoose.Types.ObjectId();
+    await seed('agent_owned', 'action_owned', author);
+    await methods.deleteUserAgents(author.toString());
+    expect(await mongoose.models.Action.countDocuments({ agent_id: 'agent_owned' })).toBe(0);
+    expect(await mongoose.models.Token.countDocuments({ identifier: /action_owned/ })).toBe(0);
   });
 });

@@ -1,4 +1,9 @@
-import { Constants, actionDelimiter, actionDomainSeparator } from 'librechat-data-provider';
+import {
+  Constants,
+  actionDelimiter,
+  actionDomainSeparator,
+  validateAndParseOpenAPISpec,
+} from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
 import type { ActionToolLike } from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
@@ -170,4 +175,39 @@ export function planAgentActionUpdate({
     requiresCredentialRefresh: metadataUpdate.requiresCredentialRefresh,
     deleteOAuthTokens: Boolean(metadataUpdate.targetChanged && requestedActionId),
   };
+}
+
+/** Only an action still stored on this agent may retain its identifier. */
+export function resolveAgentActionId(
+  requested: string | undefined,
+  stored: { agent_id?: string } | null | undefined,
+  agentId: string,
+  refs: string[],
+  create: () => string,
+): string {
+  if (
+    requested &&
+    stored?.agent_id === agentId &&
+    refs.some((ref) => ref.endsWith(`${actionDelimiter}${requested}`))
+  ) {
+    return requested;
+  }
+  return create();
+}
+
+export function hasProtectedActionParameters(metadata: ActionMetadata): boolean {
+  if (!metadata.raw_spec) return false;
+  return !validateAndParseOpenAPISpec(metadata.raw_spec, metadata.auth?.custom_auth_header).status;
+}
+
+export async function deleteActionAndCredentials(
+  actionId: string,
+  agentId: string,
+  deps: {
+    deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
+    deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+  },
+): Promise<boolean> {
+  await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
+  return Boolean(await deps.deleteAction({ actionId, agentId }));
 }

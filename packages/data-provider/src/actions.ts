@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import _axios from 'axios';
+import http from 'node:http';
+import https from 'node:https';
 import { load } from 'js-yaml';
 import type { OpenAPIV3 } from 'openapi-types';
 import type { ActionMetadata, ActionMetadataRuntime } from './types/agents';
@@ -258,6 +260,30 @@ class RequestConfig {
   ) {}
 }
 
+const RESERVED_ACTION_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'te',
+  'trailer',
+  'upgrade',
+  'proxy-authorization',
+  'proxy-authenticate',
+  'authorization',
+  'cookie',
+]);
+
+function isProtectedActionHeader(name: string, customAuthHeader?: string): boolean {
+  const header = name.toLowerCase();
+  return (
+    RESERVED_ACTION_HEADERS.has(header) ||
+    header.startsWith('proxy-') ||
+    (customAuthHeader != null && header === customAuthHeader.toLowerCase())
+  );
+}
+
 const DEFAULT_ACTION_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 /**
@@ -285,6 +311,7 @@ class RequestExecutor {
   params?: Record<string, unknown>;
   private authHeaders: Record<string, string> = {};
   private authToken?: string;
+  private customAuthHeader?: string;
 
   constructor(private config: RequestConfig) {
     this.path = config.basePath;
@@ -342,6 +369,8 @@ class RequestExecutor {
       oauth_token_expires_at,
       oauth_access_token = '',
     } = metadata;
+
+    this.customAuthHeader = custom_auth_header;
 
     const isApiKey = api_key != null && api_key.length > 0 && type === AuthTypeEnum.ServiceHttp;
     const isOAuth = !!(
@@ -423,8 +452,20 @@ class RequestExecutor {
      * SECURITY: When httpAgent/httpsAgent are provided (SSRF-safe agents), they validate
      * the DNS-resolved IP at TCP connect time, preventing TOCTOU DNS rebinding attacks.
      */
+    const hostname = new URL(this.config.domain).hostname.replace(/^\[|\]$/g, '');
     const axios = _axios.create({
       maxRedirects: 0,
+      transport: {
+        request: (
+          request: http.RequestOptions,
+          callback: (response: http.IncomingMessage) => void,
+        ) => {
+          if (request.protocol === 'https:') {
+            return https.request({ ...request, servername: hostname }, callback);
+          }
+          return http.request(request, callback);
+        },
+      },
       maxContentLength: options?.maxResponseBytes ?? DEFAULT_ACTION_RESPONSE_BYTES,
       validateStatus: (status) => status >= 200 && status < 400,
       ...(options?.httpAgent != null ? { httpAgent: options.httpAgent } : {}),
@@ -448,7 +489,12 @@ class RequestExecutor {
         if (loc === 'query') {
           queryParams[name] = val;
         } else if (loc === 'header') {
-          headers[name] = String(val);
+          if (
+            !isProtectedActionHeader(name, this.customAuthHeader) &&
+            !Object.keys(headers).some((header) => header.toLowerCase() === name.toLowerCase())
+          ) {
+            headers[name] = String(val);
+          }
         } else if (loc === 'body') {
           bodyParams[name] = val;
         }
@@ -1121,7 +1167,10 @@ export function validateActionDomain(
 /**
  * Validates and parses an OpenAPI spec.
  */
-export function validateAndParseOpenAPISpec(specString: string): ValidationResult {
+export function validateAndParseOpenAPISpec(
+  specString: string,
+  customAuthHeader?: string,
+): ValidationResult {
   try {
     let parsedSpec;
     try {
@@ -1147,6 +1196,21 @@ export function validateAndParseOpenAPISpec(specString: string): ValidationResul
     const paths = parsedSpec.paths;
     if (!paths || typeof paths !== 'object' || Object.keys(paths).length === 0) {
       return { status: false, message: 'No paths found in the OpenAPI spec.' };
+    }
+
+    for (const item of Object.values(paths) as OpenAPIV3.PathItemObject[]) {
+      const parameters = [
+        ...(item.parameters ?? []),
+        ...Object.entries(item)
+          .filter(([method]) => HTTP_METHODS.has(method))
+          .flatMap(([, operation]) => (operation as OpenAPIV3.OperationObject).parameters ?? []),
+      ];
+      for (const parameter of parameters) {
+        const resolved = resolveRef(parameter, parsedSpec.components);
+        if (resolved.in === 'header' && isProtectedActionHeader(resolved.name, customAuthHeader)) {
+          return { status: false, message: 'OpenAPI spec uses a protected header parameter' };
+        }
+      }
     }
 
     const components = parsedSpec.components?.schemas || {};

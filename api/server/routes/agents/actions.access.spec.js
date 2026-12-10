@@ -75,7 +75,7 @@ const postAction = (domain, agentId = agent.id) =>
     .send({ functions: [{ function: { name: 'lookup' } }], metadata: { domain } });
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(mongoServer.getUri());
   await db.seedDefaultRoles();
   await db.initializeRoles();
@@ -333,6 +333,56 @@ describe('Action writes and agent-mediated MCP access', () => {
     } finally {
       remove.mockRestore();
     }
+  });
+
+  it('rejects protected action headers at save time', async () => {
+    const spec = (name) =>
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Test', version: '1' },
+        servers: [{ url: 'https://api.example.test' }],
+        paths: {
+          '/test': {
+            get: {
+              operationId: 'lookup',
+              parameters: [{ in: 'header', name, schema: { type: 'string' } }],
+              responses: { 200: { description: 'OK' } },
+            },
+          },
+        },
+      });
+    for (const name of ['Host', 'Authorization', 'X-API-Key']) {
+      const response = await request(app)
+        .post(`/api/agents/actions/${agent.id}`)
+        .send({
+          functions: [{ function: { name: 'lookup' } }],
+          metadata: {
+            domain: 'https://api.example.test',
+            raw_spec: spec(name),
+            auth: { type: 'service_http', custom_auth_header: 'X-API-Key' },
+          },
+        });
+      expect(response.status).toBe(400);
+    }
+    expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(0);
+  });
+
+  it('rotates a deleted action ID and removes its stored tokens', async () => {
+    const action = await createOAuthAction();
+    const removed = await request(app).delete(
+      `/api/agents/actions/${agent.id}/${action.action_id}`,
+    );
+    expect(removed.status).toBe(200);
+    expect(await mongoose.models.Token.countDocuments({ userId: actorId })).toBe(0);
+    expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(0);
+
+    const recreated = await updateOAuthAction(action.action_id);
+    expect(recreated.status).toBe(200);
+    const fresh = await mongoose.models.Action.findOne({ agent_id: agent.id });
+    expect(fresh.action_id).not.toBe(action.action_id);
+    expect(
+      await mongoose.models.Token.countDocuments({ identifier: `${actorId}:${fresh.action_id}` }),
+    ).toBe(0);
   });
 
   it('does not delete an Action after a conflicting agent write', async () => {

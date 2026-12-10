@@ -2243,13 +2243,39 @@ export function createAgentMethods(
     return ids.map(String);
   }
 
+  async function removeActionCredentials(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    const Action = mongoose.models.Action;
+    const Token = mongoose.models.Token;
+    const actions = await Action.find({ agent_id: { $in: ids } })
+      .select('action_id')
+      .lean();
+    await Promise.all(
+      actions.flatMap((action) => {
+        const escaped = (action.action_id as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return [
+          Token.deleteMany({ type: 'oauth', identifier: { $regex: `^[^:]+:${escaped}$` } }),
+          Token.deleteMany({
+            type: 'oauth_refresh',
+            identifier: { $regex: `^[^:]+:${escaped}:refresh$` },
+          }),
+        ];
+      }),
+    );
+    await Action.deleteMany({ agent_id: { $in: ids } });
+  }
+
   /**
    * Deletes an agent based on the provided search parameter.
    */
   async function deleteAgent(searchParameter: QueryFilter<IAgent>): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const User = mongoose.models.User as Model<unknown>;
-    const agent = await Agent.findOneAndDelete(searchParameter);
+    const agent = await Agent.findOne(searchParameter);
+    if (agent) {
+      await removeActionCredentials([agent.id]);
+      await Agent.deleteOne({ _id: agent._id });
+    }
     if (agent) {
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
@@ -2358,6 +2384,7 @@ export function createAgentMethods(
         await evictAuthUserDocsForUsers(deps.getCache, holders);
       }
 
+      await removeActionCredentials(allAgents.map((agent) => agent.id));
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
