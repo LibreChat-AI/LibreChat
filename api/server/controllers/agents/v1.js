@@ -14,9 +14,6 @@ const {
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
   isCodeInterpreterCapabilityEnabled,
-  splitMCPToolKey,
-  buildServerNameAliases,
-  findShadowedServerNames,
   agentSubagentsSchema,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
@@ -51,7 +48,7 @@ const {
   instructionsContentForScan,
   authorizeAgentRestore,
   applySdkAgentBindingWrite,
-  recordAgentMCPGrant,
+  authorizeAgentTools,
   prepareDuplicateMCP,
   getSdkAgentWriteErrorStatus,
 } = require('@librechat/api');
@@ -61,12 +58,9 @@ const {
   Tools,
   SkillsScope,
   CacheKeys,
-  Constants,
   ResourceType,
   AccessRoleIds,
   PrincipalType,
-  isActionTool,
-  AgentCapabilities,
   PermissionBits,
   actionDelimiter,
   EModelEndpoint,
@@ -99,14 +93,6 @@ const { instructionsPromptAccess } = require('~/server/services/Agents/instructi
 const { getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
 const db = require('~/models');
-
-const systemTools = {
-  [Tools.execute_code]: true,
-  [Tools.file_search]: true,
-  [Tools.web_search]: true,
-  [Tools.memory]: true,
-  [AgentCapabilities.agent_builder]: true,
-};
 
 const MAX_SEARCH_LEN = 100;
 const escapeRegex = (str = '') => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -432,172 +418,14 @@ const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new
     await checkSubagentReferences(subagents, req, allowedMissingIds),
   );
 
-/**
- * Filters tools to only include those the user is authorized to use.
- * MCP tools must match the exact format `{toolName}_mcp_{serverName}` (exactly 2 segments).
- * Multi-delimiter keys are rejected to prevent authorization/execution mismatch.
- * Non-MCP tools must appear in availableTools (global tool cache) or systemTools.
- *
- * When `existingTools` is provided and the MCP registry is unavailable (e.g. server restart),
- * tools already present on the agent are preserved rather than stripped — they were validated
- * when originally added, and we cannot re-verify them without the registry.
- * @param {object} params
- * @param {string[]} params.tools - Raw tool strings from the request
- * @param {string} params.userId - Requesting user ID for MCP server access check
- * @param {string} [params.role] - Requesting user's role for ACL principal resolution
- * @param {object} [params.user] - Requesting user for MCP server use permission checks
- * @param {{ canUseServers: (user?: object) => Promise<boolean> }} [params.mcpPermissionContext] - Request-scoped MCP permission context
- * @param {Record<string, unknown>} params.availableTools - Global non-MCP tool cache
- * @param {string[]} [params.existingTools] - Tools already persisted on the agent document
- * @param {Record<string, unknown>} [params.configServers] - Config-source MCP servers resolved from appConfig overrides
- * @param {(tool: string, serverName: string, config: object | undefined) => Promise<boolean>} [params.admitMCPTool] - Final gate for each MCP tool the registry approved
- * @returns {Promise<string[]>} Only the authorized subset of tools
- */
-const filterAuthorizedTools = async ({
-  tools,
-  userId,
-  role,
-  user,
-  mcpPermissionContext,
-  availableTools,
-  existingTools,
-  configServers,
-  resolvedServerNames,
-  resolvedServerGrants,
-  admitMCPTool,
-}) => {
-  const filteredTools = [];
-  let mcpServerConfigs;
-  /** normalized server name -> the raw key `mcpServerConfigs` is indexed by */
-  let configNamesByNormalized = new Map();
-  let shadowedServerNames = new Set();
-  let registryUnavailable = false;
-  const existingToolSet = existingTools?.length ? new Set(existingTools) : null;
-  const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
-  const canUseMCP = hasMCPTools
-    ? await (mcpPermissionContext
-        ? mcpPermissionContext.canUseServers(user)
-        : userCanUseMCPServers(user))
-    : true;
-  let loggedMCPDenied = false;
-  /** @type {Array<{ position: number, tool: string, serverName: string, admitted: Promise<boolean> }>} */
-  const pendingAdmissions = [];
-
-  for (const tool of tools) {
-    const isActionToolName = typeof tool === 'string' && isActionTool(tool);
-    const isMCPTool = tool?.includes(Constants.mcp_delimiter) && !isActionToolName;
-
-    if (!isMCPTool) {
-      if (availableTools[tool] || systemTools[tool] || isActionToolName) {
-        filteredTools.push(tool);
-      }
-      continue;
-    }
-
-    if (!canUseMCP) {
-      if (!loggedMCPDenied) {
-        logger.warn(`[filterAuthorizedTools] User ${userId} lacks MCP server use permission`);
-        loggedMCPDenied = true;
-      }
-      continue;
-    }
-
-    if (mcpServerConfigs === undefined) {
-      try {
-        mcpServerConfigs =
-          (role
-            ? await getMCPServersRegistry().getAllServerConfigs(userId, configServers, role)
-            : await getMCPServersRegistry().getAllServerConfigs(userId, configServers)) ?? {};
-      } catch (e) {
-        logger.warn(
-          '[filterAuthorizedTools] MCP registry unavailable, filtering all MCP tools',
-          e.message,
-        );
-        mcpServerConfigs = {};
-        registryUnavailable = true;
-      }
-      /** Shared first-wins construction — authorization must resolve a
-       *  colliding normalized key to the SAME server execution routes to,
-       *  or a tool could be authorized against one server and executed
-       *  against another. */
-      configNamesByNormalized = buildServerNameAliases(Object.keys(mcpServerConfigs));
-      shadowedServerNames = findShadowedServerNames(Object.keys(mcpServerConfigs));
-    }
-
-    /** Tool keys embed the normalized server name; the config is keyed by the raw name. */
-    const [, normalizedServerName] = splitMCPToolKey(
-      tool,
-      Array.from(configNamesByNormalized.keys()),
-    );
-    const serverName = configNamesByNormalized.get(normalizedServerName) ?? normalizedServerName;
-    if (!serverName) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected malformed MCP tool key "${tool}" for user ${userId}`,
-      );
-      continue;
-    }
-
-    if (registryUnavailable && existingToolSet?.has(tool)) {
-      filteredTools.push(tool);
-      continue;
-    }
-
-    if (!Object.hasOwn(mcpServerConfigs, serverName)) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected MCP tool "${tool}" — server "${serverName}" not accessible to user ${userId}`,
-      );
-      continue;
-    }
-
-    /** A shadowed server's tools (including its `mcp_all` wildcard) produce
-     *  the SAME normalized function names as the winning server's — in-run
-     *  dispatch could execute either. Fail closed at authorization; this map
-     *  is the full accessible set, so DB-vs-config collisions are visible. */
-    if (shadowedServerNames.has(serverName)) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected MCP tool "${tool}" — server "${serverName}" is shadowed by a name collision; rename one server to use it`,
-      );
-      continue;
-    }
-
-    if (admitMCPTool) {
-      pendingAdmissions.push({
-        position: filteredTools.length,
-        tool,
-        serverName,
-        admitted: admitMCPTool(tool, serverName, mcpServerConfigs[serverName]),
-      });
-      filteredTools.push(tool);
-      continue;
-    }
-
-    resolvedServerNames?.add(serverName);
-    recordAgentMCPGrant(resolvedServerGrants, serverName, mcpServerConfigs[serverName]);
-    filteredTools.push(tool);
-  }
-
-  if (pendingAdmissions.length === 0) {
-    return filteredTools;
-  }
-
-  /** Admission lookups for distinct servers run concurrently; positions keep tool order. */
-  const admissionResults = await Promise.all(pendingAdmissions.map(({ admitted }) => admitted));
-  const rejectedPositions = new Set();
-  pendingAdmissions.forEach(({ position, tool, serverName }, i) => {
-    if (admissionResults[i]) {
-      resolvedServerNames?.add(serverName);
-      recordAgentMCPGrant(resolvedServerGrants, serverName, mcpServerConfigs[serverName]);
-      return;
-    }
-    logger.warn(
-      `[filterAuthorizedTools] Rejected MCP tool "${tool}" — no live access to server "${serverName}" for user ${userId} outside the agent being changed`,
-    );
-    rejectedPositions.add(position);
+const filterAuthorizedTools = (params) =>
+  authorizeAgentTools(params, {
+    getAllServerConfigs: (userId, configServers, role) =>
+      role
+        ? getMCPServersRegistry().getAllServerConfigs(userId, configServers, role)
+        : getMCPServersRegistry().getAllServerConfigs(userId, configServers),
+    canUseServers: userCanUseMCPServers,
   });
-  return rejectedPositions.size > 0
-    ? filteredTools.filter((_, i) => !rejectedPositions.has(i))
-    : filteredTools;
-};
 
 /**
  * Removes file IDs from tool resources unless they are already attached to the
