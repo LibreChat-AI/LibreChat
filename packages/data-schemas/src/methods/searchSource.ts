@@ -1,0 +1,126 @@
+import type { PipelineStage } from 'mongoose';
+import { SYSTEM_TENANT_ID, isReservedTenantId, tenantStorage } from '~/config/tenantContext';
+
+type Owner = Readonly<{ tenantId: string; userId: string }>;
+type Key = Readonly<{ conversationId: string; messageId: string }>;
+
+export type SearchSourceRow = Key & {
+  id: string;
+  text: string;
+  isCreatedByUser: boolean;
+  updatedAt?: Date;
+  privacyRevision?: string;
+  expiredAt?: Date | null;
+  conversationExpiredAt?: Date | null;
+  retentionDeadline?: Date | null;
+};
+
+export interface SearchSourceStorage {
+  read(owner: Owner, keys: readonly Key[]): Promise<SearchSourceRow[]>;
+  scan(owner: Owner): AsyncIterable<SearchSourceRow>;
+}
+
+/** Reads only owner-visible message text and its lifetime, never private originals or content parts. */
+export function createSearchSourceStorage(
+  mongoose: typeof import('mongoose'),
+): SearchSourceStorage {
+  function query({ tenantId, userId }: Owner, keys?: readonly Key[]) {
+    const scope = { tenantId, user: userId };
+    const stages: PipelineStage[] = [
+      {
+        $match: {
+          ...scope,
+          isTemporary: false,
+          unfinished: { $ne: true },
+          error: { $ne: true },
+          'subagentTask.parentRunId': { $exists: false },
+          playgroundEdge: { $exists: false },
+          playgroundTurn: { $exists: false },
+          playgroundSequence: { $exists: false },
+          checkpointReservation: { $exists: false },
+          playgroundOrigin: { $ne: true },
+          ...(keys && {
+            $or: keys.map(({ conversationId, messageId }) => ({ conversationId, messageId })),
+          }),
+        },
+      },
+      {
+        $lookup: {
+          from: 'conversations',
+          localField: 'conversationId',
+          foreignField: 'conversationId',
+          // Lookup stages do not run Conversation middleware, so scope this join explicitly.
+          pipeline: [
+            {
+              $match: {
+                ...scope,
+                isTemporary: false,
+                subagentThread: { $exists: false },
+                agentEventBinding: { $exists: false },
+                chatProjectId: null,
+                playgroundPublication: { $exists: false },
+                messageDeletionInProgress: { $exists: false },
+              },
+            },
+            { $project: { _id: 0, expiredAt: 1, retentionDeadline: 1 } },
+          ],
+          as: 'conversation',
+        },
+      },
+      { $unwind: '$conversation' },
+      {
+        $project: {
+          _id: 0,
+          id: { $toString: '$_id' },
+          conversationId: 1,
+          messageId: 1,
+          text: 1,
+          isCreatedByUser: 1,
+          updatedAt: 1,
+          privacyRevision: 1,
+          expiredAt: 1,
+          conversationExpiredAt: '$conversation.expiredAt',
+          retentionDeadline: '$conversation.retentionDeadline',
+        },
+      },
+    ];
+    // Matching evidence does not make a lagging replica's row current.
+    return mongoose.model('Message').aggregate<SearchSourceRow>(stages).read('primary');
+  }
+
+  function assertScope({ tenantId, userId }: Owner): void {
+    const ambient = tenantStorage.getStore();
+    if (
+      !tenantId ||
+      !userId ||
+      tenantId === SYSTEM_TENANT_ID ||
+      isReservedTenantId(tenantId) ||
+      (ambient?.tenantId && ambient.tenantId !== tenantId) ||
+      (ambient?.userId && ambient.userId !== userId)
+    ) {
+      throw new Error('Invalid replacement search scope');
+    }
+  }
+
+  return {
+    async read(owner, keys) {
+      assertScope(owner);
+      if (!keys.length) return [];
+      return tenantStorage.run(owner, async () => query(owner, keys).exec());
+    },
+    async *scan(owner) {
+      assertScope(owner);
+      const cursor = tenantStorage.run(owner, () => query(owner).cursor<SearchSourceRow>());
+      try {
+        // Cursor execution can be deferred until the first read.
+        for (;;) {
+          const row = await tenantStorage.run(owner, () => cursor.next());
+          if (row == null) break;
+          yield row;
+        }
+      } finally {
+        await cursor.close();
+      }
+    },
+  };
+}
