@@ -60,9 +60,14 @@ export function ChatComposer({
             submitOverride: undefined,
             yieldedChords,
           });
-          return action === 'submit' || action === 'newline' || action === 'block'
-            ? action
-            : 'none';
+          if (action === 'newline' && (event.ctrlKey || event.metaKey)) {
+            const field = event.currentTarget;
+            field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
+            set({ ...state, text: field.value, failed: false });
+            return 'block';
+          }
+          if (action === 'submit' || action === 'newline' || action === 'block') return action;
+          return 'none';
         }}
         ariaLabel={localize('com_ui_message_input')}
         submitLabel={localize('com_nav_send_message')}
