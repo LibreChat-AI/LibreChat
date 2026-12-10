@@ -82,6 +82,7 @@ import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
+import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
@@ -202,6 +203,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
@@ -2687,6 +2689,7 @@ export async function createRun({
   runFiles,
   watch,
   sessionReads,
+  sessionSpend,
   sessionSend,
   sessionStart,
   sessionSendApproval,
@@ -2821,6 +2824,7 @@ export async function createRun({
   /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
   watch?: { agentId: string; tools: GenericTool[] };
   sessionReads?: SessionTools;
+  sessionSpend?: SessionSpendFetch;
   sessionSend?: SessionSend;
   sessionStart?: SessionSend;
   sessionSendApproval?: Parameters<SessionSend['forRun']>[0];
@@ -2909,6 +2913,7 @@ export async function createRun({
   RunConfig,
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
+  if (sessionSpend) hitlCapable = false;
   agents = agents.map((agent) => ({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
@@ -3174,7 +3179,7 @@ export async function createRun({
 
     const modelParameters = normalizeAgentModelParameters(agent.model_parameters);
     const shapedSummarization = shapeSummarizationConfig(
-      agent.summarization ?? summarizationConfig,
+      sessionSpend ? { enabled: false } : (agent.summarization ?? summarizationConfig),
       provider as string,
       selfModel,
       appConfig,
@@ -3187,16 +3192,17 @@ export async function createRun({
         ? (agent.baseContextTokens ?? agent.maxContextTokens)
         : agent.maxContextTokens;
     /** Recognizes a generic rejection of a near-full context on this agent's model and summarizer. */
-    const overflowSignal = resolveCompactionPolicy(
-      (agent.summarization ?? summarizationConfig)?.compaction,
-    ).overflowRecovery
-      ? createOverflowSignal({
-          budget,
-          tokenCounter,
-          calibrationRatio,
-          pressure: pressureFor(agent.id, budget),
-        })
-      : undefined;
+    const overflowSignal =
+      !sessionSpend &&
+      resolveCompactionPolicy((agent.summarization ?? summarizationConfig)?.compaction)
+        .overflowRecovery
+        ? createOverflowSignal({
+            budget,
+            tokenCounter,
+            calibrationRatio,
+            pressure: pressureFor(agent.id, budget),
+          })
+        : undefined;
     const agentCallbacks =
       overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
     /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
@@ -3234,6 +3240,7 @@ export async function createRun({
      * from the `user` field the request happens to carry.
      */
     const cacheOptions = llmConfig as Partial<t.OAIClientOptions>;
+    if (sessionSpend) applySessionSpend(cacheOptions, sessionSpend);
     /**
      * `_id` as well as `id`.
      */
@@ -3485,6 +3492,7 @@ export async function createRun({
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
       summarizationEnabled:
+        sessionSpend == null &&
         protection == null &&
         toolProtection == null &&
         summarization.enabled &&

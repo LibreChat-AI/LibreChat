@@ -76,7 +76,12 @@ integration('session messages across two Redis replicas', () => {
     enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
   };
   const started: Array<{ id: string; title: string; text: string }> = [];
-  const dispatched: { conversationId: string; text: string; parentMessageId: string }[] = [];
+  const dispatched: {
+    conversationId: string;
+    text: string;
+    parentMessageId: string;
+    sessionRunBudget?: { id: string; ceiling: number };
+  }[] = [];
   const queue = createAgentQueuedTurnLifecycle({
     methods: db,
     getGenerationJob: async (id) => (await ingress.getJob(id)) ?? null,
@@ -121,8 +126,13 @@ integration('session messages across two Redis replicas', () => {
             generationCreatedAt: Date.now(),
           });
         }
-        const { conversationId, text, parentMessageId } = body;
-        dispatched.push({ conversationId, text, parentMessageId });
+        const { conversationId, text, parentMessageId, sessionRunBudget } = body;
+        dispatched.push({
+          conversationId,
+          text,
+          parentMessageId,
+          ...(sessionRunBudget && { sessionRunBudget }),
+        });
         const job = await within(() => running(owner, conversationId));
         return Response.json({
           status: 'started',
@@ -198,8 +208,8 @@ integration('session messages across two Redis replicas', () => {
     return conversationId;
   }
 
-  async function running(manager: GenerationJobManagerClass, id: string) {
-    return manager.createJob(id, user.id, id, {
+  async function running(manager: GenerationJobManagerClass, id: string, protectedRun = true) {
+    const job = await manager.createJob(id, user.id, id, {
       initialMetadata: {
         agent_id: agentId,
         endpoint: 'agents',
@@ -207,6 +217,16 @@ integration('session messages across two Redis replicas', () => {
         sessionMessageCapable: true,
       },
     });
+    if (protectedRun) {
+      await manager.updateMetadata(
+        id,
+        {
+          sessionBudgetExecutionId: job.metadata?.providerExecutionId,
+        },
+        job.createdAt,
+      );
+    }
+    return job;
   }
 
   async function proposal(
@@ -214,6 +234,7 @@ integration('session messages across two Redis replicas', () => {
     sourceId = randomUUID(),
     sourceCreatedAt?: number,
     title = 'Project notes',
+    ceiling?: number,
   ) {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
@@ -222,6 +243,7 @@ integration('session messages across two Redis replicas', () => {
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
+    if (ceiling != null) appConfig.endpoints = { agents: { sessionRunBudget: ceiling } };
     let currentConfig = appConfig;
     const send = createSessionSend(
       {
@@ -332,6 +354,17 @@ integration('session messages across two Redis replicas', () => {
       expect(last(chain.result.messages)?.content).toContain('not delivered:');
     }));
 
+  it('refuses a live legacy run without falling back to a queued turn', () =>
+    within(async () => {
+      const id = await chat();
+      const target = await running(owner, id, false);
+      const request = await proposal(id);
+      expect(request.interrupt).toBeUndefined();
+      expect(last(request.result.messages)?.content).toContain('not delivered:');
+      expect(await owner.steering.peek(id, target.createdAt)).toEqual([]);
+      expect(dispatched.some((turn) => turn.conversationId === id)).toBe(false);
+    }));
+
   it('queues an idle target and wakes it through the existing trigger worker', () =>
     within(async () => {
       const id = await chat();
@@ -346,6 +379,21 @@ integration('session messages across two Redis replicas', () => {
         conversationId: id,
         text: request.text,
         parentMessageId: parent(id),
+      });
+    }));
+
+  it('carries the approved idle recipient ceiling through durable dispatch', () =>
+    within(async () => {
+      const id = await chat();
+      const request = await proposal(id, undefined, undefined, undefined, 30_000);
+      expect(last((await request.approve()).messages)?.content).toBe('queued as the next turn');
+      const deadline = Date.now() + 5_000;
+      while (!dispatched.some((turn) => turn.conversationId === id) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(dispatched.find((turn) => turn.conversationId === id)?.sessionRunBudget).toEqual({
+        id: expect.any(String),
+        ceiling: 30_000,
       });
     }));
 
