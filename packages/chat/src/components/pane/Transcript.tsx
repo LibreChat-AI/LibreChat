@@ -200,7 +200,7 @@ function Recovery({
       void followReplacement();
     }
     let turnAgent: string | undefined;
-    const follow = new Chat({
+    const follow: Chat = new Chat({
       id,
       state,
       transport: {
