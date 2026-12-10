@@ -371,7 +371,7 @@ describe('skill revision endpoints', () => {
       db.updateSkill({ id, expectedVersion: 1, update: { learning: 'automatic' } }),
     );
     const current = held(await loadSkill(id));
-    const { id: suggestionId } = await inTenant(() =>
+    const stored = await inTenant(() =>
       storeSkillSuggestion(db, {
         skill: current,
         proposed: { name: 'approved', description: skill.description, body: 'Suggested' },
@@ -380,6 +380,8 @@ describe('skill revision endpoints', () => {
         revisions: { ...revisions, retentionDays: 1 },
       }),
     );
+    if (!('id' in stored)) throw new Error('The suggestion queue is full');
+    const suggestionId = stored.id;
     const failing = createSkillsHandlers({
       ...db,
       commitSkillSuggestion: jest.fn().mockRejectedValue(new Error('db down')),
