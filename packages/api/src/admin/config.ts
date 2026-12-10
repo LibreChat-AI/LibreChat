@@ -3177,7 +3177,16 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   ): Promise<ConfigRecord | null> {
     const revision = getConfigRevision(written);
     if (previous) {
-      return writeConfigDocument(principalType, principalId, toConfigDraft(previous), revision);
+      const draft = toConfigDraft(previous);
+      const sections = verifiedPlatformSections(previous, previous.platformSections);
+      const version = (parseConfigRevision(revision)?.configVersion ?? 0) + 1;
+      draft.platformSections = Object.fromEntries(
+        Object.keys(sections).map((section) => [
+          section,
+          `${version}:${getPlatformSectionFingerprint(section, draft)}`,
+        ]),
+      );
+      return writeConfigDocument(principalType, principalId, draft, revision);
     }
     await deleteConfig(principalType, principalId, undefined, { expectedRevision: revision });
     return null;

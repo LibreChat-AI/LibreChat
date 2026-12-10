@@ -21,6 +21,7 @@ import type { StoredKeyForm } from './encoding';
 import type { IConfig } from '~/types';
 import {
   ABSENT_CONFIG_REVISION,
+  CONFIG_WRITE_ATTEMPTS,
   ConfigMoveRefusedError,
   ConfigRevisionConflictError,
   createConfigOperations,
@@ -647,22 +648,35 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
           ...principalFilter(source, 'moveRoleProfile'),
           ...(options?.identity && { _id: options.identity }),
         };
-        const profile =
-          (await model
+        for (let attempt = 0; attempt < CONFIG_WRITE_ATTEMPTS; attempt += 1) {
+          const current = await model.findOne(filter).lean<StoredConfig>();
+          if (!current) return null;
+          const record = toRecord(current);
+          const version = record.configVersion + 1;
+          const sections = verifiedPlatformSections(record, record.platformSections);
+          const stamps = Object.fromEntries(
+            Object.keys(sections).map((section) => [
+              section,
+              `${version}:${getPlatformSectionFingerprint(section, record)}`,
+            ]),
+          );
+          const profile = await model
             .findOneAndUpdate(
-              { ...filter, configVersion: { $ne: null } },
-              { $set: { principalId: to }, $inc: { configVersion: 1 } },
+              { ...filter, _id: current._id, configVersion: versionFilter(record.configVersion) },
+              {
+                $set: {
+                  principalId: to,
+                  configVersion: version,
+                  ...(Object.keys(stamps).length > 0 && { platformSections: stamps }),
+                },
+                ...(Object.keys(stamps).length === 0 && { $unset: { platformSections: '' } }),
+              },
               { new: true },
             )
-            .lean<StoredConfig>()) ??
-          (await model
-            .findOneAndUpdate(
-              { ...filter, configVersion: null },
-              { $set: { principalId: to, configVersion: 1 } },
-              { new: true },
-            )
-            .lean<StoredConfig>());
-        return profile ? toRecord(profile) : null;
+            .lean<StoredConfig>();
+          if (profile) return toRecord(profile);
+        }
+        throw new ConfigRevisionConflictError();
       } catch (error) {
         if (isDuplicateKeyError(error)) {
           throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');

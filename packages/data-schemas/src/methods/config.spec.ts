@@ -90,9 +90,15 @@ describe('platform section provenance', () => {
     expect(inactive?.config.platformSections?.endpoints).toMatch(/^4:/);
     const active = await methods.toggleConfigActiveTracked(PrincipalType.ROLE, 'provenance', true);
     expect(active?.config.platformSections?.endpoints).toMatch(/^5:/);
+    const moved = await methods.moveRoleProfile(PrincipalType.ROLE, 'provenance', 'renamed');
+    expect(moved?.platformSections?.endpoints).toMatch(/^6:/);
+    const restored = await methods.moveRoleProfile(PrincipalType.ROLE, 'renamed', 'provenance', {
+      identity: moved?._id,
+    });
+    expect(restored?.platformSections?.endpoints).toMatch(/^7:/);
     await mongoose.models.Config.collection.updateOne(
       { principalId: principal.principalId },
-      { $set: { configVersion: 6 } },
+      { $set: { configVersion: 8 } },
     );
     expect((await store.read(principal))?.platformSections).toEqual({});
   });

@@ -1705,16 +1705,49 @@ export function createSecretRebindingGuard(
     }
     const merged = stripNewUserValues({ ...step, merged: result }, onRebinding, trusted, baselines);
     if (trusted.has('endpoints')) {
-      for (const [name, entries] of groupByIdentity(getAt(merged, CUSTOM_ENDPOINTS))) {
-        baselines.endpoints.set(name, entries);
+      const applied = groupByIdentity(getAt(step.applied, CUSTOM_ENDPOINTS));
+      const alone = groupByIdentity(getAt(step.alone(), CUSTOM_ENDPOINTS));
+      const base = groupByIdentity(getAt(step.base, CUSTOM_ENDPOINTS));
+      for (const [name, overrides] of applied) {
+        const override = overrides[overrides.length - 1];
+        const locations = getChangedCustomEndpointBinding(null, override).filter((location) =>
+          location[0] === 'dropParams'
+            ? Array.isArray(override.dropParams) && override.dropParams.includes(location[1])
+            : getAt(override, location) !== undefined,
+        );
+        if (locations.length === 0) {
+          continue;
+        }
+        const previous = baselines.endpoints.get(name) ?? base.get(name) ?? [];
+        const entries = alone.get(name) ?? [];
+        const approved = entries.map((entry, index) =>
+          restoreEndpointBinding(previous[index] ?? entry, entry, locations),
+        );
+        if (approved.length > 0) {
+          baselines.endpoints.set(name, approved);
+        }
       }
     }
     if (trusted.has('mcpServers')) {
-      for (const [name, value] of Object.entries(asRecord(getAt(merged, ['mcpConfig'])) ?? {})) {
-        const entry = asRecord(value);
-        if (entry != null) {
-          baselines.servers.set(name, entry);
+      const applied = asRecord(getAt(step.applied, ['mcpConfig'])) ?? {};
+      for (const [name, value] of Object.entries(applied)) {
+        const override = asRecord(value);
+        if (override == null || !SERVER_DESTINATION_KEYS.some((key) => key in override)) {
+          continue;
         }
+        const entry = asRecord(getAt(step.alone(), ['mcpConfig', name]));
+        if (entry == null) {
+          continue;
+        }
+        const previous =
+          baselines.servers.get(name) ?? asRecord(getAt(step.base, ['mcpConfig', name])) ?? entry;
+        let approved: unknown = previous;
+        for (const key of SERVER_DESTINATION_KEYS) {
+          if (key in override) {
+            approved = restoreAt(approved, [key], entry[key]);
+          }
+        }
+        baselines.servers.set(name, approved as JsonRecord);
       }
     }
     return merged;
