@@ -200,16 +200,32 @@ describe('Action writes and agent-mediated MCP access', () => {
   });
 
   it('preserves an existing MCP grant across Action creation and deletion', async () => {
+    const server = await mongoose.models.MCPServer.findOne({ serverName });
+    await mongoose.models.AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: PrincipalModel.USER,
+      principalId: new mongoose.Types.ObjectId(actorId),
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: server._id,
+      permBits: PermissionBits.VIEW,
+    });
     await db.updateAgent(
       { id: agent.id },
-      { tools: [`get_action_version_mcp_${serverName}`], mcpServerNames: [serverName] },
+      {
+        tools: [`get_action_version_mcp_${serverName}`],
+        mcpServerNames: [serverName],
+        mcpServerGrants: [{ name: serverName, source: 'user', dbId: server._id.toString() }],
+      },
     );
     const response = await postAction('https://api.example.test');
     expect(response.status).toBe(200);
     const registry = new MCPServersRegistry(mongoose);
     expect(
       (await registry.getAllServerConfigs(actorId, undefined, 'USER'))[serverName],
-    ).toMatchObject({ consumeOnly: true });
+    ).toMatchObject({ dbId: server._id.toString() });
+    expect((await db.getAgent({ id: agent.id })).mcpServerGrants).toEqual([
+      expect.objectContaining({ name: serverName, source: 'user', dbId: server._id.toString() }),
+    ]);
 
     const action = await mongoose.models.Action.findOne({ agent_id: agent.id });
     const deleted = await request(app).delete(

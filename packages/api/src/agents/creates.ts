@@ -196,7 +196,9 @@ export interface CreateAgentGrant {
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
 export interface CreateAgentDeps extends AgentToolFilterDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
-  createAgent: (agentData: Record<string, unknown>) => Promise<CreatedAgent>;
+  createAgent: (
+    agentData: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] },
+  ) => Promise<CreatedAgent>;
   getFiles: GetAgentContentFiles;
   /** Removes tool-resource file IDs the owner cannot attach and that are not already on
    *  `existingToolResources`. Mutates `tool_resources`. */
@@ -407,7 +409,7 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
     resolvedServerNames,
     resolvedServerGrants,
   );
-  const persisted: Record<string, unknown> = {
+  const persisted: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] } = {
     ...agentRecord,
     author: user.id,
     tools: authorizedTools,

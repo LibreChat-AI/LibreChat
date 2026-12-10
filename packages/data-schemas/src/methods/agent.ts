@@ -35,6 +35,7 @@ import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { releaseAgentFavorites } from '~/utils/favorites';
 import { holdFiles, holdScope } from './fileHolds';
+import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -1237,6 +1238,8 @@ export interface GetAgent {
   ): Promise<IAgent | null>;
 }
 
+type AgentGrantInput = Record<string, unknown> & { mcpServerGrants?: IAgent['mcpServerGrants'] };
+
 type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
 
 type UpdateAgentOptions = {
@@ -1255,12 +1258,12 @@ type UpdateAgentOptions = {
 export interface UpdateAgent {
   (
     searchParameter: QueryFilter<IAgent>,
-    updateData: Record<string, unknown>,
+    updateData: AgentGrantInput,
     options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
   ): Promise<IAgent>;
   (
     searchParameter: QueryFilter<IAgent>,
-    updateData: Record<string, unknown>,
+    updateData: AgentGrantInput,
     options?: UpdateAgentOptions,
   ): Promise<IAgent | null>;
 }
@@ -1289,7 +1292,7 @@ export function createAgentMethods(
     ids: string[],
     access?: AgentGraphAccessContext,
   ) => Promise<AgentGraphNode[]>;
-  createAgent: (agentData: Record<string, unknown>) => Promise<IAgent>;
+  createAgent: (agentData: AgentGrantInput) => Promise<IAgent>;
   getAgentIdsByMCPServerName: (serverName: string) => Promise<Types.ObjectId[]>;
   getAgentsByMCPServerName: (
     serverName: string,
@@ -1456,7 +1459,7 @@ export function createAgentMethods(
   /**
    * Create an agent with the provided data.
    */
-  async function createAgent(agentData: Record<string, unknown>): Promise<IAgent> {
+  async function createAgent(agentData: AgentGrantInput): Promise<IAgent> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     if (Array.isArray(agentData.skills) && agentData.skills.length > 0) {
       const prunedSkills = await filterExistingSkillIds(
@@ -1492,7 +1495,7 @@ export function createAgentMethods(
         (agentData.mcpServerNames as string[] | undefined) ??
         extractMCPServerNames(agentData.tools as string[] | undefined),
       ...(agentData.mcpServerGrants !== undefined && {
-        mcpServerGrants: agentData.mcpServerGrants as IAgent['mcpServerGrants'],
+        mcpServerGrants: agentData.mcpServerGrants,
       }),
     };
 
@@ -1711,7 +1714,7 @@ export function createAgentMethods(
   async function getAgentsByMCPServerName(
     serverName: string,
   ): Promise<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>> {
-    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const Agent = createAgentModel(mongoose);
     return await Agent.find({ mcpServerNames: serverName }, { author: 1, mcpServerGrants: 1 }).lean<
       Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>
     >();
@@ -1748,17 +1751,17 @@ export function createAgentMethods(
    */
   function updateAgent(
     searchParameter: QueryFilter<IAgent>,
-    updateData: Record<string, unknown>,
+    updateData: AgentGrantInput,
     options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
   ): Promise<IAgent>;
   function updateAgent(
     searchParameter: QueryFilter<IAgent>,
-    updateData: Record<string, unknown>,
+    updateData: AgentGrantInput,
     options?: UpdateAgentOptions,
   ): Promise<IAgent | null>;
   async function updateAgent(
     searchParameter: QueryFilter<IAgent>,
-    updateData: Record<string, unknown>,
+    updateData: AgentGrantInput,
     options: UpdateAgentOptions = {},
   ): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
@@ -1827,16 +1830,14 @@ export function createAgentMethods(
               );
         (directUpdates as Record<string, unknown>).mcpServerNames = mcpServerNames;
         updateData.mcpServerNames = mcpServerNames;
-        const suppliedGrants = (directUpdates as Record<string, unknown>).mcpServerGrants as
-          | IAgent['mcpServerGrants']
-          | undefined;
+        const suppliedGrants = directUpdates.mcpServerGrants;
         const grants =
           !options.preserveMCPAccess && suppliedGrants !== undefined
             ? suppliedGrants
             : (currentAgent.mcpServerGrants ?? []).filter((grant) =>
                 mcpServerNames.includes(grant.name),
               );
-        (directUpdates as Record<string, unknown>).mcpServerGrants = grants;
+        directUpdates.mcpServerGrants = grants;
         updateData.mcpServerGrants = grants;
       }
 
