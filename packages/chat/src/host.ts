@@ -12,3 +12,5 @@ export type { ChatHistoryProps } from './components/pane/ChatHistory';
 export { ChatRoot } from './components/pane/Root';
 export type { ChatRootProps } from './components/pane/Root';
 export type { ThemeDefinition } from 'librechat-data-provider';
+export { ChatComposer } from './components/composer/ChatComposer';
+export type { ChatComposerProps } from './components/composer/ChatComposer';
