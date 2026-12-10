@@ -16,3 +16,5 @@ export { ChatTranscript } from './components/pane/Transcript';
 export type { ChatTranscriptProps, ChatTranscriptState } from './components/pane/Transcript';
 export { ChatComposer } from './components/composer/ChatComposer';
 export type { ChatComposerProps } from './components/composer/ChatComposer';
+export { ChatPanel } from './components/pane/Panel';
+export type { ChatPanelProps } from './components/pane/Panel';

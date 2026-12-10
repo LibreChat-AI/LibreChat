@@ -12,6 +12,7 @@ import {
   DropdownPopup,
   MenuButton,
   ChatHistory,
+  ChatPanel,
   ChatRoot,
   ChatTranscript,
   useLocalize,
@@ -161,7 +162,22 @@ function App() {
         <button onClick={() => store.set(hostAtom, !flag)}>Toggle host atom</button>
         <output id="store">{String(flag)}</output>
       </Host>
-      {mounted && (
+      {mounted && scenario === 'panel' && (
+        <ChatPanel
+          baseUrl={`${new URLSearchParams(location.search).has('crossOrigin') ? 'https://backend.example' : location.origin}/deployment`}
+          sessionKey="fixture-session"
+          headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
+          extendPayload={() => ({
+            fixtureContext: 'external',
+            fixtureHoldTool: true,
+            fixturePause: new URLSearchParams(location.search).get('pause'),
+          })}
+          slots={{
+            renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
+          }}
+        />
+      )}
+      {mounted && scenario !== 'panel' && (
         <ChatRoot backend={backend} theme={override} sessionKey="fixture-session">
           <LazyImportProvider value={lazy}>
             {scenario === 'session' ? (
