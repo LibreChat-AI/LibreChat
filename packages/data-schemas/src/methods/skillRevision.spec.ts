@@ -259,6 +259,23 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(list.map((row) => row.id)).toEqual([ids[3], ids[2], ids[1]]);
     });
 
+    it('counts an abandoned claim toward the cap and keeps a live one', async () => {
+      const skillId = newSkillId();
+      const [a, b, c] = [await suggest(skillId), await suggest(skillId), await suggest(skillId)];
+      await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      await db.models.SkillRevision.updateOne(
+        { _id: new Types.ObjectId(a.id) },
+        { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
+      );
+      await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
+
+      const d = await suggest(skillId, { maxPerSkill: 2 });
+
+      const list = await methods.listSkillSuggestions({ skillId });
+      expect(list.map((row) => row.id)).toEqual([d.id, c.id]);
+      expect(await count({ _id: new Types.ObjectId(b.id), status: 'applying' })).toBe(1);
+    });
+
     it('reopens a claim an approval left behind once its lease passes', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
