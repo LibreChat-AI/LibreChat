@@ -423,3 +423,73 @@ test('clears an early-aborted first turn when no conversation was saved', async 
   await expect(prompt).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('reconciles older saved replies after a recovered stream finishes normally', async ({
+  page,
+}) => {
+  const headers = await startTranscript(page);
+  let finished = false;
+  await page.route('**/deployment/api/messages/fixture-parity', async (route) => {
+    if (!finished) return route.continue();
+    const response = await route.fetch();
+    const messages: object[] = await response.json();
+    await route.fulfill({
+      response,
+      json: [
+        ...messages,
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'previous-generation',
+          content: [{ type: 'text', text: 'Previous generation saved reply' }],
+          isCreatedByUser: false,
+        },
+      ],
+    });
+  });
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  finished = true;
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByText('Previous generation saved reply')).toBeVisible();
+});
+
+test('clears an unsaved first turn when retry missed the abort final', async ({ page }) => {
+  let inactive = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    inactive ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+    route.fulfill({ json: { active: !inactive, streamId: 'fixture-parity', createdAt: 3000 } }),
+  );
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) =>
+      route.fulfill({
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify({
+          created: true,
+          message: {
+            messageId: 'unsaved-prompt',
+            conversationId: 'fixture-parity',
+            isCreatedByUser: true,
+            text: 'Unsaved first turn',
+            content: [{ type: 'text', text: 'Unsaved first turn' }],
+          },
+          turn: { responseMessageId: 'unsaved-reply' },
+        })}\n\n`,
+      }),
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Unsaved first turn');
+  await expect(prompt).toBeVisible();
+  const retry = page.getByRole('button', { name: 'Réessayer' });
+  await expect(retry).toBeVisible();
+  inactive = true;
+  await retry.click();
+  await expect(prompt).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

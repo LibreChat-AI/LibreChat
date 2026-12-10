@@ -82,6 +82,7 @@ function Recovery({
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
   useEffect(() => {
     let messages = seed;
+    let persisted = seed;
     let disposed = false;
     async function reconcile() {
       if (disposed) return;
@@ -94,20 +95,21 @@ function Recovery({
           const { error } = result;
           const response = error instanceof Error && 'response' in error ? error.response : null;
           if (
-            earlyAbort &&
-            seed.length === 0 &&
+            (earlyAbort || refreshedWithoutStream) &&
+            persisted.length === 0 &&
             response != null &&
             typeof response === 'object' &&
             'status' in response &&
             response.status === 404
           ) {
-            await follow.setMessages(seed);
+            await follow.setMessages(persisted);
             return !disposed;
           }
           setFailed(true);
           return false;
         }
-        await follow.setMessages(result.data);
+        persisted = result.data;
+        await follow.setMessages(persisted);
         return !disposed;
       } catch {
         if (!disposed) setFailed(true);
@@ -129,6 +131,7 @@ function Recovery({
     const applier = createEventApplier();
     let refreshedWithoutStream = false;
     let earlyAbort = false;
+    let receivedFinal = false;
     let followedReplacement = false;
     async function followReplacement() {
       if (!(await reconcile()) || disposed) return;
@@ -145,6 +148,7 @@ function Recovery({
         async reconnectToStream(request) {
           applier.reset();
           earlyAbort = false;
+          receivedFinal = false;
           refreshedWithoutStream = false;
           const stream = await backend.reconnectToStream(request);
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
@@ -159,7 +163,9 @@ function Recovery({
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {
-        if (event.type === 'final') earlyAbort = event.data.earlyAbort === true;
+        if (event.type !== 'final') return;
+        receivedFinal = true;
+        earlyAbort = event.data.earlyAbort === true;
       },
       onFinish({ isSettled, reconcileReason }) {
         if (reconcileReason === 'generation_replaced') {
@@ -175,7 +181,7 @@ function Recovery({
           return;
         }
         setRetry(() => () => void reconcile());
-        if ((isSettled || earlyAbort) && !refreshedWithoutStream) void reconcile();
+        if ((isSettled || receivedFinal) && !refreshedWithoutStream) void reconcile();
       },
     });
     setChat(follow);
