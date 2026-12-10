@@ -8,6 +8,7 @@ const {
   resolveAgentActionId,
   hasProtectedActionParameters,
   deleteActionAndCredentials,
+  removeAgentActionRef,
   isActionDomainAllowed,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
@@ -20,7 +21,6 @@ const {
   ResourceType,
   PermissionBits,
   PermissionTypes,
-  actionDelimiter,
   removeNullishValues,
   validateActionDomain,
   validateAndParseOpenAPISpec,
@@ -326,14 +326,10 @@ router.delete(
 
       const { tools = [], actions = [] } = agent;
 
-      let storedDomain = '';
-      const updatedActions = actions.filter((action) => {
-        if (action.includes(action_id)) {
-          [storedDomain] = action.split(actionDelimiter);
-          return false;
-        }
-        return true;
-      });
+      const { actions: updatedActions, domain: storedDomain } = removeAgentActionRef(
+        actions,
+        action_id,
+      );
 
       if (!storedDomain) {
         return res.status(400).json({ message: 'No domain provided' });

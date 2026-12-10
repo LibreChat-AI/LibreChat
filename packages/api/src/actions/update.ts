@@ -211,3 +211,20 @@ export async function deleteActionAndCredentials(
   await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
   return Boolean(await deps.deleteAction({ actionId, agentId }));
 }
+
+export function removeAgentActionRef(
+  refs: string[],
+  id: string,
+): { actions: string[]; domain: string } {
+  const actions: string[] = [];
+  let domain = '';
+  for (const ref of refs) {
+    const [encoded, current] = ref.split(actionDelimiter);
+    if (current === id) {
+      domain = encoded;
+    } else {
+      actions.push(ref);
+    }
+  }
+  return { actions, domain };
+}

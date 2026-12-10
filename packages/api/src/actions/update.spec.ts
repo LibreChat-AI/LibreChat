@@ -35,6 +35,7 @@ import {
   planAgentActionUpdate,
   getAgentActionWriteStatus,
   resolveAgentActionId,
+  removeAgentActionRef,
 } from './update';
 
 const specFor = (serverUrl: string, operationId = 'echoMessage'): string =>
@@ -181,4 +182,12 @@ describe('resolveAgentActionId', () => {
       expect(resolveAgentActionId('old', stored, 'agent', [], () => 'fresh')).toBe('fresh');
     },
   );
+});
+
+describe('removeAgentActionRef', () => {
+  it('removes only the matching action, not an identifier containing it', () => {
+    expect(
+      removeAgentActionRef(['api_action_target', 'api_action_target-other'], 'target'),
+    ).toEqual({ actions: ['api_action_target-other'], domain: 'api' });
+  });
 });
