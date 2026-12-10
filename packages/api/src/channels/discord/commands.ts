@@ -4,6 +4,7 @@ import type {
   DiscordConsentDestination,
   DiscordEffectClaim,
 } from '@librechat/data-schemas';
+import type { DiscordComponents } from './component';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordInteraction } from './control';
 import copy from './locales/en.json';
@@ -46,12 +47,6 @@ export function discordAccountLabel(name: string | null | undefined, ticketHash:
   }
   return copy.verification + ' ' + ticketHash.slice(0, 8).toUpperCase();
 }
-export function discordConsentLabel(label: string): string {
-  return label
-    .replace(/[\\*`_~|>[\]()]/g, '\\$&')
-    .replace(/@/g, '@\u200b')
-    .replace(/</g, '\\<');
-}
 export function discordWebOrigin(base: string): URL | null {
   try {
     const url = new URL(base);
@@ -68,7 +63,13 @@ export function createDiscordCommandService(deps: {
   consent: ReturnType<typeof createDiscordConsentStorage>;
   current: (event: AdmittedInteraction) => Promise<DiscordConsentAuthority | null>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
-  settings: () => Promise<{ ticketLifetimeMs: number; linkLifetimeMs: number }>;
+  settings: () => Promise<{
+    ticketLifetimeMs: number;
+    linkLifetimeMs: number;
+    mode: 'oauth' | 'modal_pin';
+    pinAttempts: number;
+  }>;
+  components: DiscordComponents;
   key: Buffer;
   webBase: string;
   now?: () => number;
@@ -93,40 +94,66 @@ export function createDiscordCommandService(deps: {
     if (command === 'status')
       return { content: current?.state === 'active' && allowed ? copy.linked : copy.notLinked };
     const settings = await deps.settings();
+    const modal = settings.mode === 'modal_pin';
+    const scope = {
+      applicationId: event.applicationId,
+      guildId: event.guildId,
+      channelId: event.channelId,
+      actorId: event.actorId,
+    };
     if (command === 'confirm') {
+      // Only the member the modal was opened for, in modal mode, on a ticket a browser accepted.
+      const signed = deps.components.verify(event.reference, scope, now())?.kind === 'pinm';
+      // A retry of the interaction that already activated the link reports that outcome, even
+      // after its code button expired: confirmedBy names that exact interaction.
+      if (modal && allowed && current?.state === 'active')
+        return { content: current.confirmedBy === event.eventId ? copy.linked : copy.expired };
       if (
-        !event.reference ||
+        !modal ||
+        !signed ||
         !allowed ||
-        !current ||
-        !['active', 'accepted'].includes(current.state)
+        current?.state !== 'accepted' ||
+        !current.userId ||
+        !current.acceptedFrom
       )
         return { content: copy.expired };
-      const result = await deps.consent.confirm(destination, fence, {
-        referenceHash: digest(event.reference),
+      const counted = await deps.consent.attempt(destination, {
+        revision: current.revision,
+        eventId: event.eventId,
+        max: settings.pinAttempts,
+      });
+      if (counted === 'exhausted') return { content: copy.pinExhausted };
+      if (!counted) return { content: copy.expired };
+      const expected = deps.components.pins(
+        current.ticketHash,
+        current.acceptedFrom,
+        current.userId,
+      );
+      if (!deps.components.matches(expected, event.pin ?? '')) {
+        if (counted !== 'last') return { content: copy.pinWrong };
+        // The last allowed attempt was wrong: the ticket ends now instead of inviting a retry.
+        await deps.consent.exhaust(destination, current.revision);
+        return { content: copy.pinExhausted };
+      }
+      const linked = await deps.consent.confirm(destination, fence, {
         revision: current.revision,
         expiresAt: new Date(now() + settings.linkLifetimeMs),
       });
-      return { content: result ? copy.linked : copy.expired };
+      return { content: linked ? copy.linked : copy.expired };
     }
     if (allowed && current?.state === 'active') return { content: copy.linked };
-    if (allowed && current?.state === 'accepted' && current.label) {
+    const code = (expiresAtMs: number) => ({
+      type: 2 as const,
+      style: 1 as const,
+      label: copy.codeStep,
+      custom_id: deps.components.sign('pin', scope, expiresAtMs),
+    });
+    // The browser already approved: the code it showed is still valid for this ticket.
+    if (modal && allowed && current?.state === 'accepted')
       return {
-        content: copy.confirmPrompt + ' ' + discordConsentLabel(current.label),
-        components: [
-          {
-            type: 1,
-            components: [
-              {
-                type: 2,
-                style: 1,
-                label: copy.confirm,
-                custom_id: discordConsentReference(deps.key, 'button', current.ticketHash),
-              },
-            ],
-          },
-        ],
+        content: copy.enterCode,
+        components: [{ type: 1, components: [code(current.expiresAt.getTime())] }],
       };
-    }
     const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
     const token = discordConsentReference(
@@ -134,19 +161,30 @@ export function createDiscordCommandService(deps: {
       'browser',
       event.applicationId + '/' + event.eventId,
     );
+    // A newer /link replaces a ticket the browser accepted but never proved.
     const ticket = await deps.consent.issue(destination, fence, {
       linkId: randomUUID(),
       ticketHash: digest(token),
       expiresAt: new Date(now() + settings.ticketLifetimeMs),
+      actorHandle: event.actorHandle,
+      replace: !modal,
     });
     if (!ticket || ticket.state !== 'pending') return { content: copy.expired };
     const target = new URL('channels/link', url.href.endsWith('/') ? url : url.href + '/');
     target.hash = 'discord.' + token;
-    return {
-      content: copy.start,
-      components: [
-        { type: 1, components: [{ type: 2, style: 5, label: copy.open, url: target.href }] },
-      ],
-    };
+    const open = (label: string) => ({
+      type: 2 as const,
+      style: 5 as const,
+      label,
+      url: target.href,
+    });
+    if (modal)
+      return {
+        content: copy.startPin,
+        components: [
+          { type: 1, components: [open(copy.openStep), code(ticket.expiresAt.getTime())] },
+        ],
+      };
+    return { content: copy.start, components: [{ type: 1, components: [open(copy.open)] }] };
   };
 }

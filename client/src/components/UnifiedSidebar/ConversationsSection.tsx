@@ -268,6 +268,10 @@ const ConversationsSection = memo(() => {
                 className={cn(
                   'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
                   fadeInset,
+                  /* Each section opens with its own `pt-3`, so the first header needs only the 8px
+                     that bring it to the end of the 20px top fade; the full inset would stack
+                     another 24px on that padding. */
+                  'pt-2',
                 )}
               >
                 {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats

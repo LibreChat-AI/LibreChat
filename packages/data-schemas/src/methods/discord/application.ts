@@ -2,9 +2,9 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
+import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
-import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
@@ -65,7 +65,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         registrationGeneration: change.previous,
         state: { $in: ['pending', 'staged', 'accepted'] },
       },
-      { $set: { state: 'revoked' }, $unset: { label: '', confirmationHash: '' } },
+      { $set: { state: 'revoked' }, $unset: consentCleared },
       { writeConcern: { w: 'majority', j: true } },
     );
     // The marker closes confirmation before the sweep. Only its writer or a retry

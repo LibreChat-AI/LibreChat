@@ -284,6 +284,17 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
   if (!path || path.startsWith('http') || path.startsWith('data:')) {
     return path;
   }
+  if (/^https?:\/\//i.test(baseUrl) && path.startsWith('/') && !path.startsWith('//')) {
+    const { origin, pathname } = new URL(baseUrl);
+    const prefix = pathname.replace(/\/+$/, '');
+    if (
+      prefix &&
+      path.startsWith(`${prefix}/`) &&
+      SERVED_PATH_PATTERN.test(path.slice(prefix.length))
+    ) {
+      return `${origin}${path}`;
+    }
+  }
   return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
 }
 

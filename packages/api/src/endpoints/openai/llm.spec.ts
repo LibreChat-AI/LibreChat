@@ -2591,3 +2591,45 @@ describe('getOpenAILLMConfig prompt cache key policy', () => {
     expect(config.promptCacheScope).toBe('user');
   });
 });
+
+describe('getOpenAILLMConfig prompt cache key on xAI', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: 'xai',
+      baseURL: 'https://api.x.ai/v1',
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'user',
+      modelOptions: { model: 'grok-4.20-0309-non-reasoning' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('marks the key for synthesis on api.x.ai when the endpoint opts in', () => {
+    const config = build();
+    expect(config.promptCacheKeyEnabled).toBe(true);
+    expect(config.promptCacheScope).toBe('user');
+  });
+
+  it('leaves the default configuration untouched', () => {
+    expect(build({ promptCacheKeyEnabled: undefined }).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it.each([
+    ['a gateway in front of xAI', { baseURL: 'https://gateway.example.com/v1' }],
+    ['OpenRouter', { baseURL: 'https://openrouter.ai/api/v1', useOpenRouter: true }],
+    ['a lookalike host', { baseURL: 'https://api.x.ai.evil.example/v1' }],
+  ])('never marks the key for %s', (_label, overrides) => {
+    const config = build(overrides as Partial<Parameters<typeof getOpenAILLMConfig>[0]>);
+    expect(config.promptCacheKeyEnabled).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
+
+  it('moves an administrator-pinned key onto the constructor field on api.x.ai only', () => {
+    const addParams = { prompt_cache_key: 'pinned' };
+    expect(build({ addParams }).promptCacheKey).toBe('pinned');
+    expect(build({ addParams, baseURL: 'https://gateway.example.com/v1' }).promptCacheKey).toBe(
+      undefined,
+    );
+  });
+});

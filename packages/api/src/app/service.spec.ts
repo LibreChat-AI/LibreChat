@@ -25,6 +25,7 @@ import {
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { createEnvReferencePolicy } from './allowlist';
 import { expandCustomEndpoint } from './params';
 import { ConfigReloadError } from './loader';
 
@@ -137,6 +138,30 @@ describe('createAppConfigService', () => {
       expect(deps.loadBaseConfig).toHaveBeenCalledTimes(1);
       expect(deps.getApplicableConfigs).not.toHaveBeenCalled();
       expect(config).toEqual(deps._baseConfig);
+    });
+
+    it('scopes skill-sync sources in the base view and its env policy', async () => {
+      const sources = [
+        { id: 'global', token: '${GLOBAL_TOKEN}' },
+        { id: 'tenant-a', tenantId: 'tenant-a', token: '${TENANT_A_TOKEN}' },
+        { id: 'tenant-b', tenantId: 'tenant-b', token: '${TENANT_B_TOKEN}' },
+      ];
+      const deps = createDeps({
+        loadBaseConfig: jest.fn().mockResolvedValue({
+          config: { skillSync: { github: { sources } } },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      const scoped = await getAppConfig({ baseOnly: true, tenantId: 'tenant-a' });
+      const policy = createEnvReferencePolicy({ config: scoped.config });
+
+      expect(scoped.config?.skillSync?.github?.sources?.map((source) => source.id)).toEqual([
+        'global',
+        'tenant-a',
+      ]);
+      expect(
+        policy.allows('TENANT_B_TOKEN', ['mcpServers', 'remote', 'headers', 'Authorization']),
+      ).toBe(false);
     });
 
     it('serves tenant-scoped YAML custom endpoints only to their tenant', async () => {

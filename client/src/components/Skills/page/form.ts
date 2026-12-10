@@ -2,12 +2,12 @@ import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useForm, useWatch } from 'react-hook-form';
-import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
 import type { TSkill, TSkillWarning } from 'librechat-data-provider';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import type { SkillValues } from './values';
 import { useCreateSkillMutation, useUpdateSkillMutation } from '~/data-provider';
-import { useHasAccess, useLocalize, useSkillPermissions } from '~/hooks';
+import { useShareScopes, useLocalize, useSkillPermissions } from '~/hooks';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { rebaseForm } from '~/components/Workspace/Page/rebase';
 import { EMPTY_VALUES, toPayload, toValues } from './values';
@@ -36,10 +36,7 @@ export default function useSkillForm({
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
   const [warnings, setWarnings] = useState<TSkillWarning[] | null>(null);
-  const hasShareAccess = useHasAccess({
-    permissionType: PermissionTypes.SKILLS,
-    permission: Permissions.SHARE,
-  });
+  const hasShareAccess = useShareScopes(ResourceType.SKILL).canShare;
 
   const isNew = skill == null;
   const readOnly = !isNew && (!permissions.canEdit || (skill.source ?? 'inline') !== 'inline');

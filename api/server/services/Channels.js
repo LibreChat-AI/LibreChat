@@ -108,7 +108,7 @@ const cleanup = createChannelCleanupRuntime({
 });
 const identityHandlers = createChannelIdentityHandlers({
   identity: authority.identity,
-  discord: require('./DiscordControl').browser,
+  discord: require('./DiscordControl').link,
   personal: require('./DiscordControl').personal,
   guard: handlers.service,
   logError: (metadata) => logger.error('[Channels] Link route failed', metadata),

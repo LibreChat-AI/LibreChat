@@ -35,6 +35,7 @@ jest.mock('~/hooks', () => ({
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
   useClockFormat: () => false,
+  useShareScopes: () => ({ canShare: true }),
   useSkillPermissions: () => ({
     isLoading: false,
     canEdit: mockCanEdit,

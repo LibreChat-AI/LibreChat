@@ -37,6 +37,7 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.MEMORIES]?: {
@@ -49,6 +50,7 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.MULTI_CONVO]?: {
@@ -81,18 +83,21 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.REMOTE_AGENTS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.SKILLS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.SHARED_LINKS]?: {

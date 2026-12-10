@@ -1,6 +1,10 @@
 import { v4 } from 'uuid';
 import {
   PermissionBits,
+  codeOutputDownload,
+  chatResume,
+  fileDownload,
+  filePreview,
   messageToolCallPart,
   TOOL_CALL_PREVIEWS_PARAM,
   TOOL_CALL_PREVIEWS_VERSION,
@@ -12,6 +16,7 @@ import type {
   TPayload,
   TModelsConfig,
   TStartupConfig,
+  TFilePreview,
   ToolCallPartParams,
   ToolCallPartResponse,
 } from 'librechat-data-provider';
@@ -33,7 +38,10 @@ export type ChatBackend = ChatTransport & {
   listConversations(cursor?: string, signal?: AbortSignal): Promise<ConversationListResponse>;
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
+  getFilePreview?(fileId: string, signal?: AbortSignal): Promise<TFilePreview>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
+  downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
+  downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
   loadMessages(
     conversationId: string,
     signal?: AbortSignal,
@@ -76,6 +84,17 @@ export function createChatBackend({
     }
     return response.json().catch(normalize);
   }
+  async function download(url: string, signal?: AbortSignal): Promise<Blob> {
+    const fields = new Headers(headers());
+    fields.set('Accept', 'application/octet-stream');
+    const response = await fetch(url, {
+      headers: fields,
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error('File download failed');
+    return response.blob();
+  }
   const transport = createGenerationTransport({
     baseUrl: base,
     wire: () => createSSETransport({ headers }),
@@ -92,6 +111,7 @@ export function createChatBackend({
   });
   return {
     ...transport,
+    resume: (payload) => request(chatResume(base), payload),
     sendMessages(request) {
       const { payload } = request;
       const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };
@@ -111,9 +131,20 @@ export function createChatBackend({
     getStartupConfig(signal) {
       return request(`${base}/api/config`, undefined, signal);
     },
+    getFilePreview(id, signal) {
+      return request(filePreview(id, base), undefined, signal);
+    },
     listModels(endpoint, signal) {
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
       return request(`${base}/api/models${query}`, undefined, signal);
+    },
+    async downloadFile(owner, id, signal) {
+      return download(fileDownload(owner, id, base), signal);
+    },
+    async downloadCodeOutput(target, signal) {
+      const url = codeOutputDownload(target, base);
+      if (!url) throw new Error('Invalid code output download path');
+      return download(url, signal);
     },
     getToolCallPart(params, signal) {
       return request(messageToolCallPart(params, base), undefined, signal);

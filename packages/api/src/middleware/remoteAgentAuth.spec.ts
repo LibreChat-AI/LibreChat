@@ -1612,12 +1612,16 @@ describe('createRemoteAgentAuth', () => {
       }
     }
 
+    function setupRoleSyncMocks(payload: JwtPayload) {
+      setupOidcMocks({ aud: 'remote-agent-api', ...payload });
+    }
+
     it('does not run unless API role sync is explicitly enabled', async () => {
       process.env.OPENID_ROLE_SYNC_ENABLED = 'true';
       process.env.OPENID_ROLE_SYNC_SOURCE = 'access';
       process.env.OPENID_ROLE_SYNC_CLAIM = 'roles';
       process.env.OPENID_ROLE_SYNC_ROLE_PRIORITY = 'STANDARD-USER';
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const deps = makeDeps();
       await createRemoteAgentAuth(asDeps(deps))(
@@ -1633,7 +1637,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('selects the highest configured matching role from the verified bearer payload', async () => {
       enableApiRoleSync();
-      setupOidcMocks({
+      setupRoleSyncMocks({
         sub: 'sub123',
         email: 'agent@test.com',
         roles: ['BASIC-USER', 'STANDARD-USER'],
@@ -1654,7 +1658,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('records a user.role_changed audit entry after persisting a synced role', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
       const deps = { ...makeDeps(), recordAuditEntry };
@@ -1685,7 +1689,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('does not record an audit entry when the user is gone before the synced role is written', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
       const base = makeDeps();
@@ -1711,7 +1715,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('does not audit a synced role a concurrent request already wrote', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
       const base = makeDeps();
@@ -1746,7 +1750,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('does not record an audit entry when role sync keeps the current role', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
       const deps = {
@@ -1766,7 +1770,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('applies fallback when the verified payload has no configured role match', async () => {
       enableApiRoleSync();
-      setupOidcMocks({
+      setupRoleSyncMocks({
         sub: 'sub123',
         email: 'agent@test.com',
         roles: ['external-role'],
@@ -1786,7 +1790,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('applies fallback when the role claim is present but empty', async () => {
       enableApiRoleSync();
-      setupOidcMocks({
+      setupRoleSyncMocks({
         sub: 'sub123',
         email: 'agent@test.com',
         roles: '',
@@ -1806,7 +1810,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('preserves an existing ADMIN role because generic role sync cannot manage admin', async () => {
       enableApiRoleSync();
-      setupOidcMocks({
+      setupRoleSyncMocks({
         sub: 'sub123',
         email: 'agent@test.com',
         roles: ['STANDARD-USER'],
@@ -1824,7 +1828,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('leaves the role unchanged when the configured source is unavailable to API auth', async () => {
       enableApiRoleSync({ OPENID_ROLE_SYNC_SOURCE: 'id' });
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const deps = makeDeps();
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
@@ -1837,7 +1841,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('applies fallback when API group overage cannot be resolved', async () => {
       enableApiRoleSync({ OPENID_ROLE_SYNC_CLAIM: 'groups' });
-      setupOidcMocks({
+      setupRoleSyncMocks({
         sub: 'sub123',
         email: 'agent@test.com',
         hasgroups: true,
@@ -1858,7 +1862,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('runs role lookup and persistence in the resolved user tenant context', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['BASIC-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['BASIC-USER'] });
 
       const deps = makeDeps();
       deps.findUser = makeFindUser(makeUser({ tenantId: 'tenant-role-sync' }));
@@ -1894,7 +1898,7 @@ describe('createRemoteAgentAuth', () => {
 
     it('re-checks resolved user policy after role sync changes the role', async () => {
       enableApiRoleSync();
-      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+      setupRoleSyncMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
 
       const deps = makeDeps();
       deps.findUser = makeFindUser(makeUser({ tenantId: 'tenant-role-sync', role: 'BASIC-USER' }));

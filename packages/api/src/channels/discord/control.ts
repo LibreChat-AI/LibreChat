@@ -4,8 +4,9 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
-import type { DiscordChannels, DiscordCommand } from './normalize';
+import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
 import { discordTraceId } from './telemetry';
 
@@ -46,6 +47,12 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   now?: () => number;
+  /** Answers the code button at once with the linking modal, or with a private notice. */
+  component?: (
+    id: string | undefined,
+    scope: DiscordScope,
+    now: number,
+  ) => Promise<DiscordSyncReply>;
   /** The provider's normalizer, called only after the service token, signature and application pass. */
   channels: Pick<DiscordChannels, 'normalize'>;
   observe?: (decision: DiscordIngressDecision) => void;
@@ -189,6 +196,14 @@ export function createDiscordControl(deps: {
         if (normalized.kind === 'refused') {
           if (normalized.command) seen.command = normalized.command;
           return refuse(400, normalized.reason);
+        }
+        if (normalized.kind === 'component') {
+          if (!deps.component) return refuse(400, 'unsupported_interaction');
+          // Opening a modal is only possible as the immediate response and changes nothing.
+          seen.command = 'confirm';
+          seen.path = 'fast';
+          res.json(await deps.component(normalized.id, normalized.scope, now));
+          return report(200, 'ok', 'accepted');
         }
         const { value } = normalized;
         seen.command = value.command;

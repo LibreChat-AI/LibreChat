@@ -176,7 +176,7 @@
         "@headlessui/react": "^2.1.2",
         "@hyperdx/otel-web": "0.18.0",
         "@hyperdx/otel-web-session-recorder": "2.0.0",
-        "@librechat/chat": "0.1.0-next.0",
+        "@librechat/chat": "0.1.0-next.1",
         "@librechat/client": "*",
         "@marsidev/react-turnstile": "^1.1.0",
         "@mcp-ui/client": "^5.7.0",
@@ -474,7 +474,7 @@
     },
     "packages/chat": {
       "name": "@librechat/chat",
-      "version": "0.1.0-next.0",
+      "version": "0.1.0-next.1",
       "dependencies": {
         "@ariakit/react": "^0.4.29",
         "@radix-ui/react-dialog": "^1.1.23",

@@ -23,6 +23,7 @@ const {
   timeAuthUserLookup,
   getHttpsProxyAgent,
   isAccessTokenJwt,
+  selectOpenIDSessionTokens,
   getOpenIDBearerAudiences,
   math,
 } = require('@librechat/api');
@@ -249,18 +250,10 @@ const openIdJwtLogin = (openIdConfig) => {
                 }
               }
 
-              /** Read tokens from session (server-side) to avoid large cookie issues */
-              const sessionTokens = req.session?.openidTokens;
-              let accessToken = sessionTokens?.accessToken;
-              let idToken = sessionTokens?.idToken;
-              let refreshToken = sessionTokens?.refreshToken;
-
-              /** Fallback to cookies for backward compatibility */
-              if (!accessToken || !refreshToken || !idToken) {
-                accessToken = accessToken || parsedCookies.openid_access_token;
-                idToken = idToken || parsedCookies.openid_id_token;
-                refreshToken = refreshToken || parsedCookies.refreshToken;
-              }
+              const { accessToken, idToken, refreshToken } = selectOpenIDSessionTokens(
+                req.session?.openidTokens,
+                parsedCookies,
+              );
 
               /**
                * The raw bearer only stands in for a missing stored access token when it is

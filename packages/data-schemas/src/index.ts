@@ -12,18 +12,24 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { createSearchSourceStorage } from './methods/searchSource';
+export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,
   withGenerationWrites,
   captureGenerationWrites,
   bindGenerationWrites,
   getGenerationWrites,
+  bindGenerationClaim,
 } from './methods/generationFence';
 export type { GenerationFenceStorage, GenerationTarget } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';
 export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
 export type { PlaygroundHistory } from './methods/playgroundHistory';
 export * from './methods/discord/flow';
+export { createDiscordProofStorage } from './methods/discord/proof';
+export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
+export type { DiscordProofView } from './models/discord/proof';
 export { createDiscordInboxStorage } from './methods/discord/inbox';
 export type { DiscordInboxSubmission } from './methods/discord/inbox';
 export * from './methods/discord/effects';
@@ -53,6 +59,7 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
@@ -236,6 +243,7 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
@@ -318,6 +326,7 @@ export {
 } from './checkpoints/limits';
 export * from './postgres/backend';
 export * from './postgres/pool';
+export * from './postgres/search';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';

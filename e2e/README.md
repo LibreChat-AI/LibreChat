@@ -153,11 +153,14 @@ test count, so new specs need nothing.
 
 The timings keep themselves current. On each push to `dev`, `.github/workflows/playwright-timings.yml`
 rebuilds them from the three most recent green runs on `dev` and publishes the result as an
-`e2e-shard-timings` artifact, kept for 90 days. The `Shard timings` job of a later run on any
-branch, stacked pull requests and the nightly included, downloads the newest one built on `dev`
-and hands the same copy to every shard, because shards that planned from different timings would
-run a spec twice or not at all. `e2e/timings.mock.json` is the fallback whenever no artifact can be
-read, so it only needs rebuilding if the published timings stop being refreshed. Rebuilding it is the command the workflow runs: each shard's report artifact
+`e2e-shard-timings` artifact, kept for 90 days. Every shard of a later run on any branch,
+stacked pull requests and the nightly included, downloads the newest one built on `dev` that is
+ten minutes or more older than its run, so all of its shards and any re-run of them read the same
+copy: shards that planned from different timings would run a spec twice or not at all. Each shard
+reports a digest of the file it planned from, and the `e2e` gate fails a run whose shards
+disagree. `e2e/timings.mock.json` is the fallback when there is no artifact or it is malformed
+(a failed download fails the shard instead), so it only needs rebuilding if the published timings
+stop being refreshed. Rebuilding it is the command the workflow runs: each shard's report artifact
 carries a `results.json`, so download the `playwright-report-memory-*` artifacts of a few recent
 runs and rebuild the file from them. A spec measured by several runs is recorded at their mean,
 which keeps one slow runner from skewing it:

@@ -1,4 +1,5 @@
 const express = require('express');
+const { setOAuthSession } = require('@librechat/api');
 const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { identityHandlers: handlers, linkHandlers: links } = require('~/server/services/Channels');
 const { reads, writes, page } = require('~/server/services/DiscordLimits');
@@ -9,8 +10,15 @@ router.get('/service/:channelId/identity/:externalUserId', handlers.inspectActor
 router.post('/service/:channelId/identity/:externalUserId/ticket', handlers.issue);
 router.post('/service/:channelId/identity/:externalUserId/confirm', handlers.confirm);
 router.post('/service/:channelId/identity/:externalUserId/reply', handlers.reply);
-router.post('/links/preview', requireJwtAuth, requireSameOrigin, handlers.preview);
-router.post('/links/accept', requireJwtAuth, requireSameOrigin, handlers.accept);
+router.post('/links/preview', requireJwtAuth, requireSameOrigin, reads, handlers.preview);
+router.post(
+  '/links/accept',
+  requireJwtAuth,
+  requireSameOrigin,
+  writes,
+  setOAuthSession,
+  handlers.accept,
+);
 router.get('/links', requireJwtAuth, reads, handlers.list);
 router.get('/links/summary', requireJwtAuth, reads, links.summary);
 router.get('/links/:provider', requireJwtAuth, page, links.page);

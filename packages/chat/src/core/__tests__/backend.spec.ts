@@ -47,6 +47,30 @@ it('reads the session through the configured backend with fresh auth and encoded
   );
 });
 
+it('downloads only validated backend-relative code output routes with current headers', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('csv'));
+  const backend = createChatBackend({
+    baseUrl: 'https://example.test/deployment/',
+    headers: () => ({ Authorization: 'Bearer fixture' }),
+  });
+  const path = `/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}`;
+  const query = '?execution_profile=stateful&execution_route_key=a%3Ab';
+  const signal = new AbortController().signal;
+  await expect(
+    backend.downloadCodeOutput?.(`/deployment${path}${query}`, signal),
+  ).resolves.toBeInstanceOf(Blob);
+  expect(fetch).toHaveBeenCalledWith(
+    `https://example.test/deployment${path}${query}`,
+    expect.objectContaining({ signal, redirect: 'error' }),
+  );
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer fixture');
+  await expect(backend.downloadCodeOutput?.(`//other.test${path}`)).rejects.toThrow('Invalid');
+  await expect(backend.downloadCodeOutput?.('/api/files/code/download/../login')).rejects.toThrow(
+    'Invalid',
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it('retries a dropped start acknowledgement with one request identity per send', async () => {
   jest.useFakeTimers();
   try {

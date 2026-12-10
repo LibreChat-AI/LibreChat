@@ -20,6 +20,7 @@ import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isSessionSpendProtected } from './budget';
 import { toToolParameters } from '~/tools/schema';
 import { SEND_MESSAGE } from './contract';
 // Keep the title and full escaped text within the approval card’s description budget.
@@ -56,6 +57,7 @@ const reviewed = schema.extend({
   revision: z.string().nullable(),
   parent: z.string().nullable(),
   epoch: z.number().int().nonnegative(),
+  ceiling: z.number().int().positive().optional(),
   execution: z.string().nullable(),
   mode: z.enum(['steer', 'queue']),
 });
@@ -104,13 +106,9 @@ function sendTool(
       name: SEND_MESSAGE,
       schema,
       description:
-        'Ask your owner once to send exact text to another of their saved agent conversations. A running chat receives a steer; an idle chat receives a queued turn. Do not retry a not-delivered result without your owner’s direction.',
+        'Ask your owner once to send exact text to another of their saved agent conversations. A spend-protected running chat receives a steer; an idle chat receives a queued turn. Do not retry a not-delivered result without your owner’s direction.',
     },
   );
-}
-
-export function sessionMessageCapability(protocol: number): { sessionMessageCapable?: true } {
-  return protocol === 2 ? { sessionMessageCapable: true } : {};
 }
 
 const notDelivered = (reason: string) => `not delivered: ${reason}`;
@@ -126,8 +124,8 @@ export function sessionWritePolicyAllows(
   return (
     config != null &&
     (name === SEND_MESSAGE
-      ? config.endpoints?.agents?.sessionSend
-      : config.endpoints?.agents?.sessionStart) !== false &&
+      ? config.endpoints?.agents?.sessionSend === true
+      : config.endpoints?.agents?.sessionStart !== false) &&
     (config.endpoints?.agents?.capabilities ?? defaultAgentCapabilities).includes(
       AgentCapabilities.tools,
     ) &&
@@ -202,19 +200,16 @@ export function createSessionSend(
       role: current.role,
       idOnTheSource: current.idOnTheSource ?? null,
     };
-    if (
-      !sessionWritePolicyAllows(
-        await deps.getConfig({
-          id,
-          tenantId,
-          role: scope.role,
-          idOnTheSource: scope.idOnTheSource,
-        }),
-      )
-    )
+    const liveConfig = await deps.getConfig({
+      id,
+      tenantId,
+      role: scope.role,
+      idOnTheSource: scope.idOnTheSource,
+    });
+    if (!sessionWritePolicyAllows(liveConfig) || !(await reader.canReadAgentSessions(scope)))
       return;
-    if (!(await reader.canReadAgentSessions(scope))) return;
-    return reader.getReadableSession(scope, target);
+    const session = await reader.getReadableSession(scope, target);
+    if (session) return { ...session, ceiling: liveConfig.endpoints?.agents?.sessionRunBudget };
   };
   const snapshot = async (input: z.infer<typeof schema>): Promise<Intent | undefined> => {
     if (
@@ -251,6 +246,7 @@ export function createSessionSend(
       (running &&
         (!job.providerExecutionId ||
           job.sessionMessageCapable !== true ||
+          !isSessionSpendProtected(job) ||
           job.agent_id !== allowed.agentId)) ||
       (!running && !record.lastResponseMessageId)
     )
@@ -263,6 +259,7 @@ export function createSessionSend(
       revision: record.messageHistoryRevision ?? null,
       parent: record.lastResponseMessageId ?? null,
       epoch,
+      ...(!running && allowed.ceiling != null && { ceiling: allowed.ceiling }),
       execution: running ? (job.providerExecutionId ?? null) : null,
       mode: running ? 'steer' : 'queue',
     };
@@ -381,7 +378,11 @@ export function createSessionSend(
                     {
                       ...deps.queue,
                       protocolVersion: 2,
-                      sessionTarget: { document: intent.document, revision: intent.revision },
+                      sessionTarget: {
+                        document: intent.document,
+                        revision: intent.revision,
+                        ceiling: intent.ceiling,
+                      },
                       checkAgentAccess,
                       isPrincipalActive: db.isAgentTriggerPrincipalActive,
                     },

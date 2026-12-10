@@ -3,7 +3,7 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
-  createDiscordBrowserConsent,
+  createDiscordLinkRuntime,
   createDiscordPersonalLinks,
   createDiscordProviderFactory,
   createDiscordAgentAccess,
@@ -25,6 +25,8 @@ const {
   createDiscordAckMarker,
   createDiscordBindingStorage,
   createDiscordConsentStorage,
+  createDiscordProofStorage,
+  createDiscordBrowserSessionStorage,
   createDiscordEffectStorage,
   createDiscordWebhookPause,
   logger,
@@ -68,12 +70,24 @@ const descriptor = createDiscordRegistration({
 module.exports = {
   descriptor,
   personal,
-  browser: createDiscordBrowserConsent({
+  link: createDiscordLinkRuntime({
     ...common,
-    readSettings,
+    readAppConfig: getAppConfig,
     consent,
     bindings,
+    guilds: createDiscordGuildStorage(mongoose),
+    applications: createDiscordApplicationStorage(mongoose),
+    proofs: createDiscordProofStorage(mongoose),
+    browserSessions: createDiscordBrowserSessionStorage(mongoose),
     canUse: access,
+    provider: createDiscordProviderFactory({
+      publicBaseUrl: process.env.DOMAIN_SERVER,
+      fetch: createProxyAwareFetch(),
+    }),
+    sessionSecret: process.env.JWT_SECRET,
+    publicBaseUrl: process.env.DOMAIN_SERVER,
+    clientBaseUrl: process.env.DOMAIN_CLIENT,
+    logger,
   }),
   ...createDiscordIngressRuntime({
     ...common,

@@ -49,6 +49,8 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
+import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
@@ -87,6 +89,7 @@ import {
   monitorProviderLease,
 } from './internal/providerLease';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
+import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
@@ -992,6 +995,11 @@ type DeferredDelivery =
  * });
  * ```
  */
+type ConversationClaims = {
+  enabled: () => Promise<boolean>;
+  acquire: ReturnType<typeof createConversationClaims>;
+};
+
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
 
@@ -1039,6 +1047,7 @@ class GenerationJobManagerClass {
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
   /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
   private finalizingRuntimes = new WeakSet<RuntimeJobState>();
+  private readonly completedProviderSignals = new WeakSet<AbortSignal>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -1080,7 +1089,8 @@ class GenerationJobManagerClass {
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
       stopLease?: () => void;
-      canDispatchWorkspace?: () => boolean;
+      beginLeaseDrain?: () => (marked: boolean) => void;
+      workspaceDispatch?: WorkspaceDispatchLease;
     }
   >();
 
@@ -1092,6 +1102,7 @@ class GenerationJobManagerClass {
   private _deltaCoalescingEnabled = false;
 
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+  private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
@@ -1202,6 +1213,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+    conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
@@ -1265,6 +1277,7 @@ class GenerationJobManagerClass {
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
     this.generationFence = services.generationFence;
+    this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
      * without them would silently lose the awaited per-event ordering contract
@@ -5058,6 +5071,11 @@ class GenerationJobManagerClass {
           recordGenerationStreamAttachment(this.storeLabel, 'never_attached');
         }
         this.releaseAbortSubscription(runtime);
+        const { signal } = runtime.abortController;
+        if (status === 'complete' && !signal.aborted) {
+          // Successful cleanup aborts the runtime before its provider records the drain.
+          this.completedProviderSignals.add(signal);
+        }
         runtime.abortController.abort();
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));
@@ -9128,10 +9146,11 @@ class GenerationJobManagerClass {
     const owner = this.openProviderExecutions.get(key);
     // The caller has finished its writes. Disarm before the durable drain can
     // let a same-replica resume reuse this runtime's AbortController.
-    owner?.stopLease?.();
     const drain = async () => {
+      const confirm = owner?.beginLeaseDrain?.();
+      let marked = false;
       try {
-        const marked = await this.recordProviderExecutionDrain(
+        marked = await this.recordProviderExecutionDrain(
           streamId,
           expectedCreatedAt,
           providerExecutionId,
@@ -9141,6 +9160,7 @@ class GenerationJobManagerClass {
         if (owner) owner.retryDrain = undefined;
         return marked;
       } finally {
+        confirm?.(marked);
         if (owner) owner.drain = undefined;
         if (!owner?.retryDrain && this.openProviderExecutions.get(key) === owner) {
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
@@ -9319,6 +9339,33 @@ class GenerationJobManagerClass {
     return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
   }
 
+  async claimConversation(
+    user: string,
+    conversationId: string,
+    fixed: boolean,
+    destination?: string,
+  ): Promise<ConversationClaim | undefined> {
+    const claims = this.conversationClaims;
+    if (!claims) return;
+    if (!fixed) {
+      const enabled = await claims.enabled().catch((error: unknown) => {
+        logger.warn(
+          '[GenerationJobManager] Conversation claim policy unavailable',
+          getSafeErrorMetadata(error),
+        );
+        throw conversationClaimUnavailable();
+      });
+      if (!enabled) return;
+    }
+    const tenantId = getTenantId();
+    if (tenantId === SYSTEM_TENANT_ID) throw new Error('Invalid chat generation tenant');
+    return claimConversationGeneration(
+      claims.acquire,
+      { user, conversationId, tenantId, fixed },
+      destination,
+    );
+  }
+
   async beginFencedChatProvider(
     streamId: string,
     createdAt: number,
@@ -9370,8 +9417,10 @@ class GenerationJobManagerClass {
     if (started) {
       bindGenerationWrites(scope, writeEpoch);
       const key = this.providerExecutionKey(streamId, createdAt, provider);
-      const canDispatch = this.openProviderExecutions.get(key)?.canDispatchWorkspace;
-      bindWorkspaceDispatchLease(canDispatch ?? (() => false));
+      const dispatch = this.openProviderExecutions.get(key)?.workspaceDispatch;
+      bindWorkspaceDispatchLease(
+        dispatch ?? { canDispatch: () => false, canDispatchDetached: () => false },
+      );
     }
     return started;
   }
@@ -9446,6 +9495,8 @@ class GenerationJobManagerClass {
           const monitor = monitorProviderLease({
             ...lease,
             startedAt: sentAt,
+            signal: controller.signal,
+            completed: () => this.completedProviderSignals.has(controller.signal),
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
             unreachable: (error) =>
               logger.warn(
@@ -9462,7 +9513,8 @@ class GenerationJobManagerClass {
             },
           });
           entry.stopLease = monitor.stop;
-          entry.canDispatchWorkspace = monitor.canDispatch;
+          entry.beginLeaseDrain = monitor.beginDrain;
+          entry.workspaceDispatch = monitor;
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||

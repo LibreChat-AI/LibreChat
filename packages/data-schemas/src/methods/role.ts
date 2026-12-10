@@ -1,7 +1,9 @@
 import {
   CacheKeys,
+  Permissions,
   PrincipalType,
   SystemRoles,
+  isShareScopeType,
   roleDefaults,
   permissionsSchema,
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
@@ -122,7 +124,11 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   markRoleMigration: (
     roleName: string,
@@ -254,6 +260,14 @@ export function createRoleMethods(
               continue;
             }
             const mergedBlock: Record<string, unknown> = { ...existingBlock };
+            /** Sharing with groups split off SHARE: a role stored before it inherits SHARE. */
+            if (
+              isShareScopeType(permType) &&
+              mergedBlock[Permissions.SHARE_GROUPS] == null &&
+              mergedBlock[Permissions.SHARE] != null
+            ) {
+              mergedBlock[Permissions.SHARE_GROUPS] = mergedBlock[Permissions.SHARE];
+            }
             for (const field of Object.keys(defaultBlock)) {
               if (mergedBlock[field] == null) {
                 mergedBlock[field] = defaultBlock[field];
@@ -487,14 +501,37 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ): Promise<IRole | null> {
     const set: Record<string, boolean> = {};
     for (const [flag, value] of Object.entries(flags)) {
       set[`permissions.${permissionType}.${flag}`] = value;
     }
     const Role = mongoose.models.Role;
-    const filter = roleDocumentFilter(roleName, 'setRolePermissions', options?.id);
+    const filter: QueryFilter<IRole> = {
+      ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
+    };
+    /**
+     * Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`:
+     * absent), wherever the role stores the type: under `permissions`, or at the legacy top level.
+     */
+    const guards = Object.entries(options?.expected ?? {}).map(([field, value]) => {
+      const type = field.split('.')[0];
+      const held = value === null ? { $exists: false } : value;
+      return {
+        $or: [
+          { [`permissions.${type}`]: { $exists: true }, [`permissions.${field}`]: held },
+          { [`permissions.${type}`]: { $exists: false }, [field]: held },
+        ],
+      };
+    });
+    if (guards.length) {
+      filter.$and = guards;
+    }
     const path = `permissions.${permissionType}`;
     if (options?.seed) {
       await Role.updateOne(
@@ -625,7 +662,8 @@ export function createRoleMethods(
       }
 
       for (const [permissionType, permissions] of Object.entries(updates)) {
-        const currentTypePermissions = currentPermissions[permissionType] || {};
+        /** Start from the migrated block, so a type moved up from the legacy top level keeps its flags. */
+        const currentTypePermissions = updatedPermissions[permissionType] || {};
         updatedPermissions[permissionType] = { ...currentTypePermissions };
 
         for (const [permission, value] of Object.entries(permissions)) {

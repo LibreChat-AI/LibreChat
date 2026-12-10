@@ -13,8 +13,8 @@ import type {
   StoredContentPart,
   TSkillAppliedStamp,
 } from 'librechat-data-provider';
+import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from 'react';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
-import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
@@ -219,6 +219,7 @@ export type MessagePartsFileLinkProps = {
 export type MessagePartsFilePreviewProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  triggerRef?: RefObject<HTMLElement | null>;
   fileName: string;
   fileId?: string;
   filePath?: string;

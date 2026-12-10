@@ -1,22 +1,28 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { QueryKeys } from 'librechat-data-provider';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, useLocalize } from '@librechat/client';
-import type { TMessage } from 'librechat-data-provider';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import type { TAttachment, TMessage } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatState } from '../../core/chat';
+import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
+import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
 import { backendId } from './backend';
 
 export type ChatTranscriptState = {
   messages: TMessage[];
   recovering: boolean;
+  send?: (text: string, parentMessageId: string) => Promise<boolean>;
+  stop?: () => void;
 };
 
 export type ChatTranscriptProps = {
-  backend: Pick<ChatBackend, 'loadMessages' | 'reconnectToStream'>;
+  backend: Pick<ChatBackend, 'loadMessages' | 'reconnectToStream'> &
+    Partial<Pick<ChatBackend, 'sendMessages' | 'abort' | 'resume'>>;
+  agentId?: string;
   /** Non-secret account or tenant session key. Rotate it on identity changes. */
   sessionKey: string;
   conversationId: string;
@@ -30,21 +36,26 @@ export function ChatTranscript(props: ChatTranscriptProps): ReactElement {
   return <Transcript key={JSON.stringify(key)} {...props} />;
 }
 
+const empty: TMessage[] = [];
+
 function Transcript({
   backend,
   sessionKey,
   conversationId,
+  agentId,
   children,
 }: ChatTranscriptProps): ReactElement {
   const localize = useLocalize();
   const query = useQuery({
     queryKey: [QueryKeys.messages, backendId(backend), sessionKey, conversationId],
     queryFn: ({ signal }) => backend.loadMessages(conversationId, signal),
+    enabled: conversationId !== Constants.NEW_CONVO,
     cacheTime: 0,
     staleTime: Infinity,
     refetchOnReconnect: false,
   });
-  if (!query.data && query.isError) {
+  const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
+  if (!initial && query.isError) {
     return (
       <div className="text-text-primary">
         <p role="alert">{localize('com_ui_conversation_load_error')}</p>
@@ -54,11 +65,18 @@ function Transcript({
       </div>
     );
   }
-  if (!query.data) {
+  if (!initial) {
     return <p role="status">{localize('com_ui_loading')}</p>;
   }
   return (
-    <Recovery backend={backend} id={conversationId} initial={query.data} refetch={query.refetch}>
+    <Recovery
+      backend={backend}
+      id={conversationId}
+      initial={initial}
+      refetch={query.refetch}
+      agentId={agentId}
+      sessionKey={sessionKey}
+    >
       {children}
     </Recovery>
   );
@@ -69,14 +87,25 @@ function Recovery({
   id,
   initial,
   refetch,
+  agentId,
+  sessionKey,
   children,
-}: Pick<ChatTranscriptProps, 'backend' | 'children'> & {
+}: Pick<ChatTranscriptProps, 'backend' | 'agentId' | 'sessionKey' | 'children'> & {
   id: string;
   initial: TMessage[];
   refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
+  const client = useQueryClient();
   const [seed] = useState(initial);
+  const target = useRef(agentId);
+  useEffect(() => {
+    target.current = agentId;
+  }, [agentId]);
+  const accepted = useRef(false);
   const [chat, setChat] = useState<Chat>();
+  const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
+    () => new Map(),
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
@@ -84,12 +113,25 @@ function Recovery({
     let messages = seed;
     let persisted = seed;
     let disposed = false;
+    const lifetime = new AbortController();
     async function reconcile(probingReplacement = false) {
-      if (disposed) return;
+      if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
       setRefreshing(true);
       setFailed(false);
       try {
-        const result = await refetch();
+        const conversation = follow.conversationId;
+        const result = await (conversation === id
+          ? refetch()
+          : client
+              .fetchQuery({
+                queryKey: [QueryKeys.messages, backendId(backend), sessionKey, conversation],
+                queryFn: () => backend.loadMessages(conversation, lifetime.signal),
+                cacheTime: 0,
+              })
+              .then(
+                (data) => ({ data, isError: false, error: undefined }),
+                (error: unknown) => ({ data: undefined, isError: true, error }),
+              ));
         if (disposed) return;
         if (result.isError || !result.data) {
           const { error } = result;
@@ -132,7 +174,18 @@ function Recovery({
         messages = next;
       },
     };
-    const applier = createEventApplier();
+    const applier = createEventApplier({
+      onAttachment({ data, submission }) {
+        if (disposed) return;
+        const id = data.messageId ?? submission.initialResponse.messageId;
+        if (!id) return;
+        setAttachments((current) => {
+          const next = new Map(current);
+          next.set(id, mergeAttachments(current.get(id), [data]));
+          return next;
+        });
+      },
+    });
     let refreshedWithoutStream = false;
     let mayBeUnsaved = false;
     let receivedTerminal = false;
@@ -146,10 +199,12 @@ function Recovery({
       followedReplacement = true;
       void followReplacement();
     }
-    const follow = new Chat({
+    let turnAgent: string | undefined;
+    const follow: Chat = new Chat({
       id,
       state,
       transport: {
+        resume: backend.resume?.bind(backend),
         async reconnectToStream(request) {
           applier.reset();
           mayBeUnsaved = false;
@@ -160,12 +215,41 @@ function Recovery({
           if (refreshedWithoutStream) await reconcile();
           return stream;
         },
-        sendMessages: () => Promise.reject(new Error('Transcript cannot send messages')),
-        abort: () => Promise.reject(new Error('Transcript cannot stop a generation')),
+        async sendMessages(request) {
+          if (!backend.sendMessages) throw new Error('Transcript cannot send messages');
+          applier.reset();
+          mayBeUnsaved = false;
+          receivedTerminal = false;
+          refreshedWithoutStream = false;
+          const result = await backend.sendMessages(request);
+          if (!disposed) accepted.current = result.status !== 'replaced';
+          return result;
+        },
+        abort(request) {
+          if (!backend.abort)
+            return Promise.reject(new Error('Transcript cannot stop a generation'));
+          return backend.abort(request);
+        },
       },
-      prepareRequest() {
-        throw new Error('Transcript cannot prepare a turn');
+      prepareRequest({ chatId, input }) {
+        if (!target.current || !input) throw new Error('No agent selected');
+        turnAgent = target.current;
+        return {
+          payload: {
+            endpoint: EModelEndpoint.agents,
+            agent_id: turnAgent,
+            conversationId: chatId === Constants.NEW_CONVO ? null : chatId,
+            parentMessageId: input.metadata?.parentMessageId ?? Constants.NO_PARENT,
+            text: input.parts.map((part) => part.text).join(''),
+            isContinued: false,
+            isTemporary: false,
+          },
+        };
       },
+      resumeSelection: () => ({
+        endpoint: EModelEndpoint.agents,
+        agent_id: follow.pendingAction?.resumeAgentId ?? turnAgent,
+      }),
       applyEvent: applier.applyEvent,
       onEvent(event) {
         if (event.type === 'final') {
@@ -199,15 +283,41 @@ function Recovery({
     });
     setChat(follow);
     setRetry(() => () => void reconcile());
-    void follow.resumeStream();
+    if (id !== Constants.NEW_CONVO) void follow.resumeStream();
     return () => {
       disposed = true;
+      lifetime.abort();
       follow.dispose();
       applier.reset();
     };
-  }, [backend, id, refetch, seed]);
+  }, [backend, client, id, refetch, seed, sessionKey]);
+  async function send(text: string, parentMessageId: string): Promise<boolean> {
+    if (
+      !chat ||
+      !agentId ||
+      refreshing ||
+      chat.connection !== 'idle' ||
+      chat.status === 'submitted' ||
+      chat.pendingAction
+    ) {
+      return false;
+    }
+    accepted.current = false;
+    await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
+    return accepted.current;
+  }
+  const stop = chat && backend.abort ? () => void chat.stop().catch(() => undefined) : undefined;
   return chat ? (
-    <Live chat={chat} refreshing={refreshing} failed={failed} retry={retry}>
+    <Live
+      chat={chat}
+      attachments={attachments}
+      refreshing={refreshing}
+      failed={failed}
+      retry={retry}
+      approvals={backend.resume != null}
+      send={backend.sendMessages ? send : undefined}
+      stop={stop}
+    >
       {children}
     </Live>
   ) : (
@@ -217,15 +327,23 @@ function Recovery({
 
 function Live({
   chat,
+  attachments,
   refreshing,
   failed,
   retry,
+  send,
+  approvals,
+  stop,
   children,
 }: {
   chat: Chat;
+  attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: boolean;
   failed: boolean;
   retry: () => void;
+  send?: ChatTranscriptState['send'];
+  approvals: boolean;
+  stop?: ChatTranscriptState['stop'];
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
@@ -235,10 +353,24 @@ function Live({
     () => chat.version,
     () => chat.version,
   );
-  const recovering = refreshing || chat.connection !== 'idle';
+  const recovering =
+    refreshing ||
+    chat.connection !== 'idle' ||
+    chat.status === 'submitted' ||
+    chat.pendingAction != null;
+  const messages =
+    attachments.size === 0
+      ? chat.messages
+      : chat.messages.map((message) => {
+          const live = attachments.get(message.messageId);
+          return live
+            ? { ...message, attachments: mergeAttachments(message.attachments, live) }
+            : message;
+        });
+  const content = children({ messages, recovering, send, stop });
   return (
     <>
-      {children({ messages: chat.messages, recovering })}
+      {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
       {(failed || chat.status === 'error') && (
         <div className="text-text-primary">
           <p role="alert">{localize('com_ui_conversation_load_error')}</p>

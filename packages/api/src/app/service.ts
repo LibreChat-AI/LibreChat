@@ -329,9 +329,27 @@ function withBaseOutputProtection(config: AppConfig, base: AppConfig): AppConfig
   return { ...config, config: yaml };
 }
 
+/** Keep tenant-specific sync sources outside other tenants' YAML views and env policies. */
+function scopeSkillSources(config: AppConfig, tenantId?: string): AppConfig {
+  const yaml = config.config;
+  const github = yaml?.skillSync?.github;
+  const sources = github?.sources;
+  if (!sources?.some((source) => source.tenantId && source.tenantId !== tenantId)) {
+    return config;
+  }
+  const scoped = sources.filter((source) => !source.tenantId || source.tenantId === tenantId);
+  return {
+    ...config,
+    config: {
+      ...yaml,
+      skillSync: { ...yaml.skillSync, github: { ...github, sources: scoped } },
+    },
+  };
+}
+
 /** Re-derive only spec-dependent controls before principal overrides are applied. */
 function scopeBaseConfig(config: AppConfig, tenantId?: string): AppConfig {
-  const scoped = scopeCustomEndpoints(config, tenantId);
+  const scoped = scopeCustomEndpoints(scopeSkillSources(config, tenantId), tenantId);
   if (scoped.modelSpecs === config.modelSpecs) {
     return scoped;
   }

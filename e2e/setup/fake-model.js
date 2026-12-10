@@ -79,6 +79,9 @@ const EMPTY_REPLY_MARKER = 'E2E_EMPTY_REPLY:';
 const SLOW_COUNTED_REPLY_MARKER = 'E2E_SLOW_COUNTED_REPLY:';
 const STEER_TOOL_REPLY_MARKER = 'E2E_STEER_TOOL_REPLY:';
 const INTERRUPT_TOOL_REPLY_MARKER = 'E2E_INTERRUPT_TOOL_REPLY:';
+/** `E2E_INTERRUPT_SLOW_MS:<ms>` beside the interrupt marker: how long its slow call runs. */
+const INTERRUPT_SLOW_MS_MARKER = 'E2E_INTERRUPT_SLOW_MS:';
+const INTERRUPT_SLOW_DEFAULT_MS = 5000;
 const MCP_APP_MARKER = 'E2E_MCP_APP:';
 const MCP_APP_PHASE_MARKER = 'E2E_MCP_APP_PHASE:';
 /** `E2E_TOOL_LIMIT_PADDED:<spaces>`: call `padded_echo` on every model step, so the
@@ -2203,7 +2206,7 @@ function activityProseReplyResponses(label, toolNames) {
   };
 }
 
-function interruptToolReplyResponses(label, toolNames) {
+function interruptToolReplyResponses(label, toolNames, slowMs = INTERRUPT_SLOW_DEFAULT_MS) {
   const remember = Array.from(toolNames).find((name) => name.startsWith(STEER_TOOL_NAME_PREFIX));
   const slow = Array.from(toolNames).find((name) => name.startsWith(SLOW_ECHO_TOOL_NAME_PREFIX));
   if (!remember || !slow) return { responses: ['E2E interrupt tools unavailable'] };
@@ -2225,7 +2228,7 @@ function interruptToolReplyResponses(label, toolNames) {
             {
               id: `call_interrupt_slow_${label}`,
               name: slow,
-              args: { text: `late ${label}`, delay_ms: 5000 },
+              args: { text: `late ${label}`, delay_ms: slowMs },
               type: 'tool_call',
             },
           ],
@@ -4282,7 +4285,14 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   }
 
   const interruptToolLabel = getMarkerValue(text, INTERRUPT_TOOL_REPLY_MARKER);
-  if (interruptToolLabel) return interruptToolReplyResponses(interruptToolLabel, toolNames);
+  if (interruptToolLabel) {
+    const slowMs = Number(getMarkerValue(text, INTERRUPT_SLOW_MS_MARKER));
+    return interruptToolReplyResponses(
+      interruptToolLabel,
+      toolNames,
+      slowMs > 0 ? slowMs : INTERRUPT_SLOW_DEFAULT_MS,
+    );
+  }
 
   const steerToolLabel = getMarkerValue(text, STEER_TOOL_REPLY_MARKER);
   if (steerToolLabel) {
