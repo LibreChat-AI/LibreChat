@@ -447,7 +447,13 @@ export default function GrantTools({
         </div>
       )}
       {choosing && !standing && (
-        <Button variant="outline" disabled={busy} onClick={allowEverything}>
+        <Button
+          size="compact"
+          shape="round"
+          variant="outline"
+          disabled={busy}
+          onClick={allowEverything}
+        >
           {localize('com_ui_schedule_consent_allow_all')}
         </Button>
       )}
@@ -462,9 +468,12 @@ export default function GrantTools({
         </p>
       )}
       {!(choosing && everything) && (
-        <ul className="space-y-2">
+        <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
           {data.targets.map((target) => (
-            <li key={target.resource.serverName}>
+            <li
+              key={target.resource.serverName}
+              className="border-border-light bg-surface-primary-alt rounded-theme-surface border p-3"
+            >
               <p className="text-sm font-medium">{target.resource.serverName}</p>
               <p className="text-text-secondary text-xs break-all">{target.resource.url}</p>
               <p className="text-text-secondary text-xs">{target.resource.credentialMode}</p>
@@ -542,8 +551,11 @@ export default function GrantTools({
         </ul>
       )}
       {choosing && !everything && offeredOther.length > 0 && (
-        <fieldset className="space-y-1" disabled={busy}>
-          <legend className="text-sm font-medium">
+        <fieldset
+          className="border-border-light bg-surface-primary-alt rounded-theme-surface space-y-1 border p-3"
+          disabled={busy}
+        >
+          <legend className="text-text-primary px-1 text-sm font-medium">
             {localize('com_ui_schedule_consent_other_tools')}
           </legend>
           <ul className="space-y-1 pl-6">
