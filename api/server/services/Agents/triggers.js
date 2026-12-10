@@ -1,6 +1,7 @@
 const {
   createAgentTriggerService,
   createSessionStartAuthorization,
+  createSessionRunBudgetReader,
   isEnabled,
   createManualActivity,
   createDeadLetters,
@@ -100,6 +101,9 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
   authorizeEphemeralRun: ephemeralRunAccess.authorize,
+  getSessionRunBudget: createSessionRunBudgetReader((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),

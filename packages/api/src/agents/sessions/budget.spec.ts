@@ -1,9 +1,12 @@
+import { FileSources } from 'librechat-data-provider';
 import { initializeModel, Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { OpenAIClientOptions } from '@librechat/agents';
+import type { AppConfig } from '@librechat/data-schemas';
 import {
   applySessionSpend,
   createSessionSpend,
+  createSessionRunBudgetReader,
   isSessionSpendProtected,
   sessionBudgetFailure,
   sessionRunBudgetPolicy,
@@ -117,6 +120,10 @@ it('pins trusted deliveries across generation attempts and ignores browser budge
   const first = sessionRunBudgetPolicy(req, ceiling, owner);
   expect(first).toMatchObject({ ceiling, required: true });
   expect(sessionRunBudgetPolicy(req, undefined, { ...owner, createdAt: 2 })).toEqual(first);
+  expect(sessionRunBudgetPolicy(req, ceiling + 1, { ...owner, createdAt: 2 })).toEqual(first);
+  expect(() => sessionRunBudgetPolicy(req, ceiling - 1, owner)).toThrow(
+    'Spend protection is unavailable',
+  );
   expect(sessionRunBudgetPolicy({ body }, undefined, owner)).toBeUndefined();
   expect(
     isSessionSpendProtected({ sessionBudgetExecutionId: 'old', providerExecutionId: 'new' }),
@@ -142,4 +149,20 @@ it('uses the guarded fetch in the real SDK, including when the graph requests a 
     expect(sessionBudgetFailure(error)).toBe('{"type":"session_run_budget_exhausted"}');
   }
   expect(transport).toHaveBeenCalledTimes(3);
+});
+
+it('reads the current operator ceiling with fail-closed config loading', async () => {
+  const config: AppConfig = { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png' };
+  const load = jest.fn(async () => config);
+  load.mockResolvedValueOnce({ ...config, endpoints: { agents: { sessionRunBudget: ceiling } } });
+  const unavailable = new Error('config unavailable');
+  load.mockRejectedValueOnce(unavailable);
+  const read = createSessionRunBudgetReader(load);
+
+  await expect(read()).resolves.toBe(ceiling);
+  await expect(read()).rejects.toBe(unavailable);
+  await expect(read()).resolves.toBeUndefined();
+  expect(load.mock.calls).toEqual(
+    Array.from({ length: 3 }, () => [{ baseOnly: true, failClosed: true }]),
+  );
 });

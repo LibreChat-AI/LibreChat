@@ -83,8 +83,11 @@ integration('session messages across two Redis replicas', () => {
     parentMessageId: string;
     sessionRunBudget?: { id: string; ceiling: number };
   }[] = [];
+  let queuedCeiling: number | undefined;
+  let beforeQueuedDispatch: Promise<void> | undefined;
   const queue = createAgentQueuedTurnLifecycle({
     methods: db,
+    getSessionRunBudget: async () => queuedCeiling,
     getGenerationJob: async (id) => (await ingress.getJob(id)) ?? null,
     getGenerationAdmissionEvidence: async () => null,
     enqueue: (input, options) => service.enqueue(input, options),
@@ -110,7 +113,10 @@ integration('session messages across two Redis replicas', () => {
             ),
           }),
       },
-      prepareContinue: queue.prepareContinue,
+      prepareContinue: async (...args) => {
+        await beforeQueuedDispatch;
+        return queue.prepareContinue(...args);
+      },
       authorizeSource: createSessionStartAuthorization(startDeps),
       mintToken: () => 'fixture-token',
       deliveryOptions: { concurrency: 1, tickMs: 20 },
@@ -395,6 +401,41 @@ integration('session messages across two Redis replicas', () => {
         id: expect.any(String),
         ceiling: 30_000,
       });
+    }));
+
+  it('does not dispatch a queued session recipient after the operator lowers its ceiling', () =>
+    within(async () => {
+      const id = await chat();
+      const gate = Promise.withResolvers<void>();
+      beforeQueuedDispatch = gate.promise;
+      queuedCeiling = 40_000;
+      try {
+        const request = await proposal(id, undefined, undefined, undefined, 40_000);
+        expect(last((await request.approve()).messages)?.content).toBe('queued as the next turn');
+        const filter = { conversationId: id };
+        expect(await mongoose.models.AgentQueuedTurn.findOne(filter).lean()).toMatchObject({
+          sessionTarget: { ceiling: 40_000 },
+        });
+        queuedCeiling = 30_000;
+        gate.resolve();
+
+        const deadline = Date.now() + 5_000;
+        let row = await mongoose.models.AgentQueuedTurn.findOne(filter).lean();
+        while (row?.status !== 'dead' && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          row = await mongoose.models.AgentQueuedTurn.findOne(filter).lean();
+        }
+        expect(row).toMatchObject({
+          status: 'dead',
+          sessionTarget: { ceiling: 40_000 },
+          terminalReceipt: { failure: { code: 'SESSION_RUN_BUDGET_UNAVAILABLE' } },
+        });
+        expect(dispatched.some((turn) => turn.conversationId === id)).toBe(false);
+      } finally {
+        gate.resolve();
+        beforeQueuedDispatch = undefined;
+        queuedCeiling = undefined;
+      }
     }));
 
   it('refuses foreign owners and tenants without opening review', () =>

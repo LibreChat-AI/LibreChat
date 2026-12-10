@@ -24,6 +24,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { toToolParameters } from '~/tools/schema';
 import { sessionWritePolicyAllows } from './send';
+import { acceptsSessionCeiling } from './budget';
 import { START_SESSION } from './contract';
 
 const schema = z.object({
@@ -146,7 +147,7 @@ export function createSessionStartAuthorization(
       const pinned = parsed.data.sessionCeiling;
       if (
         current?.name === parsed.data.agent_name &&
-        (current.ceiling == null || (pinned != null && pinned <= current.ceiling))
+        acceptsSessionCeiling(pinned, current.ceiling)
       )
         return;
     }
