@@ -1715,7 +1715,10 @@ export const skillLearningModeSchema = z.enum(skillLearningModes);
 export const skillLearningConfigSchema = z.object({
   /** Master switch. While off, no learning work runs and skills are edited as they are today. */
   enabled: z.boolean().optional(),
-  /** The highest mode an author can choose; a skill set above it behaves as this mode. */
+  /**
+   * The highest mode an author can choose; a skill set above it behaves as this mode. Defaults
+   * to `review`: `automatic` is an explicit opt-in until real-model measurements support it.
+   */
   maxMode: skillLearningModeSchema.exclude(['off']).optional(),
   /** Review every edit an agent makes to any skill, whatever mode its author chose. */
   requireReviewForModelEdits: z.boolean().optional(),
@@ -1750,7 +1753,7 @@ export function resolveSkillLearningConfig(
 ): ResolvedSkillLearningConfig {
   return {
     enabled: config?.enabled ?? false,
-    maxMode: config?.maxMode ?? 'automatic',
+    maxMode: config?.maxMode ?? 'review',
     requireReviewForModelEdits: config?.requireReviewForModelEdits ?? false,
     maxAutomaticEditsPerTurn: config?.maxAutomaticEditsPerTurn ?? 2,
     maxAutomaticEditsPerSkillPerDay: config?.maxAutomaticEditsPerSkillPerDay ?? 5,

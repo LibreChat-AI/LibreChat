@@ -1320,6 +1320,7 @@ const initializeClientWithProvider = async ({
     return copyToolApprovalAdmissionMetadata(
       {
         id: agent.id,
+        author: agent.author,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
@@ -1656,6 +1657,7 @@ const initializeClientWithProvider = async ({
         return copyToolApprovalAdmissionMetadata(
           {
             id: metadata.id,
+            author: metadata.author,
             name: metadata.name,
             description: metadata.description,
             provider: metadata.provider,

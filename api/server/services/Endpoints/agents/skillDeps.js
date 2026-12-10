@@ -338,6 +338,7 @@ const skillToolDeps = {
     commitSkillRevision: db.commitSkillRevision,
     discardSkillRevision: db.discardSkillRevision,
     trimSkillRevisions: db.trimSkillRevisions,
+    countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
   },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
@@ -376,7 +377,14 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
-const skillLearningDeps = { findSkillsByName: db.listSkillLearningTargets, canEditSkill };
+const skillLearningDeps = {
+  findSkillsByName: db.listSkillLearningTargets,
+  getSkillsByIds: db.getSkillLearningTargets,
+  findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
+  findSharedSkillIds: (skillIds, ownerId) =>
+    db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId),
+  canEditSkill,
+};
 
 function getSkillLearningDeps() {
   return skillLearningDeps;

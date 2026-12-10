@@ -444,7 +444,7 @@ describe('createEndpointsConfigService', () => {
       }
 
       it('reports learning as off when the agents config does not mention it', async () => {
-        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'automatic' });
+        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'review' });
       });
 
       it('sends the switch and the ceiling, and keeps the limits server-side', async () => {
