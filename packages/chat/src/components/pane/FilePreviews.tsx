@@ -35,34 +35,31 @@ function Preview({ id, scope, load, fileName, onOpenChange, triggerRef }: Previe
     refetchInterval: (data, query) =>
       data?.status === 'pending' && query.state.status !== 'error' ? 2500 : false,
   });
-  const failed = preview.isError || preview.data?.status === 'failed';
+  let content: ReactNode;
+  if (preview.isError || preview.data?.status === 'failed') {
+    content = (
+      <div role="alert" className="text-text-primary">
+        <p>{localize('com_ui_preview_unavailable')}</p>
+        <Button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    );
+  } else if (preview.data?.status !== 'ready') {
+    content = <p role="status">{localize('com_ui_loading')}</p>;
+  } else if (preview.data.text) {
+    content = (
+      <pre className="text-text-primary break-words whitespace-pre-wrap">{preview.data.text}</pre>
+    );
+  } else {
+    content = <p>{localize('com_ui_preview_unavailable')}</p>;
+  }
   return (
     <OGDialog open onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent>
         <OGDialogTitle>{fileName}</OGDialogTitle>
         <OGDialogDescription>{localize('com_ui_preview_extracted_text')}</OGDialogDescription>
-        {failed ? (
-          <div role="alert" className="text-text-primary">
-            <p>{localize('com_ui_preview_unavailable')}</p>
-            <Button
-              type="button"
-              disabled={preview.isFetching}
-              onClick={() => void preview.refetch()}
-            >
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
-        ) : preview.data?.status === 'ready' ? (
-          preview.data.text ? (
-            <pre className="text-text-primary break-words whitespace-pre-wrap">
-              {preview.data.text}
-            </pre>
-          ) : (
-            <p>{localize('com_ui_preview_unavailable')}</p>
-          )
-        ) : (
-          <p role="status">{localize('com_ui_loading')}</p>
-        )}
+        {content}
       </OGDialogContent>
     </OGDialog>
   );
