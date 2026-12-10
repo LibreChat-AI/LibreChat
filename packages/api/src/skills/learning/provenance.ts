@@ -272,7 +272,7 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
       if (!isEphemeralAgentId(agent.id) && (author == null || author !== userId)) {
         return 'agent';
       }
-      const storedId = agent._id?.toString() ?? agent.learningAclId;
+      const storedId = (agent._id ?? agent.learningAclId)?.toString();
       if (!isEphemeralAgentId(agent.id) && storedId != null) {
         stored.push(storedId);
       }

@@ -1327,7 +1327,7 @@ const initializeClientWithProvider = async ({
         id: agent.id,
         author: agent.author,
         /** The skill learning gate checks who else can edit the stored agent by this id. */
-        learningAclId: agent._id != null ? String(agent._id) : undefined,
+        learningAclId: agent._id,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
