@@ -4148,7 +4148,32 @@ function sessionOutcome(messages) {
   }
 }
 
+function fixedChatRace(text) {
+  const match = /^E2E_FIXED_CHAT_RACE:([a-f0-9-]{36}):(fixed|ordinary)$/.exec(text);
+  if (!match) return;
+  const [, id, turn] = match;
+  const artifact = (suffix) =>
+    path.resolve(__dirname, '../.generated', `fixed-chat-${id}.${suffix}`);
+  return {
+    responses: [''],
+    resolveInvocation: async (_messages, options) => {
+      fs.appendFileSync(artifact('calls'), `${turn}:${process.env.E2E_REPLICA_INDEX}\n`);
+      if (turn === 'fixed') {
+        const deadline = Date.now() + 60_000;
+        while (!fs.existsSync(artifact('release'))) {
+          options?.signal?.throwIfAborted();
+          if (Date.now() >= deadline) throw new Error('Fixed chat race gate timed out');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      return { response: `${turn} race reply ${id}` };
+    },
+  };
+}
+
 function resolveResponses({ graph, messages, text, toolNames }) {
+  const race = fixedChatRace(text);
+  if (race) return race;
   const session = sessionResponses(text);
   if (session) return session;
 
