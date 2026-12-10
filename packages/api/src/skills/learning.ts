@@ -610,7 +610,8 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
       }
       for (const id of catalog) {
         const row = byId.get(id);
-        if (row && row.source !== 'deployment' && row.author?.toString() !== userId) {
+        const synced = row?.source != null && row.source !== 'inline';
+        if (row && row.source !== 'deployment' && (synced || row.author?.toString() !== userId)) {
           return 'skill';
         }
       }

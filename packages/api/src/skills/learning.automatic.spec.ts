@@ -162,6 +162,19 @@ describe('automatic skill learning', () => {
       },
       'tainted',
     ],
+    [
+      "a skill synced from GitHub in the caller's own catalog",
+      {
+        agent: { ...AGENT, accessibleSkillIds: ['skill_1', '0123456789abcdef01234568'] },
+        deps: {
+          ...makeDeps(),
+          getSkillsByIds: async () => [
+            { _id: '0123456789abcdef01234568', author: USER, source: 'github' },
+          ],
+        },
+      },
+      'tainted',
+    ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
   ])('asks instead for %s', async (_label, options, reason) => {
