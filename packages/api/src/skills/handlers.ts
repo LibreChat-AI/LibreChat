@@ -985,7 +985,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if ((skill.source ?? 'inline') !== 'inline') {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
-      await recoverSkillRevision(deps, skill);
+      /** The approval replaces the skill's attempt id, so the previous one is recovered first. */
+      await recoverSkillRevision(deps, skill, true);
       /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
       const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
       if (suggestion == null) {

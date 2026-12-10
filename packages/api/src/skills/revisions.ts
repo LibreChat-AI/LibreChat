@@ -22,12 +22,16 @@ export type SkillRevisionDeps = Pick<
 
 /**
  * Commits the revision of the write that produced the skill's current version, when a crash or a
- * failed commit left it pending. Costs one indexed read when there is nothing to recover. Never
- * throws: a failure leaves the row pending for the next attempt.
+ * failed commit left it pending. Costs one indexed read when there is nothing to recover.
+ *
+ * A write that will replace the skill's attempt id passes `strict`: a failure then throws, so the
+ * write does not run and the only reference to the pending row survives. A read swallows it and
+ * leaves the row for the next attempt.
  */
 export async function recoverSkillRevision(
   deps: Pick<SkillRevisionMethods, 'recoverSkillRevision'>,
   skill: { _id: { toString(): string }; revisionAttempt?: string | null },
+  strict = false,
 ): Promise<void> {
   if (!skill.revisionAttempt) {
     return;
@@ -40,6 +44,9 @@ export async function recoverSkillRevision(
       });
     }
   } catch (error) {
+    if (strict) {
+      throw error;
+    }
     logger.warn('[recoverSkillRevision] Failed to recover a pending revision', {
       skillId,
       ...getSafeErrorMetadata(error),
@@ -120,8 +127,9 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
 ): Promise<R> {
   const { skill, context, revisions } = params;
   const skillId = skill._id;
-  /** Before this write replaces the skill's attempt id, the previous one gets its record. */
-  await recoverSkillRevision(deps, skill);
+  /** Before this write replaces the skill's attempt id, the previous one gets its record; if it
+   *  cannot, the write does not run, as when the pending row cannot be inserted. */
+  await recoverSkillRevision(deps, skill, true);
 
   const { attemptId } = await deps.createPendingSkillRevision({
     skillId,

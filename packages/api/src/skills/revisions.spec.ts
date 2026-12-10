@@ -334,6 +334,24 @@ describe('skill revision endpoints', () => {
     ).resolves.toMatchObject({ status: 'updated' });
     expect(await rows({ status: 'committed' })).toHaveLength(0);
 
+    /** A next write that cannot recover it does not run, so the reference to the row survives. */
+    const after = await loadSkill(id);
+    await expect(
+      inTenant(() =>
+        withSkillRevision(
+          { ...db, recoverSkillRevision: jest.fn().mockRejectedValue(new Error('db down')) },
+          {
+            skill: { ...held(after), revisionAttempt: after.revisionAttempt },
+            context: agentContext,
+            revisions,
+          },
+          (revisionAttempt) =>
+            db.updateSkill({ id, expectedVersion: 3, update: { body: 'Next', revisionAttempt } }),
+        ),
+      ),
+    ).rejects.toThrow('db down');
+    expect((await loadSkill(id)).body).toBe('Lost');
+
     const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
     expect(list.body.revisions).toMatchObject([{ actor: 'agent', fromVersion: 2, toVersion: 3 }]);
     await request(app)
