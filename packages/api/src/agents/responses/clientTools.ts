@@ -124,7 +124,10 @@ function spendSchemaBudget(value: unknown, budget: { remaining: number }, depth 
   }
   const object = value as Record<string, unknown>;
   for (const key in object) {
-    if (Object.hasOwn(object, key) && !spendSchemaBudget(object[key], budget, depth + 1)) {
+    if (
+      Object.prototype.hasOwnProperty.call(object, key) &&
+      !spendSchemaBudget(object[key], budget, depth + 1)
+    ) {
       return false;
     }
   }
