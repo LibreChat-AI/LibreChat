@@ -304,6 +304,22 @@ describe('ApiKeyDialog', () => {
     expect(screen.queryByPlaceholderText('com_ui_web_search_cohere_key')).not.toBeInTheDocument();
   });
 
+  it('offers TinyFish as a search provider and scraper sharing one key field', () => {
+    const setValue = jest.fn();
+    mockUseGetStartupConfig.mockReturnValue({ data: {} });
+    render(<ApiKeyDialog {...defaultProps} setValue={setValue} />);
+
+    fireEvent.click(screen.getByText('com_ui_web_search_provider_tinyfish'));
+    fireEvent.click(screen.getByText('com_ui_web_search_scraper_tinyfish'));
+
+    expect(setValue).toHaveBeenCalledWith('selectedProvider', SearchProviders.TINYFISH);
+    expect(setValue).toHaveBeenCalledWith('selectedScraper', ScraperProviders.TINYFISH);
+    const keyLinks = screen
+      .getAllByRole('link')
+      .filter((link) => link.getAttribute('href') === 'https://agent.tinyfish.ai/api-keys');
+    expect(keyLinks).toHaveLength(2);
+  });
+
   it('shows static text for provider and only provider input if provider is set', () => {
     mockUseGetStartupConfig.mockReturnValue({ data: { webSearch: { searchProvider: 'serper' } } });
     render(<ApiKeyDialog {...defaultProps} />);

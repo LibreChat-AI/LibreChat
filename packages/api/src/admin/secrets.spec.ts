@@ -785,6 +785,7 @@ describe('Config secret registry fields', () => {
       'webSearch.serperApiKeyPreview',
       'webSearch.cohereApiKeyPreview',
       'webSearch.keenableApiKeyPreview',
+      'webSearch.tinyfishApiKeyPreview',
       'endpoints.assistants.apiKeyPreview',
       'endpoints.azureAssistants.apiKeyPreview',
       'langfuse.secretKeyPreview',

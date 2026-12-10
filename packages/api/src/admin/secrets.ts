@@ -65,6 +65,7 @@ const CONFIG_SECRET_FIELDS: readonly ConfigSecretField[] = (
     { path: 'webSearch.firecrawlApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.tavilyApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.keenableApiKey', allowEnvPlaceholder: true, opaque: true },
+    { path: 'webSearch.tinyfishApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.jinaApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.cohereApiKey', allowEnvPlaceholder: true, opaque: true },
     /** Redact credentials in historical config documents. Neither path has a runtime reader. */

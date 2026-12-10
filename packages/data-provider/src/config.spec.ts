@@ -3078,6 +3078,35 @@ describe('webSearchSchema', () => {
     ).toThrow();
   });
 
+  it('accepts TinyFish as search and scraper provider with its options', () => {
+    const result = webSearchSchema.parse({
+      searchProvider: 'tinyfish',
+      scraperProvider: 'tinyfish',
+      tinyfishSearchOptions: {
+        maxResults: 5,
+        language: 'en',
+        location: 'US',
+        includeDomains: ['github.com'],
+        excludeDomains: ['pinterest.com'],
+        timeout: 15000,
+      },
+      tinyfishScraperOptions: { ttl: 0, timeout: 30000 },
+    });
+
+    expect(result.searchProvider).toBe('tinyfish');
+    expect(result.scraperProvider).toBe('tinyfish');
+    expect(result.tinyfishApiKey).toBe('${TINYFISH_API_KEY}');
+    expect(result.tinyfishSearchOptions?.includeDomains).toEqual(['github.com']);
+    expect(result.tinyfishScraperOptions).toEqual({ ttl: 0, timeout: 30000 });
+  });
+
+  it('rejects invalid TinyFish options', () => {
+    expect(() => webSearchSchema.parse({ tinyfishSearchOptions: { maxResults: 0 } })).toThrow();
+    expect(() => webSearchSchema.parse({ tinyfishSearchOptions: { maxResults: 21 } })).toThrow();
+    expect(() => webSearchSchema.parse({ tinyfishScraperOptions: { ttl: -1 } })).toThrow();
+    expect(() => webSearchSchema.parse({ tinyfishScraperOptions: { timeout: 120001 } })).toThrow();
+  });
+
   it('accepts Keenable search options', () => {
     const result = webSearchSchema.parse({
       keenableSearchOptions: {

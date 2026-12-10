@@ -1,5 +1,5 @@
-import { Tools } from 'librechat-data-provider';
 import { act, renderHook } from '@testing-library/react';
+import { Tools, SearchProviders, ScraperProviders } from 'librechat-data-provider';
 import useAuthSearchTool, { type SearchApiKeyFormData } from '../useAuthSearchTool';
 
 const mockMutate = jest.fn();
@@ -26,12 +26,36 @@ const emptyForm = (): SearchApiKeyFormData => ({
   tavilyApiKey: '',
   keenableApiKey: '',
   keenableApiUrl: '',
+  tinyfishApiKey: '',
   jinaApiKey: '',
   jinaApiUrl: '',
   cohereApiKey: '',
 });
 
 describe('useAuthSearchTool', () => {
+  it('forwards a TinyFish key with the TinyFish search and scraper selections', () => {
+    const { result } = renderHook(() => useAuthSearchTool());
+
+    act(() =>
+      result.current.installTool({
+        ...emptyForm(),
+        selectedProvider: SearchProviders.TINYFISH,
+        selectedScraper: ScraperProviders.TINYFISH,
+        tinyfishApiKey: 'tf-user-key',
+      }),
+    );
+
+    expect(mockMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: {
+          selectedProvider: SearchProviders.TINYFISH,
+          selectedScraper: ScraperProviders.TINYFISH,
+          tinyfishApiKey: 'tf-user-key',
+        },
+      }),
+    );
+  });
+
   it('forwards an explicitly empty Keenable URL as a clear operation', () => {
     const { result } = renderHook(() => useAuthSearchTool());
 

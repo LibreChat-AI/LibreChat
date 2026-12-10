@@ -1,5 +1,5 @@
 import { getProxyForUrl } from 'proxy-from-env';
-import { ScraperProviders } from 'librechat-data-provider';
+import { SearchProviders, ScraperProviders } from 'librechat-data-provider';
 import type { TWebSearchConfig } from 'librechat-data-provider';
 import type https from 'node:https';
 import type http from 'node:http';
@@ -37,6 +37,13 @@ function getProxyExemptions(authResult: Partial<TWebSearchConfig>): string[] {
     ...WEB_SEARCH_URL_KEYS.map((key) => authResult[key]),
     ...(authResult.scraperProvider === ScraperProviders.KEENABLE
       ? [process.env.KEENABLE_FETCH_URL]
+      : []),
+    /** TinyFish endpoints are overridden only through these env vars, read by the search library. */
+    ...(authResult.searchProvider === SearchProviders.TINYFISH
+      ? [process.env.TINYFISH_SEARCH_URL]
+      : []),
+    ...(authResult.scraperProvider === ScraperProviders.TINYFISH
+      ? [process.env.TINYFISH_FETCH_URL]
       : []),
   ];
   for (const destination of destinations) {

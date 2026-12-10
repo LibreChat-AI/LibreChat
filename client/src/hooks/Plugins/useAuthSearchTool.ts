@@ -24,6 +24,7 @@ export type SearchApiKeyFormData = {
   tavilyApiKey: string;
   keenableApiKey: string;
   keenableApiUrl: string;
+  tinyfishApiKey: string;
   jinaApiKey: string;
   jinaApiUrl: string;
   cohereApiKey: string;
@@ -79,6 +80,7 @@ const useAuthSearchTool = (options?: { isEntityTool: boolean }) => {
         tavilyApiKey: data.tavilyApiKey,
         keenableApiKey: data.keenableApiKey,
         keenableApiUrl: data.keenableApiUrl,
+        tinyfishApiKey: data.tinyfishApiKey,
         jinaApiKey: data.jinaApiKey,
         jinaApiUrl: data.jinaApiUrl,
         cohereApiKey: data.cohereApiKey,

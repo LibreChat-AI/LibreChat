@@ -339,6 +339,9 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
     searchProvider: SearchProviders.TAVILY,
   }),
   'webSearch.keenableApiKey': webSearchReader('keenableApiKey', {}),
+  'webSearch.tinyfishApiKey': webSearchReader('tinyfishApiKey', {
+    searchProvider: SearchProviders.TINYFISH,
+  }),
   'webSearch.jinaApiKey': webSearchReader('jinaApiKey', { rerankerType: RerankerTypes.JINA }),
   'webSearch.cohereApiKey': webSearchReader('cohereApiKey', {
     rerankerType: RerankerTypes.COHERE,

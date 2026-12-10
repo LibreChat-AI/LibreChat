@@ -71,6 +71,7 @@ describe('loadWebSearchConfig', () => {
         tavilyExtractUrl: '${TAVILY_EXTRACT_URL}',
         keenableApiKey: '${KEENABLE_API_KEY}',
         keenableApiUrl: '${KEENABLE_API_URL}',
+        tinyfishApiKey: '${TINYFISH_API_KEY}',
       });
     });
 

@@ -61,7 +61,9 @@ type WebSearchOptionBlock =
   | 'tavilySearchOptions'
   | 'tavilyScraperOptions'
   | 'keenableSearchOptions'
-  | 'keenableScraperOptions';
+  | 'keenableScraperOptions'
+  | 'tinyfishSearchOptions'
+  | 'tinyfishScraperOptions';
 
 const WEB_SEARCH_OPTION_BLOCKS: readonly WebSearchOptionBlock[] = [
   'firecrawlOptions',
@@ -70,6 +72,8 @@ const WEB_SEARCH_OPTION_BLOCKS: readonly WebSearchOptionBlock[] = [
   'tavilyScraperOptions',
   'keenableSearchOptions',
   'keenableScraperOptions',
+  'tinyfishSearchOptions',
+  'tinyfishScraperOptions',
 ];
 
 /** The fields `webSearchSchema` defines for each provider option block. */
@@ -1088,6 +1092,8 @@ export async function loadWebSearchAuth({
     scraperOptionsTimeout = webSearchConfig?.firecrawlOptions?.timeout;
   } else if (scraperProvider === ScraperProviders.KEENABLE) {
     scraperOptionsTimeout = webSearchConfig?.keenableScraperOptions?.timeout;
+  } else if (scraperProvider === ScraperProviders.TINYFISH) {
+    scraperOptionsTimeout = webSearchConfig?.tinyfishScraperOptions?.timeout;
   }
 
   const searchProvider = authResult.searchProvider ?? webSearchConfig?.searchProvider;
@@ -1121,6 +1127,14 @@ export async function loadWebSearchAuth({
   authResult.keenableScraperOptions = getKeenableScraperOptions(
     pickOptionFields('keenableScraperOptions', webSearchConfig?.keenableScraperOptions),
     scraperProvider === ScraperProviders.KEENABLE ? keenableScraperApiKey : undefined,
+  );
+  authResult.tinyfishSearchOptions = pickOptionFields(
+    'tinyfishSearchOptions',
+    webSearchConfig?.tinyfishSearchOptions,
+  );
+  authResult.tinyfishScraperOptions = pickOptionFields(
+    'tinyfishScraperOptions',
+    webSearchConfig?.tinyfishScraperOptions,
   );
 
   return {

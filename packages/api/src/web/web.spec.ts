@@ -1056,6 +1056,76 @@ describe('web.ts', () => {
       expect(result.authResult.scraperTimeout).toBe(12000);
     });
 
+    it('should authenticate TinyFish as search provider and scraper with one shared key', async () => {
+      const originalEnv = process.env;
+      try {
+        process.env = { ...originalEnv, TINYFISH_API_KEY: 'system-tinyfish-api-key' };
+        mockLoadAuthValues.mockImplementation(({ authFields }) => {
+          const result: Record<string, string> = {};
+          authFields.forEach((field: string) => {
+            if (field === 'TINYFISH_API_KEY') {
+              result[field] = 'system-tinyfish-api-key';
+            }
+          });
+          return Promise.resolve(result);
+        });
+
+        const tinyfishConfig = {
+          tinyfishApiKey: '${TINYFISH_API_KEY}',
+          searchProvider: SearchProviders.TINYFISH,
+          scraperProvider: ScraperProviders.TINYFISH,
+          rerankerType: 'none' as RerankerTypes,
+          tinyfishSearchOptions: { maxResults: 5, language: 'en', location: 'US' },
+          tinyfishScraperOptions: { timeout: 20000, ttl: 3600 },
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig;
+
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: tinyfishConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult.searchProvider).toBe(SearchProviders.TINYFISH);
+        expect(result.authResult.scraperProvider).toBe(ScraperProviders.TINYFISH);
+        expect(result.authResult.tinyfishApiKey).toBe('system-tinyfish-api-key');
+        expect(result.authResult.tinyfishSearchOptions).toEqual({
+          maxResults: 5,
+          language: 'en',
+          location: 'US',
+        });
+        expect(result.authResult.tinyfishScraperOptions).toEqual({ timeout: 20000, ttl: 3600 });
+        expect(result.authResult.scraperTimeout).toBe(20000);
+        expect(result.authTypes).toEqual([
+          ['providers', AuthType.SYSTEM_DEFINED],
+          ['scrapers', AuthType.SYSTEM_DEFINED],
+          ['rerankers', AuthType.SYSTEM_DEFINED],
+        ]);
+      } finally {
+        process.env = originalEnv;
+      }
+    });
+
+    it('should not authenticate a pinned TinyFish provider without an API key', async () => {
+      mockLoadAuthValues.mockImplementation(() => Promise.resolve({}));
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          tinyfishApiKey: '${TINYFISH_API_KEY}',
+          searchProvider: SearchProviders.TINYFISH,
+          scraperProvider: ScraperProviders.TINYFISH,
+          rerankerType: 'none' as RerankerTypes,
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.tinyfishApiKey).toBeUndefined();
+    });
+
     it('should select Keenable when a key is supplied but no searchProvider is pinned', async () => {
       // The API-key dialog can submit credentials but cannot pin a provider, and
       // Keenable has no required auth field, so the generic loop would skip it.
@@ -4402,7 +4472,7 @@ describe('web.ts', () => {
       expect(result.authenticated).toBe(false);
       expect(result.authResult.searchProvider).toBe(SearchProviders.SEARXNG);
       expect(result.gaps).toEqual(
-        ['firecrawlApiKey', 'serperApiKey', 'tavilyApiKey'].map((field) => ({
+        ['firecrawlApiKey', 'serperApiKey', 'tavilyApiKey', 'tinyfishApiKey'].map((field) => ({
           category: SearchCategories.SCRAPERS,
           service: field.replace('ApiKey', ''),
           field,

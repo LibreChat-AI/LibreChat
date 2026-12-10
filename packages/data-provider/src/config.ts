@@ -5113,6 +5113,7 @@ export enum SearchProviders {
   SEARXNG = 'searxng',
   TAVILY = 'tavily',
   KEENABLE = 'keenable',
+  TINYFISH = 'tinyfish',
 }
 
 export enum ScraperProviders {
@@ -5120,6 +5121,7 @@ export enum ScraperProviders {
   SERPER = 'serper',
   TAVILY = 'tavily',
   KEENABLE = 'keenable',
+  TINYFISH = 'tinyfish',
 }
 
 export enum RerankerTypes {
@@ -5167,6 +5169,8 @@ export const webSearchSchema = z.object({
   keenableApiKey: z.string().optional().default('${KEENABLE_API_KEY}'),
   keenableApiKeyPreview: apiKeyPreviewSchema,
   keenableApiUrl: z.string().optional().default('${KEENABLE_API_URL}'),
+  tinyfishApiKey: z.string().optional().default('${TINYFISH_API_KEY}'),
+  tinyfishApiKeyPreview: apiKeyPreviewSchema,
   jinaApiKey: z.string().optional().default('${JINA_API_KEY}'),
   jinaApiKeyPreview: apiKeyPreviewSchema,
   jinaApiUrl: z.string().optional().default('${JINA_API_URL}'),
@@ -5260,6 +5264,22 @@ export const webSearchSchema = z.object({
   keenableScraperOptions: z
     .object({
       attributionTitle: z.string().optional(),
+      timeout: z.number().int().nonnegative().max(120000).optional(),
+    })
+    .optional(),
+  tinyfishSearchOptions: z
+    .object({
+      maxResults: z.number().int().min(1).max(20).optional(),
+      language: z.string().optional(),
+      location: z.string().optional(),
+      includeDomains: z.array(z.string()).optional(),
+      excludeDomains: z.array(z.string()).optional(),
+      timeout: z.number().int().nonnegative().max(120000).optional(),
+    })
+    .optional(),
+  tinyfishScraperOptions: z
+    .object({
+      ttl: z.number().int().nonnegative().optional(),
       timeout: z.number().int().nonnegative().max(120000).optional(),
     })
     .optional(),

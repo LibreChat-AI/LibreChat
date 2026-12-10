@@ -151,6 +151,14 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
     siblingValue: 9000,
   },
   {
+    path: 'webSearch.tinyfishApiKey',
+    previewPath: 'webSearch.tinyfishApiKeyPreview',
+    section: 'webSearch',
+    object: { tinyfishApiKey: SECRET, scraperTimeout: 7500 },
+    siblingPath: 'webSearch.scraperTimeout',
+    siblingValue: 10000,
+  },
+  {
     path: 'webSearch.jinaApiKey',
     previewPath: 'webSearch.jinaApiKeyPreview',
     section: 'webSearch',
@@ -174,6 +182,7 @@ const PLACEHOLDER_CASES = [
   { path: 'speech.tts.openai.apiKey', placeholder: '${TTS_API_KEY}' },
   { path: 'webSearch.serperApiKey', placeholder: '${SERPER_API_KEY}' },
   { path: 'webSearch.keenableApiKey', placeholder: '${KEENABLE_API_KEY}' },
+  { path: 'webSearch.tinyfishApiKey', placeholder: '${TINYFISH_API_KEY}' },
 ];
 
 function mockReq(overrides: Record<string, unknown> = {}): ServerRequest {

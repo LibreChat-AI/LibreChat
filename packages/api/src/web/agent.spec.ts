@@ -1,4 +1,4 @@
-import { ScraperProviders } from 'librechat-data-provider';
+import { SearchProviders, ScraperProviders } from 'librechat-data-provider';
 import { resolveWebSearchSSRFAgents } from './agent';
 import { isAddressAllowed } from '../auth';
 
@@ -109,6 +109,34 @@ describe('resolveWebSearchSSRFAgents', () => {
     });
 
     expect(() => connect(httpAgent, '10.11.12.15', 3128)).toThrow(
+      expect.objectContaining({ code: 'ESSRF' }),
+    );
+  });
+
+  it('derives proxy exemptions from the TinyFish URL environment overrides', () => {
+    process.env.HTTP_PROXY = 'http://10.11.12.16:3128';
+    process.env.TINYFISH_SEARCH_URL = 'http://tinyfish-search.internal:8080';
+    process.env.TINYFISH_FETCH_URL = 'http://tinyfish-fetch.internal:8080';
+
+    const { httpAgent } = resolveWebSearchSSRFAgents({
+      searchProvider: SearchProviders.TINYFISH,
+      scraperProvider: ScraperProviders.TINYFISH,
+    });
+
+    expect(() => connect(httpAgent, '10.11.12.16', 3128)).not.toThrow();
+  });
+
+  it('does not exempt the TinyFish proxy when neither search nor scraper is TinyFish', () => {
+    process.env.HTTP_PROXY = 'http://10.11.12.17:3128';
+    process.env.TINYFISH_SEARCH_URL = 'http://tinyfish-search.internal:8080';
+    process.env.TINYFISH_FETCH_URL = 'http://tinyfish-fetch.internal:8080';
+
+    const { httpAgent } = resolveWebSearchSSRFAgents({
+      searchProvider: SearchProviders.SERPER,
+      scraperProvider: ScraperProviders.FIRECRAWL,
+    });
+
+    expect(() => connect(httpAgent, '10.11.12.17', 3128)).toThrow(
       expect.objectContaining({ code: 'ESSRF' }),
     );
   });

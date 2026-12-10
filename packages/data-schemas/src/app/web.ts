@@ -26,6 +26,9 @@ export const webSearchAuth = {
       keenableApiKey: 0 as const,
       keenableApiUrl: 0 as const,
     },
+    tinyfish: {
+      tinyfishApiKey: 1 as const,
+    },
   },
   scrapers: {
     firecrawl: {
@@ -46,6 +49,9 @@ export const webSearchAuth = {
        * lifts rate limits. The fetch endpoint itself is overridden with the
        * `KEENABLE_FETCH_URL` env var, not through this config. */
       keenableApiKey: 0 as const,
+    },
+    tinyfish: {
+      tinyfishApiKey: 1 as const,
     },
   },
   rerankers: {
@@ -239,6 +245,7 @@ export function loadWebSearchConfig(
   const tavilyExtractUrl = config?.tavilyExtractUrl ?? '${TAVILY_EXTRACT_URL}';
   const keenableApiKey = config?.keenableApiKey ?? '${KEENABLE_API_KEY}';
   const keenableApiUrl = config?.keenableApiUrl ?? '${KEENABLE_API_URL}';
+  const tinyfishApiKey = config?.tinyfishApiKey ?? '${TINYFISH_API_KEY}';
   const jinaApiKey = config?.jinaApiKey ?? '${JINA_API_KEY}';
   const jinaApiUrl = config?.jinaApiUrl ?? '${JINA_API_URL}';
   const cohereApiKey = config?.cohereApiKey ?? '${COHERE_API_KEY}';
@@ -263,6 +270,7 @@ export function loadWebSearchConfig(
     tavilyExtractUrl,
     keenableApiKey,
     keenableApiUrl,
+    tinyfishApiKey,
     firecrawlApiKey,
     firecrawlApiUrl,
     firecrawlVersion,

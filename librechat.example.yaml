@@ -2025,6 +2025,8 @@ endpoints:
 #   tavilyApiKey: '${TAVILY_API_KEY}'
 #   # Keenable (search provider; keyless by default, a key only lifts rate limits)
 #   keenableApiKey: '${KEENABLE_API_KEY}'
+#   # TinyFish (search provider and/or scraper)
+#   tinyfishApiKey: '${TINYFISH_API_KEY}'
 #   # Content scrapers
 #   firecrawlApiKey: '${FIRECRAWL_API_KEY}'  # Required by Firecrawl's hosted API; leave it unset for a self-hosted firecrawlApiUrl without authentication
 #   firecrawlApiUrl: '${FIRECRAWL_API_URL}'
@@ -2121,6 +2123,27 @@ endpoints:
 #   searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}'
 #   scraperProvider: keenable
 #   rerankerType: none
+#
+# TinyFish as both search provider and scraper example (one key covers TinyFish
+# Search and TinyFish Fetch). Endpoints default to https://api.search.tinyfish.ai
+# and https://api.fetch.tinyfish.ai; override them with the TINYFISH_SEARCH_URL and
+# TINYFISH_FETCH_URL env vars.
+# webSearch:
+#   searchProvider: tinyfish
+#   scraperProvider: tinyfish
+#   tinyfishApiKey: '${TINYFISH_API_KEY}'
+#   tinyfishSearchOptions:
+#     maxResults: 5             # 1-20 results kept per search (default: 8)
+#     # language: en            # Result language code
+#     # location: US            # Default country code when the model gives none
+#     # includeDomains:         # Restrict results to these domains
+#     #   - 'example.com'
+#     # excludeDomains:         # Remove these domains from results
+#     #   - 'pinterest.com'
+#     # timeout: 15000          # HTTP request timeout in milliseconds (max 120000)
+#   tinyfishScraperOptions:
+#     # ttl: 3600               # Accept cached pages younger than this many seconds; 0 prefers a live fetch (default: any cached copy)
+#     timeout: 20000            # HTTP request timeout in milliseconds (max 120000); pages rendered in a browser can need more than the 7500 default
 #
 # SearXNG as the search provider example:
 # webSearch:

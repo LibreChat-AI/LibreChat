@@ -164,6 +164,20 @@ function ApiKeyDialogContent({
         },
       },
     },
+    {
+      key: SearchProviders.TINYFISH,
+      label: localize('com_ui_web_search_provider_tinyfish'),
+      inputs: {
+        tinyfishApiKey: {
+          placeholder: localize('com_ui_enter_api_key'),
+          type: 'password' as const,
+          link: {
+            url: 'https://agent.tinyfish.ai/api-keys',
+            text: localize('com_ui_web_search_provider_tinyfish_key'),
+          },
+        },
+      },
+    },
   ];
 
   const rerankerOptions: DropdownOption[] = [
@@ -266,6 +280,20 @@ function ApiKeyDialogContent({
           link: {
             url: 'https://keenable.ai',
             text: localize('com_ui_web_search_provider_keenable_key'),
+          },
+        },
+      },
+    },
+    {
+      key: ScraperProviders.TINYFISH,
+      label: localize('com_ui_web_search_scraper_tinyfish'),
+      inputs: {
+        tinyfishApiKey: {
+          placeholder: localize('com_ui_enter_api_key'),
+          type: 'password' as const,
+          link: {
+            url: 'https://agent.tinyfish.ai/api-keys',
+            text: localize('com_ui_web_search_scraper_tinyfish_key'),
           },
         },
       },
