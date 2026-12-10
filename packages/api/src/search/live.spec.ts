@@ -7,7 +7,7 @@ import {
   createPostgresSearchOwners,
   tenantStorage,
 } from '@librechat/data-schemas';
-import type { PostgresDatabase } from '@librechat/data-schemas';
+import type { AppConfig, PostgresDatabase } from '@librechat/data-schemas';
 import type { SearchCandidate, SearchOwner } from './projection';
 import type { ProtectedSearch, SearchCandidates } from './live';
 import type { SearchPolicy } from './evidence';
@@ -211,7 +211,7 @@ postgres('protected search with disposable PostgreSQL', () => {
       storage: source,
       readOwner: async (scope: SearchOwner) =>
         present ? { _id: scope.userId, tenantId: scope.tenantId } : null,
-      readConfig: async () => ({
+      readConfig: async (): Promise<AppConfig> => ({
         config: { protectedSearch: config },
         filters: policy.filters,
         imageOutputType: 'png',
