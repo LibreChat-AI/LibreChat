@@ -1,7 +1,7 @@
 import type { HookCallback } from '@librechat/agents';
-import type { SkillLearningDeps, SkillLearningTarget } from './learning';
+import type { SkillLearningDeps, SkillLearningTarget, GuidedSkill } from './learning';
 import type { ServerRequest } from '~/types';
-import { authorizeSkillWrite, resolveSkillLearningRun } from './learning';
+import { authorizeSkillWrite, resolveSkillLearningRun, shouldGuideSkill } from './learning';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 
@@ -255,5 +255,41 @@ describe('skill learning approval policy', () => {
     expect(isToolAllowAlwaysEligible(policy, 'web_search')).toBe(true);
     expect(isToolAllowAlwaysEligible(policy, 'edit_file')).toBe(false);
     expect(isToolAllowAlwaysEligible(policy, 'create_file')).toBe(false);
+  });
+});
+
+describe('skill learning guidance', () => {
+  const own: GuidedSkill = { learning: 'review', source: 'inline', author: 'user_1' };
+  const guide = (overrides: Partial<Parameters<typeof shouldGuideSkill>[0]>, skill = own) =>
+    shouldGuideSkill({ req: makeReq(), skill, authoring: true, ...overrides });
+
+  it.each([
+    ['a review skill', {}, own],
+    ['an automatic skill', {}, { ...own, learning: 'automatic' as const }],
+    [
+      'an off skill the admin requires review for',
+      { req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }) },
+      { ...own, learning: 'off' as const },
+    ],
+  ])("guides the caller's own inline skill: %s", (_name, overrides, skill) => {
+    expect(guide(overrides, skill)).toBe(true);
+  });
+
+  it.each([
+    ['learning is disabled', { req: makeReq({ learning: { enabled: false } }) }, own],
+    ['the skill is off', {}, { ...own, learning: 'off' as const }],
+    ['the skill has no mode', {}, { ...own, learning: undefined }],
+    ['the turn is temporary', { req: makeReq({ temporary: true }) }, own],
+    [
+      'a trigger started the run',
+      { req: Object.assign(makeReq(), { _isAgentTrigger: true }) },
+      own,
+    ],
+    ['the prime is for a subagent', { subagent: true }, own],
+    ['the agent cannot author skills', { authoring: false }, own],
+    ['someone else wrote the skill', {}, { ...own, author: 'user_2' }],
+    ['the skill is not inline', {}, { ...own, source: 'github' }],
+  ])('does not guide when %s', (_name, overrides, skill) => {
+    expect(guide(overrides, skill)).toBe(false);
   });
 });

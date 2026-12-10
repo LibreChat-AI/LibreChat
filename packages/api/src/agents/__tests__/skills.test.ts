@@ -1719,6 +1719,38 @@ describe('buildSkillPrimeMessage', () => {
     });
   });
 
+  describe('learning footer', () => {
+    const skill = { name: 'docx', body: 'Fill the template.' };
+
+    it('ends every guided prime with the footer, once, and leaves the others alone', () => {
+      const guided = formatSkillInstructions(skill, undefined, { guidance: true });
+      expect(guided.startsWith(formatSkillInstructions(skill))).toBe(true);
+      expect(guided).toContain('make one targeted `edit_file` to `skills/docx/SKILL.md`');
+      expect(guided.endsWith('Do not edit for one-off preferences.')).toBe(true);
+      expect(
+        formatSkillInstructions({ name: 'docx', body: guided }, undefined, { guidance: true }),
+      ).toBe(guided);
+      expect(buildSkillPrimeMessage(skill, 'sandbox', { guidance: true }).content).toBe(guided);
+
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, guidance: true }],
+        alwaysApplySkillPrimes: [{ name: 'xlsx', body: 'Spreadsheet instructions' }],
+      });
+      expect(messages[0].content).not.toContain('can be improved');
+      expect(messages[1].content).toBe(guided);
+    });
+
+    it('is absent by default and from the event-actor overlay', () => {
+      expect(formatSkillInstructions(skill)).not.toContain('can be improved');
+      expect(buildSkillPrimeMessage(skill).content).not.toContain('can be improved');
+      const [overlay] = buildAgentEventActorSkillMessages(new Map([[skill.name, skill.body]]));
+      expect(overlay.content).not.toContain('can be improved');
+    });
+  });
+
   it('preserves empty-body content verbatim (resolver should filter before, but helper is agnostic)', () => {
     const msg = buildSkillPrimeMessage({ name: 'bare', body: '' });
     expect(msg.content).toBe('');

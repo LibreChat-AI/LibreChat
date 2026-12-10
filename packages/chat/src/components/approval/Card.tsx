@@ -4,6 +4,7 @@ import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
+import DiffView, { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
 
@@ -24,6 +25,7 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
 
 function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): string {
   if (preview.kind === 'command') return localize('com_ui_review_run_command');
+  if (preview.skill != null) return localize('com_ui_review_improve_skill', { 0: preview.skill });
   if (preview.kind === 'create') {
     return preview.target
       ? localize('com_ui_review_create_file', { 0: preview.target })
@@ -117,6 +119,9 @@ export default function ApprovalCard({
   const descriptionKey = approvalDescriptionKey(preview.description);
   const description = descriptionKey != null ? localize(descriptionKey) : preview.description;
   const titleId = `approval-${toolCallId}`;
+  /** A skill write previews as a diff; a batch that spent its preview budget leaves an empty
+   *  body, which reads as no arguments. */
+  const diff = preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined;
   return (
     <section
       aria-labelledby={titleId}
@@ -143,20 +148,31 @@ export default function ApprovalCard({
               {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
             </p>
           )}
+          {diff != null && preview.target && (
+            <p className="text-text-secondary text-xs wrap-anywhere">
+              <bdi>{preview.target}</bdi>
+            </p>
+          )}
         </div>
       </div>
       <div className="border-border-medium border-y">
         <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
           {localize(KIND_LABELS[preview.kind])}
         </p>
-        <pre
-          /* Commands, code and JSON read left to right in every locale; the empty-state sentence
-           * follows the page. */
-          dir={preview.body ? 'ltr' : undefined}
-          className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
-        >
-          {preview.body || localize('com_ui_no_arguments')}
-        </pre>
+        {diff != null ? (
+          <div dir="ltr" className="px-3 pt-0.5 pb-2.5">
+            <DiffView parsed={diff} />
+          </div>
+        ) : (
+          <pre
+            /* Commands, code and JSON read left to right in every locale; the empty-state
+             * sentence follows the page. */
+            dir={preview.body ? 'ltr' : undefined}
+            className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
+          >
+            {preview.body || localize('com_ui_no_arguments')}
+          </pre>
+        )}
         {preview.truncated && (
           <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
             {localize('com_ui_preview_truncated')}

@@ -93,6 +93,36 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     ]);
   });
 
+  it('ends a review skill the caller wrote with the learning footer, except for a trigger run', async () => {
+    const skill = { _id: SKILL_ID, name: 'brand-guidelines', body: 'skill body', version: 1 };
+    const learning = (extra: object = {}) =>
+      makeDeps({
+        codeEnvAvailable: false,
+        skillAuthoringAvailable: true,
+        req: {
+          user: { id: 'user-1' },
+          config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+          ...extra,
+        } as unknown as PrimeInvokedSkillsDeps['req'],
+        getSkillByName: jest.fn().mockResolvedValue({
+          ...skill,
+          fileCount: 0,
+          author: 'user-1',
+          source: 'inline',
+          learning: 'review',
+        }),
+      });
+
+    const guided = await primeInvokedSkills(learning());
+    expect(guided.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage(skill, 'sandbox', { guidance: true }).content,
+    );
+    expect(guided.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
+
+    const triggered = await primeInvokedSkills(learning({ _isAgentTrigger: true }));
+    expect(triggered.skills?.get('brand-guidelines')).toBe(buildSkillPrimeMessage(skill).content);
+  });
+
   it('enters the batch-upload path when codeEnvAvailable is true', async () => {
     const deps = makeDeps({ codeEnvAvailable: true });
 

@@ -125,6 +125,51 @@ export function getSkillLearningState(req?: ServerRequest): SkillLearningState |
   return req ? states.get(req) : undefined;
 }
 
+/** A skill as far as the learning footer needs it. */
+export interface GuidedSkill {
+  learning?: SkillLearningMode | null;
+  source?: string | null;
+  author?: { toString(): string } | null;
+}
+
+/**
+ * Whether a skill's prime ends with the learning footer. Every prime site asks this one question:
+ * the model-invoked `skill` call, a `$` or always-apply prime, and history re-priming. It is true
+ * when a model write to the skill could be reviewed: learning is on, the skill's effective mode is
+ * not `off`, the agent can author skill files, and a person is there to answer it. That excludes a
+ * temporary turn, a run a trigger started (an event actor or a schedule) and a subagent.
+ *
+ * The skill must be the caller's own inline skill. Its author stands in for the EDIT check, which
+ * would cost a permission read at a site that makes none today; the write gate still decides the
+ * write, so a collaborator with EDIT is reviewed as before and only goes without the footer.
+ */
+export function shouldGuideSkill({
+  req,
+  skill,
+  authoring,
+  subagent = false,
+}: {
+  req?: ServerRequest & { _isAgentTrigger?: boolean };
+  skill: GuidedSkill;
+  /** Skill file authoring is registered for the agent the prime is for. */
+  authoring: boolean;
+  /** The prime is for a subagent. */
+  subagent?: boolean;
+}): boolean {
+  const userId = req?.user?.id;
+  if (!authoring || subagent || userId == null || req?._isAgentTrigger === true) {
+    return false;
+  }
+  if (skill.author?.toString() !== userId || (skill.source != null && skill.source !== 'inline')) {
+    return false;
+  }
+  const state = getSkillLearningState(req);
+  if (state?.temporary ?? isTemporaryTurn(req)) {
+    return false;
+  }
+  return effectiveLearningMode(skill.learning, state?.config ?? readConfig(req)) !== 'off';
+}
+
 /**
  * Builds the learning gate for one request, or `undefined` when learning is disabled or no
  * agent in the run can author skills (zero work). Every admission site (chat, resume, event
