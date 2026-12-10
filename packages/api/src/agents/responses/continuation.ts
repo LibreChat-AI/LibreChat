@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { ContentTypes } from 'librechat-data-provider';
 import { formatAgentMessages } from '@librechat/agents';
+import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { StoredForegroundResponseDependencies } from './stored';
@@ -108,7 +108,12 @@ export function createStoredToolContinuation(
       !body.previous_response_id.startsWith('resp_')
     )
       return next();
-    const validation = validateResponseRequest(body, { deferStoredToolOutputs: true });
+    const toolSchemaLimits = (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
+      ?.responsesToolSchemaLimits;
+    const validation = validateResponseRequest(body, {
+      deferStoredToolOutputs: true,
+      toolSchemaLimits,
+    });
     if (!validation.valid || !validation.request)
       return void sendResponsesErrorResponse(
         res,
@@ -185,7 +190,7 @@ export function createStoredToolContinuation(
                 ),
               ],
       };
-      const complete = validateResponseRequest(normalized);
+      const complete = validateResponseRequest(normalized, { toolSchemaLimits });
       if (!complete.valid)
         return void sendResponsesErrorResponse(
           res,

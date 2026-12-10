@@ -40,6 +40,7 @@
  * instruction rather than executed.
  */
 import { logger } from '@librechat/data-schemas';
+import { responsesToolSchemaLimitsSchema } from 'librechat-data-provider';
 import type {
   LCTool,
   StandardGraph,
@@ -47,6 +48,7 @@ import type {
   ToolExecuteResult,
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
+import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { FunctionTool, Tool } from './types';
 
 /** JSON Schema stand-in for a tool that declares no parameters. */
@@ -109,11 +111,10 @@ function isToolObject(value: unknown): value is Tool {
 
 // The HTTP byte limit alone allows many tiny JSON values. Bound the work before
 // provider serialization and prompt-cache canonicalization allocate their own copies.
-const FUNCTION_SCHEMA_MAX_VALUES = 50_000;
-const FUNCTION_SCHEMA_MAX_DEPTH = 64;
+const DEFAULT_FUNCTION_SCHEMA_LIMITS = responsesToolSchemaLimitsSchema.parse({});
 
 function spendSchemaBudget(value: unknown, budget: { remaining: number }, depth = 0): boolean {
-  if (depth > FUNCTION_SCHEMA_MAX_DEPTH || --budget.remaining < 0) return false;
+  if (depth > budget.maxDepth || --budget.remaining < 0) return false;
   if (value == null || typeof value !== 'object') return true;
   if (Array.isArray(value)) {
     if (value.length > budget.remaining) return false;
@@ -142,7 +143,10 @@ function spendSchemaBudget(value: unknown, budget: { remaining: number }, depth 
  * the server owns, and are left alone so that adding a client tool to a request
  * cannot quietly disable them.
  */
-export function validateClientTools(tools: unknown): string | undefined {
+export function validateClientTools(
+  tools: unknown,
+  limits?: Partial<ResponsesToolSchemaLimits>,
+): string | undefined {
   if (tools === undefined) {
     return undefined;
   }
@@ -151,7 +155,9 @@ export function validateClientTools(tools: unknown): string | undefined {
   }
 
   const names = new Set<string>();
-  const schemaBudget = { remaining: FUNCTION_SCHEMA_MAX_VALUES };
+  const parsed = limits == null ? undefined : responsesToolSchemaLimitsSchema.safeParse(limits);
+  const { maxValues, maxDepth } = parsed?.success ? parsed.data : DEFAULT_FUNCTION_SCHEMA_LIMITS;
+  const schemaBudget = { remaining: maxValues, maxDepth };
   for (let i = 0; i < tools.length; i++) {
     const tool: unknown = tools[i];
     if (!isToolObject(tool)) {

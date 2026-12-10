@@ -205,6 +205,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'telemetry.productTracking': 'operator',
   clientLimits: 'operator',
   'fileConfig.pdfPageCount': 'operator',
+  'endpoints.agents.responsesToolSchemaLimits': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',
@@ -2172,6 +2173,13 @@ export const agentBuilderConfigSchema = z
 
 export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 
+/** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
+export const responsesToolSchemaLimitsSchema = z.object({
+  maxValues: z.number().int().min(1).max(100_000).default(50_000),
+  maxDepth: z.number().int().min(1).max(96).default(64),
+});
+export type ResponsesToolSchemaLimits = z.infer<typeof responsesToolSchemaLimitsSchema>;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2327,6 +2335,8 @@ export const agentsEndpointSchema = baseEndpointSchema
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),
+      /** Aggregate parameter schema size and maximum nesting for Responses function tools. */
+      responsesToolSchemaLimits: responsesToolSchemaLimitsSchema.optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),

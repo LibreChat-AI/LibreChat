@@ -970,6 +970,11 @@ endpoints:
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
   # agents:
+  #   # Limits across all client function tool parameter schemas in one Responses request.
+  #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
+  #   responsesToolSchemaLimits:
+  #     maxValues: 50000
+  #     maxDepth: 64
   #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
   #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
   #   channels:

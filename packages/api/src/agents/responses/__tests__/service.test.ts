@@ -1452,6 +1452,12 @@ describe('reported tools and tool_choice', () => {
     ).toMatchObject({ valid: true });
     const validation = validateResponseRequest({ model: 'agent_test', input: 'hi', tools });
     expect(validation.valid).toBe(false);
+    expect(
+      validateResponseRequest(
+        { model: 'agent_test', input: 'hi', tools },
+        { toolSchemaLimits: { maxValues: 80_000 } },
+      ).valid,
+    ).toBe(true);
     if (!validation.valid) {
       expect(validation.error).toBe(
         'function tool parameters exceed the allowed schema size or depth',
