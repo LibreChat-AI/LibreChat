@@ -1,7 +1,6 @@
 import React, { memo, useMemo, useRef, useState, useEffect, useContext, useCallback } from 'react';
 import { ImageOff } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
-import { apiBaseUrl } from 'librechat-data-provider';
 import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
 import {
@@ -16,7 +15,7 @@ import {
   toAbsoluteFilePath,
   findAttachmentByPath,
 } from '../../core/media';
-import { ConversationFilesContext, useMediaContext } from '../../react/parts/media';
+import { ConversationFilesContext, useMediaBase, useMediaContext } from '../../react/parts/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
@@ -142,6 +141,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const { messageId } = useMessage();
   const { filesByName } = useMediaContext();
   const conversationFiles = useContext(ConversationFilesContext);
+  const base = useMediaBase();
   const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
@@ -185,7 +185,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       return <>{customLink}</>;
     }
     return (
-      <a href={toAbsoluteFilePath(link.href, apiBaseUrl())} rel="noopener noreferrer" {...props}>
+      <a href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
         {children}
       </a>
     );
@@ -220,7 +220,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   props.onClick = handleDownload;
   props.target = '_blank';
 
-  const domainServerBaseUrl = `${apiBaseUrl()}/api`;
+  const domainServerBaseUrl = `${base}/api`;
 
   return (
     <a
@@ -351,8 +351,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
 }: TImageProps) {
   const localize = useLocalize();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  // Get the base URL from the API endpoints
-  const baseURL = apiBaseUrl();
+  const baseURL = useMediaBase();
   /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
    *  not a path the browser can fetch. Resolving the reference against the
    *  turn's attachments is what turns those into the chart instead of a

@@ -89,6 +89,7 @@ export {
   fixedScheduleStream,
   sharedFileDownload,
   fileDownload,
+  codeOutputDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';

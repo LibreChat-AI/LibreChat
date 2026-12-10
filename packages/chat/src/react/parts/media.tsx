@@ -1,8 +1,17 @@
 import { createContext, useContext, useMemo, useRef } from 'react';
+import { apiBaseUrl } from 'librechat-data-provider';
 import type { TAttachment, TFile, TMessage } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
 import { buildConversationFilesIndex } from '../../core/media';
+
+export const MediaBaseContext: Context<string | undefined> = createContext<string | undefined>(
+  undefined,
+);
+
+export function useMediaBase(): string {
+  return useContext(MediaBaseContext) ?? apiBaseUrl();
+}
 
 export type MediaSources = {
   /**

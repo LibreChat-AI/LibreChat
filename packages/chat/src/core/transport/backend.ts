@@ -1,5 +1,5 @@
 import { v4 } from 'uuid';
-import { PermissionBits, fileDownload } from 'librechat-data-provider';
+import { PermissionBits, codeOutputDownload, fileDownload } from 'librechat-data-provider';
 import type {
   AgentListResponse,
   ConversationListResponse,
@@ -27,6 +27,7 @@ export type ChatBackend = ChatTransport & {
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
+  downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
   downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
   loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
 };
@@ -64,6 +65,17 @@ export function createChatBackend({
       });
     }
     return response.json().catch(normalize);
+  }
+  async function download(url: string, signal?: AbortSignal): Promise<Blob> {
+    const fields = new Headers(headers());
+    fields.set('Accept', 'application/octet-stream');
+    const response = await fetch(url, {
+      headers: fields,
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error('File download failed');
+    return response.blob();
   }
   const transport = createGenerationTransport({
     baseUrl: base,
@@ -105,15 +117,12 @@ export function createChatBackend({
       return request(`${base}/api/models${query}`, undefined, signal);
     },
     async downloadFile(owner, id, signal) {
-      const fields = new Headers(headers());
-      fields.set('Accept', 'application/octet-stream');
-      const response = await fetch(fileDownload(owner, id, base), {
-        headers: fields,
-        signal,
-        redirect: 'error',
-      });
-      if (!response.ok) throw new Error('File download failed');
-      return response.blob();
+      return download(fileDownload(owner, id, base), signal);
+    },
+    async downloadCodeOutput(target, signal) {
+      const url = codeOutputDownload(target, base);
+      if (!url) throw new Error('Invalid code output download path');
+      return download(url, signal);
     },
     loadMessages(conversationId, signal) {
       return request(

@@ -8,6 +8,7 @@ import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backe
 import type { ContentPartsSlots } from '../contentTypes';
 import type { ChatRootProps } from './Root';
 import { createChatBackend } from '../../core/transport/backend';
+import { MediaBaseContext } from '../../react/parts/media';
 import { ChatComposer } from '../composer/ChatComposer';
 import { ContentParts } from '../ContentParts';
 import { ChatTranscript } from './Transcript';
@@ -51,9 +52,16 @@ export function ChatPanel({
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
     <ChatRoot key={key} backend={backend} theme={theme}>
-      <Downloads backend={backend}>
-        <Panel backend={backend} sessionKey={sessionKey} slots={slots} enterToSend={enterToSend} />
-      </Downloads>
+      <MediaBaseContext.Provider value={baseUrl.replace(/\/+$/, '')}>
+        <Downloads backend={backend}>
+          <Panel
+            backend={backend}
+            sessionKey={sessionKey}
+            slots={slots}
+            enterToSend={enterToSend}
+          />
+        </Downloads>
+      </MediaBaseContext.Provider>
     </ChatRoot>
   );
 }

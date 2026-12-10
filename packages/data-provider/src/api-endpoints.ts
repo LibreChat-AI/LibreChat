@@ -492,6 +492,16 @@ export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
+/** Resolve only server-authored, backend-relative code output download routes. */
+export function codeOutputDownload(target: string, base: string): string | undefined {
+  const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
+  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
+  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+    return undefined;
+  }
+  return `${base}${path}`;
+}
+
 export const fileDownload = (userId: string, fileId: string, base = BASE_URL) =>
   `${base}/api/files/download/${encodeURIComponent(userId)}/${encodeURIComponent(fileId)}`;
 /* Deferred-preview lifecycle endpoint. Returns

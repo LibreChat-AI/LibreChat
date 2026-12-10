@@ -31,20 +31,26 @@ export function Downloads({
         if (!signal || signal.aborted) return;
         const name = getDownloadFilename(target.filename, target.fileId, target.source);
         setFailed(false);
-        if (target.user && target.fileId && backend.downloadFile) {
-          void backend.downloadFile(target.user, target.fileId, signal).then(
-            (blob) => {
-              if (!signal.aborted) triggerDownload(URL.createObjectURL(blob), name);
-            },
-            () => {
-              if (!signal.aborted) setFailed(true);
-            },
-          );
-        } else if (isHttpDownloadTarget(target.href)) {
+        if (isHttpDownloadTarget(target.href) && !(target.user && target.fileId)) {
           triggerDownload(target.href, name);
-        } else {
-          setFailed(true);
+          return;
         }
+        const download =
+          target.user && target.fileId
+            ? backend.downloadFile?.(target.user, target.fileId, signal)
+            : backend.downloadCodeOutput?.(target.href, signal);
+        if (!download) {
+          setFailed(true);
+          return;
+        }
+        void download.then(
+          (blob) => {
+            if (!signal.aborted) triggerDownload(URL.createObjectURL(blob), name);
+          },
+          () => {
+            if (!signal.aborted) setFailed(true);
+          },
+        );
       },
     }),
     [backend, parent],
