@@ -319,6 +319,13 @@ it.each([
   '/app/api/auth/sharepoint-download',
   '/oauth/openid/callback',
   '/oauth/saml/callback',
+  '/api/user',
+  '/api/user/',
+  '/api/user//',
+  '/API/USER//',
+  '/app/api/user',
+  '/app/api/user//',
+  '/API/User',
   '/api/user/verify',
   '/api/user/verify/resend',
   '/api/user/email/change',
@@ -421,7 +428,6 @@ it.each([
   '/api/agents/chat',
   '/api/agents/chat/stream/chat-123',
   '/api/messages',
-  '/api/user',
   '/api/user/preferences',
   '/api/user/settings/favorites',
   '/api/mcp/tools',
@@ -451,6 +457,10 @@ it.each([
   '/api/authors',
   '/api/keys-export',
   '/api/user/pluginsettings',
+  '/api/users',
+  '/api/user//preferences',
+  '/api/user//settings/favorites',
+  '/api/user/settings//',
   '/api/mcp/servers-list',
   '/api/agents/actions-report',
   '/api/pull-requests/oauth-status',
@@ -502,3 +512,27 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
   ).toBe(false);
   expect(isCredentialRequest({})).toBe(false);
 });
+
+it.each(['/api/user', '/api/user/', '/api/user//', '/app/api/user'])(
+  'removes the current user profile from the response of %s',
+  (pathname) => {
+    const profile = JSON.stringify({
+      email: 'user@example.com',
+      name: 'Synthetic User',
+      username: 'synthetic-user',
+    });
+    const source = Object.freeze({
+      'http.url': `https://librechat.example${pathname}?fields=all#top`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+      'http.response.body': profile,
+    });
+    expect(isCredentialRequest(source)).toBe(true);
+    expect(sanitizeSpanAttributes(source)).toEqual({
+      'http.url': `https://librechat.example${pathname}`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+    });
+    expect(source['http.response.body']).toBe(profile);
+  },
+);
