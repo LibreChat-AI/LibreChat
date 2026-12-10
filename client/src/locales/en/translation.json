@@ -1154,6 +1154,8 @@
   "com_error_retry_countdown": "You can send another message in {{0}}.",
   "com_error_share_limit": "Too many shared link requests. Wait a moment and try again.",
   "com_error_stateful_code_environment_not_allowed": "This deployment does not allow the persistent code environment this agent requested. Ask an administrator to enable it, or use an agent that runs code in a temporary environment.",
+  "com_error_session_run_budget_exhausted": "This session run reached its spend ceiling.",
+  "com_error_session_run_budget_unavailable": "Spend protection is unavailable for this session run.",
   "com_error_stream_expired": "The response stream has expired or already completed. Please try again.",
   "com_error_stt_limit": "You have reached the speech-to-text limit of {{0}} requests per {{1}}.",
   "com_error_subscription_run_refused": "This run was not carried out. Its event subscription was turned off or changed, can no longer use what it needs, or the run had already ended. Check the subscription in the agent's Events section.",

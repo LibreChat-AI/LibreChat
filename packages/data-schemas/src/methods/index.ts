@@ -1,7 +1,8 @@
 import type { FixedScheduleWrites } from './fixedSchedule';
-
+import type { RunBudgetMethods } from './runBudget';
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
 import { createPlaygroundMethods } from './playground';
+import { createRunBudgetMethods } from './runBudget';
 import { settleWrites } from '~/utils/writes';
 export type {
   PermissionPrincipalStorage,
@@ -354,6 +355,7 @@ export type AllMethods = {
   TokenListMethods &
   RefreshTokenBridgeMethods &
   OpenIDRefreshFlightMethods &
+  RunBudgetMethods &
   ResourceLockMethods &
   PasskeyMethods &
   RoleMethods &
@@ -623,6 +625,7 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createRunBudgetMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
     withRoleRecovery,

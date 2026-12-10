@@ -227,6 +227,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'server.readiness.checks.oidc': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
+  'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2480,6 +2481,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Opt in to owner-approved delivery between saved agent chats. */
       sessionSend: z.boolean().optional().default(false),
       sessionStart: z.boolean().optional().default(true),
+      /** Hard ceiling in billing credits for supported session recipient runs. Omitted means off. */
+      sessionRunBudget: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
       /** Operator budgets for enabled reads; omission preserves the built-in limits. */
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */
@@ -7078,6 +7081,8 @@ export enum ErrorTypes {
    * A manual compaction the graph could not attempt; `reason` says why
    */
   COMPACTION_SKIPPED = 'compaction_skipped',
+  SESSION_RUN_BUDGET_EXHAUSTED = 'session_run_budget_exhausted',
+  SESSION_RUN_BUDGET_UNAVAILABLE = 'session_run_budget_unavailable',
   /**
    * A manual compaction whose summarizer produced nothing; history is untouched
    */
