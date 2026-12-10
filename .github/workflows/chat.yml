@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           previous="$RUNNER_TEMP/previous-chat"
           mkdir "$previous"
-          npm pack @librechat/chat@next --ignore-scripts --pack-destination "$previous"
+          (cd "$RUNNER_TEMP" && npm pack @librechat/chat@next --ignore-scripts --pack-destination "$previous")
           node e2e/packed-chat/run.mjs "$RUNNER_TEMP" "$previous"
       - if: steps.version.outputs.ready == 'true'
         name: Generate release notes
