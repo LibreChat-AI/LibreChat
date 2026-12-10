@@ -93,6 +93,7 @@ const slackRows = [
 ];
 
 let slackAccess: (agentId: string) => Promise<boolean> = async () => true;
+let credentialsGone = false;
 
 function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snapshotLimit = 10_000) {
   slackStorage = createChannelIdentityStorage(mongoose);
@@ -133,11 +134,14 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
     },
     applications: {
       read: async () => application,
-      credentials: async () => ({
-        ...application,
-        encryptedBotToken: 'sealed',
-        encryptedClientSecret: 'sealed',
-      }),
+      credentials: async () =>
+        credentialsGone
+          ? null
+          : {
+              ...application,
+              encryptedBotToken: 'sealed',
+              encryptedClientSecret: 'sealed',
+            },
     },
     readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
     canUse: (userId, agentId) => discordAccess(userId, agentId),
@@ -281,6 +285,23 @@ test('a disabled Discord deployment counts its live links as needing attention',
     totalCount: 6,
     status: 'attention',
   });
+});
+
+test('Discord links whose application credentials are gone need attention on both views', async () => {
+  credentialsGone = true;
+  try {
+    const { providers } = (await get('/links/summary').expect(200)).body;
+    expect(
+      providers.find(({ provider }: { provider: string }) => provider === 'discord'),
+    ).toMatchObject({
+      activeCount: 3,
+      attentionCount: 4,
+    });
+    const { items } = (await get('/links/discord?limit=50').expect(200)).body;
+    expect(items.filter(({ state }: { state: string }) => state === 'active')).toHaveLength(0);
+  } finally {
+    credentialsGone = false;
+  }
 });
 
 test('Discord pages resolve destination names only for the rows of each page', async () => {

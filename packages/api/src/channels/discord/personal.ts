@@ -157,6 +157,18 @@ export function createDiscordPersonalLinks(deps: {
       botToken,
     };
   }
+  /** Decrypted credentials per application, each loaded at most once per request. */
+  function loader() {
+    const applications = new Map<string, ReturnType<typeof credentials>>();
+    return (id: string) => {
+      let pending = applications.get(id);
+      if (!pending) {
+        pending = credentials(id);
+        applications.set(id, pending);
+      }
+      return pending;
+    };
+  }
   /**
    * The database half of the page's health rule, shared by the page, its recheck and the summary:
    * why a live row is unusable, or undefined when its server, binding and agent access hold.
@@ -213,15 +225,7 @@ export function createDiscordPersonalLinks(deps: {
     const provider = deps.provider(config);
     const reads = page(userId);
     const links = new Map<string, { row: Row; projection: Projection }>();
-    const applications = new Map<string, ReturnType<typeof credentials>>();
-    const load = (id: string) => {
-      let pending = applications.get(id);
-      if (!pending) {
-        pending = credentials(id);
-        applications.set(id, pending);
-      }
-      return pending;
-    };
+    const load = loader();
     // Bound provider fan-out per Settings request. Credentials are shared only within this read.
     await mapWithConcurrency(rows, config.personalLookupConcurrency, async (row) => {
       links.set(row.linkId, { row, projection: await project(row, provider, load, reads) });
@@ -261,9 +265,9 @@ export function createDiscordPersonalLinks(deps: {
   const links: ChannelLinkAdapter = {
     provider: 'discord',
     /**
-     * Stored counts, plus the live rows the page's own health rule rejects. Up to `cap` live rows
-     * are checked in pages of `limit`, each binding, guild and agent read once; rows past the cap
-     * are unchecked and count as needing attention.
+     * Stored counts, plus the live rows the page's own health rule rejects before it would ask
+     * Discord. Up to `cap` live rows are checked in pages of `limit`, each binding, guild, agent
+     * and application read once; rows past the cap are unchecked and count as needing attention.
      */
     async summary(principal, limit, cap) {
       const [config, counts] = await Promise.all([
@@ -271,6 +275,10 @@ export function createDiscordPersonalLinks(deps: {
         deps.consent.tally(principal.userId),
       ]);
       const reads = page(principal.userId);
+      const load = loader();
+      // Everything the page checks before asking Discord, including readable credentials.
+      const check = async (row: Row) =>
+        (await unusable(row, reads)) ?? ((await load(row.applicationId)) ? undefined : 'unknown');
       let seen = 0;
       let rejected = 0;
       let after: string | undefined;
@@ -283,9 +291,7 @@ export function createDiscordPersonalLinks(deps: {
         seen += rows.length;
         // A disabled deployment shows every live link as unavailable.
         const reasons = config.enabled
-          ? await mapWithConcurrency(rows, config.personalLookupConcurrency, (row) =>
-              unusable(row, reads),
-            )
+          ? await mapWithConcurrency(rows, config.personalLookupConcurrency, check)
           : rows.map(() => 'provider_disabled');
         rejected += reasons.filter(Boolean).length;
         if (!next) break;
