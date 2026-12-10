@@ -2455,7 +2455,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       subagentSelfNesting: z.boolean().optional().default(true),
       /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
       sessionReads: z.boolean().optional().default(false),
-      sessionSend: z.boolean().optional().default(true),
+      /** Opt in to owner-approved delivery between saved agent chats. */
+      sessionSend: z.boolean().optional().default(false),
       sessionStart: z.boolean().optional().default(true),
       /** Operator budgets for enabled reads; omission preserves the built-in limits. */
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),

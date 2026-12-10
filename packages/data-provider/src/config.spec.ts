@@ -4605,3 +4605,8 @@ describe('speech.stt.openai language and extraParams schema', () => {
     }
   });
 });
+
+it('requires an explicit opt-in for session sends', () => {
+  expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
+  expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
+});
