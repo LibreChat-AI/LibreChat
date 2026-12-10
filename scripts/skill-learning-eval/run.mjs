@@ -29,6 +29,11 @@ const models = arg('models', 'claude-sonnet-5-5,claude-haiku-5-5').split(',');
 const runs = Number(arg('runs', 3));
 const budget = Number(arg('budget', 9));
 const out = arg('out', 'skill-learning-eval-out');
+/** A budget that is not a positive number would never stop the run. */
+if (!(Number.isFinite(budget) && budget > 0) || !(Number.isInteger(runs) && runs > 0)) {
+  console.error('--budget must be a positive number of dollars and --runs a positive integer.');
+  process.exit(1);
+}
 assertPriced(models);
 
 if (process.argv.includes('--dry-run')) {
