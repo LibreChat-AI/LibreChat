@@ -63,9 +63,19 @@ describe('platform section provenance', () => {
       getConfigRevision(created),
     );
     expect(changed.platformSections?.endpoints).toMatch(/^2:/);
+    const priority = await methods.setConfigPriority(PrincipalType.ROLE, 'provenance', 20);
+    expect(priority?.config.platformSections?.endpoints).toMatch(/^3:/);
+    const inactive = await methods.toggleConfigActiveTracked(
+      PrincipalType.ROLE,
+      'provenance',
+      false,
+    );
+    expect(inactive?.config.platformSections?.endpoints).toMatch(/^4:/);
+    const active = await methods.toggleConfigActiveTracked(PrincipalType.ROLE, 'provenance', true);
+    expect(active?.config.platformSections?.endpoints).toMatch(/^5:/);
     await mongoose.models.Config.collection.updateOne(
       { principalId: principal.principalId },
-      { $set: { configVersion: 3 } },
+      { $set: { configVersion: 6 } },
     );
     expect((await store.read(principal))?.platformSections).toEqual({});
   });

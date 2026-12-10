@@ -395,7 +395,7 @@ export function getPlatformSectionFingerprint(
     }
     return value;
   };
-  const overrides = (state.overrides as Record<string, unknown>)[section];
+  const overrides: unknown = Object.getOwnPropertyDescriptor(state.overrides, section)?.value;
   const tombstones = state.tombstones
     .filter((path) => path === section || path.startsWith(`${section}.`))
     .sort();

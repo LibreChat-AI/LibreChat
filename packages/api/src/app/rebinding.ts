@@ -335,6 +335,33 @@ function setAt(root: unknown, segments: readonly (string | number)[], value: unk
   return { ...record, [segment]: setAt(record[segment], rest, value) };
 }
 
+/** Reconstruct a typed config at the top-level section boundary after a nested write. */
+function withSection(config: AppConfig, section: string, value: unknown): AppConfig {
+  const updated = asRecord(value);
+  if (section === 'endpoints') {
+    return { ...config, endpoints: { ...config.endpoints, ...asRecord(updated?.endpoints) } };
+  }
+  if (section === 'mcpConfig') {
+    return { ...config, mcpConfig: updated?.mcpConfig as AppConfig['mcpConfig'] };
+  }
+  if (section === 'summarization') {
+    return {
+      ...config,
+      summarization: { ...config.summarization, ...asRecord(updated?.summarization) },
+    };
+  }
+  if (section === 'webSearch') {
+    return { ...config, webSearch: { ...config.webSearch, ...asRecord(updated?.webSearch) } };
+  }
+  if (section === 'ocr') {
+    return { ...config, ocr: { ...config.ocr, ...asRecord(updated?.ocr) } };
+  }
+  if (section === 'speech') {
+    return { ...config, speech: { ...config.speech, ...asRecord(updated?.speech) } };
+  }
+  return config;
+}
+
 /** An inherited secret to drop: where it is in the merged config, and how a write names it. */
 interface Drop {
   at: readonly (string | number)[];
@@ -1155,11 +1182,18 @@ function stripNewUserValues(
   step: ConfigMergeStep,
   onRebinding: ((rebinding: SecretRebinding) => void) | undefined,
   trusted: ReadonlySet<string>,
-  baselines: { endpoints: ReadonlySet<string>; servers: ReadonlySet<string> },
+  baselines: {
+    endpoints: ReadonlyMap<string, JsonRecord[]>;
+    servers: ReadonlyMap<string, JsonRecord>;
+  },
 ): AppConfig {
-  let result: unknown = step.merged;
+  let result: AppConfig = step.merged;
   const strip = (location: readonly (string | number)[], segments: string[], value: unknown) => {
-    result = restoreAt(result, location.map(String), value);
+    result = withSection(
+      result,
+      String(location[0]),
+      restoreAt(result, location.map(String), value),
+    );
     const path =
       segments[0] === 'endpoints'
         ? `endpoints.custom[${JSON.stringify(segments[2])}].${segments.slice(3).join('.')}`
@@ -1230,7 +1264,7 @@ function stripNewUserValues(
       }
     }
   }
-  return result as AppConfig;
+  return result;
 }
 
 /** Copies `root` along `location` and sets `value` there, or removes the key when `undefined`. */
@@ -1296,7 +1330,10 @@ interface UserValueRestore {
  * below's. A user's key is stored under the endpoint's name, so the layer could otherwise collect
  * every key users entered for the destination it inherited, which no one can enter again for it.
  */
-function restoreUserEndpoints(step: ConfigMergeStep): {
+function restoreUserEndpoints(
+  step: ConfigMergeStep,
+  baselines: ReadonlyMap<string, JsonRecord[]>,
+): {
   merged: AppConfig;
   restores: UserValueRestore[];
 } {
@@ -1307,10 +1344,12 @@ function restoreUserEndpoints(step: ConfigMergeStep): {
   }
   let entries: unknown[] | undefined;
   const restores: UserValueRestore[] = [];
-  for (const { index, entry, name, below: belowEntry } of pairCustomEndpoints(merged, below)) {
-    const baseEntry = groupByIdentity(getAt(step.base, CUSTOM_ENDPOINTS)).get(
-      getEndpointIdentity(name),
-    )?.[0];
+  const base = groupByIdentity(getAt(step.base, CUSTOM_ENDPOINTS));
+  for (const { index, entry, name, identity, occurrence, below: belowEntry } of pairCustomEndpoints(
+    merged,
+    below,
+  )) {
+    const baseEntry = baselines.get(identity)?.[occurrence] ?? base.get(identity)?.[occurrence];
     const reference = baseEntry && endpointSendsUserValues(entry) ? baseEntry : belowEntry;
     if (
       reference == null ||
@@ -1342,7 +1381,10 @@ function restoreUserEndpoints(step: ConfigMergeStep): {
   if (entries == null) {
     return { merged: step.merged, restores };
   }
-  return { merged: setAt(step.merged, CUSTOM_ENDPOINTS, entries) as AppConfig, restores };
+  return {
+    merged: withSection(step.merged, 'endpoints', setAt(step.merged, CUSTOM_ENDPOINTS, entries)),
+    restores,
+  };
 }
 
 /** The settings of an MCP server that decide where it connects, set back together. */
@@ -1361,18 +1403,19 @@ function serverMoved(below: JsonRecord, merged: JsonRecord): boolean {
 function restoreUserServers(
   step: ConfigMergeStep,
   config: AppConfig,
+  baselines: ReadonlyMap<string, JsonRecord>,
 ): { merged: AppConfig; restores: UserValueRestore[] } {
   const merged = asRecord(getAt(config, ['mcpConfig']));
   const below = asRecord(getAt(step.below, ['mcpConfig']));
   if (merged == null || below == null || merged === below) {
     return { merged: config, restores: [] };
   }
-  let result: unknown = config;
+  let result: AppConfig = config;
   const restores: UserValueRestore[] = [];
   for (const [name, value] of Object.entries(merged)) {
     const server = asRecord(value);
     const belowServer = asRecord(below[name]);
-    const baseServer = asRecord(getAt(step.base, ['mcpConfig', name]));
+    const baseServer = baselines.get(name) ?? asRecord(getAt(step.base, ['mcpConfig', name]));
     const reference =
       baseServer && server != null && serverSendsUserValues(server) ? baseServer : belowServer;
     if (
@@ -1390,13 +1433,13 @@ function restoreUserServers(
     for (const key of keys) {
       restored = restoreAt(restored, [key], reference[key]);
     }
-    result = setAt(result, ['mcpConfig', name], restored);
+    result = withSection(result, 'mcpConfig', setAt(result, ['mcpConfig', name], restored));
     for (const key of keys) {
       const segments = [...MCP_SERVERS_REPORT_PATH, name, key];
       restores.push({ segments, path: segments.join('.') });
     }
   }
-  return { merged: result as AppConfig, restores };
+  return { merged: result, restores };
 }
 
 /** Where a bound secret sits in a config or override document. */
@@ -1578,7 +1621,10 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
 export function createSecretRebindingGuard(
   onRebinding?: (rebinding: SecretRebinding) => void,
 ): (step: ConfigMergeStep) => AppConfig {
-  const baselines = { endpoints: new Set<string>(), servers: new Set<string>() };
+  const baselines = {
+    endpoints: new Map<string, JsonRecord[]>(),
+    servers: new Map<string, JsonRecord>(),
+  };
   return (layerStep) => {
     const layer = layerStep.layer;
     const trusted = new Set(
@@ -1599,10 +1645,10 @@ export function createSecretRebindingGuard(
     );
     const endpoints = trusted.has('endpoints')
       ? { merged: layerStep.merged, restores: [] }
-      : restoreUserEndpoints(layerStep);
+      : restoreUserEndpoints(layerStep, baselines.endpoints);
     const servers = trusted.has('mcpServers')
       ? { merged: endpoints.merged, restores: [] }
-      : restoreUserServers(layerStep, endpoints.merged);
+      : restoreUserServers(layerStep, endpoints.merged, baselines.servers);
     const step =
       servers.merged === layerStep.merged ? layerStep : { ...layerStep, merged: servers.merged };
     const userRestores = [...endpoints.restores, ...servers.restores];
@@ -1615,12 +1661,12 @@ export function createSecretRebindingGuard(
       ...findScalarDrops(step),
       ...findCustomEndpointDrops(step),
       ...RECORD_BINDINGS.flatMap((binding) => findRecordDrops(step, binding)),
-    ].filter(({ segments }) => !trusted.has(segments[0]));
-    const restores = findDestinationRestores(step).filter(({ path }) => !trusted.has(path[0]));
+    ];
+    const restores = findDestinationRestores(step);
     const webSearchRestores = trusted.has('webSearch') ? [] : findWebSearchRestores(step);
-    let result: unknown = step.merged;
+    let result: AppConfig = step.merged;
     for (const { at, segments, path, binding } of drops) {
-      result = setAt(result, at, '');
+      result = withSection(result, String(at[0]), setAt(result, at, ''));
       onRebinding?.({
         layer: step.layer,
         kind: 'secret',
@@ -1630,7 +1676,7 @@ export function createSecretRebindingGuard(
       });
     }
     if (webSearchRestores.length > 0) {
-      result = withWebSearchRestores(result, webSearchRestores);
+      result = withSection(result, 'webSearch', withWebSearchRestores(result, webSearchRestores));
       for (const { url } of webSearchRestores) {
         const segments = ['webSearch', url];
         onRebinding?.({
@@ -1642,7 +1688,7 @@ export function createSecretRebindingGuard(
       }
     }
     for (const { path, record, keys, droppedSecret } of restores) {
-      result = setAt(result, path, record);
+      result = withSection(result, path[0], setAt(result, path, record));
       const changes = [
         ...(droppedSecret != null ? [{ kind: 'secret' as const, key: droppedSecret }] : []),
         ...keys.map((key) => ({ kind: 'destination' as const, key })),
@@ -1652,20 +1698,18 @@ export function createSecretRebindingGuard(
         onRebinding?.({ layer: step.layer, kind, segments, path: segments.join('.') });
       }
     }
-    const merged = stripNewUserValues(
-      { ...step, merged: result as AppConfig },
-      onRebinding,
-      trusted,
-      baselines,
-    );
+    const merged = stripNewUserValues({ ...step, merged: result }, onRebinding, trusted, baselines);
     if (trusted.has('endpoints')) {
-      for (const name of groupByIdentity(getAt(merged, CUSTOM_ENDPOINTS)).keys()) {
-        baselines.endpoints.add(name);
+      for (const [name, entries] of groupByIdentity(getAt(merged, CUSTOM_ENDPOINTS))) {
+        baselines.endpoints.set(name, entries);
       }
     }
     if (trusted.has('mcpServers')) {
-      for (const name of Object.keys(asRecord(getAt(merged, ['mcpConfig'])) ?? {})) {
-        baselines.servers.add(name);
+      for (const [name, value] of Object.entries(asRecord(getAt(merged, ['mcpConfig'])) ?? {})) {
+        const entry = asRecord(value);
+        if (entry != null) {
+          baselines.servers.set(name, entry);
+        }
       }
     }
     return merged;

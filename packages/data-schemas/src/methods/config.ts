@@ -26,6 +26,7 @@ import {
   createConfigOperations,
   getConfigRevision,
   parseConfigRevision,
+  getPlatformSectionFingerprint,
   verifiedPlatformSections,
   isConfigRevisionConflict,
 } from '~/app/store';
@@ -312,22 +313,40 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
       expected === ABSENT_CONFIG_REVISION
         ? 1
         : (parseConfigRevision(expected)?.configVersion ?? 0) + 1;
+    const filter =
+      expected === ABSENT_CONFIG_REVISION
+        ? null
+        : revisionFilter(principal, expected, 'configStore.write');
+    if (expected !== ABSENT_CONFIG_REVISION && !filter) {
+      throw new ConfigRevisionConflictError();
+    }
+    const sections = verifiedPlatformSections(
+      { ...draft, configVersion: version },
+      draft.platformSections,
+    );
+    if (filter) {
+      const current = await read(principal);
+      const previous = current && verifiedPlatformSections(current, current.platformSections);
+      for (const section of Object.keys(previous ?? {})) {
+        if (sections[section]) continue;
+        const fingerprint = getPlatformSectionFingerprint(section, draft);
+        if (current && getPlatformSectionFingerprint(section, current) === fingerprint) {
+          sections[section] = `${version}:${fingerprint}`;
+        }
+      }
+    }
     const fields = (keys: StoredKeys): Record<string, unknown> => ({
       principalModel: draft.principalModel,
       priority: draft.priority,
       overrides: keys.overrides,
       tombstones: [...draft.tombstones],
       isActive: draft.isActive,
-      platformSections: verifiedPlatformSections(
-        { ...draft, configVersion: version },
-        draft.platformSections,
-      ),
+      platformSections: sections,
       ...(keys.encoded ? { keyEncoding: CONFIG_KEY_ENCODING_VERSION } : {}),
     });
     if (expected === ABSENT_CONFIG_REVISION) {
       return storeKeys(draft.overrides ?? {}, (keys) => create(principal, fields(keys)));
     }
-    const filter = revisionFilter(principal, expected, 'configStore.write');
     if (!filter) {
       throw new ConfigRevisionConflictError();
     }
