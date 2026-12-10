@@ -17,6 +17,7 @@ export {
   withGenerationWrites,
   captureGenerationWrites,
   bindGenerationWrites,
+  getGenerationWrites,
 } from './methods/generationFence';
 export type { GenerationFenceStorage, GenerationTarget } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';

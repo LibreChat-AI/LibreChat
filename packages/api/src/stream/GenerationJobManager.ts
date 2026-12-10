@@ -81,9 +81,13 @@ import {
   setGenerationJobsInFlight,
   recordGenerationJob,
 } from '~/app/metrics';
+import {
+  bindWorkspaceDispatchLease,
+  generationWriteEpoch,
+  monitorProviderLease,
+} from './internal/providerLease';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
-import { generationWriteEpoch, monitorProviderLease } from './internal/providerLease';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
@@ -1079,6 +1083,7 @@ class GenerationJobManagerClass {
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
       stopLease?: () => void;
+      canDispatchWorkspace?: () => boolean;
     }
   >();
 
@@ -9365,7 +9370,12 @@ class GenerationJobManagerClass {
       recovery,
       lease,
     );
-    if (started) bindGenerationWrites(scope, writeEpoch);
+    if (started) {
+      bindGenerationWrites(scope, writeEpoch);
+      const key = this.providerExecutionKey(streamId, createdAt, provider);
+      const canDispatch = this.openProviderExecutions.get(key)?.canDispatchWorkspace;
+      bindWorkspaceDispatchLease(canDispatch ?? (() => false));
+    }
     return started;
   }
 
@@ -9436,7 +9446,7 @@ class GenerationJobManagerClass {
         );
         if (started) {
           const controller = runtime.abortController;
-          entry.stopLease = monitorProviderLease({
+          const monitor = monitorProviderLease({
             ...lease,
             startedAt: sentAt,
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
@@ -9454,6 +9464,8 @@ class GenerationJobManagerClass {
               }
             },
           });
+          entry.stopLease = monitor.stop;
+          entry.canDispatchWorkspace = monitor.canDispatch;
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||
