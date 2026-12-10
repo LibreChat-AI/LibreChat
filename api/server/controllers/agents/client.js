@@ -95,10 +95,9 @@ const {
   waitsUnattended,
   showsApprovalCard,
   sessionSendApprovalAsks,
-  sessionRunBudgetPolicy,
-  prepareSessionSpend,
-  sessionBudgetPublisher,
-  sessionBudgetFailure,
+  prepareSessionRunSpend,
+  runSessionAssistantSideEffect,
+  handleSessionRunFailure,
   resolveAgentBuilderRunApproval,
   resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
@@ -212,7 +211,6 @@ const {
   createInitialModelBoundAdmissionCallback,
   hasModelBoundContentProtection,
   allowsAssistantSideEffects,
-  runAssistantSideEffect,
   isInteractiveAssistantRequest,
   assertResumeRuntimeContentAllowed,
   collectReachableAgents,
@@ -4475,36 +4473,24 @@ class AgentClient extends BaseClient {
       const runGrant = grantExecution(getMCPRequestContext(this.options.req));
       const streamId = this.options.req?._resumableStreamId;
       const steering = this.buildSteerWiring(streamId);
-      const sessionSpend = prepareSessionSpend(
-        sessionRunBudgetPolicy(this.options.req, agentsEConfig?.sessionRunBudget, {
-          user: this.options.req?.user?.id,
-          tenant: this.options.req?.user?.tenantId,
-          stream: streamId,
-          createdAt: this.jobCreatedAt,
-          existing: this.options.req?.resolvedConversation != null,
-        }),
-        topLevelAgents,
-        Boolean(
-          this.options.sessionReads ||
-            this.options.sessionSend ||
-            this.options.sessionStart ||
-            this.options.watch ||
-            this.options.subagentTasks ||
-            this.eventActorInvocationId ||
-            this.isCompactionTurn() ||
-            getPluginHookSource()?.hasHooks() ||
-            isEnabled(process.env.OPENAI_MODERATION) ||
-            runGrant,
-        ),
+      const sessionSpend = prepareSessionRunSpend({
+        req: this.options.req,
+        units: agentsEConfig?.sessionRunBudget,
+        agents: topLevelAgents,
+        stream: streamId,
+        createdAt: this.jobCreatedAt,
+        execution: this.providerExecutionId,
+        protocol: this.generationProtocolVersion,
+        steering,
+        options: this.options,
+        actor: this.eventActorInvocationId,
+        isCompaction: () => this.isCompactionTurn(),
+        hooks: getPluginHookSource(),
+        moderation: process.env.OPENAI_MODERATION,
+        grant: runGrant,
         db,
-        sessionBudgetPublisher(
-          GenerationJobManager,
-          streamId,
-          this.jobCreatedAt,
-          this.providerExecutionId,
-          Boolean(steering?.terminalHook && this.generationProtocolVersion === 2),
-        ),
-      );
+        jobs: GenerationJobManager,
+      });
       const attachedCodeEnvironmentAgentIds =
         collectAttachedCodeEnvironmentAgentIds(topLevelAgents);
       const attachedCodeEnvironmentSettings =
@@ -4893,8 +4879,10 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (!sessionSpend && this.processMemory && !isCompactionTurn) {
-          memoryPromise = runAssistantSideEffect(appConfig, () => this.runMemory(memoryMessages));
+        if (this.processMemory && !isCompactionTurn) {
+          memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
+            this.runMemory(memoryMessages),
+          );
         }
 
         const { calibrationRatio, fadingTier, fadingTiers } = resolveRunSeeds(this);
@@ -4955,13 +4943,11 @@ class AgentClient extends BaseClient {
         }
 
         const { activityLabel, activityPhase, reasoningLabel } =
-          (!sessionSpend &&
-            runAssistantSideEffect(appConfig, () => ({
-              activityLabel: this.buildActivityLabelWiring(streamId, abortController.signal),
-              activityPhase: this.buildActivityPhaseWiring(streamId, abortController.signal),
-              reasoningLabel: this.buildReasoningLabelWiring(streamId, abortController.signal),
-            }))) ||
-          {};
+          runSessionAssistantSideEffect(sessionSpend, appConfig, () => ({
+            activityLabel: this.buildActivityLabelWiring(streamId, abortController.signal),
+            activityPhase: this.buildActivityPhaseWiring(streamId, abortController.signal),
+            reasoningLabel: this.buildReasoningLabelWiring(streamId, abortController.signal),
+          })) ?? {};
         const offsetHandlers = createSteerIndexOffsetHandlers(
           this.options.eventHandlers,
           this.steerOffsetState,
@@ -5002,7 +4988,7 @@ class AgentClient extends BaseClient {
           // opts into the tool-approval wiring. Non-resumable callers (OpenAI-compat, Responses)
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
-          hitlCapable: !sessionSpend && pause.capable,
+          hitlCapable: pause.capable,
           approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
@@ -5226,7 +5212,6 @@ class AgentClient extends BaseClient {
         logger.warn(`[api/server/controllers/agents/client.js #sendCompletion] ${err.message}`);
         throw err;
       }
-      const budgetFailure = sessionBudgetFailure(err);
       if (isContentFilterError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #sendCompletion] Blocked by content policy',
@@ -5238,71 +5223,71 @@ class AgentClient extends BaseClient {
         );
         throw err;
       }
-      if (budgetFailure) {
-        this.contentParts.push({ type: ContentTypes.ERROR, [ContentTypes.ERROR]: budgetFailure });
-      } else if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
-        logger.warn(
-          '[api/server/controllers/agents/client.js #sendCompletion] Attachment rejected',
-          {
-            conversationId: this.conversationId,
-            ...getSafeErrorMetadata(err),
-          },
-        );
-        BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel();
-        this.options.attachments = [];
-        this.modelBoundCurrentFiles = [];
-        this.contentParts.push({
-          type: ContentTypes.ERROR,
-          [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
-        });
-      } else if (isAgentRunCancellation(err, abortController.signal)) {
-        logger.debug(
-          '[api/server/controllers/agents/client.js #sendCompletion] Operation aborted by user',
-          { conversationId: this.conversationId, ...getSafeErrorMetadata(err) },
-        );
-      } else if (isStepLimitError(err)) {
-        /**
-         * The graph ran out of supersteps. Everything already streamed is real work,
-         * so this terminates the turn as incomplete rather than failed: no ERROR part,
-         * and `request.js` persists the row `unfinished` with the tool-call-limit
-         * finish reason so the UI can offer to continue. Mirrors the abort contract:
-         * a turn that stopped early is not a turn that broke.
-         */
-        this.stepLimitReached = true;
-        logger.warn(
-          '[api/server/controllers/agents/client.js #sendCompletion] Tool call limit reached; ending the turn as incomplete',
-          {
-            conversationId: this.conversationId,
-            recursionLimit: resolveRecursionLimit(
-              this.options.req.config?.endpoints?.[EModelEndpoint.agents],
-              this.options.agent,
-            ),
-          },
-        );
-      } else {
-        terminalRunError.log(err, abortController.signal);
-        const protection = settleAssistantPrefix(run, err, this.metadata);
-        this.metadata = protection.fields;
-        const videoError = resolveGoogleVideoError({
-          error: err,
-          provider: this.options.agent?.provider,
-          hasYouTubeVideo: this.injectedYouTubeVideo,
-        });
-        this.contentParts.push({
-          type: ContentTypes.ERROR,
-          [ContentTypes.ERROR]:
-            protection.notice ??
-            assistantFailureNotice(appConfig) ??
-            videoError ??
-            terminalRunError.getUserFacingError(err, () =>
-              getUserFacingRequestError(
-                'An error occurred while processing the request',
-                err,
-                this.options.req.config,
+      handleSessionRunFailure(this.contentParts, err, () => {
+        if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
+          logger.warn(
+            '[api/server/controllers/agents/client.js #sendCompletion] Attachment rejected',
+            {
+              conversationId: this.conversationId,
+              ...getSafeErrorMetadata(err),
+            },
+          );
+          BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel();
+          this.options.attachments = [];
+          this.modelBoundCurrentFiles = [];
+          this.contentParts.push({
+            type: ContentTypes.ERROR,
+            [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
+          });
+        } else if (isAgentRunCancellation(err, abortController.signal)) {
+          logger.debug(
+            '[api/server/controllers/agents/client.js #sendCompletion] Operation aborted by user',
+            { conversationId: this.conversationId, ...getSafeErrorMetadata(err) },
+          );
+        } else if (isStepLimitError(err)) {
+          /**
+           * The graph ran out of supersteps. Everything already streamed is real work,
+           * so this terminates the turn as incomplete rather than failed: no ERROR part,
+           * and `request.js` persists the row `unfinished` with the tool-call-limit
+           * finish reason so the UI can offer to continue. Mirrors the abort contract:
+           * a turn that stopped early is not a turn that broke.
+           */
+          this.stepLimitReached = true;
+          logger.warn(
+            '[api/server/controllers/agents/client.js #sendCompletion] Tool call limit reached; ending the turn as incomplete',
+            {
+              conversationId: this.conversationId,
+              recursionLimit: resolveRecursionLimit(
+                this.options.req.config?.endpoints?.[EModelEndpoint.agents],
+                this.options.agent,
               ),
-            ),
-        });
-      }
+            },
+          );
+        } else {
+          terminalRunError.log(err, abortController.signal);
+          const protection = settleAssistantPrefix(run, err, this.metadata);
+          this.metadata = protection.fields;
+          const videoError = resolveGoogleVideoError({
+            error: err,
+            provider: this.options.agent?.provider,
+            hasYouTubeVideo: this.injectedYouTubeVideo,
+          });
+          this.contentParts.push({
+            type: ContentTypes.ERROR,
+            [ContentTypes.ERROR]:
+              protection.notice ??
+              assistantFailureNotice(appConfig) ??
+              videoError ??
+              terminalRunError.getUserFacingError(err, () =>
+                getUserFacingRequestError(
+                  'An error occurred while processing the request',
+                  err,
+                  this.options.req.config,
+                ),
+              ),
+          });
+        }
+      });
     } finally {
       settlePrivateTextCompletion(
         this.options.req,

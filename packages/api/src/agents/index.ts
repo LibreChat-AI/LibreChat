@@ -168,3 +168,4 @@ export * from './sessions/send';
 export * from './sessions/start';
 
 export * from './sessions/budget';
+export * from './sessions/spend';
