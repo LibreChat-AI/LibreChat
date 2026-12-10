@@ -5,6 +5,7 @@
 //     -> packages/api/src/agents/tools.ts (SKILL_EDIT_FILE_DESCRIPTION and its siblings)
 //   edit_file success text ("Updated skills/<name>/SKILL.md (<n> chars)." plus diff) and the
 //     frontmatter name check -> packages/api/src/agents/handlers.ts (skill edit handler)
+import yaml from 'js-yaml';
 import { applyTextEdits, limits, normalizeEditArgs } from './production.mjs';
 
 export const PREFIX = 'skills/';
@@ -216,11 +217,20 @@ export function edit(state, input) {
   } catch (error) {
     return { err: error.message };
   }
+  /** Like writeSkillMd's normalizeSkillMdContent: the frontmatter is YAML, a missing name is
+   *  filled in by the handler, and only a different name is refused. (Production also re-dumps
+   *  the YAML; the eval keeps the model's text.) */
   const fm = front(cur);
-  if (fm == null)
-    return { err: 'SKILL.md must include YAML frontmatter with "name" and "description".' };
-  const name = fm.match(/^name:\s*(.+)$/m)?.[1]?.trim();
-  if (name !== state.name) {
+  let meta = {};
+  if (fm != null) {
+    try {
+      meta = yaml.load(fm) ?? {};
+    } catch (error) {
+      return { err: `Invalid SKILL.md frontmatter: ${error.message}` };
+    }
+  }
+  const name = typeof meta.name === 'string' ? meta.name : undefined;
+  if (name != null && name !== state.name) {
     return {
       err: `SKILL.md frontmatter name "${name}" must match path skill name "${state.name}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`,
     };
