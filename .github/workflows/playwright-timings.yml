@@ -10,9 +10,10 @@ name: Playwright Shard Timings
 #
 # On each push to dev this rebuilds the timings from the three most recent green runs of that
 # workflow on dev, with the `record` command e2e/README.md documents for doing it by hand, and
-# publishes them as an `e2e-shard-timings` artifact. The `Shard timings` job of a later
-# Playwright run, on any ref, downloads the newest one and hands it to every shard. A cache
-# entry keyed by the newest source run only marks that run as already published.
+# publishes them as an `e2e-shard-timings` artifact. Every shard of a later Playwright run, on
+# any ref, downloads the newest one created ten minutes or more before its run, so all of them
+# plan from the same copy. A cache entry keyed by the newest source run only marks that run as
+# already published.
 #
 # A push records the runs that finished before it, not its own: the suite it starts ends about
 # 18 minutes later, and the next push picks that run up. Only green push runs on dev count.

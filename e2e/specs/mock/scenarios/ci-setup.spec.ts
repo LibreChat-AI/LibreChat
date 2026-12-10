@@ -258,7 +258,10 @@ test.describe('the shared installed dependency tree', () => {
 
         const install = steps.find((step) => step.run?.trim() === 'npm ci');
         expect(install, `${where} installs with npm ci`).toBeDefined();
-        expect(install?.if, where).toBe(`steps.${restore.id}.outputs.cache-hit != 'true'`);
+        // It installs exactly when the restore ran and missed. A job that skips its work under
+        // a condition (a tooling lane with nothing to check) puts that same condition on both.
+        const guard = restore.if ? `${restore.if} && ` : '';
+        expect(install?.if, where).toBe(`${guard}steps.${restore.id}.outputs.cache-hit != 'true'`);
 
         if (restore.uses?.startsWith('actions/cache/restore@')) {
           const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));

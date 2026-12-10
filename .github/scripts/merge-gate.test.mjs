@@ -65,8 +65,11 @@ function simulate(workflow, github, { outputs = {}, forced = {}, inputs = {}, va
   return jobs;
 }
 
-/** Whether a workflow's gate lets the simulated run through. A skipped check counts as passed. */
-function gatePasses(suite, jobs) {
+/**
+ * Whether a workflow's gate lets the simulated run through. A skipped check counts as passed.
+ * `github` is the event the run was simulated for, which a gate condition may read.
+ */
+function gatePasses(suite, jobs, github = {}) {
   const [id, gate] = gateOf(suite);
   if (jobs[id].result !== 'success') return jobs[id].result === 'skipped';
   const needs = Object.fromEntries(
@@ -75,7 +78,7 @@ function gatePasses(suite, jobs) {
   const functions = statusOf(needs);
   const step = gate.steps.at(-1);
   if (step.run === 'exit 1') {
-    return !condition(step.if, { needs }, functions);
+    return !condition(step.if, { needs, github }, functions);
   }
   assert.equal(step.run, 'node .github/scripts/merge-gate.mjs verify');
   assert.equal(step.env.NEEDS, '${{ toJSON(needs) }}');
@@ -118,6 +121,10 @@ const mergeGroup = (
   },
 });
 const SELECT = 'codegraph_select';
+/** Playwright's nightly coverage lookup, which runs on the schedule alone. */
+const NIGHTLY = 'coverage';
+/** Jobs a gate accepts as skipped by design: the selector, and the schedule-only lookup. */
+const OPTIONAL = new Set([SELECT, NIGHTLY]);
 const ran = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'success');
 const skipped = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'skipped');
 
@@ -199,14 +206,18 @@ test('a required context is the name of exactly one gate job and of nothing else
   );
 });
 
-test('a merge group runs every job in full and only the codegraph selector is skipped', () => {
+test('a merge group runs every job in full and skips only the selector and the nightly lookup', () => {
   for (const suite of SUITES) {
     const workflow = workflows[suite.workflow];
     const jobs = simulate(workflow, mergeGroup(), {
       outputs: { [SELECT]: { api_run: 'false', client_run: 'false' } },
     });
-    assert.deepEqual(skipped(jobs), SELECT in workflow.jobs ? [SELECT] : [], suite.workflow);
-    assert.equal(gatePasses(suite, jobs), true, suite.workflow);
+    assert.deepEqual(
+      skipped(jobs),
+      [...OPTIONAL].filter((id) => id in workflow.jobs),
+      suite.workflow,
+    );
+    assert.equal(gatePasses(suite, jobs, mergeGroup()), true, suite.workflow);
   }
 });
 
@@ -214,13 +225,17 @@ test('a merge group gate fails when any job fails, is cancelled or is skipped', 
   for (const suite of SUITES) {
     const workflow = workflows[suite.workflow];
     const [gate] = gateOf(suite);
-    const required = Object.keys(workflow.jobs).filter((id) => id !== gate && id !== SELECT);
+    const required = Object.keys(workflow.jobs).filter((id) => id !== gate && !OPTIONAL.has(id));
     assert.ok(required.length > 0, suite.workflow);
     for (const id of required) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const jobs = simulate(workflow, mergeGroup(), { forced: { [id]: result } });
         jobs[id].result = result;
-        assert.equal(gatePasses(suite, jobs), false, `${suite.workflow} ${id} ${result}`);
+        assert.equal(
+          gatePasses(suite, jobs, mergeGroup()),
+          false,
+          `${suite.workflow} ${id} ${result}`,
+        );
       }
     }
   }
@@ -240,25 +255,34 @@ test('the Playwright merge group matrix is the pull request profile with no lane
     'e2e_tooling',
     'mcp_apps',
     'mcp_tool_list_changed',
-    'shard_timings',
-    'tooling_select',
   ]);
   /** Without a selector, a push to a pull request runs what opening it runs. */
   for (const action of ['opened', 'synchronize']) {
     const run = simulate(workflow, pullRequest(action));
     assert.deepEqual(run.e2e_shards.matrix, profile, action);
-    assert.deepEqual(skipped(run), [], action);
+    assert.deepEqual(skipped(run), [NIGHTLY], action);
   }
+  const opened = simulate(workflow, pullRequest('opened'));
   const nightly = simulate(workflow, { event_name: 'schedule', event: {} });
   assert.equal(nightly.e2e_shards.matrix.include.length, 46);
   /** A night whose head a push run already passed runs the Redis shards alone. */
   const covered = simulate(
     workflow,
     { event_name: 'schedule', event: {} },
-    { outputs: { shard_timings: { memory_covered: 'true' } } },
+    { outputs: { [NIGHTLY]: { memory_covered: 'true' } } },
   );
   assert.equal(covered.e2e_shards.matrix.include.length, 10);
   assert.ok(covered.e2e_shards.matrix.include.every((lane) => lane.stream_store === 'redis'));
+  const e2e = { workflow: 'playwright-mock.yml', context: 'e2e' };
+  const schedule = { event_name: 'schedule', event: {} };
+  assert.equal(gatePasses(e2e, covered, schedule), true);
+  /** On the schedule the lookup has to run: a skipped one is a fault there. */
+  covered[NIGHTLY].result = 'skipped';
+  assert.equal(gatePasses(e2e, covered, schedule), false);
+  /** The lookup is skipped on every other event, and the gate takes that as no failure. */
+  assert.equal(queued[NIGHTLY].result, 'skipped');
+  assert.equal(opened[NIGHTLY].result, 'skipped');
+  assert.equal(gatePasses(e2e, opened, pullRequest('opened')), true);
 });
 
 test('pull request runs keep their selection: full when opened, narrowed on synchronize', () => {
@@ -296,7 +320,7 @@ test('a failing job fails the pull request gate, which still runs to report it',
   for (const suite of SUITES) {
     const workflow = workflows[suite.workflow];
     const [gate] = gateOf(suite);
-    const first = Object.keys(workflow.jobs).find((id) => id !== gate && id !== SELECT);
+    const first = Object.keys(workflow.jobs).find((id) => id !== gate && !OPTIONAL.has(id));
     const jobs = simulate(workflow, pullRequest('opened'), { forced: { [first]: 'failure' } });
     assert.equal(jobs[gate].result, 'success', `${suite.workflow} gate must still run`);
     assert.equal(gatePasses(suite, jobs), false, suite.workflow);
