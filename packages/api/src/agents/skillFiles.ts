@@ -37,11 +37,11 @@ import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './cod
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
+import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { extractInvokedSkillsFromPayload } from './run';
-import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
 
