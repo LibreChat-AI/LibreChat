@@ -65,7 +65,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       # A `name` that matches no artifact fails the step. The comment must still update, and
       # comment.mts reports the missing file, so this step continues on error.
       - name: Download report findings

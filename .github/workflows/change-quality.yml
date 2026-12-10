@@ -91,7 +91,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - id: request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,7 +110,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: npm ci
       - name: Check reporter types
@@ -144,7 +144,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Fetch requested commits
         if: github.event_name == 'issue_comment'
         run: |
@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: npm ci
       - run: npm run build:data-provider && npm run build:data-schemas && npm run build:api
@@ -276,7 +276,7 @@ jobs:
           exit 1
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: |
             source/package-lock.json
@@ -353,7 +353,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       # One exact-name `pattern` per artifact: a pattern that matches nothing succeeds with no
       # download (an unselected or failed workspace, which the bundle marks unavailable), and a
       # single match is extracted straight into `path`, so each lands in its own directory.
@@ -428,7 +428,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/quality/comment.mts progress

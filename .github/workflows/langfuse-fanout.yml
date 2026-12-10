@@ -96,7 +96,7 @@ jobs:
       - name: Set up Node for the SDK wire fixture
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       - name: Prepare the installed SDK wire fixture
