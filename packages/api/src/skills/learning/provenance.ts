@@ -25,6 +25,14 @@ import { branches, noteSkillUsed, usedByRequest } from './state';
  * is checked separately), skill file writes, reads of skills the conversation used, and the
  * admin's `trustedTools`.
  */
+/** First segment of a relative path, which `read_file` resolves as a skill name. */
+function relativeRoot(path: unknown): string | undefined {
+  if (typeof path !== 'string' || path.startsWith('/')) {
+    return undefined;
+  }
+  return path.split('/')[0] || undefined;
+}
+
 export function isTrustedTool(
   req: ServerRequest,
   state: SkillLearningState,
@@ -40,12 +48,15 @@ export function isTrustedTool(
   if (name != null && WRITE_TOOL_SET.has(toolName)) {
     return true;
   }
-  if (name != null && toolName === Constants.READ_FILE) {
-    if (loaded?.has(name)) {
+  /** `read_file` also takes a bare `{skillName}/...` path; an absolute path is the sandbox. */
+  const read =
+    toolName === Constants.READ_FILE ? (name ?? relativeRoot(toolInput?.path)) : undefined;
+  if (read != null) {
+    if (loaded?.has(read)) {
       return true;
     }
     for (const used of usedByRequest.get(req)?.values() ?? []) {
-      if (used.name === name) {
+      if (used.name === read) {
         return true;
       }
     }

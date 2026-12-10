@@ -331,6 +331,11 @@ describe('automatic skill learning', () => {
                 type: 'tool_call',
                 tool_call: { name: 'read_file', args: '{"path":"skills/style/notes.md"}' },
               },
+              /** read_file also resolves a bare skill path. */
+              {
+                type: 'tool_call',
+                tool_call: { name: 'read_file', args: '{"path":"style/SKILL.md"}' },
+              },
             ],
           },
         ],

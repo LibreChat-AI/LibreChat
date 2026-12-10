@@ -254,7 +254,8 @@ function serializeRevisionSummary(
   row: SkillRevisionSummary,
   viewer?: string,
 ): TSkillRevisionSummary {
-  const own = row.userId == null || row.userId === viewer;
+  /** A row whose user was erased has no owner to show it to. */
+  const own = row.userId != null && row.userId === viewer;
   return {
     _id: row.id,
     skillId: row.skillId,
