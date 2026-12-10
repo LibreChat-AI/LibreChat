@@ -3,6 +3,9 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  validateSkillBody,
+  validateSkillFrontmatter,
+  validateSkillDescription,
   normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
@@ -3840,6 +3843,18 @@ async function writeSkillMd({
     }
   }
   if (reviewed && revisions && userId && suggested != null) {
+    /** The same limits `updateSkill` enforces, so a suggestion can always be approved as is. */
+    const invalid = [
+      ...validateSkillDescription(parsedContent.description),
+      ...validateSkillBody(content),
+      ...validateSkillFrontmatter(parsedContent.frontmatter),
+    ].filter((issue) => issue.severity !== 'warning');
+    if (invalid.length > 0) {
+      return errorResult(
+        tc,
+        `Invalid ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}: ${invalid.map((issue) => issue.message).join(' ')}`,
+      );
+    }
     if (!revisions.createSkillSuggestion) {
       return errorResult(tc, 'Skill history is not configured.');
     }

@@ -4001,6 +4001,16 @@ describe('createToolExecuteHandler', () => {
         expect(queued.status).toBe('success');
         expect(current.body).toContain('Prefer bullet lists.');
         expect(suggestions[1]).toMatchObject({ held: 'tainted', fromVersion: 2 });
+
+        /* A proposal approval could never apply is refused, so the model can correct it. */
+        expect(await review('call_oversized')).toEqual({});
+        const [oversized] = await edit(
+          'call_oversized',
+          'Prefer bullet lists.',
+          'x'.repeat(100_001),
+        );
+        expect(oversized.status).toBe('error');
+        expect(suggestions).toHaveLength(2);
       },
     );
 
