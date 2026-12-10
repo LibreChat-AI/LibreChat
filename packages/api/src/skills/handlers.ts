@@ -779,7 +779,18 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       res.status(401).json({ error: 'Authentication required' });
       return undefined;
     }
-    const skill = isValidObjectIdString(id) ? await getSkillById(id) : null;
+    /** The access middleware in front of these routes already loaded the skill. */
+    const loaded = (
+      req as ServerRequest & {
+        resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+      }
+    ).resourceAccess?.resourceInfo;
+    let skill: (ISkill & { _id: Types.ObjectId }) | null = null;
+    if (loaded != null && loaded._id?.toString() === id) {
+      skill = loaded;
+    } else if (isValidObjectIdString(id)) {
+      skill = await getSkillById(id);
+    }
     if (skill == null || !isSkillAuthor(skill, req.user)) {
       res.status(404).json({ error: 'Skill not found' });
       return undefined;
