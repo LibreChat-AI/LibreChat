@@ -87,6 +87,7 @@ describe('Learning', () => {
     mount();
     const select = screen.getByTestId('skill-learning');
     expect(select).toHaveTextContent('com_ui_off');
+    expect(select).toHaveAccessibleDescription('com_ui_skill_learning_off_summary');
     await clickDropdown(select);
     await clickDropdown(screen.getByRole('option', { name: 'com_ui_skill_learning_review' }));
     expect(mockUpdateSkill).toHaveBeenCalledWith({
@@ -95,6 +96,7 @@ describe('Learning', () => {
       payload: { learning: 'review' },
     });
     await waitFor(() => expect(select).toHaveTextContent('com_ui_skill_learning_review'));
+    expect(select).toHaveAccessibleDescription('com_ui_skill_learning_review_summary');
     await flushDropdownEffects();
   });
 
