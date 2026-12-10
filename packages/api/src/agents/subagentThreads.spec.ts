@@ -37,6 +37,11 @@ import type { SubagentTaskWakeupRegistration } from './subagentThreads';
 import type { IEventTransport } from '~/stream/interfaces/IJobStore';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import {
+  bindWorkspaceDispatchLease,
+  canDispatchWorkspaceRequest,
+  monitorProviderLease,
+} from '~/stream/internal/providerLease';
+import {
   buildSubagentThreadTaskConfig,
   createSubagentThreadTaskStore,
   SubagentThreadTaskStore,
@@ -46,7 +51,6 @@ import {
   cleanupMCPRequestContext,
   getMCPRequestSignal,
 } from '~/mcp/request';
-import { bindWorkspaceDispatchLease, monitorProviderLease } from '~/stream/internal/providerLease';
 import { controlFingerprint, SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
 import { snapshotActivity, snapshotActivitySummary } from './digest';
@@ -441,6 +445,68 @@ describe('SubagentThreadTaskStore', () => {
         owner.resolve(true);
         finish.resolve();
         lease.stop();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'allows nested workspace dispatch after parent settlement only on success (%s)',
+    async (success) => {
+      const userId = randomUUID();
+      const parentConversationId = randomUUID();
+      await saveParent(userId, parentConversationId);
+      const store = new SubagentThreadTaskStore(methods, { maxThreadDepth: 2 });
+      const { scopeId } = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+      const outer = Promise.withResolvers<SubagentTaskStartResult>();
+      const inner = Promise.withResolvers<SubagentTaskStartResult>();
+      const check = Promise.withResolvers<() => boolean>();
+      const finishOuter = Promise.withResolvers<void>();
+      const finishInner = Promise.withResolvers<void>();
+      const started = store.start(
+        taskRequest(scopeId, {
+          run: async (runtime) => {
+            const parentConversationId = requireThreadId(await outer.promise);
+            const nested = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+            inner.resolve(
+              store.start(
+                taskRequest(nested.scopeId, {
+                  parentRunId: runtime.taskId,
+                  run: async () => {
+                    const run = AsyncLocalStorage.snapshot();
+                    check.resolve(() => run(canDispatchWorkspaceRequest));
+                    await finishInner.promise;
+                    return { content: 'nested result' };
+                  },
+                }),
+              ),
+            );
+            await finishOuter.promise;
+            if (!success) throw new Error('Outer task failed');
+            return { content: 'outer result' };
+          },
+        }),
+      );
+      outer.resolve(started);
+      try {
+        const nested = await inner.promise;
+        const dispatch = await check.promise;
+        expect(dispatch()).toBe(true);
+        finishOuter.resolve();
+        await waitForSettled(store, scopeId, started);
+        expect(store.get(scopeId, requireAccepted(started).task.taskId)?.status).toBe(
+          success ? 'completed' : 'error',
+        );
+        expect(dispatch()).toBe(success);
+        finishInner.resolve();
+        const nestedScope = buildSubagentThreadTaskConfig(store, {
+          userId,
+          parentConversationId: requireThreadId(started),
+        }).scopeId;
+        await waitForSettled(store, nestedScope, nested);
+        expect(dispatch()).toBe(false);
+      } finally {
+        finishOuter.resolve();
+        finishInner.resolve();
       }
     },
   );

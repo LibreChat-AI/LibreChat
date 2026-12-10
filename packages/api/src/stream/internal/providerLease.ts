@@ -28,8 +28,8 @@ export function canDispatchWorkspaceRequest(): boolean {
 }
 
 /** Override only workspace dispatch; the child keeps its existing Mongo write context. */
-export function withDetachedWorkspaceDispatch<T>(canDispatch: () => boolean, run: () => T): T {
-  return detachedDispatch.run({ canDispatch, canDispatchDetached: canDispatch }, run);
+export function withDetachedWorkspaceDispatch<T>(lease: WorkspaceDispatchLease, run: () => T): T {
+  return detachedDispatch.run(lease, run);
 }
 
 /** The lease uses Redis time; its final deadline includes the self-abort grace. */
@@ -97,25 +97,26 @@ export function monitorProviderLease({
   // A stalled heartbeat never extends the proof, even when its timer is late.
   let confirmedUntil = startedAt + ttlMs;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
-  const ownsLease = () =>
-    (!signal.aborted || completed?.() === true) && performance.now() < confirmedUntil;
+  const canDrain = () => !signal.aborted || completed?.() === true;
+  const ownsLease = () => canDrain() && performance.now() < confirmedUntil;
   const canDispatch = () => !stopped && !signal.aborted && ownsLease();
   const stop = () => {
     stopped = true;
     clearTimeout(heartbeat);
+    if (drain?.confirmed === false) drain = undefined;
   };
   const beginDrain = () => {
-    if (stopped || !ownsLease()) {
-      stop();
-      return () => undefined;
-    }
+    if (stopped) return () => undefined;
+    stop();
+    if (!canDrain()) return () => undefined;
     // Stop parent submissions immediately. Children can detach only after a durable drain.
     const pending = { confirmed: false };
     drain = pending;
-    stop();
     return (marked: boolean) => {
-      if (marked && ownsLease()) pending.confirmed = true;
-      else if (drain === pending) drain = undefined;
+      if (drain !== pending) return;
+      // The exact Redis drain re-establishes ownership even after the local proof expires.
+      if (marked && canDrain()) pending.confirmed = true;
+      else drain = undefined;
     };
   };
   const schedule = (delay: number) => {

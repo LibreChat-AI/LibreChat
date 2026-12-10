@@ -1992,15 +1992,20 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   publish(activityEvent);
                 },
               };
+              let completed = false;
+              const ownsLease = () =>
+                this.activeThreads.get(lockKey) === lease &&
+                lease.shared != null &&
+                !lease.shared.lost &&
+                !lease.shared.released &&
+                Date.now() < lease.shared.expiresAt;
+              const canDetach = () =>
+                !runtime.signal.aborted && parent?.canDispatchDetached() !== false;
               const result = await withDetachedWorkspaceDispatch(
-                () =>
-                  !runtime.signal.aborted &&
-                  this.activeThreads.get(lockKey) === lease &&
-                  lease.shared != null &&
-                  !lease.shared.lost &&
-                  !lease.shared.released &&
-                  Date.now() < lease.shared.expiresAt &&
-                  parent?.canDispatchDetached() !== false,
+                {
+                  canDispatch: () => !lease.settling && ownsLease() && canDetach(),
+                  canDispatchDetached: () => (completed || ownsLease()) && canDetach(),
+                },
                 () =>
                   runWithDetachedSubagentUsage(detachedUsage, () =>
                     request.run(activityRuntime, preparedThread.initialMessages),
@@ -2034,6 +2039,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   content,
                 });
               });
+              completed = ownsLease();
               activityTerminal = 'completed';
               return result;
             } catch (error) {

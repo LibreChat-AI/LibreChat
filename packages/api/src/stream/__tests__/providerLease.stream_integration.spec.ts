@@ -493,6 +493,68 @@ test('a Redis outage longer than the lease keeps a live owner running when no su
   });
 });
 
+test.each(['exact', 'replaced', 'revoked'] as const)(
+  'a late drain allows detached dispatch only for the exact owner (%s)',
+  async (ownerState) => {
+    const stream = randomUUID();
+    const { manager, store } = await replica();
+    const successor = await replica(directUrl());
+    await withGenerationWrites(async () => {
+      const job = await manager.createJob(stream, owner, stream, options);
+      const provider = job.metadata.providerExecutionId!;
+      expect(
+        await manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, policy),
+      ).toBe(true);
+      const dispatch = getWorkspaceDispatchLease();
+      expect(dispatch?.canDispatchDetached()).toBe(true);
+      if (ownerState === 'revoked') {
+        const action = {
+          actionId: randomUUID(),
+          streamId: stream,
+          conversationId: stream,
+          createdAt: Date.now(),
+          payload: { type: 'ask_user_question' as const, question: { question: 'Continue?' } },
+        };
+        expect(
+          await manager.approvals.pause(stream, action, {
+            expectedCreatedAt: job.createdAt,
+            expectedProviderExecutionId: provider,
+          }),
+        ).toBe(true);
+      }
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const mark = store.markProviderExecutionDrained.bind(store);
+      jest.spyOn(store, 'markProviderExecutionDrained').mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await resume.promise;
+        return mark(...args);
+      });
+      const draining = manager.markProviderExecutionDrained(stream, job.createdAt, provider);
+      try {
+        await entered.promise;
+        await waitForLease(stream);
+        expect(dispatch?.canDispatch()).toBe(false);
+        expect(dispatch?.canDispatchDetached()).toBe(false);
+        if (ownerState === 'replaced') {
+          const replacement = await successor.manager.createJob(stream, owner, stream, options);
+          expect(replacement.createdAt).toBeGreaterThan(job.createdAt);
+        } else if (ownerState === 'revoked') {
+          expect(
+            await successor.store.revokeExpiredPausedLease(stream, job.createdAt, provider),
+          ).toBe(true);
+        }
+      } finally {
+        resume.resolve();
+      }
+      const exact = ownerState === 'exact';
+      await expect(draining).resolves.toBe(exact);
+      expect(dispatch?.canDispatch()).toBe(false);
+      expect(dispatch?.canDispatchDetached()).toBe(exact);
+    });
+  },
+);
+
 test('a child can dispatch after successful terminal cleanup and provider drain', async () => {
   const stream = randomUUID();
   const { manager } = await replica();
@@ -503,7 +565,8 @@ test('a child can dispatch after successful terminal cleanup and provider drain'
       await manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, policy),
     ).toBe(true);
     const dispatch = getWorkspaceDispatchLease();
-    expect(dispatch?.canDispatch()).toBe(true);
+    if (dispatch == null) throw new Error('Expected a fenced provider dispatch lease');
+    expect(dispatch.canDispatch()).toBe(true);
     expect(
       await manager.completeJob(stream, undefined, job.createdAt, {
         expectedProviderExecutionId: provider,
@@ -515,7 +578,10 @@ test('a child can dispatch after successful terminal cleanup and provider drain'
     expect(dispatch?.canDispatch()).toBe(false);
     await expect(
       withDetachedWorkspaceDispatch(
-        () => dispatch?.canDispatchDetached() === true,
+        {
+          canDispatch: dispatch.canDispatchDetached,
+          canDispatchDetached: dispatch.canDispatchDetached,
+        },
         () =>
           executeWorkspaceTool({
             baseURL: 'https://code.example.test',
