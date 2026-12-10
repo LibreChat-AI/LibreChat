@@ -11,10 +11,10 @@ import { SKILL_FILE_PREFIX } from '~/agents/skills';
 
 /** Tools that can write a skill when their path is under `skills/`. */
 export const WRITE_TOOLS: readonly string[] = [CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME];
-export const WRITE_TOOL_SET = new Set(WRITE_TOOLS);
+export const WRITE_TOOL_SET: ReadonlySet<string> = new Set(WRITE_TOOLS);
 const SKILL_MD = 'SKILL.md';
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const OBJECT_ID = /^[0-9a-f]{24}$/i;
+export const OBJECT_ID: RegExp = /^[0-9a-f]{24}$/i;
 
 /**
  * Hold reasons an automatic-mode `SKILL.md` edit is queued for the author for, so the turn goes

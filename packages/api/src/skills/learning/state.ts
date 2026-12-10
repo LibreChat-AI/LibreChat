@@ -156,13 +156,13 @@ export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   alwaysApplySkillPrimes?: readonly PrimedSkill[];
 }
 
-export const states = new WeakMap<object, SkillLearningState>();
+export const states: WeakMap<object, SkillLearningState> = new WeakMap();
 /** Skills used by a request, recorded before the gate exists (primes run at initialization). */
-export const usedByRequest = new WeakMap<object, Map<string, UsedSkill>>();
+export const usedByRequest: WeakMap<object, Map<string, UsedSkill>> = new WeakMap();
 /** Inputs of the branch check, kept until the first automatic candidate needs them. */
-export const branches = new WeakMap<SkillLearningState, BranchInputs>();
+export const branches: WeakMap<SkillLearningState, BranchInputs> = new WeakMap();
 
-interface BranchInputs {
+export interface BranchInputs {
   req: ServerRequest;
   branch?: SkillLearningBranch;
   agents: LearningAgent[];
