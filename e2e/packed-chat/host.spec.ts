@@ -284,9 +284,12 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(field).toHaveValue('Send parity');
   await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
   await expect(send).toBeEnabled();
-  await field.press('End');
-  await field.press('Shift+Enter');
-  await expect(field).toHaveValue('Send parity\n');
+  for (const chord of ['Shift+Enter', 'Control+Enter', 'Meta+Enter']) {
+    await field.fill('Send parity');
+    await field.press('End');
+    await field.press(chord);
+    await expect(field).toHaveValue('Send parity\n');
+  }
   await field.fill('Send parity');
   await page.route('**/deployment/api/agents/chat/agents', (route) => route.fulfill({ status: 400 }), {
     times: 1,

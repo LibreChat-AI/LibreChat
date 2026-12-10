@@ -3,6 +3,9 @@ import { atom, useAtom } from 'jotai';
 import { Composer, useLocalize } from '@librechat/client';
 import type { ReactElement } from 'react';
 import { isSubmittableMessage } from '../../core/turns/draft';
+import { resolveComposerKeyDown } from '../../core/shortcuts';
+
+const yieldedChords: ReadonlySet<string> = new Set();
 
 export type ChatComposerProps = {
   /** Whether the selected target and conversation can accept a turn. */
@@ -13,7 +16,11 @@ export type ChatComposerProps = {
 };
 
 /** Owns the draft and submit interaction; the caller owns the turn and stream. */
-export function ChatComposer({ ready, enterToSend, onSend }: ChatComposerProps): ReactElement {
+export function ChatComposer({
+  ready,
+  enterToSend = true,
+  onSend,
+}: ChatComposerProps): ReactElement {
   const localize = useLocalize();
   const [draft] = useState(() => atom({ text: '', pending: false, failed: false }));
   const [state, set] = useAtom(draft);
@@ -42,7 +49,21 @@ export function ChatComposer({ ready, enterToSend, onSend }: ChatComposerProps):
         onSubmit={() => void send()}
         canSubmit={canSubmit}
         readOnly={state.pending}
-        submitOnEnter={enterToSend}
+        resolveKeyVerdict={(event, isComposing) => {
+          const action = resolveComposerKeyDown(event, {
+            isComposing,
+            isSubmitting: state.pending,
+            allowSubmitWhileGenerating: false,
+            hasDuringRunModifier: false,
+            shortcutsEnabled: false,
+            enterToSend,
+            submitOverride: undefined,
+            yieldedChords,
+          });
+          return action === 'submit' || action === 'newline' || action === 'block'
+            ? action
+            : 'none';
+        }}
         ariaLabel={localize('com_ui_message_input')}
         submitLabel={localize('com_nav_send_message')}
       />
