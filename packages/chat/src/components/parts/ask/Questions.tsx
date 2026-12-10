@@ -291,7 +291,7 @@ export default function AskUserQuestions({
             </span>
             {/* Bounded so a long prompt scrolls rather than pushing the composer
                 popover past the top of the viewport. */}
-            <div className="flex max-h-[25vh] min-h-8 min-w-0 flex-1 flex-col justify-center overflow-y-auto">
+            <div className="flex max-h-[25vh] min-h-8 min-w-0 flex-1 flex-col justify-center-safe overflow-y-auto">
               {question.header != null && question.header !== '' && (
                 <p className="mb-1 text-xs font-medium">{question.header}</p>
               )}
