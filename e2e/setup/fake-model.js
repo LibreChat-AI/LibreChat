@@ -32,6 +32,7 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
+const EDIT_SKILL_BODY_MARKER = 'E2E_EDIT_SKILL_BODY:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -1640,6 +1641,15 @@ function buildEditSkillArgs(skillName) {
     path: `skills/${skillName}/SKILL.md`,
     old_text: `description: ${SKILL_DESCRIPTION}`,
     new_text: `description: ${EDITED_SKILL_DESCRIPTION}`,
+  };
+}
+
+/** Edits the instructions, not the frontmatter, which is the one edit skill learning applies. */
+function buildEditSkillBodyArgs(skillName) {
+  return {
+    path: `skills/${skillName}/SKILL.md`,
+    old_text: 'Created by the Playwright mock e2e suite',
+    new_text: 'Improved by the Playwright mock e2e suite',
   };
 }
 
@@ -4465,6 +4475,20 @@ function resolveResponses({ graph, messages, text, toolNames }) {
 
   if (text.includes(BACKGROUND_COLLECT_MARKER)) {
     return backgroundCollectResponses(messages, toolNames);
+  }
+
+  const editBodyName = getRequestedSkillName(text, EDIT_SKILL_BODY_MARKER);
+  if (editBodyName) {
+    return fileAuthoringResponses(
+      {
+        skillName: editBodyName,
+        toolName: EDIT_FILE_TOOL_NAME,
+        toolCallId: EDIT_SKILL_TOOL_CALL_ID,
+        finalText: EDIT_FILE_AUTHORING_FINAL_TEXT,
+        args: buildEditSkillBodyArgs(editBodyName),
+      },
+      toolNames,
+    );
   }
 
   const editSkillName = getRequestedSkillName(text, EDIT_SKILL_MARKER);

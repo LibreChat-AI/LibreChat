@@ -201,6 +201,12 @@ endpoints:
             issuer: null
             audience: null
             scopes: []
+    # Skill learning is on so the skill-learning spec can exercise review and automatic
+    # modes. Every skill defaults to `off`, which this gate leaves untouched.
+    skills:
+      learning:
+        enabled: true
+        maxMode: automatic
     sdkHostFiles: {}
     sdkRuntimes:
       remote-example:
