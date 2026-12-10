@@ -52,9 +52,16 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
               process.send(policy.id);
               return new Promise(() => {});
             });
-            await spend(url, input);
+            process.send('ready');
+            process.once('message', () => {
+              spend(url, input).catch(fail);
+            });
           }
-          run().catch((error) => { console.error(error); process.exit(1); });
+          function fail(error) {
+            console.error(error);
+            process.exit(1);
+          }
+          run().catch(fail);
         `,
         uri,
         JSON.stringify({ request, scope, url, input }),
@@ -65,16 +72,31 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
       },
     );
     const exited = once(worker, 'exit');
-    const wait = new AbortController();
-    const timeout = setTimeout(() => wait.abort(), 10_000);
+    const receive = async (stage: string, timeoutMs: number) => {
+      const wait = new AbortController();
+      const timeout = setTimeout(
+        () => wait.abort(new Error(`Worker timed out during ${stage}`)),
+        timeoutMs,
+      );
+      try {
+        const [message] = await Promise.race([
+          once(worker, 'message', { signal: wait.signal }),
+          exited.then(() => {
+            throw new Error(`Worker exited during ${stage}`);
+          }),
+        ]);
+        return message;
+      } finally {
+        clearTimeout(timeout);
+        wait.abort();
+      }
+    };
     try {
-      // The signal comes from transport: the debit is durable, but no usage can settle it.
-      const [ledgerId] = await Promise.race([
-        once(worker, 'message', { signal: wait.signal }),
-        exited.then(() => {
-          throw new Error('Worker exited before reaching provider transport');
-        }),
-      ]);
+      expect(await receive('startup', 60_000)).toBe('ready');
+      // Start the reservation deadline only once the child loaded the API and connected to Mongo.
+      const reserved = receive('reservation', 10_000);
+      worker.send('reserve');
+      const ledgerId = await reserved;
       expect(worker.kill('SIGKILL')).toBe(true);
       await expect(exited).resolves.toEqual([null, 'SIGKILL']);
 
@@ -88,8 +110,6 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
       });
       expect(transport).not.toHaveBeenCalled();
     } finally {
-      clearTimeout(timeout);
-      wait.abort();
       worker.kill('SIGKILL');
       await exited;
     }
@@ -97,4 +117,4 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
     await successor.disconnect();
     await mongo.stop();
   }
-}, 60_000);
+}, 90_000);
