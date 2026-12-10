@@ -82,13 +82,15 @@ export function FilePreviews({
       ...parent,
       renderFilePreview: (props: MessagePartsFilePreviewProps) =>
         props.open && props.fileId ? (
-          <Preview {...props} id={props.fileId} load={load} scope={[id, sessionKey]} />
+          <Preview
+            key={JSON.stringify([id, sessionKey, props.fileId])}
+            {...props}
+            id={props.fileId}
+            load={load}
+            scope={[id, sessionKey]}
+          />
         ) : null,
     };
   }, [backend, id, sessionKey, parent]);
-  return (
-    <MessagePartsHostProvider key={JSON.stringify([id, sessionKey])} host={host}>
-      {children}
-    </MessagePartsHostProvider>
-  );
+  return <MessagePartsHostProvider host={host}>{children}</MessagePartsHostProvider>;
 }

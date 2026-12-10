@@ -988,6 +988,10 @@ test('opens and retries an authenticated file preview without a host renderer', 
   const file = page.getByRole('button', { name: /report\.txt/ });
   await expect(file).toBeVisible();
   expect(reads).toBe(0);
+  const draft = page.getByRole('textbox', { name: 'Saisie du message' });
+  await draft.fill('Keep this draft');
+  await page.getByRole('button', { name: 'Replace preview backend' }).click();
+  await expect(draft).toHaveValue('Keep this draft');
   await file.click();
   const dialog = page.getByRole('dialog', { name: 'report.txt' });
   await expect(dialog.getByRole('alert')).toBeVisible();
