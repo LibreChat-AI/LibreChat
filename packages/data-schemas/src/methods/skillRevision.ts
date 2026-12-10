@@ -87,6 +87,11 @@ export interface SkillRevisionMethods {
   claimSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
+    /**
+     * Retention of the revision the approval would record, set with the claim, so a row that
+     * recovery commits before the approval's own commit keeps it too.
+     */
+    expiresAt?: Date;
   }) => Promise<(SkillSuggestionRecord & { claim: Date }) | null>;
   /**
    * Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. Only
@@ -130,6 +135,13 @@ export interface SkillRevisionMethods {
     attemptId: string;
     toVersion: number;
   }) => Promise<boolean>;
+  /**
+   * Commits the row of a write that landed but whose commit never ran (a crash, or a failed
+   * commit). `attemptId` must come from the skill's `revisionAttempt`, which the write itself set,
+   * so the row's write is known to have produced `fromVersion + 1`. A pending row or a claimed
+   * suggestion is committed; anything else is left alone. `true` when a row was recovered.
+   */
+  recoverSkillRevision: (params: { skillId: string; attemptId: string }) => Promise<boolean>;
   /** Drops a pending row whose write did not happen. A committed row is never touched. */
   discardSkillRevision: (params: { skillId: string; attemptId: string }) => Promise<void>;
   /**
@@ -309,6 +321,7 @@ export function createSkillRevisionMethods(
     if (!row?.proposed) return null;
     return {
       ...toSuggestionSummary(row),
+      attemptId: row.attemptId,
       author: row.author.toString(),
       ...(row.tenantId != null && { tenantId: row.tenantId }),
       preImage: row.preImage,
@@ -336,6 +349,7 @@ export function createSkillRevisionMethods(
   async function claimSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
+    expiresAt?: Date;
   }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return null;
@@ -348,7 +362,13 @@ export function createSkillRevisionMethods(
           skillId: new ObjectId(params.skillId),
           ...openSuggestion(claim.getTime()),
         },
-        { $set: { status: 'applying', claimedAt: claim } },
+        {
+          $set: {
+            status: 'applying',
+            claimedAt: claim,
+            ...(params.expiresAt != null && { expiresAt: params.expiresAt }),
+          },
+        },
         { returnDocument: 'after' },
       )
       .lean();
@@ -438,6 +458,40 @@ export function createSkillRevisionMethods(
       const result = await model().updateOne(
         { skillId: new ObjectId(params.skillId), attemptId: params.attemptId, status: 'pending' },
         { $set: { status: 'committed', toVersion: params.toVersion } },
+      );
+      return result.modifiedCount === 1;
+    } catch (error) {
+      if (isDuplicateKeyError(error)) return false;
+      throw error;
+    }
+  }
+
+  async function recoverSkillRevision(params: {
+    skillId: string;
+    attemptId: string;
+  }): Promise<boolean> {
+    if (!isValidObjectIdString(params.skillId)) {
+      return false;
+    }
+    const skillId = new ObjectId(params.skillId);
+    const row = await model()
+      .findOne({
+        skillId,
+        attemptId: params.attemptId,
+        status: { $in: ['pending', 'applying'] },
+      })
+      .select('_id status fromVersion claimedAt')
+      .lean();
+    if (row == null) {
+      return false;
+    }
+    try {
+      const result = await model().updateOne(
+        { _id: row._id, skillId, status: row.status, fromVersion: row.fromVersion },
+        {
+          $set: { status: 'committed', toVersion: row.fromVersion + 1 },
+          $unset: { proposed: '', claimedAt: '' },
+        },
       );
       return result.modifiedCount === 1;
     } catch (error) {
@@ -575,6 +629,7 @@ export function createSkillRevisionMethods(
     deleteSkillSuggestion,
     createPendingSkillRevision,
     commitSkillRevision,
+    recoverSkillRevision,
     discardSkillRevision,
     trimSkillRevisions,
     listSkillRevisions,

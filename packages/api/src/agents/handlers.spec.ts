@@ -3799,6 +3799,7 @@ describe('createToolExecuteHandler', () => {
               revisions.push({ preImage: input.preImage, userId: input.userId });
               return { id: String(revisions.length), attemptId: String(revisions.length) };
             }),
+            recoverSkillRevision: jest.fn(async () => false),
             commitSkillRevision: jest.fn(async ({ attemptId, toVersion }) => {
               revisions[Number(attemptId) - 1].toVersion = toVersion;
               return true;
@@ -3902,6 +3903,7 @@ describe('createToolExecuteHandler', () => {
                 modes.push({ mode: input.mode, held: input.held, verdict: input.verdict });
                 return { id: '1', attemptId: '1' };
               }),
+              recoverSkillRevision: jest.fn(async () => false),
               commitSkillRevision: jest.fn(async () => true),
               discardSkillRevision: jest.fn(async () => undefined),
               trimSkillRevisions: jest.fn(async () => 0),
