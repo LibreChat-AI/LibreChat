@@ -440,11 +440,6 @@
       "count": 1
     }
   },
-  "client/src/components/Sharing/PeoplePickerAdminSettings.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Sharing/PublicSharingToggle.tsx": {
     "shadcn/no-restyle": {
       "count": 1
