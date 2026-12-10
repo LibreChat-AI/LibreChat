@@ -1187,6 +1187,7 @@ jobs:
         e2e_tooling,
       ]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # A codegraph-skipped MCP lane reports `skipped`, and so do the tooling specs when the
       # selection named no group; those are decisions, not failures.
