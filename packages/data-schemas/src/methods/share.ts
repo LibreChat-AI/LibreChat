@@ -651,9 +651,10 @@ function applyShareFileRoute(
 }
 
 /**
- * A skill call's `skillId` names a record in the author's library, which a shared view never
- * opens, so a link (and a copy continued from it) carries only the output the call recorded.
- * Subagent transcripts nest calls of their own. Returns the same array when no call has one.
+ * A skill call's `skillId` and a skill edit's `skillLearning` stamp name records in the author's
+ * library, which a shared view never opens, so a link (and a copy continued from it) carries
+ * only the output the call recorded. Subagent transcripts nest calls of their own. Returns the
+ * same array when no call has one.
  */
 function withoutSkillIds(content: unknown[]): unknown[] {
   let result: unknown[] | null = null;
@@ -663,9 +664,14 @@ function withoutSkillIds(content: unknown[]): unknown[] {
     if (part == null || call == null || typeof call !== 'object') {
       continue;
     }
-    const { skillId, subagent_content: transcript, ...rest } = call as Record<string, unknown>;
+    const {
+      skillId,
+      skillLearning,
+      subagent_content: transcript,
+      ...rest
+    } = call as Record<string, unknown>;
     const nested = Array.isArray(transcript) ? withoutSkillIds(transcript) : transcript;
-    if (skillId === undefined && nested === transcript) {
+    if (skillId === undefined && skillLearning === undefined && nested === transcript) {
       continue;
     }
     result ??= [...content];

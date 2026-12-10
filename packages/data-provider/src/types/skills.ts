@@ -47,6 +47,54 @@ export const SKILL_LEARNING_AUTHOR_ONLY = 'SKILL_LEARNING_AUTHOR_ONLY';
 /** `code` on the 409 a revision restore gets when the restored name belongs to another skill. */
 export const SKILL_NAME_CONFLICT = 'SKILL_NAME_CONFLICT';
 
+/**
+ * Why an edit to a skill in `automatic` mode was held for a person to review instead of applied.
+ * Stable codes the chat and the skill page map to localized text.
+ * - `collaborator`: the caller is not the skill's author.
+ * - `unused`: the skill was not used in this conversation.
+ * - `file`: the write targets a bundled file or rewrites `SKILL.md` whole.
+ * - `frontmatter`: the edit changes the frontmatter, not only the body.
+ * - `growth`: the edit adds more than the admin allows in one edit.
+ * - `always_apply`: the skill is applied to every conversation.
+ * - `shared`: the skill is shared with others or public.
+ * - `tainted`: the conversation read content from outside it (files, web, tools, other skills).
+ * - `subagent`: a subagent, not the agent the user talks to, made the edit.
+ * - `turn_cap`: this turn already applied its automatic edits.
+ * - `daily_cap`: the skill already took its automatic edits for the day.
+ * - `unresolved`: the skill could not be checked.
+ */
+export const skillLearningHoldReasons = [
+  'collaborator',
+  'unused',
+  'file',
+  'frontmatter',
+  'growth',
+  'always_apply',
+  'shared',
+  'tainted',
+  'subagent',
+  'turn_cap',
+  'daily_cap',
+  'unresolved',
+] as const;
+export type SkillLearningHoldReason = (typeof skillLearningHoldReasons)[number];
+
+/**
+ * Server stamp on a model's `create_file`/`edit_file` call that changed a skill under learning,
+ * so the chat can label the edit and offer Undo. Public share links leave it out.
+ */
+export type TSkillLearningStamp = {
+  skillId: string;
+  fromVersion: number;
+  toVersion: number;
+  /** The skill's effective mode when the edit landed. */
+  mode: SkillLearningMode;
+  /** `automatic`: applied without review. `review`: a person approved it. */
+  verdict: 'automatic' | 'review';
+  /** Set when an edit in `automatic` mode was held for review first. */
+  held?: SkillLearningHoldReason;
+};
+
 /** What caused a skill edit that a revision can undo: an agent write or a restore. */
 export const skillRevisionActors = ['agent', 'restore'] as const;
 export type SkillRevisionActor = (typeof skillRevisionActors)[number];
@@ -384,6 +432,8 @@ export type TSkillRevisionSummary = {
   agentId?: string;
   /** The agent's stated reason, when it gave one. */
   reason?: string;
+  /** Why an edit in `automatic` mode was held for review before a person approved it. */
+  held?: SkillLearningHoldReason;
   createdAt: string;
 };
 

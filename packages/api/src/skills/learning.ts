@@ -1,15 +1,21 @@
+import yaml from 'js-yaml';
+import { isDeepStrictEqual } from 'node:util';
+import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { resolveSkillLearningConfig } from 'librechat-data-provider';
+import { isEphemeralAgentId, resolveSkillLearningConfig } from 'librechat-data-provider';
 import type {
   SkillLearningMode,
-  ResolvedSkillLearningConfig,
+  TSkillLearningStamp,
   TSkillLearningConfig,
+  SkillLearningHoldReason,
+  ResolvedSkillLearningConfig,
 } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { PolicyAgentTree } from '~/agents/hitl/byom';
 import type { ServerRequest } from '~/types';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { matchesToolApprovalPatterns } from '~/agents/hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { collectPolicyAgents } from '~/agents/hitl/byom';
 import { SKILL_FILE_PREFIX } from '~/agents/skills';
@@ -17,21 +23,56 @@ import { SKILL_FILE_PREFIX } from '~/agents/skills';
 /** Tools that can write a skill when their path is under `skills/`. */
 const WRITE_TOOLS: readonly string[] = [CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME];
 const WRITE_TOOL_SET = new Set(WRITE_TOOLS);
+const SKILL_MD = 'SKILL.md';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 /** Why a skill write was held for review; stable codes the card and Settings can show. */
-export type SkillLearningReason = 'review' | 'required' | 'unresolved';
+export type SkillLearningReason = 'review' | 'required' | SkillLearningHoldReason;
 
-/** What the hook decided for one tool call. Phase 1 only asks; `automatic` arrives later. */
+/** What the hook decided for one tool call. */
 export interface SkillLearningEntry {
   /** Skill name from the reviewed path. */
   name: string;
   /** Ids the reviewed path could resolve to; `undefined` when the hook could not resolve it. */
   ids?: ReadonlySet<string>;
-  verdict: 'ask';
+  /** `automatic`: the hook let the write through unreviewed; `ask`: a person reviewed it. */
+  verdict: 'ask' | 'automatic';
   reason: SkillLearningReason;
   /** The agent that made the call, recorded on the revision. */
   agentId?: string;
 }
+
+/** A skill the conversation used, as far as the taint check needs it. */
+export interface UsedSkill {
+  name?: string;
+  author?: { toString(): string } | null;
+  source?: string | null;
+}
+
+/**
+ * Where a run's conversation came from, so the gate can tell whether it read content from
+ * outside it. A run without one counts as having read some: an API or trigger route, and a
+ * resumed turn, whose earlier tool results are in the checkpoint rather than in hand.
+ */
+export interface SkillLearningBranch {
+  /** The branch's messages: the formatted payload, or the stored messages on a resume. */
+  messages?: ReadonlyArray<unknown> | null;
+  /** Files by message id, as the client attached them to the branch. */
+  files?: Readonly<Record<string, ReadonlyArray<unknown> | null | undefined>> | null;
+  /** The branch starts at a compaction checkpoint, so its earlier turns are only a summary. */
+  compacted?: boolean;
+}
+
+/** Why a conversation counts as having read content from outside it. */
+export type TaintSource =
+  | 'unknown'
+  | 'files'
+  | 'tool'
+  | 'skill'
+  | 'agent'
+  | 'web_search'
+  | 'unresolved';
 
 /** Per-request learning state shared by the approval hook and the write handler. */
 export interface SkillLearningState {
@@ -41,6 +82,18 @@ export interface SkillLearningState {
   origin: SkillWriteOrigin;
   /** Verdicts by tool call id, written by the hook before it returns. */
   ledger: Map<string, SkillLearningEntry>;
+  /** The agent the user talks to; only its writes can apply unreviewed. */
+  primaryAgentId?: string;
+  /** Tool calls holding one of the turn's automatic slots. */
+  slots: Set<string>;
+  /** Tool calls whose automatic write landed; their slots stay taken. */
+  applied: Set<string>;
+  /** First untrusted source seen during the turn; sticky. */
+  taint?: TaintSource;
+  /** Memoized branch check, run on the first automatic candidate only. */
+  branchTaint?: Promise<TaintSource | undefined>;
+  /** Sharing of each skill the gate looked up, per run. */
+  shared: Map<string, Promise<boolean>>;
 }
 
 export interface SkillWriteOrigin {
@@ -57,6 +110,7 @@ export interface SkillLearningTarget {
   author?: SkillId | null;
   learning?: SkillLearningMode | null;
   source?: string | null;
+  alwaysApply?: boolean | null;
 }
 
 export interface SkillLearningDeps {
@@ -64,14 +118,40 @@ export interface SkillLearningDeps {
   findSkillsByName: (name: string) => Promise<SkillLearningTarget[]>;
   /** The handler's own EDIT check. */
   canEditSkill: (params: { req: ServerRequest; skillId: string }) => Promise<boolean>;
+  /** The same rows by id, for skills earlier turns of the branch loaded. */
+  getSkillsByIds?: (ids: string[]) => Promise<SkillLearningTarget[]>;
+  /** Which of the caller's skills anyone else can reach, in one read (the catalog check). */
+  findSharedSkillIds?: (skillIds: string[], ownerId: string) => Promise<string[]>;
+  /** Access entries of a skill, to tell whether anyone besides its author can reach it. */
+  findSkillAccess?: (
+    skillId: string,
+  ) => Promise<Array<{ principalType?: string; principalId?: SkillId | null }>>;
+}
+
+/** A skill a prime put in the agent's context. */
+interface PrimedSkill {
+  _id?: SkillId;
+  name?: string;
+  author?: SkillId | null;
+  source?: string | null;
 }
 
 /** An initialized agent as far as learning needs it, with its subagents. */
 export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   id?: string;
+  /** The agent's author; another user's agent brings instructions the caller did not write. */
+  author?: SkillId | null;
   skillAuthoringAvailable?: boolean;
+  /** The provider's own web search or URL retrieval is on for this agent. */
+  providerWebSearch?: boolean;
+  /** Files the agent reads this turn: the request's, and its own context files. */
+  requestAttachments?: readonly unknown[];
+  currentRequestAttachments?: readonly unknown[];
+  agentContextAttachments?: readonly unknown[];
   /** Skills the agent's write handler can resolve by name (its catalog scope). */
   accessibleSkillIds?: readonly SkillId[];
+  manualSkillPrimes?: readonly PrimedSkill[];
+  alwaysApplySkillPrimes?: readonly PrimedSkill[];
 }
 
 export interface SkillLearningRun {
@@ -80,11 +160,24 @@ export interface SkillLearningRun {
   layer: true;
   /** Runtime `PreToolUse` hook; `canAsk: false` turns its asks into denies. */
   hook: (canAsk: boolean) => HookCallback<'PreToolUse'>;
+  /** `PostToolUse`/`PostToolUseFailure` hook that marks the turn on any untrusted tool. */
+  track: HookCallback<'PostToolUse'> & HookCallback<'PostToolUseFailure'>;
   /** Admission-only description of the hook, so pause admission knows these tools can ask. */
   admission: ResolvedToolApprovalHook[];
 }
 
 const states = new WeakMap<object, SkillLearningState>();
+/** Skills used by a request, recorded before the gate exists (primes run at initialization). */
+const usedByRequest = new WeakMap<object, Map<string, UsedSkill>>();
+/** Inputs of the branch check, kept until the first automatic candidate needs them. */
+const branches = new WeakMap<SkillLearningState, BranchInputs>();
+
+interface BranchInputs {
+  req: ServerRequest;
+  branch?: SkillLearningBranch;
+  agents: LearningAgent[];
+  deps: SkillLearningDeps;
+}
 
 /** Effective mode of a stored setting under the admin config. `off` keeps today's behavior. */
 export function effectiveLearningMode(
@@ -94,12 +187,13 @@ export function effectiveLearningMode(
   if (!config.enabled) {
     return 'off';
   }
-  let mode: SkillLearningMode = stored ?? 'off';
-  if (mode === 'off' && config.requireReviewForModelEdits) {
-    mode = 'review';
+  const mode: SkillLearningMode = stored ?? 'off';
+  /** The admin's review requirement reviews every model edit, whatever the author chose. */
+  if (config.requireReviewForModelEdits) {
+    return 'review';
   }
   if (mode === 'automatic' && config.maxMode === 'review') {
-    mode = 'review';
+    return 'review';
   }
   return mode;
 }
@@ -113,6 +207,10 @@ export function skillNameFromPath(path: unknown): string | undefined {
   return name || undefined;
 }
 
+function isSkillMdPath(path: unknown, name: string): boolean {
+  return path === `${SKILL_FILE_PREFIX}${name}/${SKILL_MD}`;
+}
+
 function readConfig(req?: ServerRequest): ResolvedSkillLearningConfig {
   const skills = req?.config?.endpoints?.agents?.skills as
     | { learning?: TSkillLearningConfig }
@@ -123,6 +221,27 @@ function readConfig(req?: ServerRequest): ResolvedSkillLearningConfig {
 /** The learning state of a request, when its run gate was built. */
 export function getSkillLearningState(req?: ServerRequest): SkillLearningState | undefined {
   return req ? states.get(req) : undefined;
+}
+
+/**
+ * Records that the request put a skill in the model's context (the `skill` tool loaded it), so
+ * an automatic edit can tell a skill in use from one the model only names. No work while
+ * learning is off.
+ */
+export function noteSkillUsed(
+  req: ServerRequest | undefined,
+  skill: { _id?: SkillId; id?: string } & UsedSkill,
+): void {
+  const id = skill._id?.toString() ?? skill.id;
+  if (!req || !id || !readConfig(req).enabled) {
+    return;
+  }
+  let used = usedByRequest.get(req);
+  if (!used) {
+    used = new Map();
+    usedByRequest.set(req, used);
+  }
+  used.set(id, { name: skill.name, author: skill.author, source: skill.source });
 }
 
 /** A skill as far as the learning footer needs it. */
@@ -182,6 +301,7 @@ export function resolveSkillLearningRun({
   deps,
   conversationId,
   messageId,
+  branch,
 }: {
   req: ServerRequest;
   /** The run's agents, primary first. */
@@ -191,6 +311,8 @@ export function resolveSkillLearningRun({
   /** Recorded on revisions of reviewed writes. */
   conversationId?: string;
   messageId?: string;
+  /** The conversation the run continues; without one no edit applies unreviewed. */
+  branch?: SkillLearningBranch;
 }): SkillLearningRun | undefined {
   const config = readConfig(req);
   if (!config.enabled) {
@@ -198,7 +320,8 @@ export function resolveSkillLearningRun({
   }
   const authors = new Set<string>();
   const scopes = new Map<string, Set<string>>();
-  for (const agent of collectPolicyAgents(agents)) {
+  const policyAgents = collectPolicyAgents(agents);
+  for (const agent of policyAgents) {
     if (agent.skillAuthoringAvailable === true && agent.id) {
       authors.add(agent.id);
       /** A lazy subagent's ids arrive only when it loads, so it has no scope here. */
@@ -214,23 +337,54 @@ export function resolveSkillLearningRun({
   if (authors.size === 0) {
     return undefined;
   }
+  const resolvedDeps = typeof deps === 'function' ? deps() : deps;
   let state = states.get(req);
   if (!state) {
-    const origin: SkillWriteOrigin = { conversationId, messageId, agentId: agents[0]?.id };
-    state = { config, origin, temporary: isTemporaryTurn(req), ledger: new Map() };
+    const primary = agents[0];
+    const origin: SkillWriteOrigin = { conversationId, messageId, agentId: primary?.id };
+    state = {
+      config,
+      origin,
+      primaryAgentId: primary?.id,
+      temporary: isTemporaryTurn(req),
+      ledger: new Map(),
+      slots: new Set(),
+      applied: new Set(),
+      shared: new Map(),
+    };
     states.set(req, state);
+    for (const prime of [
+      ...(primary?.manualSkillPrimes ?? []),
+      ...(primary?.alwaysApplySkillPrimes ?? []),
+    ]) {
+      noteSkillUsed(req, prime);
+    }
   }
-  const decide = createDecision({
-    req,
-    state,
-    scopes,
-    deps: typeof deps === 'function' ? deps() : deps,
-  });
+  if (!branches.has(state) || branch != null) {
+    branches.set(state, { req, branch, agents: policyAgents, deps: resolvedDeps });
+  }
+  const decide = createDecision({ req, state, scopes, deps: resolvedDeps });
   const admissionHook: HookCallback<'PreToolUse'> = async () => ({ decision: 'ask' });
+  const current = state;
+  const track = (async (input: {
+    toolName: string;
+    toolInput?: Record<string, unknown>;
+    toolUseId?: string;
+  }) => {
+    if (current.taint == null && !isTrustedTool(req, current, input.toolName, input.toolInput)) {
+      current.taint = 'tool';
+    }
+    /** A cleared call that ended without writing (no match, conflict, error) frees its slot. */
+    if (input.toolUseId != null && !current.applied.has(input.toolUseId)) {
+      release(current, input.toolUseId);
+    }
+    return {};
+  }) as SkillLearningRun['track'];
   return {
     state,
     layer: true,
     hook: (canAsk) => wrapHook(decide, canAsk),
+    track,
     admission: [
       {
         hook: admissionHook,
@@ -242,6 +396,290 @@ export function resolveSkillLearningRun({
   };
 }
 
+/**
+ * Tools whose results stay inside the conversation: the `skill` tool (a skill from someone else
+ * is checked separately), skill file writes, reads of skills the conversation used, and the
+ * admin's `trustedTools`.
+ */
+function isTrustedTool(
+  req: ServerRequest,
+  state: SkillLearningState,
+  toolName: string,
+  toolInput?: Record<string, unknown>,
+  /** Skills earlier turns of the branch loaded, checked by id once the scan ends. */
+  loaded?: ReadonlySet<string>,
+): boolean {
+  if (toolName === Constants.SKILL_TOOL) {
+    return true;
+  }
+  const name = skillNameFromPath(toolInput?.path);
+  if (name != null && WRITE_TOOL_SET.has(toolName)) {
+    return true;
+  }
+  if (name != null && toolName === Constants.READ_FILE) {
+    if (loaded?.has(name)) {
+      return true;
+    }
+    for (const used of usedByRequest.get(req)?.values() ?? []) {
+      if (used.name === name) {
+        return true;
+      }
+    }
+  }
+  return matchesToolApprovalPatterns(state.config.trustedTools, toolName);
+}
+
+/**
+ * Content parts a branch may hold without having read anything from outside it. Anything else
+ * (images, files, media, summaries, provider parts) taints: the scan is an allowlist.
+ */
+const TRUSTED_PART_TYPES = new Set([
+  'text',
+  'think',
+  'text_delta',
+  'tool_call',
+  'activity_label',
+  'agent_update',
+  'error',
+  'steer',
+]);
+
+/**
+ * One pass over the branch: the first source from outside the conversation, and the ids of the
+ * skills earlier turns loaded. Fails closed: no branch counts as tainted.
+ */
+function scanBranch(
+  req: ServerRequest,
+  state: SkillLearningState,
+  branch?: SkillLearningBranch,
+): { taint?: TaintSource; skillIds: Set<string> } {
+  const skillIds = new Set<string>();
+  const loaded = new Set<string>();
+  /** A compacted branch keeps only a summary of its earlier turns, whose sources are unknown. */
+  if (branch?.messages == null || branch.compacted === true) {
+    return { taint: 'unknown', skillIds };
+  }
+  for (const files of Object.values(branch.files ?? {})) {
+    if (files != null && files.length > 0) {
+      return { taint: 'files', skillIds };
+    }
+  }
+  const scanParts = (parts: ReadonlyArray<unknown>): TaintSource | undefined => {
+    for (const raw of parts) {
+      const part = raw as {
+        type?: string;
+        tool_call?: { name?: string; args?: unknown; skillId?: string };
+        files?: unknown;
+        media?: unknown;
+        citations?: unknown;
+        annotations?: unknown;
+      } | null;
+      if (part == null || typeof part !== 'object') {
+        continue;
+      }
+      if (part.type == null || !TRUSTED_PART_TYPES.has(part.type)) {
+        return part.type === 'summary' ? 'unknown' : 'files';
+      }
+      /** A steer can carry files, and provider-native search leaves citations on the text. */
+      if (hasItems(part.files) || hasItems(part.media)) {
+        return 'files';
+      }
+      if (hasItems(part.citations) || hasItems(part.annotations)) {
+        return 'web_search';
+      }
+      const call = part.tool_call;
+      if (call?.name == null) {
+        continue;
+      }
+      if (call.name === Constants.SKILL_TOOL) {
+        if (call.skillId == null) {
+          /** A loaded skill that cannot be identified may be anyone's. */
+          return 'skill';
+        }
+        skillIds.add(call.skillId);
+        const skillName = parseArgs(call.args)?.skillName;
+        if (typeof skillName === 'string') {
+          loaded.add(skillName);
+        }
+        continue;
+      }
+      if (!isTrustedTool(req, state, call.name, parseArgs(call.args), loaded)) {
+        return 'tool';
+      }
+    }
+    return undefined;
+  };
+  for (const raw of branch.messages) {
+    const message = raw as { content?: unknown; files?: unknown; attachments?: unknown } | null;
+    if (message == null || typeof message !== 'object') {
+      continue;
+    }
+    if (hasItems(message.files) || hasItems(message.attachments)) {
+      return { taint: 'files', skillIds };
+    }
+    if (Array.isArray(message.content)) {
+      const taint = scanParts(message.content);
+      if (taint) {
+        return { taint, skillIds };
+      }
+    }
+  }
+  return { skillIds };
+}
+
+function hasItems(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+function parseArgs(args: unknown): Record<string, unknown> | undefined {
+  if (typeof args === 'string') {
+    try {
+      return JSON.parse(args) as Record<string, unknown>;
+    } catch {
+      return undefined;
+    }
+  }
+  return args != null && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
+}
+
+/** Whether anyone besides the author can reach the skill: a share or a public grant. */
+function isShared(
+  state: SkillLearningState,
+  deps: SkillLearningDeps,
+  skillId: string,
+  author: string,
+): Promise<boolean> {
+  let shared = state.shared.get(skillId);
+  if (!shared) {
+    const findSkillAccess = deps.findSkillAccess;
+    shared = findSkillAccess
+      ? findSkillAccess(skillId).then((entries) =>
+          entries.some(
+            (entry) => entry.principalType !== 'user' || entry.principalId?.toString() !== author,
+          ),
+        )
+      : Promise.resolve(true);
+    state.shared.set(skillId, shared);
+  }
+  return shared;
+}
+
+/**
+ * Whether the conversation read anything from outside it: attachments, untrusted tools, a
+ * third-party agent, provider web search, or a skill that is not the caller's own unshared
+ * inline skill. Computed once per run, on the first automatic candidate.
+ */
+function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined> {
+  state.branchTaint ??= (async () => {
+    const inputs = branches.get(state);
+    if (!inputs) {
+      return 'unknown';
+    }
+    const { req, branch, agents, deps } = inputs;
+    const userId = req.user?.id;
+    for (const agent of agents) {
+      if (agent.providerWebSearch === true) {
+        return 'web_search';
+      }
+      if (
+        hasItems(agent.requestAttachments) ||
+        hasItems(agent.currentRequestAttachments) ||
+        hasItems(agent.agentContextAttachments)
+      ) {
+        return 'files';
+      }
+      const author = agent.author?.toString();
+      if (!isEphemeralAgentId(agent.id) && (author == null || author !== userId)) {
+        return 'agent';
+      }
+    }
+    const scan = scanBranch(req, state, branch);
+    if (scan.taint) {
+      return scan.taint;
+    }
+    const used = usedByRequest.get(req) ?? new Map<string, UsedSkill>();
+    const unknown = [...scan.skillIds].filter((id) => !used.has(id));
+    /** The catalog puts every active skill's description in the prompt, loaded or not. Ids that
+     *  are not database ids are operator deployment skills. */
+    const catalog = new Set<string>();
+    for (const agent of agents) {
+      for (const id of agent.accessibleSkillIds ?? []) {
+        const key = id.toString();
+        if (OBJECT_ID.test(key) && !used.has(key)) {
+          catalog.add(key);
+        }
+      }
+    }
+    const lookup = [...new Set([...unknown, ...catalog])];
+    if (lookup.length > 0) {
+      const rows = (await deps.getSkillsByIds?.(lookup)) ?? [];
+      const byId = new Map(rows.map((row) => [row._id.toString(), row]));
+      for (const id of unknown) {
+        const row = byId.get(id);
+        /** A skill an earlier turn loaded that can no longer be identified may be anyone's. */
+        if (!row) {
+          return 'skill';
+        }
+        noteSkillUsed(req, row);
+      }
+      const own: string[] = [];
+      for (const id of catalog) {
+        const row = byId.get(id);
+        if (!row || row.source === 'deployment') {
+          continue;
+        }
+        const synced = row.source != null && row.source !== 'inline';
+        if (synced || row.author?.toString() !== userId) {
+          return 'skill';
+        }
+        own.push(id);
+      }
+      /** A collaborator with access to one of the caller's own skills can write its description. */
+      if (own.length > 0) {
+        const shared = deps.findSharedSkillIds
+          ? await deps.findSharedSkillIds(own, userId ?? '')
+          : own;
+        if (shared.length > 0) {
+          return 'skill';
+        }
+      }
+    }
+    return foreignSkill(req) ? 'skill' : undefined;
+  })().catch(() => 'unresolved' as const);
+  return state.branchTaint;
+}
+
+/** Whether any skill the request used is someone else's or synced from outside (GitHub, Notion). */
+function foreignSkill(req: ServerRequest): boolean {
+  const userId = req.user?.id;
+  for (const skill of usedByRequest.get(req)?.values() ?? []) {
+    /** Deployment skills come from the operator, like the agent's instructions. */
+    if (skill.source === 'deployment') {
+      continue;
+    }
+    if (
+      skill.author?.toString() !== userId ||
+      (skill.source != null && skill.source !== 'inline')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a skill the request used, other than `skillId`, is reachable by someone else. */
+async function otherSharedSkillUsed(
+  state: SkillLearningState,
+  deps: SkillLearningDeps,
+  req: ServerRequest,
+  skillId: string,
+): Promise<boolean> {
+  const userId = req.user?.id ?? '';
+  const ids = [...(usedByRequest.get(req)?.keys() ?? [])].filter((id) => id !== skillId);
+  const shared = await Promise.all(ids.map((id) => isShared(state, deps, id, userId)));
+  return shared.some(Boolean);
+}
+
 type Decision = Awaited<ReturnType<HookCallback<'PreToolUse'>>>;
 
 function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): Decision {
@@ -251,6 +689,89 @@ function ask(state: SkillLearningState, id: string, entry: SkillLearningEntry): 
     reason: `The assistant wants to change the skill "${entry.name}"`,
     allowedDecisions: ['approve', 'reject'],
   };
+}
+
+/** Gives back an automatic slot the hook granted but the write did not use. */
+function release(state: SkillLearningState, toolCallId: string): void {
+  state.slots.delete(toolCallId);
+}
+
+/**
+ * Records that files reached the model mid-turn (a steer with attachments), which no tool hook
+ * sees, so no later edit in the turn applies unreviewed.
+ */
+export function noteSkillLearningFiles(
+  req: ServerRequest | undefined,
+  files: readonly unknown[],
+): void {
+  const state = getSkillLearningState(req);
+  if (state && files.length > 0) {
+    state.taint ??= 'files';
+  }
+}
+
+/** Records that a cleared automatic write landed, so its slot stays taken for the turn. */
+export function markAutomaticWriteApplied(
+  req: ServerRequest | undefined,
+  toolCallId: string,
+): void {
+  getSkillLearningState(req)?.applied.add(toolCallId);
+}
+
+/**
+ * Why an automatic-mode write must be held for review, or `undefined` when it may apply.
+ * Checks run cheapest first; the branch check and the sharing reads run only when every
+ * synchronous rule already passed.
+ */
+async function holdReason({
+  req,
+  state,
+  deps,
+  row,
+  agentId,
+}: {
+  req: ServerRequest;
+  state: SkillLearningState;
+  deps: SkillLearningDeps;
+  row: SkillLearningTarget;
+  agentId?: string;
+}): Promise<SkillLearningHoldReason | undefined> {
+  const userId = req.user?.id;
+  const skillId = row._id.toString();
+  /** Ownership first: whoever makes the call, another user's edit stays theirs to approve. */
+  if (userId == null || row.author?.toString() !== userId) {
+    return 'collaborator';
+  }
+  /** An unattributed call cannot be shown to come from the agent the user talks to. */
+  if (agentId == null || agentId !== state.primaryAgentId) {
+    return 'subagent';
+  }
+  if (row.alwaysApply === true) {
+    return 'always_apply';
+  }
+  if (state.taint != null) {
+    return 'tainted';
+  }
+  const taint = await checkBranch(state);
+  if (taint === 'unresolved') {
+    return 'unresolved';
+  }
+  /** Skills can load after the cached branch check, so their owners are checked every time. */
+  if (taint != null || state.taint != null || foreignSkill(req)) {
+    return 'tainted';
+  }
+  /** The branch check above also records the skills earlier turns loaded. */
+  if (!usedByRequest.get(req)?.has(skillId)) {
+    return 'unused';
+  }
+  if (await isShared(state, deps, skillId, userId)) {
+    return 'shared';
+  }
+  /** Another user's reach into a skill in context makes its body third-party text. */
+  if (await otherSharedSkillUsed(state, deps, req, skillId)) {
+    return 'tainted';
+  }
+  return undefined;
 }
 
 function createDecision({
@@ -282,7 +803,8 @@ function createDecision({
     if (!WRITE_TOOL_SET.has(input.toolName)) {
       return {};
     }
-    const name = skillNameFromPath(input.toolInput?.path);
+    const path = input.toolInput?.path;
+    const name = skillNameFromPath(path);
     if (!name) {
       return {};
     }
@@ -292,9 +814,12 @@ function createDecision({
       state.ledger.delete(id);
       return { decision: 'deny', reason: 'Skills cannot be changed in a temporary chat' };
     }
+    /** Only a targeted `SKILL.md` edit can apply unreviewed. */
+    const candidate = input.toolName === EDIT_FILE_TOOL_NAME && isSkillMdPath(path, name);
     try {
       const rows = await deps.findSkillsByName(name);
       const ids = new Set<string>();
+      const targets = new Map<string, SkillLearningTarget>();
       await Promise.all(
         rows.map(async (row) => {
           if (row.source != null && row.source !== 'inline') {
@@ -309,16 +834,42 @@ function createDecision({
           const skillId = row._id.toString();
           if (await deps.canEditSkill({ req, skillId })) {
             ids.add(skillId);
+            targets.set(skillId, row);
           }
         }),
       );
-      if (ids.size > 0) {
+      if (ids.size === 0) {
+        if (state.config.requireReviewForModelEdits) {
+          return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
+        }
+        state.ledger.delete(id);
+        return {};
+      }
+      const [target] = targets.values();
+      const automatic =
+        targets.size === 1 && effectiveLearningMode(target.learning, state.config) === 'automatic';
+      if (!automatic) {
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'review' });
       }
-      if (state.config.requireReviewForModelEdits) {
-        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
+      let held = candidate ? await holdReason({ req, state, deps, row: target, agentId }) : 'file';
+      /**
+       * Hooks of one batch run concurrently, so the per-turn cap is taken with a check and an add
+       * that no await separates, once every other rule has passed.
+       */
+      if (!held && state.slots.size >= state.config.maxAutomaticEditsPerTurn) {
+        held = 'turn_cap';
       }
-      state.ledger.delete(id);
+      if (held) {
+        logger.info('[skillLearning] skill_learning_held', {
+          skillId: target._id.toString(),
+          reason: held,
+          conversationId: state.origin.conversationId,
+          agentId,
+        });
+        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: held });
+      }
+      state.slots.add(id);
+      state.ledger.set(id, { name, ids, agentId, verdict: 'automatic', reason: 'review' });
       return {};
     } catch (error) {
       logger.warn('[skillLearning] Could not resolve the skill target; asking instead', {
@@ -350,12 +901,25 @@ function wrapHook(decide: HookCallback<'PreToolUse'>, canAsk: boolean): HookCall
   };
 }
 
+/** Limits a write the hook let through unreviewed must still meet, checked on the fresh row. */
+export interface AutomaticWriteCheck {
+  /** Frontmatter blocks of the stored and the new `SKILL.md`; `null` when there is none. */
+  before: { block: string | null; body: string };
+  after: { block: string | null; body: string };
+  /** Committed automatic edits of the skill in the last day. */
+  countToday: () => Promise<number>;
+}
+
 export type SkillWriteAuthorization =
   | { ok: true; mode: SkillLearningMode; reviewed: false }
   | {
       ok: true;
       mode: SkillLearningMode;
       reviewed: true;
+      /** The write applies without review; the handler must still pass `checkAutomaticWrite`. */
+      automatic: boolean;
+      /** Why an automatic-mode write was held, recorded on its revision. */
+      held?: SkillLearningHoldReason;
       origin: SkillWriteOrigin;
       revisions: ResolvedSkillLearningConfig['revisions'];
     }
@@ -365,7 +929,8 @@ export type SkillWriteAuthorization =
  * Handler-side authority for a model write to a skill, run after any approval. A write to a
  * skill whose effective mode is not `off` must carry a hook verdict for this call that names the
  * same skill; anything else (a hook that errored or never ran, a route without the gate, an
- * edited or retargeted approval) is refused.
+ * edited or retargeted approval) is refused. An unreviewed verdict holds only while the skill is
+ * still in `automatic` mode.
  */
 export function authorizeSkillWrite({
   req,
@@ -408,13 +973,126 @@ export function authorizeSkillWrite({
       error: `Changes to skill "${name}" need review, and this call was not reviewed. Retry the edit so it can be reviewed.`,
     };
   }
+  const automatic = entry.verdict === 'automatic';
+  /** Content from outside can arrive between the hook and this write; it voids the verdict. */
+  const stale =
+    automatic &&
+    (mode !== 'automatic' || state?.taint != null || (req != null && foreignSkill(req)));
+  if (stale) {
+    release(state as SkillLearningState, toolCallId);
+    state?.ledger.delete(toolCallId);
+    return {
+      ok: false,
+      error: `Skill "${name}" can no longer change without review in this conversation. Retry the edit so it can be reviewed.`,
+    };
+  }
+  const held =
+    !automatic && mode === 'automatic' && entry.reason !== 'review' && entry.reason !== 'required'
+      ? entry.reason
+      : undefined;
   return {
     ok: true,
     mode,
     reviewed: true,
+    automatic,
+    ...(held != null && { held }),
     origin: { ...state?.origin, ...(entry.agentId != null && { agentId: entry.agentId }) },
     revisions: config.revisions,
   };
+}
+
+/**
+ * The limits an unreviewed write must meet on the stored row, after the hook let it through:
+ * the frontmatter is byte-identical (which pins the name, the description and every privilege
+ * field), the body grows by at most `maxGrowthChars`, and the skill is under its daily cap. A
+ * failed check gives back the turn's slot and refuses with text the model can act on.
+ */
+export async function checkAutomaticWrite({
+  req,
+  toolCallId,
+  name,
+  check,
+}: {
+  req?: ServerRequest;
+  toolCallId: string;
+  name: string;
+  check: AutomaticWriteCheck;
+}): Promise<{ ok: true } | { ok: false; reason: SkillLearningHoldReason; error: string }> {
+  const state = getSkillLearningState(req);
+  const config = state?.config ?? readConfig(req);
+  const refuse = (reason: SkillLearningHoldReason, error: string) => {
+    if (state) {
+      release(state, toolCallId);
+    }
+    logger.info('[skillLearning] skill_learning_held', { reason, stage: 'handler' });
+    return { ok: false as const, reason, error };
+  };
+  if (!sameFrontmatter(check.before.block, check.after.block)) {
+    return refuse(
+      'frontmatter',
+      `Automatic edits to skill "${name}" may change only the body below the frontmatter. Keep the frontmatter exactly as it is.`,
+    );
+  }
+  if (check.after.body.length - check.before.body.length > config.maxGrowthChars) {
+    return refuse(
+      'growth',
+      `Automatic edits to skill "${name}" may add at most ${config.maxGrowthChars} characters. Make a smaller, targeted change.`,
+    );
+  }
+  let today: number;
+  try {
+    today = await check.countToday();
+  } catch {
+    return refuse('unresolved', `Skill "${name}" could not be checked. Try again later.`);
+  }
+  if (today >= config.maxAutomaticEditsPerSkillPerDay) {
+    return refuse(
+      'daily_cap',
+      `Skill "${name}" already took its automatic edits for today. Do not retry; tell the user the change can be made by hand.`,
+    );
+  }
+  return { ok: true };
+}
+
+/**
+ * Whether two frontmatter blocks say the same thing. Byte equality first; otherwise both are
+ * parsed and compared as data, so a body edit to a skill whose stored YAML is formatted
+ * differently from the writer's output (quoting, spacing) is not mistaken for a field change.
+ */
+function sameFrontmatter(before: string | null, after: string | null): boolean {
+  if (before === after) {
+    return true;
+  }
+  if (before == null || after == null) {
+    return false;
+  }
+  try {
+    return isDeepStrictEqual(yaml.load(before), yaml.load(after));
+  } catch {
+    return false;
+  }
+}
+
+/** Start of the daily cap's window. */
+export function automaticCapSince(now: number = Date.now()): Date {
+  return new Date(now - DAY_MS);
+}
+
+/** The structured audit line of an applied learning write. Carries no content. */
+export function logSkillLearningApplied(
+  stamp: TSkillLearningStamp,
+  origin: SkillWriteOrigin,
+): void {
+  logger.info('[skillLearning] skill_learning_applied', {
+    skillId: stamp.skillId,
+    fromVersion: stamp.fromVersion,
+    toVersion: stamp.toVersion,
+    mode: stamp.mode,
+    verdict: stamp.verdict,
+    ...(stamp.held != null && { held: stamp.held }),
+    conversationId: origin.conversationId,
+    agentId: origin.agentId,
+  });
 }
 
 /** Whether the learning gate can make an event actor's run pause. */

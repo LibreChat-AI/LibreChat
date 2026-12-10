@@ -65,6 +65,20 @@ export type DeleteSkillResult = {
   failedCleanupSteps: DeleteSkillCleanupStep[];
 };
 
+/** A skill as far as the learning gate reads it. */
+export type SkillLearningTargetRow = Pick<
+  ISkill,
+  'author' | 'learning' | 'source' | 'alwaysApply'
+> & { _id: Types.ObjectId };
+
+const SKILL_LEARNING_TARGET_PROJECTION = {
+  _id: 1,
+  author: 1,
+  learning: 1,
+  source: 1,
+  alwaysApply: 1,
+} as const;
+
 type SkillFileUpsertResult = {
   value: (ISkillFile & { _id: Types.ObjectId }) | null;
   lastErrorObject?: {
@@ -1055,9 +1069,9 @@ export function createSkillMethods(
 ): {
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
-  listSkillLearningTargets: (
-    name: string,
-  ) => Promise<Array<Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }>>;
+  listSkillLearningTargets: (name: string) => Promise<SkillLearningTargetRow[]>;
+  /** The same fields for skills by id, for the skills a conversation already used. */
+  getSkillLearningTargets: (ids: string[]) => Promise<SkillLearningTargetRow[]>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1314,17 +1328,26 @@ export function createSkillMethods(
    * reads. Names are unique per author only, so more than one row can match; the caller filters
    * by permission. Uses the `{ name, author, tenantId }` index prefix.
    */
-  async function listSkillLearningTargets(
-    name: string,
-  ): Promise<Array<Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }>> {
+  async function listSkillLearningTargets(name: string): Promise<SkillLearningTargetRow[]> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const docs = await Skill.find(
       { name, deletingAt: { $exists: false } },
-      { _id: 1, author: 1, learning: 1, source: 1 },
+      SKILL_LEARNING_TARGET_PROJECTION,
     ).lean();
-    return docs as unknown as Array<
-      Pick<ISkill, 'author' | 'learning' | 'source'> & { _id: Types.ObjectId }
-    >;
+    return docs as unknown as SkillLearningTargetRow[];
+  }
+
+  async function getSkillLearningTargets(ids: string[]): Promise<SkillLearningTargetRow[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      { _id: { $in: valid }, deletingAt: { $exists: false } },
+      SKILL_LEARNING_TARGET_PROJECTION,
+    ).lean();
+    return docs as unknown as SkillLearningTargetRow[];
   }
 
   async function getSkillByName(
@@ -2238,6 +2261,7 @@ export function createSkillMethods(
     getSkillById,
     getSkillByName,
     listSkillLearningTargets,
+    getSkillLearningTargets,
     getAuthorSkillByName,
     listSkillsByAccess,
     listAlwaysApplySkills,
