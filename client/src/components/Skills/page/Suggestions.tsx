@@ -161,7 +161,7 @@ function Suggestion({
 }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
-  const reason = (suggestion.held && REASONS[suggestion.held]) || 'com_ui_skill_held_other';
+  const reason = (suggestion.held && REASONS[suggestion.held]) || 'com_ui_skill_held_fallback';
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
