@@ -171,7 +171,9 @@ integration('session messages across two Redis replicas', () => {
     await mongo?.stop();
   });
 
-  async function chat(fields: { tenantId?: string; user?: string; title?: string; sessionStarted?: boolean } = {}) {
+  async function chat(
+    fields: { tenantId?: string; user?: string; title?: string; sessionStarted?: boolean } = {},
+  ) {
     const conversationId = randomUUID();
     await mongoose.models.Conversation.collection.insertOne({
       conversationId,
