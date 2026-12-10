@@ -246,7 +246,15 @@ function serializeSkillSummary(
   };
 }
 
-function serializeRevisionSummary(row: SkillRevisionSummary): TSkillRevisionSummary {
+/**
+ * A revision as the author sees it. The conversation of an edit someone else made (a
+ * collaborator's approved write) is theirs, so its ids are left out.
+ */
+function serializeRevisionSummary(
+  row: SkillRevisionSummary,
+  viewer?: string,
+): TSkillRevisionSummary {
+  const own = row.userId == null || row.userId === viewer;
   return {
     _id: row.id,
     skillId: row.skillId,
@@ -255,8 +263,8 @@ function serializeRevisionSummary(row: SkillRevisionSummary): TSkillRevisionSumm
     actor: row.actor,
     mode: row.mode,
     userId: row.userId,
-    conversationId: row.conversationId,
-    messageId: row.messageId,
+    conversationId: own ? row.conversationId : undefined,
+    messageId: own ? row.messageId : undefined,
     agentId: row.agentId,
     reason: row.reason,
     held: row.held,
@@ -274,8 +282,8 @@ function serializePreImage(preImage: ISkillRevisionPreImage): TSkillRevision['pr
   };
 }
 
-function serializeRevision(row: SkillRevisionRecord): TSkillRevision {
-  return { ...serializeRevisionSummary(row), preImage: serializePreImage(row.preImage) };
+function serializeRevision(row: SkillRevisionRecord, viewer?: string): TSkillRevision {
+  return { ...serializeRevisionSummary(row, viewer), preImage: serializePreImage(row.preImage) };
 }
 
 function serializeSuggestion(row: SkillSuggestionSummary): TSkillSuggestion {
@@ -771,7 +779,18 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       res.status(401).json({ error: 'Authentication required' });
       return undefined;
     }
-    const skill = isValidObjectIdString(id) ? await getSkillById(id) : null;
+    /** The access middleware in front of these routes already loaded the skill. */
+    const loaded = (
+      req as ServerRequest & {
+        resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+      }
+    ).resourceAccess?.resourceInfo;
+    let skill: (ISkill & { _id: Types.ObjectId }) | null = null;
+    if (loaded != null && loaded._id?.toString() === id) {
+      skill = loaded;
+    } else if (isValidObjectIdString(id)) {
+      skill = await getSkillById(id);
+    }
     if (skill == null || !isSkillAuthor(skill, req.user)) {
       res.status(404).json({ error: 'Skill not found' });
       return undefined;
@@ -782,11 +801,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function listRevisionsHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
       const rows = await listSkillRevisions({ skillId: id });
-      const response: TSkillRevisionsResponse = { revisions: rows.map(serializeRevisionSummary) };
+      const response: TSkillRevisionsResponse = {
+        revisions: rows.map((row) => serializeRevisionSummary(row, authored.userId)),
+      };
       return res.status(200).json(response);
     } catch (error) {
       logger.error('[GET /skills/:id/revisions] Error', getSafeErrorMetadata(error));
@@ -797,14 +819,15 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function getRevisionHandler(req: ServerRequest, res: Response) {
     try {
       const { id, revisionId } = req.params as { id: string; revisionId: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
       const row = await getSkillRevision({ skillId: id, revisionId });
       if (row == null) {
         return res.status(404).json({ error: 'Revision not found' });
       }
-      return res.status(200).json(serializeRevision(row));
+      return res.status(200).json(serializeRevision(row, authored.userId));
     } catch (error) {
       logger.error('[GET /skills/:id/revisions/:revisionId] Error', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Error fetching skill revision' });

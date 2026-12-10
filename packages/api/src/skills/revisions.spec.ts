@@ -296,6 +296,9 @@ describe('skill revision endpoints', () => {
       { actor: 'restore', fromVersion: 3, toVersion: 4, userId: author.toString() },
       { actor: 'agent', fromVersion: 2, toVersion: 3, userId: editor.toString() },
     ]);
+    /** The collaborator's conversation is theirs, not the author's. */
+    expect(list.body.revisions[1].conversationId).toBeUndefined();
+    expect(list.body.revisions[0].userId).toBe(author.toString());
     const undone = await request(app)
       .get(`/skills/${id}/revisions/${list.body.revisions[0]._id}`)
       .expect(200);
