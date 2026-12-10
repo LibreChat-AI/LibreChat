@@ -1,5 +1,10 @@
 import z from 'zod';
-import { EModelEndpoint, supportsContext1m, gptPointReleaseFamily } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  gptVariantBase,
+  supportsContext1m,
+  gptPointReleaseFamily,
+} from 'librechat-data-provider';
 import type { EndpointTokenConfig, TokenConfig } from '~/types';
 
 /**
@@ -610,13 +615,20 @@ function findLongestKey(lowerModelName: string, tokensMap: ModelKeyedMap): strin
  *
  * A GPT point release with no key of its own (`gpt-6.1-sol`) resolves to its
  * family's (`gpt-6-sol`), for context windows, output limits and pricing alike.
+ * A vendor variant with no key of its own (`gpt-daybreak-blue-6-sol`) resolves
+ * the same way through its base release (`gpt-6-sol`).
  */
 export function findMatchingPattern(modelName: string, tokensMap: ModelKeyedMap): string | null {
   const direct = findVendorAwarePattern(modelName, tokensMap);
   if (direct != null) {
     return direct;
   }
-  const family = gptPointReleaseFamily(modelName);
+  const base = gptVariantBase(modelName);
+  const release = base == null ? null : findVendorAwarePattern(base, tokensMap);
+  if (release != null) {
+    return release;
+  }
+  const family = gptPointReleaseFamily(base ?? modelName);
   return family == null ? null : findVendorAwarePattern(family, tokensMap);
 }
 
