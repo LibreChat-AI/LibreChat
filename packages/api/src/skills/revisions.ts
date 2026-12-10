@@ -14,10 +14,38 @@ export type SkillRevisionDeps = Pick<
   SkillRevisionMethods,
   | 'createPendingSkillRevision'
   | 'commitSkillRevision'
+  | 'recoverSkillRevision'
   | 'discardSkillRevision'
   | 'trimSkillRevisions'
   | 'countAutomaticSkillRevisions'
 >;
+
+/**
+ * Commits the revision of the write that produced the skill's current version, when a crash or a
+ * failed commit left it pending. Costs one indexed read when there is nothing to recover. Never
+ * throws: a failure leaves the row pending for the next attempt.
+ */
+export async function recoverSkillRevision(
+  deps: Pick<SkillRevisionMethods, 'recoverSkillRevision'>,
+  skill: { _id: { toString(): string }; revisionAttempt?: string | null },
+): Promise<void> {
+  if (!skill.revisionAttempt) {
+    return;
+  }
+  const skillId = skill._id.toString();
+  try {
+    if (await deps.recoverSkillRevision({ skillId, attemptId: skill.revisionAttempt })) {
+      logger.warn('[recoverSkillRevision] Committed a revision its write left pending', {
+        skillId,
+      });
+    }
+  } catch (error) {
+    logger.warn('[recoverSkillRevision] Failed to recover a pending revision', {
+      skillId,
+      ...getSafeErrorMetadata(error),
+    });
+  }
+}
 
 /** The storage step that queues an edit for the author instead of writing it. */
 export type SkillSuggestionDeps = Pick<SkillRevisionMethods, 'createSkillSuggestion'>;
@@ -52,10 +80,16 @@ export type SkillWriteOutcome =
  * committed under the version the write produced, or discarded when the write did not happen
  * (conflict, not found, or an error). Committed rows beyond `maxPerSkill` are then trimmed.
  *
+ * `write` receives the row's attempt id and must store it on the skill in the same update
+ * (`revisionAttempt`). That makes the skill itself the proof that the write landed: a crash or a
+ * failed commit between the write and the commit leaves a pending row that the next recorded
+ * write, or the next listing of the skill's history or suggestions, commits
+ * (`recoverSkillRevision`). No transaction is needed, since every step is a single-document write.
+ *
  * Keying the commit by the produced version means that when two writers start from the same
  * version, the one that wins the compare-and-swap owns the committed row and the loser's pending
  * row is discarded. A crash between steps leaves a pending row, which listings ignore and the TTL
- * removes.
+ * removes unless a later reader recovers it.
  *
  * `skill` is the document the caller already holds at the version `write` expects, so recording
  * costs no read. A failure to insert the pending row throws and the write does not run. A failure
@@ -76,14 +110,18 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
       body: string;
       frontmatter?: Record<string, unknown>;
       alwaysApply?: boolean;
+      /** The attempt that wrote this version; recovered first if its commit never ran. */
+      revisionAttempt?: string | null;
     };
     context: SkillRevisionContext;
     revisions: { retentionDays: number; maxPerSkill: number };
   },
-  write: () => Promise<R>,
+  write: (attemptId: string) => Promise<R>,
 ): Promise<R> {
   const { skill, context, revisions } = params;
   const skillId = skill._id;
+  /** Before this write replaces the skill's attempt id, the previous one gets its record. */
+  await recoverSkillRevision(deps, skill);
 
   const { attemptId } = await deps.createPendingSkillRevision({
     skillId,
@@ -123,7 +161,7 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
 
   let outcome: R;
   try {
-    outcome = await write();
+    outcome = await write(attemptId);
   } catch (error) {
     await discard();
     throw error;

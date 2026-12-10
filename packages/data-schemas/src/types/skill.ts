@@ -98,6 +98,11 @@ export interface ISkill {
    * the admin default, which is `off`.
    */
   learning?: SkillLearningMode;
+  /**
+   * The revision attempt whose write produced the current version, set in the same update as the
+   * write. A revision left pending by a crash or a failed commit is committed from it later.
+   */
+  revisionAttempt?: string;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;

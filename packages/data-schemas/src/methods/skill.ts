@@ -676,6 +676,8 @@ export type UpdateSkillInput = {
    * `frontmatter` or `body`. The caller must have checked that the requester is the skill's author.
    */
   learning?: SkillLearningMode;
+  /** The revision attempt recording this write (`withSkillRevision`), stored with it. */
+  revisionAttempt?: string;
   source?: 'inline' | 'github' | 'notion';
   sourceMetadata?: Record<string, unknown>;
 };
@@ -1650,6 +1652,7 @@ export function createSkillMethods(
     /* `learning` is only ever taken from the caller's input: no frontmatter or body edit below
        reads or writes it. */
     if (update.learning !== undefined) setPayload.learning = update.learning;
+    if (update.revisionAttempt !== undefined) setPayload.revisionAttempt = update.revisionAttempt;
     if (update.source !== undefined) setPayload.source = update.source;
     if (update.sourceMetadata !== undefined) setPayload.sourceMetadata = update.sourceMetadata;
     if (update.frontmatter !== undefined) {

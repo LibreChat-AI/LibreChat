@@ -94,8 +94,19 @@ function held(skill: ISkill & { _id: Types.ObjectId }) {
 async function agentEdit(id: string, update: UpdateSkillInput) {
   const skill = await loadSkill(id);
   return inTenant(() =>
-    withSkillRevision(db, { skill: held(skill), context: agentContext, revisions }, () =>
-      db.updateSkill({ id, expectedVersion: skill.version, update }),
+    withSkillRevision(
+      db,
+      {
+        skill: { ...held(skill), revisionAttempt: skill.revisionAttempt },
+        context: agentContext,
+        revisions,
+      },
+      (revisionAttempt) =>
+        db.updateSkill({
+          id,
+          expectedVersion: skill.version,
+          update: { ...update, revisionAttempt },
+        }),
     ),
   );
 }
@@ -300,6 +311,84 @@ describe('skill revision endpoints', () => {
       .get(`/skills/${id}/revisions/${list.body.revisions[0]._id}`)
       .expect(200);
     expect(undone.body.preImage.body).toBe('Edited by the agent');
+  });
+
+  it('recovers the history of an edit whose commit never ran, so it can still be undone', async () => {
+    const skill = await createSkill('crashed');
+    const id = skill._id.toString();
+    await inTenant(() =>
+      db.updateSkill({ id, expectedVersion: 1, update: { learning: 'automatic' } }),
+    );
+    /** The process dies after the skill write and before the commit. */
+    const crash = new Error('process died');
+    const before = held(await loadSkill(id));
+    await expect(
+      inTenant(() =>
+        withSkillRevision(
+          { ...db, commitSkillRevision: jest.fn().mockRejectedValue(crash) },
+          { skill: before, context: agentContext, revisions },
+          (revisionAttempt) =>
+            db.updateSkill({ id, expectedVersion: 2, update: { body: 'Lost', revisionAttempt } }),
+        ),
+      ),
+    ).resolves.toMatchObject({ status: 'updated' });
+    expect(await rows({ status: 'committed' })).toHaveLength(0);
+
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([{ actor: 'agent', fromVersion: 2, toVersion: 3 }]);
+    await request(app)
+      .post(`/skills/${id}/revisions/${list.body.revisions[0]._id}/restore`)
+      .send({ expectedVersion: 3 })
+      .expect(200);
+    expect((await loadSkill(id)).body).toBe('Original body');
+  });
+
+  it('recovers an approved suggestion whose commit never ran before the next write', async () => {
+    const skill = await createSkill('approved');
+    const id = skill._id.toString();
+    await inTenant(() =>
+      db.updateSkill({ id, expectedVersion: 1, update: { learning: 'automatic' } }),
+    );
+    const current = held(await loadSkill(id));
+    const { id: suggestionId } = await inTenant(() =>
+      storeSkillSuggestion(db, {
+        skill: current,
+        proposed: { name: 'approved', description: skill.description, body: 'Suggested' },
+        context: { ...agentContext, userId: author.toString(), held: 'tainted' },
+        revisions,
+      }),
+    );
+    const failing = createSkillsHandlers({
+      ...db,
+      commitSkillSuggestion: jest.fn().mockRejectedValue(new Error('db down')),
+      hasPublicPermission: async () => false,
+      isValidObjectIdString: (value: unknown) =>
+        typeof value === 'string' && /^[a-f\d]{24}$/i.test(value),
+    } as unknown as SkillsHandlersDeps);
+    const crashed = express();
+    crashed.use(express.json());
+    crashed.use((req, _res, next) => {
+      req.user = { id: author.toString(), _id: author, role: 'USER', tenantId } as IUser;
+      (req as ServerRequest).config = {
+        endpoints: { agents: { skills: { learning: { revisions } } } },
+      } as ServerRequest['config'];
+      tenantStorage.run({ tenantId }, next);
+    });
+    crashed.post('/skills/:id/suggestions/:suggestionId/approve', async (req, res) => {
+      await failing.approveSuggestion(req as unknown as ServerRequest, res);
+    });
+    await request(crashed).post(`/skills/${id}/suggestions/${suggestionId}/approve`).expect(200);
+    expect((await loadSkill(id)).body).toBe('Suggested');
+
+    await agentEdit(id, { body: 'Next edit' });
+
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([
+      { fromVersion: 3, toVersion: 4 },
+      { fromVersion: 2, toVersion: 3 },
+    ]);
+    const suggestions = await request(app).get(`/skills/${id}/suggestions`).expect(200);
+    expect(suggestions.body.suggestions).toHaveLength(0);
   });
 
   it('answers a stale version with the current skill and records nothing', async () => {

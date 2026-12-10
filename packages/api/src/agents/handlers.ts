@@ -470,6 +470,8 @@ export interface ToolExecuteOptions {
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
     learning?: SkillLearningMode | null;
+    /** The revision attempt that wrote this version (`withSkillRevision`). */
+    revisionAttempt?: string;
     author?: { toString(): string };
     tenantId?: string;
     alwaysApply?: boolean;
@@ -538,6 +540,8 @@ export interface ToolExecuteOptions {
       description?: string;
       frontmatter?: Record<string, unknown>;
       alwaysApply?: boolean;
+      /** Stored with the write by `withSkillRevision`. */
+      revisionAttempt?: string;
     };
   }) => Promise<
     | {
@@ -3936,11 +3940,12 @@ async function writeSkillMd({
     diff = '';
   }
   signal?.throwIfAborted();
-  const write = () =>
+  const write = (revisionAttempt?: string) =>
     updateSkill({
       id: skill._id.toString(),
       expectedVersion: skill.version,
       update: {
+        ...(revisionAttempt != null && { revisionAttempt }),
         body: content,
         description: parsedContent.description,
         ...(parsedContent.frontmatter !== undefined
@@ -3966,6 +3971,7 @@ async function writeSkillMd({
               body: skill.body,
               frontmatter: skill.frontmatter,
               alwaysApply: skill.alwaysApply,
+              revisionAttempt: skill.revisionAttempt,
             },
             context: {
               actor: 'agent',

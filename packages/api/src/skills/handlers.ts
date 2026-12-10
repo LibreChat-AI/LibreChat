@@ -62,7 +62,7 @@ import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
 import { resolveSkillFilePathParam } from './path';
 import { deleteSkillWithRetry } from './cleanup';
-import { withSkillRevision } from './revisions';
+import { withSkillRevision, recoverSkillRevision } from './revisions';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
 
@@ -782,9 +782,11 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function listRevisionsHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
+      await recoverSkillRevision(deps, authored.skill);
       const rows = await listSkillRevisions({ skillId: id });
       const response: TSkillRevisionsResponse = { revisions: rows.map(serializeRevisionSummary) };
       return res.status(200).json(response);
@@ -881,11 +883,13 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
               body: skill.body,
               frontmatter: skill.frontmatter,
               alwaysApply: skill.alwaysApply,
+              revisionAttempt: skill.revisionAttempt,
             },
             context: { actor: 'restore', userId, mode: skill.learning ?? 'off' },
             revisions,
           },
-          () => updateSkill({ id, expectedVersion, update }),
+          (revisionAttempt) =>
+            updateSkill({ id, expectedVersion, update: { ...update, revisionAttempt } }),
         );
       } catch (error) {
         if (isValidationError(error)) {
@@ -929,9 +933,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function listSuggestionsHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
+      /** An approval that wrote the skill but never committed leaves the queue here. */
+      await recoverSkillRevision(deps, authored.skill);
       const rows = await listSkillSuggestions({ skillId: id });
       const response: TSkillSuggestionsResponse = { suggestions: rows.map(serializeSuggestion) };
       return res.status(200).json(response);
@@ -978,6 +985,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if ((skill.source ?? 'inline') !== 'inline') {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
+      await recoverSkillRevision(deps, skill);
       /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
       const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
       if (suggestion == null) {
@@ -1014,6 +1022,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           return await stale();
         }
         const update: UpdateSkillInput = {
+          /** Stored with the write, so a commit that never runs is recovered later. */
+          revisionAttempt: suggestion.attemptId,
           description: proposed.description,
           body: proposed.body,
           ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
