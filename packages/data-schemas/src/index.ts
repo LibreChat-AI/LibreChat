@@ -12,6 +12,8 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { createSearchSourceStorage } from './methods/searchSource';
+export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,
   withGenerationWrites,
