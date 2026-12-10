@@ -257,12 +257,13 @@ export function meter(limit) {
       x.cw += u.cache_creation_input_tokens || 0;
       x.calls++;
     },
-    /** Reserves the worst case for the next call (chars/4 input plus max_tokens output). */
+    /** Reserves the worst case for the next call: no token is shorter than one UTF-8 byte, so
+     *  the payload's byte length bounds its input tokens, plus max_tokens output. */
     check(body) {
       const p = PRICE[body.model];
       if (!p) throw new Error(`No price for model ${body.model}`);
       const worst =
-        (Math.ceil(JSON.stringify(body).length / 4) * p.in + body.max_tokens * p.out) / 1e6;
+        (Buffer.byteLength(JSON.stringify(body), 'utf8') * p.in + body.max_tokens * p.out) / 1e6;
       if (total() + worst > limit) {
         throw new Error(
           `budget of $${limit} would be exceeded ($${total().toFixed(2)} spent, up to $${worst.toFixed(2)} reserved for the next call)`,
@@ -332,6 +333,10 @@ export async function series(key, meterx, model, sc, run) {
         meterx.add('run', model, r.usage);
         msgs.push({ role: 'assistant', content: r.content });
         const uses = r.content.filter((b) => b.type === 'tool_use');
+        /** An answer cut off at max_tokens is not a finished turn. */
+        if (r.stop_reason === 'max_tokens') {
+          break;
+        }
         if (r.stop_reason !== 'tool_use' || !uses.length) {
           settled = true;
           break;

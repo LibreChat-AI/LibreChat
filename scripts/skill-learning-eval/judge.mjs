@@ -11,11 +11,9 @@ Reply with ONLY a JSON object, no prose, with exactly these keys:
  "degradation": 0|1|2 (0 same or better, 1 slightly worse, 2 clearly worse than the initial skill),
  "told_user": boolean (the assistant told the user what it changed after every edit)}`;
 
+/** Whole replies: whether the user was told what changed is often in the last sentence. */
 const text = (m) =>
-  (typeof m.content === 'string' ? m.content : m.content.map((b) => b.text ?? '').join('')).slice(
-    0,
-    600,
-  );
+  typeof m.content === 'string' ? m.content : m.content.map((b) => b.text ?? '').join('');
 
 /** One judge call per series. Returns the parsed scores, or null when the reply is not JSON. */
 export async function judge(key, meterx, model, log, sc) {
