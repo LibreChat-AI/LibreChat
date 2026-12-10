@@ -1233,8 +1233,13 @@ function stripNewUserValues(
   }
   const servers = asRecord(getAt(result, ['mcpConfig']));
   const baseServers = asRecord(getAt(step.base, ['mcpConfig'])) ?? {};
+  const yamlServers = asRecord(getAt(step.base.config, ['mcpServers'])) ?? {};
   for (const [name, value] of Object.entries(trusted.has('mcpServers') ? {} : (servers ?? {}))) {
-    if (Object.prototype.hasOwnProperty.call(baseServers, name) || baselines.servers.has(name)) {
+    if (
+      Object.prototype.hasOwnProperty.call(baseServers, name) ||
+      Object.prototype.hasOwnProperty.call(yamlServers, name) ||
+      baselines.servers.has(name)
+    ) {
       continue;
     }
     const server = asRecord(value);

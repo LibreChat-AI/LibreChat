@@ -29,6 +29,23 @@ beforeEach(async () => {
 });
 
 describe('platform section provenance', () => {
+  it('does not persist empty provenance for ordinary writes', async () => {
+    const principal = { principalType: PrincipalType.ROLE, principalId: 'without-provenance' };
+    const store = createConfigStore(mongoose);
+    const draft = {
+      principalModel: PrincipalModel.ROLE,
+      priority: 10,
+      overrides: { endpoints: { bedrock: { models: ['anthropic.claude-sonnet-4-6'] } } },
+      tombstones: [],
+      isActive: true,
+    };
+    const created = await store.write(principal, draft, 'absent');
+    const raw = await mongoose.models.Config.collection.findOne({
+      principalId: principal.principalId,
+    });
+    expect(raw).not.toHaveProperty('platformSections');
+    expect(created.overrides).toEqual(draft.overrides);
+  });
   it('round-trips encoded override keys and invalidates stale provenance after a legacy write', async () => {
     const principal = { principalType: PrincipalType.ROLE, principalId: 'provenance' };
     const store = createConfigStore(mongoose);

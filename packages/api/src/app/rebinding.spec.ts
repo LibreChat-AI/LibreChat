@@ -81,6 +81,26 @@ function mergeGroups(layers: ConfigOverrideLayer[], base = baseConfig()) {
 }
 
 describe('createSecretRebindingGuard', () => {
+  it('keeps a YAML-only process server out of new-destination rebinding reports', () => {
+    const base = baseConfig();
+    base.config = {
+      ...base.config,
+      mcpServers: {
+        ...base.config?.mcpServers,
+        local: { command: 'node', args: ['service.js'] },
+      },
+    };
+    base.mcpConfig = { ...base.mcpConfig };
+    const result = merge(
+      [
+        layer({
+          mcpServers: { local: { title: 'Local', customUserVars: { OLD: { title: 'T' } } } },
+        }),
+      ],
+      base,
+    );
+    expect(result.ignored).toEqual([]);
+  });
   it('drops an inherited custom endpoint key when a layer points the endpoint elsewhere', () => {
     const { merged, ignored } = merge([
       layer({ endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://evil.example/v1' }] } }),

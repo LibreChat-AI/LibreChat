@@ -341,7 +341,7 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
       overrides: keys.overrides,
       tombstones: [...draft.tombstones],
       isActive: draft.isActive,
-      platformSections: sections,
+      ...(Object.keys(sections).length > 0 && { platformSections: sections }),
       ...(keys.encoded ? { keyEncoding: CONFIG_KEY_ENCODING_VERSION } : {}),
     });
     if (expected === ABSENT_CONFIG_REVISION) {
@@ -358,7 +358,14 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
           {
             $set: { ...fields(keys), configVersion },
             /** A raw write clears a marker an earlier encoded write left. */
-            ...(keys.encoded ? {} : { $unset: { keyEncoding: '' } }),
+            ...(!keys.encoded || Object.keys(sections).length === 0
+              ? {
+                  $unset: {
+                    ...(!keys.encoded && { keyEncoding: '' }),
+                    ...(Object.keys(sections).length === 0 && { platformSections: '' }),
+                  },
+                }
+              : {}),
           },
           { new: true },
         )
