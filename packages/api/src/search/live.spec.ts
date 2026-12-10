@@ -2,12 +2,17 @@ import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { configSchema } from 'librechat-data-provider';
-import { createPostgresDatabase, tenantStorage } from '@librechat/data-schemas';
+import {
+  createPostgresDatabase,
+  createPostgresSearchOwners,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { PostgresDatabase } from '@librechat/data-schemas';
 import type { SearchCandidate, SearchOwner } from './projection';
 import type { ProtectedSearch, SearchCandidates } from './live';
 import type { SearchPolicy } from './evidence';
 import { createSearchInspector } from './evidence';
+import { startProtectedSearchHost } from './host';
 import { createProtectedSearch } from './live';
 
 const owner = { tenantId: 'tenant-a', userId: 'user-a' };
@@ -191,6 +196,82 @@ postgres('protected search with disposable PostgreSQL', () => {
       await admin.close();
     }
   });
+
+  it('refuses a privileged connection and recovers durable enrollment across hosts', async () => {
+    const config = { enabled: true, intervalMs: 1000, batchSize: 8 };
+    const source = {
+      read: async () => [{ ...key, id: 'row', text: 'approved apple', isCreatedByUser: true }],
+      async *scan() {
+        yield { ...key, id: 'row', text: 'approved apple', isCreatedByUser: true };
+      },
+    };
+    let present = true;
+    const options = {
+      config,
+      storage: source,
+      readOwner: async (scope: SearchOwner) =>
+        present ? { _id: scope.userId, tenantId: scope.tenantId } : null,
+      readConfig: async () => ({ config: { protectedSearch: config }, ...policy }),
+      warn: jest.fn(),
+    };
+    const rejected = await startProtectedSearchHost({
+      ...options,
+      open: () => createPostgresDatabase({ ...runtime, connectionString: env }),
+    });
+    expect(rejected?.available).toBe(false);
+    await expect(rejected?.search(owner, 'apple', 2)).rejects.toThrow('unavailable');
+
+    const role = 'librechat_search_runtime';
+    await admin.query(`CREATE ROLE ${role} LOGIN`);
+    const url = new URL(runtime.connectionString);
+    url.username = role;
+    const open = () => createPostgresDatabase({ ...runtime, connectionString: url.toString() });
+    let host: Awaited<ReturnType<typeof startProtectedSearchHost>>;
+    try {
+      await provision.query(
+        readFileSync(
+          resolve(__dirname, '../../../data-schemas/src/postgres/searchOwners.sql'),
+          'utf8',
+        ),
+      );
+      host = await startProtectedSearchHost({ ...options, open });
+      if (!host?.available) throw new Error('Protected search fixture did not start');
+      await tenantStorage.run(owner, async () => {
+        await expect(host?.search(other, 'apple', 2)).resolves.toEqual([]);
+        await expect(host?.search(owner, 'apple', 2)).resolves.toEqual([]);
+      });
+      await host.close();
+      host = await startProtectedSearchHost({ ...options, open });
+      const waitFor = async (count: number) => {
+        for (let attempt = 0; attempt < 60; attempt++) {
+          if ((await stored()).length === count) return;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error('Protected search did not reconcile');
+      };
+      await waitFor(1);
+      await tenantStorage.run(owner, async () => {
+        await expect(host?.search(owner, 'apple', 2)).resolves.toMatchObject([
+          { text: 'approved apple' },
+        ]);
+      });
+      present = false;
+      await tenantStorage.run(owner, async () => {
+        await expect(host?.search(owner, 'apple', 2)).resolves.toEqual([]);
+      });
+      await waitFor(0);
+      const verifier = open();
+      try {
+        await expect(createPostgresSearchOwners(verifier).assertReady()).resolves.toBeUndefined();
+      } finally {
+        await verifier.close();
+      }
+    } finally {
+      await host?.close();
+      await provision.query(`DROP OWNED BY ${role}`);
+      await admin.query(`DROP ROLE ${role}`);
+    }
+  }, 20_000);
 
   it('persists only scoped search terms, and hydrates current rows across a new pool', async () => {
     current = [

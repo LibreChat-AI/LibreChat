@@ -39,6 +39,7 @@ const {
   resolveMessagesPageSize,
   awaitPageSize,
   searchCurrentMessages,
+  readProtectedSearch,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -218,6 +219,7 @@ router.get('/', async (req, res) => {
         messages: await previewToolCalls(messageResult.value.messages),
       };
     } else if (search) {
+      if (await readProtectedSearch(req, res, search, await pageSizeRead)) return;
       response = await searchCurrentMessages(db, {
         user,
         search,

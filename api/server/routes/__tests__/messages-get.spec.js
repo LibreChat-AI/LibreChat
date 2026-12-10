@@ -69,6 +69,8 @@ jest.mock('@librechat/api', () => {
       return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 1000) : 25;
     }),
     createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+    readProtectedSearch: jest.requireActual('../../../../packages/api/src/search/route')
+      .readProtectedSearch,
     searchCurrentMessages: jest.requireActual('../../../../packages/api/src/messages/search')
       .searchCurrentMessages,
     stripPrivateMessageFields: jest.requireActual(

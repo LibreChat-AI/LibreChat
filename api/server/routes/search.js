@@ -1,6 +1,6 @@
 const express = require('express');
 const { MeiliSearch } = require('meilisearch');
-const { isEnabled } = require('@librechat/api');
+const { isEnabled, sendProtectedSearchAvailability } = require('@librechat/api');
 const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 
 const router = express.Router();
@@ -8,6 +8,7 @@ const router = express.Router();
 router.use(requireJwtAuth);
 
 router.get('/enable', async function (req, res) {
+  if (sendProtectedSearchAvailability(req, res)) return;
   if (!isEnabled(process.env.SEARCH)) {
     return res.send(false);
   }

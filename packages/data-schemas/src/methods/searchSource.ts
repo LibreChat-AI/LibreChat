@@ -15,6 +15,14 @@ export type SearchSourceRow = Key & {
   retentionDeadline?: Date | null;
 };
 
+export type SearchAccount = {
+  _id: { toString(): string };
+  tenantId?: string;
+  role?: string;
+  idOnTheSource?: string | null;
+  agentTriggerDeletionStartedAt?: Date | null;
+};
+
 export interface SearchSourceStorage {
   read(owner: Owner, keys: readonly Key[]): Promise<SearchSourceRow[]>;
   scan(owner: Owner): AsyncIterable<SearchSourceRow>;
@@ -123,4 +131,17 @@ export function createSearchSourceStorage(
       }
     },
   };
+}
+
+export function createSearchOwnerReader(
+  mongoose: typeof import('mongoose'),
+): (owner: Owner) => Promise<SearchAccount | null> {
+  return async ({ tenantId, userId }) =>
+    mongoose
+      .model('User')
+      .findOne({ _id: userId, tenantId })
+      .select('role tenantId idOnTheSource +agentTriggerDeletionStartedAt')
+      .read('primary')
+      .lean<SearchAccount>()
+      .exec();
 }

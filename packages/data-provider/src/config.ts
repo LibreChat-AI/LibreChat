@@ -5967,7 +5967,11 @@ export const meiliRetentionSchema = z
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
   protectedSearch: z
-    .object({ enabled: z.boolean().default(false) })
+    .object({
+      enabled: z.boolean().default(false),
+      intervalMs: z.number().int().min(1_000).max(3_600_000).default(15_000),
+      batchSize: z.number().int().min(1).max(100).default(8),
+    })
     .strict()
     .optional(),
   persistence: persistenceConfigSchema,
