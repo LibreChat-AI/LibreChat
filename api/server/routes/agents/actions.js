@@ -4,9 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   generateCheckAccess,
   getAgentActionWriteStatus,
-  planAgentActionUpdate,
-  resolveAgentActionId,
-  hasProtectedActionParameters,
+  planActionSave,
   deleteActionAndCredentials,
   removeAgentActionRef,
   isActionDomainAllowed,
@@ -127,10 +125,7 @@ router.post(
 
       // SECURITY: Validate the OpenAPI spec and extract the server URL
       if (metadata.raw_spec) {
-        const validationResult = validateAndParseOpenAPISpec(
-          metadata.raw_spec,
-          metadata.auth?.custom_auth_header,
-        );
+        const validationResult = validateAndParseOpenAPISpec(metadata.raw_spec);
         if (!validationResult.status || !validationResult.serverUrl) {
           return res.status(400).json({
             message: validationResult.message || 'Invalid OpenAPI specification',
@@ -193,25 +188,24 @@ router.post(
       }
 
       const { actions: agentActions = [], tools: agentTools = [], author: agent_author } = agent;
-      const action_id = resolveAgentActionId(
+      const result = planActionSave({
+        agentId: agent_id,
         requestedActionId,
         storedAction,
-        agent_id,
-        agentActions,
-        nanoid,
-      );
-      const plannedUpdate = planAgentActionUpdate({
         agentActions,
         agentTools,
         incomingFunctions: functions,
         incomingMetadata: metadata,
-        actionId: action_id,
-        requestedActionId: action_id === requestedActionId ? requestedActionId : undefined,
         encodedDomain,
         legacyDomain,
         previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
-        storedAction: action_id === requestedActionId ? storedAction : undefined,
+        createId: nanoid,
       });
+      if (!result.ok) {
+        return res.status(400).json({ message: result.error.message });
+      }
+      const plannedUpdate = result.value;
+      const action_id = plannedUpdate.actionId;
 
       if (
         blockFilteredActionProjection(req.config?.filters, res, {
@@ -220,10 +214,6 @@ router.post(
         })
       ) {
         return;
-      }
-
-      if (hasProtectedActionParameters(plannedUpdate.metadata)) {
-        return res.status(400).json({ message: 'Invalid OpenAPI specification' });
       }
 
       if (plannedUpdate.requiresCredentialRefresh) {
@@ -264,7 +254,7 @@ router.post(
         metadata: plannedUpdate.metadata,
         agent_id,
       };
-      if (action_id !== requestedActionId) {
+      if (plannedUpdate.isNew) {
         // For new actions, use the agent owner's user ID
         actionUpdateData.user = agent_author || req.user.id;
       }

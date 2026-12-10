@@ -177,27 +177,56 @@ export function planAgentActionUpdate({
   };
 }
 
-/** Only an action still stored on this agent may retain its identifier. */
-export function resolveAgentActionId(
-  requested: string | undefined,
-  stored: { agent_id?: string } | null | undefined,
-  agentId: string,
-  refs: string[],
-  create: () => string,
-): string {
+export function planActionSave({
+  agentId,
+  requestedActionId,
+  storedAction,
+  agentActions,
+  agentTools,
+  incomingFunctions,
+  incomingMetadata,
+  encodedDomain,
+  legacyDomain,
+  previousLegacyDomain,
+  createId,
+}: Omit<PlanAgentActionUpdateParams, 'actionId' | 'storedAction'> & {
+  agentId: string;
+  storedAction?: (StoredActionForUpdate & { agent_id?: string }) | null;
+  createId: () => string;
+}):
+  | { ok: false; error: { code: 'protected_action_header'; message: string } }
+  | { ok: true; value: PlannedAgentActionUpdate & { isNew: boolean } } {
+  const existing = Boolean(
+    requestedActionId &&
+      storedAction?.agent_id === agentId &&
+      agentActions.some((ref) => ref.endsWith(`${actionDelimiter}${requestedActionId}`)),
+  );
+  const actionId = existing && requestedActionId ? requestedActionId : createId();
+  const planned = planAgentActionUpdate({
+    agentActions,
+    agentTools,
+    incomingFunctions,
+    incomingMetadata,
+    actionId,
+    requestedActionId: existing ? requestedActionId : undefined,
+    encodedDomain,
+    legacyDomain,
+    previousLegacyDomain: existing ? previousLegacyDomain : undefined,
+    storedAction: existing ? storedAction : undefined,
+  });
   if (
-    requested &&
-    stored?.agent_id === agentId &&
-    refs.some((ref) => ref.endsWith(`${actionDelimiter}${requested}`))
+    planned.metadata.raw_spec &&
+    !validateAndParseOpenAPISpec(
+      planned.metadata.raw_spec,
+      planned.metadata.auth?.custom_auth_header,
+    ).status
   ) {
-    return requested;
+    return {
+      ok: false,
+      error: { code: 'protected_action_header', message: 'Invalid OpenAPI specification' },
+    };
   }
-  return create();
-}
-
-export function hasProtectedActionParameters(metadata: ActionMetadata): boolean {
-  if (!metadata.raw_spec) return false;
-  return !validateAndParseOpenAPISpec(metadata.raw_spec, metadata.auth?.custom_auth_header).status;
+  return { ok: true, value: { ...planned, isNew: !existing } };
 }
 
 export async function deleteActionAndCredentials(

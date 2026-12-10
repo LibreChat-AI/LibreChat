@@ -34,7 +34,7 @@ import {
   legacyActionDomainEncode,
   planAgentActionUpdate,
   getAgentActionWriteStatus,
-  resolveAgentActionId,
+  planActionSave,
   removeAgentActionRef,
 } from './update';
 
@@ -164,22 +164,34 @@ describe('buildActionOAuthTokenDeleteQueries', () => {
   });
 });
 
-describe('resolveAgentActionId', () => {
-  it('keeps only a stored action still referenced by its agent', () => {
-    expect(
-      resolveAgentActionId(
-        'old',
-        { agent_id: 'agent' },
-        'agent',
-        ['domain_action_old'],
-        () => 'fresh',
-      ),
-    ).toBe('old');
+describe('planActionSave', () => {
+  const plan = (
+    storedAction?: { agent_id: string; metadata?: ActionMetadata },
+    refs: string[] = [],
+  ) =>
+    planActionSave({
+      agentId: 'agent',
+      requestedActionId: 'old',
+      storedAction,
+      agentActions: refs,
+      agentTools: [],
+      incomingFunctions: [toolFor('echoMessage')],
+      incomingMetadata: { domain: 'https://api.example.com' },
+      encodedDomain: 'api',
+      createId: () => 'fresh',
+    });
+
+  it('keeps an ID only while its action is stored on this agent', () => {
+    expect(plan({ agent_id: 'agent' }, ['api_action_old'])).toMatchObject({
+      ok: true,
+      value: { actionId: 'old', isNew: false },
+    });
   });
+
   it.each([undefined, { agent_id: 'other' }, { agent_id: 'agent' }])(
-    'rotates an unowned or unreferenced identifier',
+    'replaces an unowned or unreferenced identifier',
     (stored) => {
-      expect(resolveAgentActionId('old', stored, 'agent', [], () => 'fresh')).toBe('fresh');
+      expect(plan(stored)).toMatchObject({ ok: true, value: { actionId: 'fresh', isNew: true } });
     },
   );
 });

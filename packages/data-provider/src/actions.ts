@@ -1164,6 +1164,17 @@ export function validateActionDomain(
   }
 }
 
+function hasOpenAPIParameters(
+  value: unknown,
+): value is { parameters: NonNullable<OpenAPIV3.PathItemObject['parameters']> } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'parameters' in value &&
+    Array.isArray(value.parameters)
+  );
+}
+
 /**
  * Validates and parses an OpenAPI spec.
  */
@@ -1198,17 +1209,33 @@ export function validateAndParseOpenAPISpec(
       return { status: false, message: 'No paths found in the OpenAPI spec.' };
     }
 
-    for (const item of Object.values(paths) as OpenAPIV3.PathItemObject[]) {
-      const parameters = [
-        ...(item.parameters ?? []),
-        ...Object.entries(item)
-          .filter(([method]) => HTTP_METHODS.has(method))
-          .flatMap(([, operation]) => (operation as OpenAPIV3.OperationObject).parameters ?? []),
-      ];
-      for (const parameter of parameters) {
-        const resolved = resolveRef(parameter, parsedSpec.components);
-        if (resolved.in === 'header' && isProtectedActionHeader(resolved.name, customAuthHeader)) {
-          return { status: false, message: 'OpenAPI spec uses a protected header parameter' };
+    for (const item of Object.values(paths)) {
+      if (hasOpenAPIParameters(item)) {
+        for (const parameter of item.parameters) {
+          const resolved = resolveRef(parameter, parsedSpec.components);
+          if (
+            resolved.in === 'header' &&
+            isProtectedActionHeader(resolved.name, customAuthHeader)
+          ) {
+            return { status: false, message: 'OpenAPI spec uses a protected header parameter' };
+          }
+        }
+      }
+      if (typeof item !== 'object' || item === null) {
+        continue;
+      }
+      for (const [method, operation] of Object.entries(item)) {
+        if (!HTTP_METHODS.has(method) || !hasOpenAPIParameters(operation)) {
+          continue;
+        }
+        for (const parameter of operation.parameters) {
+          const resolved = resolveRef(parameter, parsedSpec.components);
+          if (
+            resolved.in === 'header' &&
+            isProtectedActionHeader(resolved.name, customAuthHeader)
+          ) {
+            return { status: false, message: 'OpenAPI spec uses a protected header parameter' };
+          }
         }
       }
     }
