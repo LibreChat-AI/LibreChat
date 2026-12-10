@@ -24,6 +24,9 @@ jest.mock('@librechat/api', () => ({
   createEphemeralRunAccess: jest.fn(() => ({ authorize: jest.fn(), bind: jest.fn() })),
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
+  createSessionStartAuthorization:
+    jest.requireActual('@librechat/api').createSessionStartAuthorization,
+  isEnabled: jest.requireActual('@librechat/api').isEnabled,
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
   createManualActivity: jest.fn(() => jest.fn()),
   createDeadLetters: (...args) => mockCreateDeadLetters(...args),
@@ -113,7 +116,7 @@ describe('agent trigger service composition', () => {
     );
   });
 
-  it('installs Responses dispatch without obsolete channel chat-source authorization', () => {
+  it('installs Responses dispatch and leaves unrelated sources outside session-start authorization', async () => {
     const composition = require('./triggers');
     expect(composition.isAgentTriggerServiceReady).toBe(
       mockCreateAgentTriggerService.mock.results[0].value.isReady,
@@ -122,7 +125,14 @@ describe('agent trigger service composition', () => {
     expect(dependencies.sourceDispatchers).toBe(
       require('../Responses').backgroundResponseSourceDispatchers,
     );
-    expect(dependencies.authorizeSource).toBeUndefined();
+    expect(dependencies.authorizeSource).toEqual(expect.any(Function));
+    await expect(
+      dependencies.authorizeSource({
+        event: { source: { type: 'internal', id: 'agent-queued-turn' } },
+      }),
+    ).resolves.toBeUndefined();
+    const { getAppConfig } = require('~/server/services/Config/app');
+    expect(getAppConfig).not.toHaveBeenCalled();
   });
 
   it('advertises detached completion capability for every compatible generation store', () => {
