@@ -14,8 +14,10 @@ import type { QueuedTurnPrecedenceMethods } from './precedence';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
+import { TERMINAL_PERSISTENCE_TIMEOUT_MS } from '~/stream/internal/timing';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
+import { completionSettleDeadline } from './triggers/settle';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { getQueuedTurnDeferral } from './precedence';
 
@@ -134,6 +136,7 @@ function executionError(
     deferWithoutAttempt?: boolean;
     status?: number;
     retryAfter?: string;
+    deferUntil?: Date;
   },
 ): AgentTriggerExecutionError {
   return new AgentTriggerExecutionError(message, {
@@ -721,6 +724,22 @@ export function createSubagentCompletionWakeupResolver({
     const anchor = envelope.target.parentMessageId;
     const target = completionParent(parentMessages, anchor);
     if (target.status === 'missing') {
+      // A settled or evicted job is not proof that its response is already durable.
+      const time = now();
+      const deadline = completionSettleDeadline(
+        time,
+        TERMINAL_PERSISTENCE_TIMEOUT_MS,
+        context.completionSettleUntil,
+      );
+      if (time < deadline) {
+        throw executionError('The parent response has not been saved yet.', {
+          code: 'PARENT_NOT_READY',
+          retryable: true,
+          status: 409,
+          deferWithoutAttempt: true,
+          deferUntil: new Date(deadline),
+        });
+      }
       throw executionError('The parent conversation branch is no longer available.', {
         code: 'PARENT_NOT_FOUND',
         retryable: false,
