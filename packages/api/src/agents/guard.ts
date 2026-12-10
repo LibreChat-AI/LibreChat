@@ -4,13 +4,102 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { SubagentThreadTaskStore } from './subagentThreads';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
+import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
   'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.';
 
+export const CHILD_THREAD_READ_ONLY_CODE = 'CHILD_THREAD_READ_ONLY';
+
+export type BackgroundChildJobRefusal = {
+  status: 409;
+  body: { code: typeof CHILD_THREAD_READ_ONLY_CODE; error: string };
+};
+
+/**
+ * The answer for a chat route asked to end or steer a background child's job. The subagent
+ * task store owns that run: it stops and steers the child through its own control endpoint
+ * and writes the child's rows itself, so a chat route acting on the job would write a second,
+ * chat-shaped history into a view-only thread. Null for every other job.
+ */
+type AbortGuardJob = {
+  metadata?: { userId?: string; tenantId?: string; subagentTaskId?: string };
+};
+
+const MAX_ABORT_TARGET_LENGTH = 512;
+
+/** The concrete stream id an abort request names, in the route's own order. The `new`
+ *  placeholder names none: its fallback reads the active chat list, which holds no child. */
+function abortTargetId(body: unknown): string | null {
+  if (body == null || typeof body !== 'object') return null;
+  const { streamId, conversationId, abortKey } = body as Record<string, unknown>;
+  const prefix = typeof abortKey === 'string' ? abortKey.split(':')[0] : undefined;
+  for (const value of [streamId, conversationId, prefix]) {
+    if (
+      typeof value === 'string' &&
+      value !== '' &&
+      value !== 'new' &&
+      value.length <= MAX_ABORT_TARGET_LENGTH
+    ) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Runs ahead of the chat abort route and answers for a background child's job, so the
+ * route's chat-shaped abort never reaches it. Every other request falls through untouched,
+ * including one for a job the caller does not own, which the route refuses itself. A job
+ * lookup that fails ends the request at the error boundary.
+ */
+export function createBackgroundChildAbortGuard(deps: {
+  getJob: (streamId: string) => Promise<AbortGuardJob | null | undefined>;
+}): RequestHandler {
+  return async (req, res, next) => {
+    const streamId = abortTargetId(req.body);
+    const user = (req as Request & { user?: { id?: string; tenantId?: string } }).user;
+    if (streamId == null || user?.id == null) {
+      next();
+      return;
+    }
+    let job: AbortGuardJob | null | undefined;
+    try {
+      job = await deps.getJob(streamId);
+    } catch (error) {
+      /** Fail closed: the route reads the job again, and a read that then succeeds would
+       *  run its chat-shaped abort on a child this guard never got to see. */
+      next(error);
+      return;
+    }
+    const metadata = job?.metadata;
+    const owned =
+      metadata?.userId === user.id &&
+      (metadata.tenantId == null || metadata.tenantId === user.tenantId);
+    const refusal = owned ? backgroundChildJobRefusal(job) : null;
+    if (refusal == null) {
+      next();
+      return;
+    }
+    res.status(refusal.status).json(refusal.body);
+  };
+}
+
+export function backgroundChildJobRefusal(
+  job: { metadata?: { subagentTaskId?: string } } | null | undefined,
+): BackgroundChildJobRefusal | null {
+  const taskId = job?.metadata?.subagentTaskId;
+  if (taskId == null || taskId === '') return null;
+  return {
+    status: 409,
+    body: { code: CHILD_THREAD_READ_ONLY_CODE, error: CHILD_THREAD_READ_ONLY_ERROR },
+  };
+}
+
 interface SubagentTurnBody {
   conversationId?: unknown;
+  overrideConvoId?: unknown;
   arg?: { conversationId?: unknown };
 }
 
@@ -42,6 +131,7 @@ interface SubagentThreadWriteResolution {
 
 interface ResolvedConversationRequest extends Request {
   resolvedConversation?: IConversation | null;
+  resolvedRunConversation?: { id: string; conversation: IConversation | null };
   _isAgentTrigger?: boolean;
   _agentEventBindingRetention?: {
     isTemporary?: boolean;
@@ -94,7 +184,9 @@ async function isBoundEventContinuation(
   ) {
     return null;
   }
-  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId);
+  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId, {
+    omitMessages: true,
+  });
   if (
     parent == null ||
     parent.subagentThread != null ||
@@ -125,7 +217,7 @@ async function resolveSubagentThreadWrite(
   const readConversation = (): Promise<IConversation | null> =>
     target.conversation !== undefined
       ? Promise.resolve(target.conversation)
-      : getConvo(userId, conversationId);
+      : getConvo(userId, conversationId, { omitMessages: true });
   /** New child IDs are returned synchronously by the SDK before Mongo creation can
    * finish. Their reserved UUID namespace closes that brief window on every replica. */
   if (isReservedSubagentThreadId(conversationId)) {
@@ -147,17 +239,49 @@ export async function isSubagentThreadWriteBlocked(
   return (await resolveSubagentThreadWrite(deps, target)).blocked;
 }
 
+type ConversationWriteRequest = {
+  user: { id: string; tenantId?: string };
+  resolvedConversation?: Partial<IConversation> | null;
+};
+
+/** Reuses the ownership read for downstream message writes and their retention policy. */
+export function createConversationWriteGuard(
+  deps: SubagentThreadWriteGuardDeps,
+): (
+  req: ConversationWriteRequest,
+  res: Response,
+  conversationId: string,
+  reason?: { error: string; code?: string },
+) => Promise<boolean> {
+  return async (req, res, conversationId, reason = { error: CHILD_THREAD_READ_ONLY_ERROR }) => {
+    const { id: userId, tenantId } = req.user;
+    const { blocked, conversation } = await resolveSubagentThreadWrite(deps, {
+      userId,
+      conversationId,
+      ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
+    });
+    if (conversation !== undefined) req.resolvedConversation = conversation;
+    const refusal = getRetiredConversationRefusal(conversation) ?? (blocked ? reason : null);
+    if (!refusal) return false;
+    res.status(409).json(refusal);
+    return true;
+  };
+}
+
 /** Rejects model-bound turns for durable or provisionally-created child threads. */
 export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps): RequestHandler {
   return async (request: Request, res: Response, next: NextFunction): Promise<void> => {
     const body = request.body as SubagentTurnBody | undefined;
     const user = request.user as SubagentTurnUser | undefined;
     const candidateConversationId = body?.conversationId ?? body?.arg?.conversationId;
-    if (
-      typeof candidateConversationId !== 'string' ||
-      candidateConversationId === '' ||
-      candidateConversationId === Constants.NEW_CONVO
-    ) {
+    const rawOverride = body?.overrideConvoId;
+    const [overrideId] =
+      typeof rawOverride === 'string' ? rawOverride.split(Constants.COMMON_DIVIDER, 1) : [];
+    const hasSource =
+      typeof candidateConversationId === 'string' &&
+      candidateConversationId !== '' &&
+      candidateConversationId !== Constants.NEW_CONVO;
+    if (!overrideId && !hasSource) {
       next();
       return;
     }
@@ -172,6 +296,19 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
 
     try {
       const resolvedRequest = request as ResolvedConversationRequest;
+      if (overrideId && overrideId !== candidateConversationId) {
+        const conversation = await deps.getConvo(userId, overrideId, { omitMessages: true });
+        const refusal = getRetiredConversationRefusal(conversation);
+        if (refusal) {
+          res.status(409).json(refusal);
+          return;
+        }
+        resolvedRequest.resolvedRunConversation = { id: overrideId, conversation };
+      }
+      if (!hasSource) {
+        next();
+        return;
+      }
       const resolved = await resolveSubagentThreadWrite(deps, {
         userId,
         conversationId: candidateConversationId,
@@ -182,6 +319,11 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       });
       if (resolved.conversation !== undefined) {
         (request as ResolvedConversationRequest).resolvedConversation = resolved.conversation;
+      }
+      const refusal = getRetiredConversationRefusal(resolved.conversation);
+      if (refusal) {
+        res.status(409).json(refusal);
+        return;
       }
       if (!resolved.blocked) {
         next();
@@ -202,7 +344,9 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
           ...(tenantId == null ? {} : { tenantId }),
         }))
       ) {
-        const parent = await deps.getConvo(userId, lineage.parentConversationId);
+        const parent = await deps.getConvo(userId, lineage.parentConversationId, {
+          omitMessages: true,
+        });
         if (
           parent != null &&
           parent.subagentThread == null &&

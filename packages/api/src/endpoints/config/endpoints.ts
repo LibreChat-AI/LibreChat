@@ -7,7 +7,12 @@ import {
   orderEndpointsConfig,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
-import type { AgentCapabilities, TEndpointsConfig, TConfig } from 'librechat-data-provider';
+import type {
+  TConfig,
+  TAzureGroupMap,
+  TEndpointsConfig,
+  AgentCapabilities,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest, TCustomEndpointsConfig } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -22,12 +27,33 @@ type MutableEndpointsConfig = Record<string, PartialEndpointEntry | false | null
 
 export interface EndpointsConfigDeps {
   getAppConfig: (params: GetAppConfigOptions) => Promise<AppConfig>;
-  loadDefaultEndpointsConfig: (appConfig: AppConfig) => Promise<DefaultEndpointsResult>;
-  loadCustomEndpointsConfig?: (custom: unknown) => TCustomEndpointsConfig | undefined;
+  loadDefaultEndpointsConfig: (
+    appConfig: AppConfig,
+    endpoint?: string,
+  ) => Promise<DefaultEndpointsResult>;
+  loadCustomEndpointsConfig?: (
+    custom: unknown,
+    endpoint?: string,
+  ) => TCustomEndpointsConfig | undefined;
+}
+
+/** Only the model names and efforts reach the client; deployment details stay server-side. */
+function getAzureModelReasoningEfforts(
+  groupMap: TAzureGroupMap = {},
+): Pick<TConfig, 'modelReasoningEfforts'> {
+  const declared = Object.values(groupMap).flatMap((group) =>
+    Object.entries(group?.models ?? {}).flatMap(([model, config]) =>
+      typeof config === 'object' && config.reasoningEfforts != null
+        ? [[model, config.reasoningEfforts] as const]
+        : [],
+    ),
+  );
+  return declared.length > 0 ? { modelReasoningEfforts: Object.fromEntries(declared) } : {};
 }
 
 export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
-  getEndpointsConfig: (req: ServerRequest) => Promise<TEndpointsConfig>;
+  /** Return the catalog, or just the entry for an exact catalog key when supplied. */
+  getEndpointsConfig: (req: ServerRequest, endpoint?: string) => Promise<TEndpointsConfig>;
   checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
 } {
   const {
@@ -36,18 +62,27 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     loadCustomEndpointsConfig = defaultLoadCustomEndpoints,
   } = deps;
 
-  async function getEndpointsConfig(req: ServerRequest): Promise<TEndpointsConfig> {
+  async function getEndpointsConfig(
+    req: ServerRequest,
+    selected?: string,
+  ): Promise<TEndpointsConfig> {
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
-    const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig);
-    const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom);
+    const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig, selected);
+    const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom, selected);
 
     const mergedConfig: MutableEndpointsConfig = {
       ...defaultEndpointsConfig,
       ...customEndpointsConfig,
     };
 
-    if (appConfig.endpoints?.[EModelEndpoint.azureOpenAI]) {
-      mergedConfig[EModelEndpoint.azureOpenAI] = { userProvide: false };
+    if (
+      (selected == null || selected === EModelEndpoint.azureOpenAI) &&
+      appConfig.endpoints?.[EModelEndpoint.azureOpenAI]
+    ) {
+      mergedConfig[EModelEndpoint.azureOpenAI] = {
+        userProvide: false,
+        ...getAzureModelReasoningEfforts(appConfig.endpoints[EModelEndpoint.azureOpenAI].groupMap),
+      };
     }
 
     for (const endpoint of [EModelEndpoint.openAI, EModelEndpoint.azureOpenAI] as const) {
@@ -59,37 +94,24 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         };
     }
 
-    if (appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig?.enabled) {
-      mergedConfig[EModelEndpoint.anthropic] = { userProvide: false };
-    }
-
-    if (appConfig.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants) {
-      mergedConfig[EModelEndpoint.azureAssistants] = { userProvide: false };
-    }
-
     if (
-      mergedConfig[EModelEndpoint.assistants] &&
-      appConfig?.endpoints?.[EModelEndpoint.assistants]
+      (selected == null || selected === EModelEndpoint.anthropic) &&
+      appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig?.enabled
     ) {
-      const { disableBuilder, retrievalModels, capabilities, version } =
-        appConfig.endpoints[EModelEndpoint.assistants];
-      mergedConfig[EModelEndpoint.assistants] = {
-        ...mergedConfig[EModelEndpoint.assistants],
-        version: version != null ? String(version) : undefined,
-        retrievalModels,
-        disableBuilder,
-        capabilities,
-      };
+      mergedConfig[EModelEndpoint.anthropic] = { userProvide: false };
     }
 
     if (mergedConfig[EModelEndpoint.agents] && appConfig?.endpoints?.[EModelEndpoint.agents]) {
       const {
+        channels,
         disableBuilder,
         capabilities,
         allowedProviders,
         statefulCodeSessions,
         maxSubagents,
         fileSharing,
+        linkedInstructions,
+        promptCache,
       } = appConfig.endpoints[EModelEndpoint.agents];
       const toolApproval = appConfig.endpoints[EModelEndpoint.agents].toolApproval;
       /** Only advertise Accept edits when the endpoint fallback cannot force every
@@ -135,12 +157,22 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         : undefined;
       mergedConfig[EModelEndpoint.agents] = {
         ...mergedConfig[EModelEndpoint.agents],
+        channels: {
+          enabled: channels?.enabled === true,
+          ...(channels?.enabled === true &&
+            channels.discord?.enabled === true && { discord: { enabled: true } }),
+        },
         allowedProviders,
         disableBuilder,
         capabilities,
         statefulCodeSessions: clientStatefulCodeSessions,
         maxSubagents,
         fileSharing,
+        /** Only the switch reaches the client; the budget/cache fields stay server-side. */
+        linkedInstructions: {
+          langfuse: { enabled: linkedInstructions?.langfuse?.enabled === true },
+        },
+        ...(promptCache?.stableContext === true && { stableContext: true }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
           agentModes: toolApproval?.enabled === true && toolApproval.agentModes === true,
@@ -149,21 +181,6 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
           deny: toolApproval?.deny,
           ask: toolApproval?.ask,
         },
-      };
-    }
-
-    if (
-      mergedConfig[EModelEndpoint.azureAssistants] &&
-      appConfig?.endpoints?.[EModelEndpoint.azureAssistants]
-    ) {
-      const { disableBuilder, retrievalModels, capabilities, version } =
-        appConfig.endpoints[EModelEndpoint.azureAssistants];
-      mergedConfig[EModelEndpoint.azureAssistants] = {
-        ...mergedConfig[EModelEndpoint.azureAssistants],
-        version: version != null ? String(version) : undefined,
-        retrievalModels,
-        disableBuilder,
-        capabilities,
       };
     }
 

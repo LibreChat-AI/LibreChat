@@ -52,7 +52,7 @@ async function mobileNewChat(page: Page, switchToHistory: boolean) {
   await page.getByRole('menuitemcheckbox', { name: OTHER_PANEL }).click();
   await expect(switcher).toContainText(OTHER_PANEL);
 
-  await drawer.getByRole('link', { name: 'New chat' }).click();
+  await drawer.getByRole('link', { name: 'New chat', exact: true }).click();
   await expect(drawer).toHaveAttribute('inert', '');
   await expect(page).toHaveURL(/\/c\/new$/);
 
@@ -88,7 +88,7 @@ test.describe('new chat panel preference, mobile drawer', () => {
     page,
   }) => {
     const switcher = await mobileNewChat(page, true);
-    await expect(switcher).toContainText('Chat History');
+    await expect(switcher).toContainText('Chats');
   });
 
   test('with the preference off the drawer keeps its panel @scenario:mobile-new-chat-keeps-panel-when-off', async ({

@@ -1438,7 +1438,7 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * search keys follow the merge's own rule (`unbindWebSearchKeys`, which keeps a key over an
  * inherited `${VAR}` or default URL), and its drops are reported like these
  * (`mergeOverrideLayers`); a web search URL a layer points at another `${VAR}` without entering
- * its key is set back ({@link findWebSearchRestores}). The built-in endpoints, assistants and the memory agent take their
+ * its key is set back ({@link findWebSearchRestores}). The built-in endpoints and the memory agent take their
  * URLs from the environment, and Langfuse only reaches destinations the deployment configures.
  * Header maps are not covered: their values are not registered secrets.
  *

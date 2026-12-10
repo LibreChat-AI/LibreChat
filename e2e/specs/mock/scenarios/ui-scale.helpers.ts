@@ -108,7 +108,7 @@ async function reachable(
  * the one thing both share. The opener is also mounted a beat after first paint,
  * so the attempt has to be repeated rather than made once.
  */
-async function reachableInSidebar(
+export async function reachableInSidebar(
   page: Page,
   candidates: Locator,
   label: string,
@@ -179,6 +179,13 @@ export async function openAppearanceSettings(page: Page) {
     await general.click();
   }
   await expect(decreaseButton(page)).toBeVisible();
+}
+
+/** Open Settings on the Memories tab; below the drawer breakpoint the tab list is shown first. */
+export async function openMemoriesSettings(page: Page) {
+  await openSettings(page);
+  await page.getByRole('tab', { name: 'Memories', exact: true }).click();
+  await expect(page.getByLabel('Search memories').first()).toBeVisible({ timeout: 10_000 });
 }
 
 export const closeSettingsButton = (page: Page) =>

@@ -1,3 +1,4 @@
+import { ErrorTypes, ContentTypes } from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
@@ -25,6 +26,7 @@ interface Capture {
   readonly cipher: PrivateTextCipher;
   readonly admission: Promise<boolean>;
   readonly admit: (allowed: boolean) => void;
+  readonly skipModel: () => void;
   readonly admissionState: () => boolean | undefined;
 }
 
@@ -90,7 +92,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     req.originalUrl?.split('?', 1)[0]?.startsWith('/api/agents/chat')
   ) {
     res.status(400).json({
-      error: 'content_filter_block',
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
       message: 'Private details could not be protected. Nothing was sent to the model.',
     });
     return true;
@@ -125,7 +127,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     // A broken policy must not turn a denial into unfiltered storage.
   }
   res.status(400).json({
-    error: 'content_filter_block',
+    error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: 'Private details could not be protected. Nothing was sent to the model.',
   });
   return true;
@@ -256,13 +258,14 @@ export function createPrivateTextIngress(options: {
         cipher,
         admission,
         admit,
+        skipModel: () => resolveAdmission(false),
         admissionState: () => admissionResult,
       });
       body.text = text;
       next();
     } catch {
       res.status(400).json({
-        error: 'content_filter_block',
+        error: ErrorTypes.CONTENT_FILTER_BLOCK,
         message: 'Private details could not be protected. Nothing was sent to the model.',
       });
     }
@@ -465,6 +468,41 @@ export function rejectPrivateTextAdmission(req: object | undefined): void {
   }
 }
 
+/** Leave a clean no-model turn pending for the parent write, not for auxiliary model calls. */
+export function settlePrivateTextCompletion(
+  req: object | undefined,
+  content: readonly { type: string }[] | undefined,
+  signal: AbortSignal | undefined,
+  run:
+    | {
+        Graph?: { signal?: AbortSignal | null } | null;
+        getHaltReason?: () => string | undefined;
+        getInterrupt?: () => unknown;
+      }
+    | null
+    | undefined,
+  cancel?: () => unknown,
+): void {
+  const capture = req == null ? undefined : captures.get(req);
+  if (capture == null || capture.admissionState() === true) {
+    return;
+  }
+  if (
+    capture.admissionState() === false ||
+    content == null ||
+    signal?.aborted ||
+    run?.Graph?.signal?.aborted ||
+    run?.getHaltReason?.() != null ||
+    run?.getInterrupt?.() != null ||
+    content.some((part) => part?.type === ContentTypes.ERROR)
+  ) {
+    capture.admit(false);
+    cancel?.();
+    return;
+  }
+  capture.skipModel();
+}
+
 /** Stop before protected admission owns no persisted turn. Ordinary Stop retains its writer. */
 export function bindPrivateTextPersistenceAbort(
   req: object | undefined,
@@ -490,11 +528,11 @@ export function bindPrivateTextPersistenceAbort(
 }
 
 /** Recovery may retain ordinary failures, but cannot revive an unadmitted protected turn. */
-export async function savePrivateTextErrorTurn(
+export async function savePrivateTextErrorTurn<T>(
   req: object | undefined,
   error: unknown,
-  save: () => Promise<void>,
-): Promise<void> {
+  save: () => Promise<T>,
+): Promise<T | undefined> {
   const capture = req == null ? undefined : captures.get(req);
   if (capture != null) {
     if (capture.admissionState() !== true && isContentFilterError(error)) {
@@ -504,7 +542,7 @@ export async function savePrivateTextErrorTurn(
       return;
     }
   }
-  await save();
+  return save();
 }
 
 /** Ordinary startup stays immediate; protected revisions are announced only after admission. */

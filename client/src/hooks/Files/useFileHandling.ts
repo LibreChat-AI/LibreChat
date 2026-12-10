@@ -8,25 +8,20 @@ import {
   megabyte,
   QueryKeys,
   Constants,
+  FileSources,
+  inferMimeType,
+  isSvgMimeType,
   EToolResources,
   mergeFileConfig,
-  isAssistantsEndpoint,
   isEphemeralAgentId,
   getEndpointFileConfig,
-  defaultAssistantsVersion,
 } from 'librechat-data-provider';
-import type {
-  TError,
-  EModelEndpoint,
-  TEndpointsConfig,
-  EndpointFileConfig,
-} from 'librechat-data-provider';
+import type { TError, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { SkippedUpload, UploadPartition } from '~/utils';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { FileSearchUploadContext } from './search';
 import {
-  logger,
   validateFiles,
   cachePreview,
   partitionUploads,
@@ -34,6 +29,9 @@ import {
   validateFileLimit,
   getCachedPreview,
   removePreviewEntry,
+  retainFileDeletion,
+  loadPendingDiscardIds,
+  storePendingDiscardIds,
   validateFileDuplicates,
 } from '~/utils';
 import {
@@ -89,6 +87,8 @@ export type UploadLifecycleCallbacks = {
   fileSearch?: Readonly<{ context: FileSearchUploadContext; activate: () => void }>;
   /** Preassigned id so callers can persist recovery before the shared upload queue waits. */
   fileId?: string;
+  /** Exact local paste, retained for preview and sending before upload completes. */
+  pastedText?: string;
   /** An attachment being replaced remains in state until the replacement succeeds, but should not
    * count against this upload's file and total-size limits. */
   replacesFileId?: string;
@@ -98,6 +98,8 @@ export type UploadLifecycleCallbacks = {
   shouldCommit?: () => boolean;
   /** UI ownership remains independent of a replacement's pre-staging eligibility. */
   isCurrent?: () => boolean;
+  /** An editor now owns recovery; a failed source must remain a local fallback. */
+  onRecoveryTransferred?: () => void;
   onStart?: (fileId: string) => void;
   onSuccess?: (fileId: string) => void;
   onError?: (fileId: string) => void;
@@ -108,10 +110,21 @@ const noop = () => {};
 type UploadRecovery = UploadLifecycleCallbacks & {
   status: 'staged' | 'uploading' | 'settled' | 'canceled';
   dispose?: () => void;
+  dismissWarning?: () => void;
   body?: FormData;
+  controller?: AbortController;
+  composerIndex?: number;
+  preserveOnError?: boolean;
   onFileSearchSuccess?: () => void;
 };
 const uploadErrorCallbacks = new Map<string, UploadRecovery>();
+const canceledUploadBodies = new WeakSet<FormData>();
+const uploadSignals = new WeakMap<FormData, AbortSignal>();
+
+const dismissUploadWarning = (recovery: UploadRecovery): void => {
+  recovery.dismissWarning?.();
+  recovery.dismissWarning = undefined;
+};
 
 const takeUploadRecovery = (fileId: string, body?: FormData): UploadRecovery | undefined => {
   const callbacks = uploadErrorCallbacks.get(fileId);
@@ -121,8 +134,30 @@ const takeUploadRecovery = (fileId: string, body?: FormData): UploadRecovery | u
   uploadErrorCallbacks.delete(fileId);
   if (callbacks) {
     callbacks.status = 'settled';
+    dismissUploadWarning(callbacks);
   }
   return callbacks;
+};
+
+/** Retains the source as an inlineable fallback if its upload fails during an edit. */
+export const retainPasteUpload = (fileIds: string[]): void => {
+  for (const fileId of fileIds) {
+    const recovery = uploadErrorCallbacks.get(fileId);
+    if (recovery?.pastedText == null || recovery.preserveOnError) continue;
+    recovery.preserveOnError = true;
+    recovery.onRecoveryTransferred?.();
+  }
+};
+
+const failUploadRecovery = (fileId: string, body?: FormData): UploadRecovery | undefined => {
+  const recovery = uploadErrorCallbacks.get(fileId);
+  if (body && recovery?.body !== body) return undefined;
+  if (recovery?.preserveOnError && recovery.isCurrent?.() !== false) {
+    recovery.status = 'settled';
+    dismissUploadWarning(recovery);
+    return undefined;
+  }
+  return takeUploadRecovery(fileId, body);
 };
 
 export const clearUploadRecovery = (fileId: string, retainFileSearch = false) => {
@@ -137,6 +172,12 @@ export const clearUploadRecovery = (fileId: string, retainFileSearch = false) =>
     uploadErrorCallbacks.delete(fileId);
     if (recovery) {
       recovery.status = 'canceled';
+      if (recovery.body && recovery.pastedText != null) {
+        canceledUploadBodies.add(recovery.body);
+        const index = recovery.composerIndex ?? 0;
+        storePendingDiscardIds(index, [...new Set([...loadPendingDiscardIds(index), fileId])]);
+      }
+      recovery.controller?.abort();
       recovery.dispose?.();
     }
   }
@@ -146,10 +187,15 @@ export const clearUploadRecovery = (fileId: string, retainFileSearch = false) =>
   onAbort?.(fileId);
 };
 
+export const cancelUploads = (fileIds: string[]): void => {
+  for (const fileId of fileIds) clearUploadRecovery(fileId);
+};
+
 export const hasInFlightUpload = (fileId: string, conversationId?: string): boolean => {
   const recovery = uploadErrorCallbacks.get(fileId);
   return (
     recovery != null &&
+    (recovery.status === 'staged' || recovery.status === 'uploading') &&
     (conversationId == null ||
       (recovery.fileSearch?.context.conversationId === conversationId &&
         canRestoreFileSearchUpload(fileId, conversationId, recovery.fileSearch.context)))
@@ -201,8 +247,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const [errors, setErrors] = useState<string[]>([]);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const { startUploadTimer, clearUploadTimer } = useDelayedUploadToast();
+  const startUploadWarning = useDelayedUploadToast();
   const { files, setFiles, conversation, index = 0 } = fileState;
   const owner = useMemo(
     () => ({ index, fileSetter: params?.fileSetter }),
@@ -267,9 +312,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
     const duplicates: string[] = [];
     const oversized: string[] = [];
+    const unsupported: string[] = [];
     for (const { file, reason } of skipped) {
       if (reason === 'duplicate') {
         duplicates.push(file.name);
+        continue;
+      }
+      if (reason === 'unsupportedType') {
+        unsupported.push(file.name);
         continue;
       }
       oversized.push(file.name);
@@ -285,13 +335,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }),
       );
     }
+    if (unsupported.length > 0) {
+      setError(localize('com_error_files_skipped_type', { 0: unsupported.join(', ') }));
+    }
   };
   const { addFile, replaceFile, updateFileById, deleteFileById } = useUpdateFiles(fileSetter);
   const { isConfigPending, waitForConfig, resizeImageIfNeeded } = useClientResize();
 
   const agent_id = params?.additionalMetadata?.agent_id ?? '';
-  const assistant_id = params?.additionalMetadata?.assistant_id ?? '';
-  const isConversationUpload = !agent_id && !assistant_id;
+  const isConversationUpload = !agent_id;
   const endpointOverride = params?.endpointOverride;
   const endpointTypeOverride = params?.endpointTypeOverride;
   const endpointType = useMemo(
@@ -315,6 +367,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const fileConfigRef = useRef(fileConfig);
   fileConfigRef.current = fileConfig;
 
+  /** The reason a file was refused only helps if it can be read, so these stay until dismissed. */
   const displayToast = useCallback(() => {
     if (errors.length > 1) {
       // TODO: this should not be a dynamic localize input!!
@@ -324,7 +377,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       showToast({
         message: errorList,
         status: 'error',
-        duration: 5000,
+        duration: Infinity,
       });
     } else if (errors.length === 1) {
       // TODO: this should not be a dynamic localize input!!
@@ -332,7 +385,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       showToast({
         message,
         status: 'error',
-        duration: 5000,
+        duration: Infinity,
       });
     }
 
@@ -361,11 +414,19 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         const fileId = (body.get('file_id') as string | null) ?? data.temp_file_id;
         const recovery = takeUploadRecovery(fileId, body);
         if (!recovery) {
+          if (canceledUploadBodies.has(body)) {
+            canceledUploadBodies.delete(body);
+            retainFileDeletion({
+              file_id: data.file_id,
+              filepath: data.filepath,
+              embedded: data.embedded ?? false,
+              source: data.source ?? FileSources.local,
+            });
+          }
           return;
         }
         recovery.onFileSearchSuccess?.();
         recovery?.onSuccess?.(fileId);
-        clearUploadTimer(fileId);
         if (agent_id) {
           queryClient.refetchQueries([QueryKeys.agent, agent_id]);
           return;
@@ -374,55 +435,35 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           recovery.dispose?.();
           return;
         }
+        const cachedBlob = getCachedPreview(fileId);
+        if (cachedBlob && data.file_id !== fileId) {
+          cachePreview(data.file_id, cachedBlob);
+          removePreviewEntry(fileId);
+        }
         updateFileById(
           fileId,
           {
-            progress: 0.9,
+            progress: 1,
+            file_id: data.file_id,
+            temp_file_id: fileId,
             filepath: data.filepath,
+            type: data.type,
+            height: data.height,
+            width: data.width,
+            filename: data.filename,
+            source: data.source,
+            embedded: data.embedded,
+            llmDeliveryPath: data.llmDeliveryPath,
+            text: data.text,
           },
-          assistant_id ? true : false,
+          false,
           recovery.isCurrent,
         );
-
-        setTimeout(() => {
-          if (recovery.isCurrent?.() === false) {
-            recovery.dispose?.();
-            return;
-          }
-          const cachedBlob = getCachedPreview(fileId);
-          if (cachedBlob && data.file_id !== fileId) {
-            cachePreview(data.file_id, cachedBlob);
-            removePreviewEntry(fileId);
-          }
-          updateFileById(
-            fileId,
-            {
-              progress: 1,
-              file_id: data.file_id,
-              /** The stored temporary id has to stay the one this entry is keyed
-               * by: removal reads `file_id` and `temp_file_id` off the value and
-               * deletes those keys, and the draft restore correlates the cached
-               * record by the key it saved. Keeping the server's echo here would
-               * leave a chip that Remove deletes server-side but cannot clear. */
-              temp_file_id: fileId,
-              filepath: data.filepath,
-              type: data.type,
-              height: data.height,
-              width: data.width,
-              filename: data.filename,
-              source: data.source,
-              embedded: data.embedded,
-              llmDeliveryPath: data.llmDeliveryPath,
-            },
-            assistant_id ? true : false,
-            recovery.isCurrent,
-          );
-        }, 300);
       },
       onError: (_error, body) => {
         const error = _error as TError | undefined;
         const file_id = body.get('file_id') as string;
-        const uploadLifecycle = takeUploadRecovery(file_id, body);
+        const uploadLifecycle = failUploadRecovery(file_id, body);
         if (!uploadLifecycle) {
           return;
         }
@@ -439,8 +480,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             [EToolResources.execute_code]: false,
           }));
         }
-        clearUploadTimer(file_id);
-
         let errorMessage = 'com_error_files_upload';
 
         if (error?.code === 'ERR_CANCELED') {
@@ -452,7 +491,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         uploadLifecycle?.onError?.(file_id);
       },
     },
-    abortControllerRef.current?.signal,
+    (body) => uploadSignals.get(body),
   );
 
   const captureUploadLifecycle = (
@@ -484,7 +523,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     if (
       lifecycle?.fileSearch ||
       !isConversationUpload ||
-      isAssistantsEndpoint(endpointType ?? endpoint) ||
       toolResource !== EToolResources.file_search ||
       !isEphemeralAgentId(conversation?.agent_id)
     ) {
@@ -511,9 +549,10 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
   const uploadWithRecovery = (
     formData: FormData,
-    file_id: string,
+    extendedFile: ExtendedFile,
     uploadLifecycle: UploadRecovery,
   ) => {
+    const { file_id, file, pastedText, size } = extendedFile;
     /* Capture the originating conversation's setter, not the mutation observer's
      * current conversation. Removal clears this callback before any late success. */
     if (!canStageUpload(file_id, uploadLifecycle)) {
@@ -522,6 +561,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     const callbacks = uploadLifecycle;
     callbacks.status = 'uploading';
     callbacks.body = formData;
+    callbacks.controller = new AbortController();
+    uploadSignals.set(formData, callbacks.controller.signal);
     const operation = uploadLifecycle?.fileSearch;
     if (operation && formData.get('tool_resource') === EToolResources.file_search) {
       const intent = beginFileSearchUpload(file_id, operation.context);
@@ -544,6 +585,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return;
     }
     if (callbacks.status === 'uploading') {
+      if (pastedText == null) {
+        callbacks.dismissWarning = startUploadWarning(file?.name ?? 'File', size);
+      }
       uploadFile.mutate(formData);
     }
   };
@@ -553,7 +597,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return;
     }
     const filename = extendedFile.file?.name ?? 'File';
-    startUploadTimer(extendedFile.file_id, filename, extendedFile.size);
 
     const formData = new FormData();
     formData.append('endpoint', endpoint);
@@ -596,49 +639,16 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       }
     }
 
-    if (!isAssistantsEndpoint(endpointType ?? endpoint)) {
-      if (!agent_id) {
-        formData.append('message_file', 'true');
-      }
-      const tool_resource = extendedFile.tool_resource;
-      if (tool_resource != null) {
-        formData.append('tool_resource', tool_resource);
-      }
-      if (conversation?.agent_id != null && formData.get('agent_id') == null) {
-        formData.append('agent_id', conversation.agent_id);
-      }
-
-      uploadWithRecovery(formData, extendedFile.file_id, uploadLifecycle);
-      return;
-    }
-
-    const convoModel = conversation?.model ?? '';
-    const convoAssistantId = conversation?.assistant_id ?? '';
-
-    if (!assistant_id) {
+    if (!agent_id) {
       formData.append('message_file', 'true');
     }
-
-    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-    const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-
-    if (!assistant_id && convoAssistantId) {
-      formData.append('version', version);
-      formData.append('model', convoModel);
-      formData.append('assistant_id', convoAssistantId);
+    if (extendedFile.tool_resource != null) {
+      formData.append('tool_resource', extendedFile.tool_resource);
     }
-
-    const formVersion = (formData.get('version') ?? '') as string;
-    if (!formVersion) {
-      formData.append('version', version);
+    if (conversation?.agent_id != null && formData.get('agent_id') == null) {
+      formData.append('agent_id', conversation.agent_id);
     }
-
-    const formModel = (formData.get('model') ?? '') as string;
-    if (!formModel) {
-      formData.append('model', convoModel);
-    }
-
-    uploadWithRecovery(formData, extendedFile.file_id, uploadLifecycle);
+    uploadWithRecovery(formData, extendedFile, uploadLifecycle);
   };
 
   const loadImage = (
@@ -692,7 +702,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       setFilesLoading(false);
       return false;
     }
-    abortControllerRef.current = new AbortController();
 
     const existingFiles = tracksReservations
       ? mergeRecentUploads(filesRef.current, uploadScope.recent)
@@ -707,10 +716,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
      * upload's validation tallies. All other callers validate against the complete file map. */
     const filesForValidation = (() => {
       const replacesFileId = uploadLifecycle?.replacesFileId;
-      if (replacesFileId == null || replacesFileId === '') {
+      const stagedPasteId =
+        uploadLifecycle?.pastedText != null ? uploadLifecycle.fileId : undefined;
+      if (!replacesFileId && !stagedPasteId) {
         return existingFiles;
       }
       const withoutSource = new Map(existingFiles);
+      if (stagedPasteId) withoutSource.delete(stagedPasteId);
+      if (!replacesFileId) return withoutSource;
       for (const [key, existingFile] of existingFiles) {
         if (
           key === replacesFileId ||
@@ -724,14 +737,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return withoutSource;
     })();
 
-    /** Drop duplicates one by one rather than rejecting everything picked alongside them, and hand
-     * the survivors to `validateFiles`. Sizes wait for the partition below, once processing has
-     * settled each file's final bytes, which is also where the file count is finally applied: a
-     * file still headed for the discard pile must not spend a `fileLimit` slot. */
+    /** Drop duplicates and unsupported types one by one rather than rejecting everything picked
+     * alongside them, and hand the survivors to `validateFiles`. Sizes wait for the partition
+     * below, once processing has settled each file's final bytes, which is also where the file
+     * count is finally applied: a file still headed for the discard pile must not spend a
+     * `fileLimit` slot. */
     const selection = partitionUploads({
       files: filesForValidation,
       fileList,
       endpointFileConfig,
+      fileConfig: currentFileConfig,
+      toolResource: _toolResource,
       skipSizeValidation: true,
     });
     /** Nothing survived, so the whole selection is rejected and the untouched list reports it
@@ -770,7 +786,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       (selection.keptIndices.length === 0 || selection.keptIndices[0] === 0);
     if (assignedRecovery && !includesAssignedFile) {
       if (uploadErrorCallbacks.get(uploadLifecycle?.fileId ?? '') === assignedRecovery) {
-        takeUploadRecovery(uploadLifecycle?.fileId ?? '');
+        failUploadRecovery(uploadLifecycle?.fileId ?? '');
       }
     }
 
@@ -783,7 +799,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       const recovery: UploadRecovery =
         usesAssignedId && assignedRecovery
           ? assignedRecovery
-          : { ...uploadLifecycle, status: 'staged' };
+          : { ...uploadLifecycle, status: 'staged', composerIndex: index };
       uploadErrorCallbacks.set(file_id, recovery);
       let currentPreview: string | undefined;
       let ownedFile = originalFile;
@@ -810,7 +826,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             filesRef.current = remaining;
           }
         }
-        clearUploadTimer(file_id);
+        dismissUploadWarning(recovery);
         if (currentPreview) URL.revokeObjectURL(currentPreview);
       };
       try {
@@ -823,6 +839,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         const initialExtendedFile: ExtendedFile = {
           file_id,
           file: originalFile,
+          filename: originalFile.name,
+          pastedText: recovery.pastedText,
+          replacesFileId: recovery.replacesFileId,
           type: originalFile.type,
           preview: initialPreview,
           progress: 0.1, // Show as processing
@@ -834,7 +853,10 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }
 
         // Add file immediately to show in UI
-        addFile(initialExtendedFile, recovery.isCurrent);
+        addFile(
+          initialExtendedFile,
+          () => recovery.status !== 'canceled' && recovery.isCurrent?.() !== false,
+        );
 
         const originalFileName = originalFile.name.toLowerCase();
 
@@ -931,7 +953,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }
       } catch (error) {
         if (recovery.status === 'canceled') continue;
-        takeUploadRecovery(file_id)?.dispose?.();
+        failUploadRecovery(file_id)?.dispose?.();
         console.log('file handling error', error);
         if (error instanceof Error && error.message.includes('HEIC')) {
           setError('com_error_heic_conversion');
@@ -943,7 +965,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
     const discardProcessedUpload = ({ extendedFile, recovery }: ProcessedUpload) => {
       if (uploadErrorCallbacks.get(extendedFile.file_id) === recovery) {
-        takeUploadRecovery(extendedFile.file_id);
+        failUploadRecovery(extendedFile.file_id)?.dispose?.();
+        return;
       }
       recovery.dispose?.();
     };
@@ -966,6 +989,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         files: filesForValidation,
         fileList: processedFileList,
         endpointFileConfig,
+        fileConfig: currentFileConfig,
+        toolResource: _toolResource,
       });
       acceptedUploads = batch.keptIndices.map((index) => eligibleUploads[index]);
       const acceptedFiles = acceptedUploads.map(({ extendedFile }) => extendedFile.file as File);
@@ -988,19 +1013,30 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       if (!batchIsValid) {
         /** Nothing is left to upload, so this is the pre-existing all-or-nothing rejection and it
          * keeps reporting itself that way instead of as per-file skip notices. */
-        if (acceptedUploads.length === 0) {
+        if (acceptedUploads.length === 0 && processedFileList.length > 0) {
           const noDuplicates = validateFileDuplicates({
             files: filesForValidation,
             fileList: processedFileList,
             setError,
           });
           if (noDuplicates) {
-            validateFileSizes({
+            const sizesValid = validateFileSizes({
               files: filesForValidation,
               fileList: processedFileList,
               setError,
               endpointFileConfig,
             });
+            if (sizesValid) {
+              const unsupported = batch.skipped.find(({ reason }) => reason === 'unsupportedType');
+              if (unsupported) {
+                const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
+                setError(
+                  fileType
+                    ? localize('com_error_files_unsupported_type', { 0: fileType })
+                    : localize('com_error_files_type_unknown', { 0: unsupported.file.name }),
+                );
+              }
+            }
           }
         }
         discardProcessedUploads();
@@ -1045,7 +1081,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         });
       }
 
-      if (extendedFile.file?.type.startsWith('image/') === true) {
+      const targetToolResource =
+        extendedFile.tool_resource ?? params?.additionalMetadata?.tool_resource;
+      if (
+        extendedFile.file?.type.startsWith('image/') === true &&
+        !(
+          targetToolResource === EToolResources.execute_code &&
+          isSvgMimeType(extendedFile.file.type)
+        )
+      ) {
         loadImage(extendedFile, preview, recovery);
         continue;
       }
@@ -1066,16 +1110,46 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     const fileList = Array.from(_files);
     const assignedFileId = lifecycle?.fileId;
     const assignedRecovery: UploadRecovery | undefined =
-      assignedFileId && lifecycle ? { ...lifecycle, status: 'staged' } : undefined;
+      assignedFileId && lifecycle
+        ? { ...lifecycle, status: 'staged', composerIndex: index }
+        : undefined;
     if (assignedFileId && assignedRecovery) {
       if (uploadErrorCallbacks.has(assignedFileId)) {
         clearUploadRecovery(assignedFileId);
       }
       uploadErrorCallbacks.set(assignedFileId, assignedRecovery);
+      const file = fileList[0];
+      if (file && lifecycle.pastedText != null && lifecycle.shouldCommit?.() !== false) {
+        const staged: ExtendedFile = {
+          file_id: assignedFileId,
+          file,
+          filename: file.name,
+          type: file.type,
+          size: file.size,
+          progress: 0,
+          pastedText: lifecycle.pastedText,
+          replacesFileId: lifecycle.replacesFileId,
+          tool_resource: _toolResource,
+        };
+        assignedRecovery.dispose = () => {
+          assignedRecovery.dispose = undefined;
+          deleteFileById(assignedFileId, (current) => current.get(assignedFileId)?.file === file);
+          uploadScope.recent.delete(assignedFileId);
+          const remaining = new Map(filesRef.current);
+          remaining.delete(assignedFileId);
+          filesRef.current = remaining;
+        };
+        addFile(
+          staged,
+          () => assignedRecovery.status !== 'canceled' && lifecycle.isCurrent?.() !== false,
+        );
+        uploadScope.recent.set(assignedFileId, staged);
+        filesRef.current = new Map(filesRef.current).set(assignedFileId, staged);
+      }
     }
     const releaseAssignedRecovery = () => {
       if (assignedFileId && uploadErrorCallbacks.get(assignedFileId) === assignedRecovery) {
-        takeUploadRecovery(assignedFileId)?.dispose?.();
+        failUploadRecovery(assignedFileId)?.dispose?.();
       }
     };
     /** Started before queueing so every waiting batch shares one bounded config window */
@@ -1118,11 +1192,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   };
 
   const abortUpload = (fileId?: string) => {
-    if (abortControllerRef.current) {
-      logger.log('files', 'Aborting upload');
-      abortControllerRef.current.abort('User aborted upload');
-      abortControllerRef.current = null;
-    }
     if (fileId) {
       clearUploadRecovery(fileId);
       return;

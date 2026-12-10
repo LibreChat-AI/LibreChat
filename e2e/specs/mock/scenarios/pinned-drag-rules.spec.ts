@@ -86,7 +86,7 @@ test.describe('pinned drag rules', () => {
     await dragRowOnto(
       page,
       dragSource(draggedRow),
-      page.getByRole('button', { name: 'Chats', exact: true }),
+      page.getByRole('navigation').getByRole('button', { name: 'Chats', exact: true }),
       0.5,
     );
 
@@ -121,6 +121,38 @@ test.describe('pinned drag rules', () => {
     /** The section takes a chat dropped anywhere on it, and a row is part of the
      *  section: a release that lands on one rather than between two has to pin
      *  the chat, not be swallowed by the row it landed on. */
+    await dragRowOnto(page, plainRow, pinnedConvoRow(page, pinnedTitle), 0.5);
+
+    await expect(pinnedConvoRow(page, plainTitle)).toBeVisible();
+    await expect.poll(() => isConversationPinned(plain)).toBe(true);
+  });
+
+  test('a chat below the sidebar fold can be dragged onto a pinned row @scenario:a-chat-below-the-fold-can-be-pinned-by-drag', async ({
+    page,
+  }) => {
+    await skipWithoutHover(page);
+    const [pinnedTitle] = uniqueTitles('pin-below-fold', 1);
+    const plainTitle = `pin-below-fold plain ${randomUUID()}`;
+    seededPins = await seedPinnedConversations([pinnedTitle]);
+    const plain = randomUUID();
+    await seedConversations(getE2EUser().email, [
+      { conversationId: plain, title: plainTitle, updatedAt: new Date() },
+    ]);
+    unpinnedConversationIds.push(plain);
+
+    await openWithPinnedSection(page);
+    await expect(pinnedConvoRow(page, pinnedTitle)).toBeVisible();
+    const plainRow = chatsListRow(page, plainTitle);
+    await expect(plainRow).toBeVisible();
+
+    /** Whatever else the sidebar holds, this puts the fold right above the row. */
+    const box = await plainRow.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || !viewport) {
+      throw new Error('the row and the page must both be laid out');
+    }
+    await page.setViewportSize({ width: viewport.width, height: Math.floor(box.y) - 1 });
+
     await dragRowOnto(page, plainRow, pinnedConvoRow(page, pinnedTitle), 0.5);
 
     await expect(pinnedConvoRow(page, plainTitle)).toBeVisible();

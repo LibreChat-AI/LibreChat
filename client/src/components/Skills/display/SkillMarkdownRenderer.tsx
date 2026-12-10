@@ -1,33 +1,26 @@
 import { memo, useMemo } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import supersub from 'remark-supersub';
-import { Link } from 'react-router-dom';
-import rehypeHighlight from 'rehype-highlight';
+import { useLocation } from 'react-router-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
 import type { PluggableList } from 'unified';
 import type { Element } from 'hast';
+import {
+  DETECT_HIGHLIGHT,
+  toRehypePlugins,
+  useRehypeModules,
+} from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
-import { langSubset } from '~/utils';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { skillHref } from '~/components/Skills/utils/links';
 
 const REMARK_PLUGINS: PluggableList = [
   supersub,
   remarkGfm,
   [remarkMath, { singleDollarTextMath: false }],
-];
-
-const REHYPE_PLUGINS: PluggableList = [
-  [rehypeKatex],
-  [
-    rehypeHighlight,
-    {
-      detect: true,
-      ignoreMissing: true,
-      subset: langSubset,
-    },
-  ],
 ];
 
 const MARKDOWN_COMPONENTS = { code: codeNoExecution };
@@ -77,8 +70,14 @@ function normalizeSkillPath(currentFilePath: string, targetPath: string): string
     .join('/');
 }
 
-function getSkillFileRoute(skillId: string, currentFilePath: string, href: string): string | null {
-  if (!isRelativeFileLink(href)) {
+function getSkillFileRoute(
+  workspace: boolean,
+  skillId: string,
+  currentFilePath: string,
+  href: string,
+  search = '',
+): string | null {
+  if (!skillId || !isRelativeFileLink(href)) {
     return null;
   }
 
@@ -91,7 +90,7 @@ function getSkillFileRoute(skillId: string, currentFilePath: string, href: strin
     return null;
   }
 
-  const route = `/skills/${encodeURIComponent(skillId)}?file=${encodeURIComponent(relativePath)}`;
+  const route = skillHref(workspace, skillId, relativePath, search);
   return suffix.startsWith('?') ? `${route}&${suffix.slice(1)}` : `${route}${suffix}`;
 }
 
@@ -103,7 +102,11 @@ function SkillMarkdownLink({
   children,
   ...props
 }: SkillMarkdownLinkProps) {
-  const fileRoute = href ? getSkillFileRoute(skillId, currentFilePath, href) : null;
+  const workspace = useWorkspace();
+  const { search } = useLocation();
+  const fileRoute = href
+    ? getSkillFileRoute(workspace, skillId, currentFilePath, href, search)
+    : null;
 
   if (!fileRoute) {
     return (
@@ -114,9 +117,9 @@ function SkillMarkdownLink({
   }
 
   return (
-    <Link to={fileRoute} {...props}>
+    <GuardedLink to={fileRoute} {...props}>
       {children}
-    </Link>
+    </GuardedLink>
   );
 }
 
@@ -137,6 +140,7 @@ function SkillMarkdownRenderer({
   currentFilePath,
   className,
 }: SkillMarkdownRendererProps) {
+  const rehypePlugins = toRehypePlugins(useRehypeModules(content, true), DETECT_HIGHLIGHT);
   const components = useMemo(
     () => ({
       ...MARKDOWN_COMPONENTS,
@@ -152,7 +156,7 @@ function SkillMarkdownRenderer({
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
       remarkPlugins={REMARK_PLUGINS}
       /** @ts-ignore - PluggableList vs Pluggable[] shape drift */
-      rehypePlugins={REHYPE_PLUGINS}
+      rehypePlugins={rehypePlugins}
       components={components as unknown as Record<string, React.ElementType>}
       urlTransform={skillUrlTransform}
       className={

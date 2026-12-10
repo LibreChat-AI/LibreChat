@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import { SearchResults } from '../SearchResults';
 
 const mockHandleSelectSpec = jest.fn();
@@ -129,6 +130,15 @@ const disabledAgentsEndpoint: Endpoint = {
   icon: null,
 };
 
+const labelledEndpoint: Endpoint = {
+  value: 'Claude',
+  label: 'Claude',
+  hasModels: true,
+  models: [{ name: 'claude-opus-4-8' }, { name: 'claude-haiku-4-5' }],
+  modelLabels: { 'claude-opus-4-8': 'Opus 4.8' },
+  icon: null,
+};
+
 describe('SearchResults', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -222,8 +232,33 @@ describe('SearchResults', () => {
     expect(item).toBeInTheDocument();
 
     fireEvent.click(item);
-    expect(mockNavigate).toHaveBeenCalledWith('/agents');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/marketplace');
     expect(mockHandleSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('finds a labelled model by its label, renders the label, and selects by id', () => {
+    mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    render(
+      <SearchResults results={[labelledEndpoint]} localize={localize} searchValue="opus 4.8" />,
+    );
+
+    const items = screen.getAllByRole('menuitem');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent('Opus 4.8');
+
+    fireEvent.click(items[0]);
+    expect(mockHandleSelectModel).toHaveBeenCalledWith(labelledEndpoint, 'claude-opus-4-8');
+  });
+
+  it('still finds a labelled model by its id', () => {
+    mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    render(
+      <SearchResults results={[labelledEndpoint]} localize={localize} searchValue="opus-4-8" />,
+    );
+
+    const items = screen.getAllByRole('menuitem');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent('Opus 4.8');
   });
 
   it('assigns search option positions across specs, marketplace, and endpoint rows', () => {
@@ -337,5 +372,24 @@ describe('SearchResults', () => {
 
     expect(screen.queryByRole('menuitem', { name: 'My Agents' })).not.toBeInTheDocument();
     expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
+  });
+
+  it('renders localized model spec label and description in search results', () => {
+    mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    const spec = {
+      name: 'smart-assistant',
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    } as TModelSpec;
+
+    render(
+      <LocaleProvider locale="de-DE">
+        <SearchResults results={[spec]} localize={localize} searchValue="smart" />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
   });
 });

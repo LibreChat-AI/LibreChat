@@ -134,7 +134,7 @@ function createHandlers(overrides: Partial<AdminConfigDeps> = {}) {
       async (_type: string, _id: string, draft: ConfigDraft): Promise<ConfigRecord> =>
         storedConfig(draft.overrides ?? {}),
     ),
-    unsetConfigField: jest.fn().mockResolvedValue(null),
+    unsetConfigFieldTracked: jest.fn().mockResolvedValue(null),
     deleteConfig: jest.fn().mockResolvedValue(null),
     toggleConfigActiveTracked: jest.fn().mockResolvedValue(null),
     hasConfigCapability: jest.fn().mockResolvedValue(true),
@@ -485,6 +485,19 @@ describe('meta rules equal the rules the server applies', () => {
     });
   });
 
+  it('lists the settings LibreChat reads from librechat.yaml itself or only at startup', () => {
+    expect(meta.rules.deploymentOnlyPaths).toMatchObject({
+      roleCache: 'startup',
+      'telemetry.rum': 'operator',
+      clientLimits: 'operator',
+      conversationList: 'operator',
+      passwordHashing: 'startup',
+      'interface.colorModeFromUrl': 'startup',
+      'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'endpoints.agents.managementApi': 'operator',
+    });
+  });
+
   it('reports per-field title resolution exactly when titles resolve endpoints.all per field', () => {
     const { titleModel } = resolveTitleConfig({
       appConfig: {
@@ -603,6 +616,23 @@ describe('meta rules equal the rules the server applies', () => {
     expect(writeConfigDocument).not.toHaveBeenCalled();
   });
 
+  it('keeps YAML PPTX conversion limits when stored settings attempt to replace or delete them', async () => {
+    const path = 'fileConfig.pptxMetafile.maxConvertMs';
+    const result = await patch([{ fieldPath: path, value: 60_000 }]);
+    expect(result.body?.skipped).toContainEqual({
+      path,
+      segments: path.split('.'),
+      reason: 'deployment_only_path',
+    });
+
+    const base = { config: {}, fileConfig: { pptxMetafile: { maxConvertMs: 1_000 } } } as AppConfig;
+    const merged = mergeConfigOverrides(base, [
+      storedConfig({ fileConfig: { pptxMetafile: { maxConvertMs: 60_000 } } }),
+      storedConfig({}, ['fileConfig.pptxMetafile']),
+    ]);
+    expect(merged.fileConfig?.pptxMetafile).toEqual({ maxConvertMs: 1_000 });
+  });
+
   it('requires the listed merge key on items of every merged array', () => {
     for (const [arrayPath, key] of Object.entries(meta.rules.arrayMergeKeys)) {
       const segments = arrayPath.split('.');
@@ -702,7 +732,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
           return { broad: false, sections: new Set<string>() };
         }),
         writeConfigDocument: commit,
-        unsetConfigField: commit,
+        unsetConfigFieldTracked: jest.fn(async () => ({ config: await commit(), changed: true })),
       };
     };
     const responses = await Promise.all([
@@ -1196,8 +1226,9 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
         name === 'editor' ? ({ name } as IRole) : null,
       ),
       updateRoleByName: jest.fn(async (_name: string, updates: Partial<IRole>) => updates as IRole),
-      findUserIdsByRole: jest.fn().mockResolvedValue([]),
-      updateUsersByRole: jest.fn().mockResolvedValue(undefined),
+      reserveRoleRename: jest.fn().mockResolvedValue('migration'),
+      settleRoleRename: jest.fn().mockResolvedValue(undefined),
+      prepareRoleMembers: jest.fn().mockResolvedValue(undefined),
       findConfigByPrincipal: (type, id) => store.read({ principalType: type, principalId: id }),
       renameConfigPrincipal: (_type, from, to) => operations.movePrincipal(role(from), role(to)),
       moveGrantsToPrincipal,
@@ -1476,7 +1507,9 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       async (_type: string, _id: string, draft: ConfigDraft): Promise<ConfigRecord> =>
         storedConfig(draft.overrides ?? {}),
     );
-    const res = await patch([{ fieldPath: 'endpoints.azureOpenAI.groups', value: [group()] }], {
+    /** Another model, so the group is written again without its key; where it goes stays. */
+    const reworded = [{ ...group(), models: { 'gpt-4o': true, 'gpt-4o-mini': true } }];
+    const res = await patch([{ fieldPath: 'endpoints.azureOpenAI.groups', value: reworded }], {
       findConfigByPrincipal: jest
         .fn()
         .mockResolvedValue(storedConfig({ endpoints: { azureOpenAI: { groups: [stored] } } })),

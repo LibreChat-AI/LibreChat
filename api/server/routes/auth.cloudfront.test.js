@@ -4,6 +4,7 @@ const request = require('supertest');
 const mockForceRefreshCloudFrontAuthCookies = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
   limiterCache: jest.fn(),
   createTwoFactorManagementLimiter: jest.fn(() => (req, res, next) => next()),
   createSetBalanceConfig: jest.fn(() => (req, res, next) => next()),
@@ -20,6 +21,7 @@ jest.mock('~/server/controllers/AuthController', () => ({
   resetPasswordController: jest.fn((req, res) => res.status(200).end()),
   resetPasswordRequestController: jest.fn((req, res) => res.status(200).end()),
   graphTokenController: jest.fn((req, res) => res.status(200).end()),
+  sharePointDownloadController: jest.fn((req, res) => res.status(200).end()),
 }));
 
 jest.mock('~/server/controllers/TwoFactorController', () => ({
@@ -35,6 +37,7 @@ jest.mock('~/server/controllers/auth/TwoFactorAuthController', () => ({
   confirm2FASetupWithTempToken: jest.fn((req, res) => res.status(200).end()),
   acknowledge2FASetup: jest.fn((req, res) => res.status(200).end()),
   finalize2FASetup: jest.fn((req, res) => res.status(200).end()),
+  cancel2FASetup: jest.fn((req, res) => res.status(200).end()),
 }));
 
 jest.mock('~/server/controllers/auth/PasskeyController', () => ({

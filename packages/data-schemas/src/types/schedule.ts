@@ -1,11 +1,42 @@
 import type {
+  CodeWorkspaceSelection,
   ScheduleRunStatus,
+  ScheduleTarget,
   ScheduleDisabledReason,
   TScheduleCadence,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
+
+export interface ScheduleHoldRef {
+  scheduleId: string;
+  scheduledFor: Date;
+  userId: string;
+  tenantId?: string;
+  conversationId: string;
+}
+
+export interface FixedScheduleJob {
+  streamId: string;
+  anchorMessageId: string;
+  createdAt: number;
+  checkpointNamespace: string;
+  pausedActionId?: string;
+  initialProviderExecutionId?: string;
+}
+
+export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
+export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
+export type FixedSchedulePrivateDrain = FixedScheduleDrain & {
+  streamId: string;
+  checkpointNamespace: string;
+};
+export type FixedScheduleStopTarget = FixedSchedulePrivateDrain & { actionId?: string };
+export type FixedSchedulePause = FixedSchedulePrivateDrain & { actionId: string };
+/** The claim uses a fresh attempt ID as the next provider execution ID. */
+export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
+export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
 export interface ISchedule {
   _id?: Types.ObjectId;
@@ -17,15 +48,21 @@ export interface ISchedule {
   agent_id: string;
   cadence: TScheduleCadence;
   timezone: string;
-  target: 'new';
+  target: ScheduleTarget;
+  targetConversationId?: string;
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   file_ids?: string[];
   tools?: string[];
   mcpConsent?: ScheduledMCPEnrollment;
+  /** Set when the owner edits a schedule they never authorized: its MCP tools then need a grant. */
+  mcpConsentRequired?: boolean;
   cron?: string;
   enabled: boolean;
+  /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
+  mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
   nextRunAt?: Date;
   leaseUntil?: Date;
@@ -83,12 +120,30 @@ export interface IScheduleDocument extends Omit<ISchedule, 'id' | '_id'>, Docume
 export interface IScheduleRun {
   mcp?: ScheduleMCPOutcome[];
   _id?: Types.ObjectId;
+  /** The schedule's id. Every schedule row holds it; a row of another kind holds none, and
+   *  the schedule methods never read one (their queries name `kind: null`). */
   scheduleId: string;
+  /** Whose run the row records, where that is not a schedule. */
+  kind?: 'subscription';
+  /** That subject's id, on a row that holds a `kind`. */
+  subject?: string;
   user: Types.ObjectId;
   tenantId?: string;
   scheduledFor: Date;
   firedAt?: Date;
   conversationId?: string;
+  /** Fixed destination, retained independently of public outcome projection until released. */
+  fixedScheduleTarget?: string;
+  /** Private registry for an occurrence, distinct from its destination conversation. */
+  fixedJob?: Partial<FixedScheduleJob>;
+  fixedScheduleAdmission?: 'pending' | 'acquiring' | 'admitted' | 'never_started';
+  /** Opaque capability for the admitted creator's pre-create refusal. */
+  fixedScheduleCreator?: string;
+  /** Exact destination for cancellation replay, even after hold cleanup. */
+  fixedScheduleCancelledTarget?: string;
+  /** Owner drain observed during a pause; not a terminal certificate. */
+  fixedPausedDrainExecution?: string;
+  fixedDrainExecution?: string;
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;
@@ -116,6 +171,8 @@ export interface IScheduleRun {
   /** A started row used only to durably settle admission failure bookkeeping. It
    * never dispatched generation work and therefore does not consume capacity. */
   admissionOnly?: boolean;
+  /** False while a manual subscription reservation is awaiting its hourly debit. */
+  manualAdmitted?: boolean;
   /** When an abort was requested; capacity is held until settlement is confirmed. */
   abortRequestedAt?: Date;
   /** Who requested the abort: the interactive Stop route ('stop', which persists a
@@ -126,14 +183,46 @@ export interface IScheduleRun {
    *  terminal settlement until this appears so the run can never leave the active
    *  set while the route is still persisting. */
   abortPersistedAt?: Date;
+  fixedStopAttempt?: string;
+  /** Provider segment selected by the winning abort transition. */
+  fixedStopExecution?: string;
+  fixedStopAcknowledged?: string;
   /** The schedule's configRevision at claim time. */
   configRevision?: number;
   /** When reconciliation last examined this row; rotates each bounded non-terminal
    *  window so no abandoned row can starve behind a full batch of live runs. */
   reconciledAt?: Date;
+  jobCreatedAt?: Date;
+  counted?: boolean;
+  /**
+   * Where an event subscription's run posts its answer back, and how that went. Written with
+   * the run's row when its subscription replies; `state` is set once, by the one writer whose
+   * conditional update claimed it, so a replay or a second replica posts nothing.
+   */
+  reply?: IScheduleRunReply;
+  /** Concrete event item used for Stop, even on runs that cannot post a reply. */
+  stopItem?: string;
+  /** A person asked the item an event subscription's run answers to stop, while it ran. */
+  stopRequested?: boolean;
+  stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
+  fixedResumeAttempt?: string;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+/** See `IScheduleRun.reply`. */
+export interface IScheduleRunReply {
+  /** The item the event was about, as its provider's stored key, such as `github:pr:1#2`. */
+  item: string;
+  /** The comment thread a reply goes under, by the provider's id, when there is one. */
+  thread?: string;
+  /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
+  state?: 'sending' | 'sent' | 'failed';
+  /** For `failed`, a stable code: see `SubscriptionRunReply`. */
+  code?: string;
+  /** When the state last moved. */
+  at?: Date;
 }
 
 export interface IScheduleRunDocument extends Omit<IScheduleRun, '_id'>, Document {}

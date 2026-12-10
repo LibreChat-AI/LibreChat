@@ -43,6 +43,7 @@ import {
   getMCPRequestSignal,
 } from '~/mcp/request';
 import { controlFingerprint, SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
+import { createTriggerExecutionContext } from '~/agents/authority/context';
 import { snapshotActivity, snapshotActivitySummary } from './digest';
 import { resolveScheduledMCPBearerConfig } from '~/schedules/bearer';
 import { SUBAGENT_COMPLETION_DELIVERY } from './subagentDelivery';
@@ -286,7 +287,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongod.stop();
+  await mongod?.stop();
   loggerErrorSpy.mockRestore();
 });
 
@@ -1425,6 +1426,78 @@ describe('SubagentThreadTaskStore', () => {
     store.destroyActivityStream();
   });
 
+  it('keeps the trigger of the run the host built a context for, never one a request carries', async () => {
+    const userId = 'task-trigger-user';
+    const parentConversationId = randomUUID();
+    await saveParent(userId, parentConversationId);
+    const prepared = jest.fn(async (_registration: SubagentTaskWakeupRegistration) => {});
+    const store = new SubagentThreadTaskStore(methods, { onTaskPrepared: prepared });
+    const runContext = createTriggerExecutionContext({
+      user: { id: userId },
+      _isAgentTrigger: true,
+      body: {
+        agent_id: 'root-agent',
+        clientRequestId: 'trigger_abc',
+        agentTrigger: {
+          version: 1,
+          event: {
+            id: 'event-1',
+            type: 'review.submitted',
+            occurredAt: 1_000,
+            source: { type: 'remote_api_key', id: 'key-1' },
+          },
+        },
+      },
+    });
+    const forged = { subject: { kind: 'key', id: 'key-9' } };
+    const triggered = buildSubagentThreadTaskConfig(
+      store,
+      { userId, parentConversationId },
+      { completionWakeups: true, runContext },
+    );
+    const first = triggered.store.start(
+      taskRequest(triggered.scopeId, {
+        parentRunId: 'triggered-response',
+        idempotencyKey: randomUUID(),
+        trigger: forged,
+      } as never),
+    );
+    await waitForSettled(store, triggered.scopeId, first);
+    expect(prepared).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        parentMessageId: 'triggered-response',
+        trigger: {
+          subject: { kind: 'key', id: 'key-1' },
+          origin: {
+            agentId: 'root-agent',
+            delivery: {
+              key: 'trigger_abc',
+              event: { id: 'event-1', type: 'review.submitted', occurredAt: 1_000 },
+            },
+          },
+        },
+      }),
+    );
+    const ordinary = buildSubagentThreadTaskConfig(
+      store,
+      { userId, parentConversationId },
+      { completionWakeups: true },
+    );
+    const later = ordinary.store.start(
+      taskRequest(ordinary.scopeId, {
+        parentRunId: 'ordinary-response',
+        idempotencyKey: randomUUID(),
+        trigger: forged,
+      } as never),
+    );
+    await waitForSettled(store, ordinary.scopeId, later);
+    expect(prepared).toHaveBeenLastCalledWith(
+      expect.objectContaining({ parentMessageId: 'ordinary-response' }),
+    );
+    expect(prepared.mock.lastCall?.[0]).not.toHaveProperty('trigger');
+    store.destroyActivityStream();
+  });
+
   it('announces a settled child only after its terminal message is durable', async () => {
     const userId = 'settled-child-user';
     const parentConversationId = randomUUID();
@@ -1952,8 +2025,11 @@ describe('SubagentThreadTaskStore', () => {
     const parentConversationId = randomUUID();
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
-    let releaseParent = (_value: unknown): void => undefined;
-    const parentPersistence = new Promise<unknown>((resolve) => {
+    let releaseParent: (value: {
+      message: { messageId: string; conversationId: string };
+      conversation: IConversation;
+    }) => void = () => undefined;
+    const parentPersistence = new Promise<Parameters<typeof releaseParent>[0]>((resolve) => {
       releaseParent = resolve;
     });
     const run = jest.fn(taskRequest(config.scopeId).run);
@@ -1965,8 +2041,9 @@ describe('SubagentThreadTaskStore', () => {
     expect(run).not.toHaveBeenCalled();
     expect(await methods.getConvo(userId, requireThreadId(started))).toBeNull();
 
-    await saveParent(userId, parentConversationId);
+    const conversation = await saveParent(userId, parentConversationId);
     releaseParent({
+      conversation,
       message: { messageId: 'parent-message', conversationId: parentConversationId },
     });
     await waitForSettled(store, config.scopeId, started);
@@ -2043,7 +2120,7 @@ describe('SubagentThreadTaskStore', () => {
   it('retains a resolved-but-unsaved parent failure until a valid write supersedes it', async () => {
     const userId = 'parent-empty-result-user';
     const parentConversationId = randomUUID();
-    await saveParent(userId, parentConversationId);
+    const conversation = await saveParent(userId, parentConversationId);
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
     const rejectedRun = jest.fn(taskRequest(config.scopeId).run);
@@ -2059,6 +2136,7 @@ describe('SubagentThreadTaskStore', () => {
     store.registerParentPersistence(
       config.scopeId,
       Promise.resolve({
+        conversation,
         message: { messageId: 'next-parent-message', conversationId: parentConversationId },
       }),
     );
@@ -3750,6 +3828,10 @@ describe('SubagentThreadTaskStore', () => {
     await saveParent(userId, parentConversationId);
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+    let markEntered = (): void => undefined;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
     const started = store.start(
       taskRequest(config.scopeId, {
         run: async (runtime) =>
@@ -3757,6 +3839,7 @@ describe('SubagentThreadTaskStore', () => {
             runtime.signal.addEventListener('abort', () => reject(runtime.signal.reason), {
               once: true,
             });
+            markEntered();
           }),
       }),
     );
@@ -3772,6 +3855,7 @@ describe('SubagentThreadTaskStore', () => {
         ).length === 1,
       'the cancellation replay task seed',
     );
+    await entered;
 
     await expect(
       store.controlTask(config.scopeId, taskId, { action: 'cancel' }, 'cancel-invocation'),

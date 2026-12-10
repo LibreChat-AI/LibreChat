@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import type { SettingsContextValue, SettingsTab, SettingEntry } from './types';
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import type { SettingsContextValue, SettingsTab, SettingEntry, SectionId } from './types';
 import { filterSettings } from './search';
 import { useLocalize } from '~/hooks';
 import { registry } from './registry';
@@ -10,15 +10,32 @@ interface ContentProps {
   activeTab: SettingsTab;
   query: string;
   ctx: SettingsContextValue;
+  initialSection?: SectionId;
+  scrollKey?: number;
 }
 
 function visible(entry: SettingEntry, ctx: SettingsContextValue): boolean {
   return !entry.show || entry.show(ctx);
 }
 
-export default function Content({ activeTab, query, ctx }: ContentProps) {
+export default function Content({
+  activeTab,
+  query,
+  ctx,
+  initialSection,
+  scrollKey = 0,
+}: ContentProps) {
   const localize = useLocalize();
   const tab = TABS.find((t) => t.id === activeTab)!;
+  const targetRef = useRef<HTMLElement>(null);
+  const scrolledKeyRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (scrolledKeyRef.current !== scrollKey && targetRef.current != null) {
+      targetRef.current.scrollIntoView({ block: 'start' });
+      scrolledKeyRef.current = scrollKey;
+    }
+  }, [activeTab, initialSection, query, ctx, scrollKey]);
 
   const results = useMemo(
     () => (query.trim() ? filterSettings(registry, query, ctx, localize) : null),
@@ -66,6 +83,7 @@ export default function Content({ activeTab, query, ctx }: ContentProps) {
         return (
           <Section
             key={section.id}
+            sectionRef={section.id === initialSection ? targetRef : undefined}
             heading={localize(section.labelKey)}
             icon={section.icon}
             danger={section.danger}
@@ -73,7 +91,7 @@ export default function Content({ activeTab, query, ctx }: ContentProps) {
             {entries.map((e) => {
               const Cmp = e.Component;
               return (
-                <div key={e.id} className="px-4 py-3">
+                <div key={e.id} data-settings-row className="px-4 py-3 empty:hidden">
                   <Cmp />
                 </div>
               );

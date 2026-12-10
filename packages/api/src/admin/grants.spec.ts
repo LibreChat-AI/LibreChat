@@ -1300,16 +1300,26 @@ describe('createAdminGrantsHandlers', () => {
       expect(deps.grantCapability).not.toHaveBeenCalled();
     });
 
-    it('fail-open: a failed audit write does not fail the grant', async () => {
-      const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit down'));
-      const deps = createDeps({ recordAuditEntry });
-      const handlers = createAdminGrantsHandlers(deps);
-      const { req, res, status } = createReqRes({ body: assignBody, user: reqUser() });
+    it.each([
+      [true, false, 500],
+      [false, true, 201],
+      [undefined, true, 500],
+      [undefined, false, 201],
+    ] as const)(
+      'applies request audit policy %p over the grant fallback %p',
+      async (policy, fallback, expected) => {
+        const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit down'));
+        const handlers = createAdminGrantsHandlers(
+          createDeps({ recordAuditEntry, auditFailClosed: fallback }),
+        );
+        const { req, res, status } = createReqRes({ body: assignBody, user: reqUser() });
+        req.auditFailClosed = policy;
 
-      await handlers.assignGrant(req, res);
+        await handlers.assignGrant(req, res);
 
-      expect(status).toHaveBeenCalledWith(201);
-    });
+        expect(status).toHaveBeenCalledWith(expected);
+      },
+    );
 
     it('fail-closed: an audit outage blocks an assign and nothing is granted', async () => {
       const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit down'));
@@ -1432,13 +1442,15 @@ describe('createAdminGrantsHandlers', () => {
         const handlers = createAdminGrantsHandlers(deps);
         const { req, res } = createReqRes({ body: assignBody, user: reqUser() });
         (req as unknown as { config: unknown }).config = {
-          config: { permissions: { leaseTtlMs: 45_000, leaseWaitMs: 1_500 } },
+          config: {
+            permissions: { leaseTtlMs: 45_000, leaseWaitMs: 1_500, leaseIndexBuildWaitMs: 4_000 },
+          },
         };
 
         await handlers.assignGrant(req, res);
 
         expect(lease.acquireResourceLock).toHaveBeenCalledWith(
-          expect.objectContaining({ ttlMs: 45_000 }),
+          expect.objectContaining({ ttlMs: 45_000, indexBuildWaitMs: 4_000 }),
         );
       });
 

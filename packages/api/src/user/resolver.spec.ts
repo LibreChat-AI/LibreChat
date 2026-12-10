@@ -7,14 +7,17 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
   const disconnectUserConnection = jest.fn().mockResolvedValue(undefined);
   const deps = {
     db: { deleteConvos: jest.fn() },
-    getAppConfig: jest
-      .fn()
-      .mockResolvedValue({ endpoints: { agents: { checkpointer: { ttl: 5 } } } }),
+    getAppConfig: jest.fn().mockResolvedValue({
+      endpoints: { agents: { checkpointer: { ttl: 5 } } },
+      fileConfig: { retainedFileCleanup: true },
+    }),
+    isRagEnabled: jest.fn(() => true),
     processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
     deleteSharedLinks: jest.fn(),
+    deleteSubscriptions: jest.fn(),
     withTenant: <T>(tenant: string | undefined, operation: () => Promise<T>) =>
       tenant ? tenantStorage.run({ tenantId: tenant }, operation) : runAsSystem(operation),
     ...overrides,
@@ -36,6 +39,8 @@ describe('createErasureResolver', () => {
       failClosed: true,
     });
     expect(result.checkpointer).toEqual({ ttl: 5 });
+    expect(result.ragEnabled).toBe(true);
+    expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);
   });
@@ -78,8 +83,15 @@ describe('createErasureResolver', () => {
       userId: 'other-user',
       serverName: 'srv',
     });
-    await erasure.mcpOAuth?.uninstallOAuthMCP('other-user', 'mcp_srv', {});
-    expect(mcpOAuth.uninstallOAuthMCP).toHaveBeenCalledWith('other-user', 'mcp_srv', {}, undefined);
+    const teardown = { strictRevocation: true, retainFence: jest.fn() };
+    await erasure.mcpOAuth?.uninstallOAuthMCP('other-user', 'mcp_srv', {}, undefined, teardown);
+    expect(mcpOAuth.uninstallOAuthMCP).toHaveBeenCalledWith(
+      'other-user',
+      'mcp_srv',
+      {},
+      undefined,
+      teardown,
+    );
   });
 
   it('runs id-keyed lookups in the target tenant, not the calling admin tenant', async () => {
@@ -95,8 +107,11 @@ describe('createErasureResolver', () => {
     const { deps } = createDeps({
       db: {
         deleteUserAgents: jest.fn(record('agents')),
+        deleteUserToolFavorites: jest.fn(record('favorites')),
+        cancelUserToolFavoriteDeletion: jest.fn(record('cancelFavorites')),
         findMCPServerOAuthTokenUserIds: jest.fn(record('tokens')),
         findMCPServerViewerEntries: jest.fn(record('viewers')),
+        findMCPServerViewerUserIds: jest.fn(record('viewerUsers')),
       } as unknown as ErasureResolverDeps['db'],
       processDeleteRequest: jest.fn(record('files')),
       invalidateCachedTools: jest.fn(record('fence')),
@@ -110,8 +125,11 @@ describe('createErasureResolver', () => {
 
     await tenantStorage.run({ tenantId: 'admin-tenant' }, async () => {
       await erasure.deleteUserAgents('user-1');
+      await erasure.deleteUserToolFavorites('user-1', 'attempt');
+      await erasure.cancelUserToolFavoriteDeletion?.('user-1', 'attempt');
       await erasure.findMCPServerOAuthTokenUserIds?.('srv');
       await erasure.findMCPServerViewerEntries?.('srv-id');
+      await erasure.findMCPServerViewerUserIds?.([]);
       await erasure.deleteStoredFiles([]);
       await erasure.mcpOAuth?.getServerConfig?.('srv', 'srv-id');
       await erasure.mcpOAuth?.getUserPrincipals('other');
@@ -121,7 +139,7 @@ describe('createErasureResolver', () => {
       await erasure.mcpOAuth?.disconnectUser?.('other', 'srv');
     });
 
-    expect(Object.keys(seen)).toHaveLength(9);
+    expect(Object.keys(seen)).toHaveLength(12);
     expect(Object.values(seen).every((tenant) => tenant === 'tenant-1')).toBe(true);
   });
 
@@ -158,9 +176,6 @@ describe('createErasureResolver', () => {
     expect(deps.processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
         user: { id: 'user-1', _id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
-        body: {},
-        query: {},
-        baseUrl: '',
       }),
       files,
     });

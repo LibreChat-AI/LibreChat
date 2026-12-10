@@ -18,6 +18,7 @@ jest.mock('~/hooks', () => {
 });
 
 const RECOVERY_KEY = 'lc-asset-recovery-at';
+const registeredListeners: Array<[string, EventListenerOrEventListenerObject, unknown]> = [];
 
 function loadRecoveryScript(): void {
   const html = readFileSync(resolve(__dirname, '../../../../index.html'), 'utf8');
@@ -26,14 +27,39 @@ function loadRecoveryScript(): void {
   if (!recoveryScript) {
     throw new Error('Stale-asset recovery script not found in index.html');
   }
-  new Function(recoveryScript)();
+  const originalAddEventListener = window.addEventListener.bind(window);
+  const spy = jest.spyOn(window, 'addEventListener').mockImplementation(((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    registeredListeners.push([type, listener, options]);
+    return originalAddEventListener(type, listener, options);
+  }) as typeof window.addEventListener);
+  try {
+    new Function(recoveryScript)();
+  } finally {
+    spy.mockRestore();
+  }
 }
 
 afterEach(() => {
+  while (registeredListeners.length > 0) {
+    const [type, listener, options] = registeredListeners.pop()!;
+    window.removeEventListener(type, listener, options as boolean | EventListenerOptions);
+  }
   delete window.__lcRecoverStaleAssets;
   delete window.__lcStaleAssetRecoveryPending;
+  delete window.__lcRumPush;
   sessionStorage.clear();
 });
+
+function chunkReferenceError(
+  message: string,
+  stack = `ReferenceError: ${message}\n    at Panel (${window.location.origin}/assets/Panel.Ab12.js:1:42)`,
+): ReferenceError {
+  return Object.assign(new ReferenceError(message), { stack });
+}
 
 describe('isChunkLoadError', () => {
   it.each([
@@ -43,13 +69,39 @@ describe('isChunkLoadError', () => {
     new Error('Unable to preload CSS for /assets/a.css'),
     Object.assign(new Error('Loading chunk 42 failed.'), { name: 'ChunkLoadError' }),
     new ChunkLoadError(),
+    chunkReferenceError('Spinner is not defined'),
+    chunkReferenceError(
+      "Can't find variable: Spinner",
+      `Panel@${window.location.origin}/assets/Panel.Ab12.js:1:42`,
+    ),
+    chunkReferenceError("Cannot access 'Spinner' before initialization"),
+    chunkReferenceError("can't access lexical declaration 'Spinner' before initialization"),
+    chunkReferenceError('Cannot access uninitialized variable.'),
     new Error('wrapped', { cause: new TypeError('Importing a module script failed.') }),
+    new Error('wrapped', { cause: chunkReferenceError('Spinner is not defined') }),
   ])('recognizes %p', (error) => {
     expect(isChunkLoadError(error)).toBe(true);
   });
 
   it.each([
     new TypeError("Cannot read properties of undefined (reading 'default')"),
+    Object.assign(new Error('Spinner is not defined'), {
+      stack: `Error: Spinner is not defined\n    at Panel (${window.location.origin}/assets/Panel.Ab12.js:1:42)`,
+    }),
+    chunkReferenceError('Model config is not defined'),
+    chunkReferenceError(
+      'widget is not defined',
+      'ReferenceError: widget is not defined\n    at init (https://cdn.thirdparty.example/widget.js:1:1)',
+    ),
+    chunkReferenceError(
+      'extVar is not defined',
+      'ReferenceError: extVar is not defined\n    at run (chrome-extension://abcdef/content.js:1:1)',
+    ),
+    chunkReferenceError(
+      'rumVar is not defined',
+      `ReferenceError: rumVar is not defined\n    at init (${window.location.origin}/assets/rum.Ab12.js:1:1)`,
+    ),
+    new ReferenceError('Spinner is not defined'),
     new Error('Network Error'),
     'Failed to fetch dynamically imported module',
     null,
@@ -162,6 +214,37 @@ describe('lazyWithRecovery under the route boundary', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('Updating to the latest version');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it('shows the updating state and emits chunk-reference-error for a stale-chunk ReferenceError', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const recover = jest.fn(() => true);
+    const rumPush = jest.fn();
+    window.__lcRecoverStaleAssets = recover;
+    window.__lcRumPush = rumPush;
+    const Panel = lazyWithRecovery(() =>
+      Promise.reject(chunkReferenceError('Spinner is not defined')),
+    );
+    const router = createMemoryRouter([
+      {
+        path: '/',
+        element: (
+          <Suspense fallback={null}>
+            <Panel />
+          </Suspense>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+    ]);
+
+    render(<RouterProvider router={router} />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Updating to the latest version');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(rumPush).toHaveBeenCalledTimes(1);
+    expect(rumPush).toHaveBeenCalledWith('chunk-reference-error');
     consoleError.mockRestore();
   });
 });

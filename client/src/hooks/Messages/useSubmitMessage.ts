@@ -4,8 +4,9 @@ import { replaceSpecialVars } from 'librechat-data-provider';
 import type { TMessage, TReasoningOverride } from 'librechat-data-provider';
 import { useChatContext, useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useGetLatestMessage } from '~/hooks/Messages/useLatestMessage';
+import { notifyDraftSubmission } from '~/utils/drafts';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { mainTextareaId } from '~/common';
+import { composerTextareaId } from '~/common';
 import store from '~/store';
 
 export default function useSubmitMessage() {
@@ -66,9 +67,12 @@ export default function useSubmitMessage() {
       if (submitted === false) {
         return false;
       }
+      if (data.overrideFiles == null && data.overrideQueuedMessageOrigin == null) {
+        notifyDraftSubmission(index);
+      }
       methods.reset();
     },
-    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage],
+    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage, index],
   );
 
   const submitPrompt = useCallback(
@@ -81,12 +85,14 @@ export default function useSubmitMessage() {
        * a non-auto-sent prompt so every picker, including variable dialogs,
        * preserves the text for the composer's guarded submit route. */
 
-      const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
+      const textarea = document.getElementById(
+        composerTextareaId(index),
+      ) as HTMLTextAreaElement | null;
       const currentText = textarea?.value ?? methods.getValues('text');
       const newText = currentText.trim().length > 1 ? `\n${parsedText}` : parsedText;
       setActivePrompt(newText);
     },
-    [autoSendPrompts, submitMessage, setActivePrompt, methods, user],
+    [autoSendPrompts, submitMessage, setActivePrompt, methods, user, index],
   );
 
   return { submitMessage, submitPrompt };

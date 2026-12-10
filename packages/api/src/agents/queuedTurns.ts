@@ -1,8 +1,11 @@
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { Constants, isAgentsEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -19,12 +22,16 @@ import type {
   AgentTriggerExecutionHostDeps,
 } from './triggers/host';
 import type { AgentContinueTriggerEnvelope, AgentTriggerEnvelope } from './triggers/envelope';
+import type { EphemeralRunAccess, EphemeralRunAccessResult } from './ephemeral';
+import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
+import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
-import { createIdleRecoveryLoop } from './recovery';
+import { toEphemeralRequest } from './ephemeral';
+import { getSafeErrorMetadata } from '~/utils';
 
 export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 const AGENT_QUEUED_TURN_EVENT = 'agent.queued-turn';
@@ -36,6 +43,9 @@ const RECONCILIATION_BACKOFF_MAX_MS = 5 * 60 * 1000;
 const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
 const DEFAULT_RECOVERY_MAX_IDLE_INTERVAL_MS = 2 * 60_000;
 const DEFAULT_RECOVERY_LIMIT = 100;
+/** Outlasts the running-job lifetime (20 min) plus the claim lease, so no late
+ * admission receipt can still arrive once an unconfirmed admission is given up. */
+const DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES = 30;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 /** PID is commonly identical across container replicas. Keep claim ownership
@@ -69,9 +79,27 @@ type QueuedTurnResolverMethods = AgentQueuedTurnMethods &
   Pick<ConversationMethods, 'getConvo'> &
   Pick<MessageMethods, 'getMessages'>;
 
+/** A promoted steer's terminal hand-off, repeated by its own admission. */
+export interface PromotedSteerHandoff {
+  conversationId: string;
+  steerId: string;
+  userId: string;
+  tenantId?: string;
+  generationCreatedAt: number;
+  queuedTurnId: string;
+}
+
+export type CompletePromotedSteerHandoff = (
+  input: PromotedSteerHandoff,
+) => Promise<SteerPromotionOutcome>;
+
 export interface AgentQueuedTurnResolverDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  /** Settles a promoted steer's job-store hand-off before its turn may run. */
+  completeSteerHandoff?: CompletePromotedSteerHandoff;
+  /** Whether a model-only turn's tools are still allowed; without it none runs. */
+  authorizeEphemeralRun?: EphemeralRunAccess;
   now?: () => number;
   claimBy?: string;
 }
@@ -89,8 +117,19 @@ export interface AgentQueuedTurnSchedulerDeps {
   recoveryLimit?: number;
 }
 
+/** What the host tells the queued-turn recovery loop when it starts it. */
+export interface AgentQueuedTurnLoopOptions {
+  /** The loop's own ceiling, from `endpoints.agents.eventDriven.idlePolling.queuedTurnMaxIntervalMs`. */
+  maxIdleIntervalMs?: number;
+  /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. It replaces the ceiling above. */
+  idleCeilingMs?: number;
+  /** `endpoints.agents.eventDriven.queuedTurnUnconfirmedAfterMinutes`: how long an admission
+   *  may stay unconfirmed before the turn is settled as not confirmed delivered. */
+  admissionUnconfirmedAfterMinutes?: number;
+}
+
 export interface AgentQueuedTurnScheduler {
-  initialize: (options?: { maxIdleIntervalMs?: number }) => Promise<void>;
+  initialize: (options?: AgentQueuedTurnLoopOptions) => Promise<void>;
   stop: () => Promise<void>;
   schedule: (turn: AgentQueuedTurnRecord) => Promise<string>;
   recover: () => Promise<number>;
@@ -110,7 +149,7 @@ export interface AgentQueuedTurnLifecycle {
     rawSource: unknown,
     input: AgentQueuedTurnExecutionAdmission,
   ) => Promise<boolean>;
-  initialize: (options?: { maxIdleIntervalMs?: number }) => Promise<void>;
+  initialize: (options?: AgentQueuedTurnLoopOptions) => Promise<void>;
   stop: () => Promise<void>;
   schedule: (turn: AgentQueuedTurnRecord) => Promise<string>;
   cancel: (
@@ -122,6 +161,8 @@ export interface AgentQueuedTurnLifecycle {
 export interface AgentQueuedTurnLifecycleDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
+  completeSteerHandoff?: CompletePromotedSteerHandoff;
+  authorizeEphemeralRun?: EphemeralRunAccess;
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
   retireDelivery?: (
@@ -138,6 +179,8 @@ export interface AgentQueuedTurnLifecycleDeps {
 }
 
 export interface AgentQueuedTurnExecutionAdmission {
+  userMessageId?: string;
+  responseMessageId?: string;
   userId: string;
   tenantId?: string;
   conversationId: string;
@@ -218,6 +261,8 @@ async function settleAgentQueuedTurnExecutionAdmission(
     admissionMode: 'ordinary',
     generationId: input.generationId,
     generationCreatedAt: input.generationCreatedAt,
+    userMessageId: input.userMessageId,
+    responseMessageId: input.responseMessageId,
     ...(source.effectivePredecessorCreatedAt != null && {
       effectivePredecessorCreatedAt: source.effectivePredecessorCreatedAt,
     }),
@@ -346,6 +391,19 @@ function sameTenant(actual: unknown, expected: string | undefined): boolean {
   return expected == null ? actual == null : actual === expected;
 }
 
+/** A saved agent's turn runs only in a conversation still on that agent, and a
+ * model-only turn only in a conversation that is still model-only. */
+function runsTarget(
+  conversation: { agent_id?: string | null; endpoint?: string | null },
+  agentId: string,
+): boolean {
+  if (agentId !== Constants.EPHEMERAL_AGENT_ID) {
+    return conversation.agent_id === agentId;
+  }
+  const { endpoint } = conversation;
+  return endpoint != null && !isAgentsEndpoint(endpoint) && !isRetiredEndpoint(endpoint);
+}
+
 function timestamp(message: IMessage): number {
   const value = message.createdAt;
   if (value instanceof Date) {
@@ -462,11 +520,87 @@ function deadClaim(
   });
 }
 
+/**
+ * A turn promoted from an unapplied steer runs only with positive proof that it
+ * owns the steer's words: the ownership mark on its own row, or a hand-off the
+ * job store confirms now (which completes one that a crash or a lost reply
+ * interrupted). A turn whose words were discarded or recovered elsewhere is
+ * cancelled. One whose ownership cannot be proven, because the job store's
+ * evidence expired or this host cannot ask it, is held for review instead of
+ * running, so the words never run twice. Returns `false` once the turn is
+ * settled without running.
+ */
+async function ownsPromotedSteer(
+  claim: AgentQueuedTurnClaim,
+  envelope: AgentContinueTriggerEnvelope,
+  methods: QueuedTurnResolverMethods,
+  completeSteerHandoff: CompletePromotedSteerHandoff | undefined,
+  now: () => number,
+): Promise<boolean> {
+  const source = claim.steerSource;
+  if (source == null || source.handoffAt != null) {
+    return true;
+  }
+  const scope = {
+    user: claim.user,
+    ...(claim.tenantId != null && { tenantId: claim.tenantId }),
+    conversationId: claim.conversationId,
+    queuedTurnId: claim.queuedTurnId,
+  };
+  let outcome: SteerPromotionOutcome | 'unavailable' = 'unavailable';
+  if (completeSteerHandoff != null) {
+    try {
+      outcome = await completeSteerHandoff({
+        conversationId: claim.conversationId,
+        steerId: source.steerId,
+        userId: claim.user.toString(),
+        ...(claim.tenantId != null && { tenantId: claim.tenantId }),
+        generationCreatedAt: source.generationCreatedAt,
+        queuedTurnId: claim.queuedTurnId,
+      });
+    } catch (error) {
+      await releaseClaim(methods, envelope, claim).catch(() => undefined);
+      /** This failure can be dead-lettered onto the row and shown to the user,
+       * so it carries a fixed message; the store's own error stays in the log. */
+      logger.warn('[agent-queued-turns] Promoted steer hand-off is unavailable', {
+        conversationId: claim.conversationId,
+        queuedTurnId: claim.queuedTurnId,
+        ...getSafeErrorMetadata(error),
+      });
+      throw executionError('The promoted steer hand-off is temporarily unavailable.', {
+        code: 'STEER_HANDOFF_UNAVAILABLE',
+        retryable: true,
+        deferWithoutAttempt: true,
+      });
+    }
+  }
+  if (outcome === 'promoted') {
+    /** Best effort: the job store just confirmed ownership, and a later replay
+     * of this admission asks it again while its receipt lasts. */
+    await methods.confirmAgentQueuedTurnSourceHandoff(scope).catch(() => false);
+    return true;
+  }
+  if (outcome === 'refused') {
+    await methods.cancelAgentQueuedTurn({ ...scope, settledAt: new Date(now()) });
+    return false;
+  }
+  await deadClaim(
+    methods,
+    envelope,
+    claim,
+    'STEER_HANDOFF_UNCONFIRMED',
+    'This follow-up could not be confirmed as the only copy of its message. Review it before sending it.',
+  );
+  return false;
+}
+
 /** Resolves one queued message into a fresh ordinary Agent turn. The durable
  * claim remains owned by the queue record until generation admission is known. */
 function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
+  completeSteerHandoff,
+  authorizeEphemeralRun,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
@@ -511,7 +645,7 @@ function createAgentQueuedTurnResolver({
     if (
       conversation == null ||
       !sameTenant(conversation.tenantId, envelope.principal.tenantId) ||
-      conversation.agent_id !== envelope.target.agentId
+      !runsTarget(conversation, envelope.target.agentId)
     ) {
       throw executionError('The queued turn conversation is no longer available.', {
         code: 'PARENT_NOT_FOUND',
@@ -547,6 +681,9 @@ function createAgentQueuedTurnResolver({
     }
 
     const claim = claimed.claim;
+    if (!(await ownsPromotedSteer(claim, envelope, methods, completeSteerHandoff, now))) {
+      return { status: 'settled' };
+    }
     let messages: IMessage[];
     try {
       messages = await methods.getMessages(
@@ -612,6 +749,48 @@ function createAgentQueuedTurnResolver({
       );
       return { status: 'settled' };
     }
+    if (claim.ephemeralRun != null) {
+      let access: EphemeralRunAccessResult = 'denied';
+      try {
+        access = (await authorizeEphemeralRun?.(userId, claim.ephemeralRun)) ?? 'denied';
+      } catch (error) {
+        await releaseClaim(methods, envelope, claim).catch(() => undefined);
+        logger.warn('[agent-queued-turns] Model-only turn access is temporarily unavailable', {
+          conversationId: claim.conversationId,
+          queuedTurnId: claim.queuedTurnId,
+          ...getSafeErrorMetadata(error),
+        });
+        throw executionError('The queued turn tool access check is temporarily unavailable.', {
+          code: 'EPHEMERAL_RUN_ACCESS_UNAVAILABLE',
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+      /** A server missing from the catalog may be a partial resolution failure,
+       * so it spends a counted attempt before the turn is held for review. */
+      if (
+        access === 'unreachable' &&
+        context.attempt != null &&
+        context.maxAttempts != null &&
+        context.attempt < context.maxAttempts
+      ) {
+        await releaseClaim(methods, envelope, claim);
+        throw executionError('An MCP server this queued turn uses is not reachable yet.', {
+          code: 'EPHEMERAL_MCP_UNREACHABLE',
+          retryable: true,
+        });
+      }
+      if (access !== 'allowed') {
+        await deadClaim(
+          methods,
+          envelope,
+          claim,
+          'EPHEMERAL_TOOL_UNAVAILABLE',
+          'A tool or MCP server this queued turn uses is no longer available. Review it before sending it.',
+        );
+        return { status: 'settled' };
+      }
+    }
 
     const admission = await methods.beginAgentQueuedTurnAdmission({
       user: claim.user,
@@ -649,6 +828,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
+      ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       admissionSource: {
         source: AGENT_QUEUED_TURN_SOURCE,
         sourceId: claim.queuedTurnId,
@@ -701,6 +881,45 @@ function createAgentQueuedTurnResolver({
   };
 }
 
+/**
+ * What a row needs from the worker that runs it, and the delivery identity
+ * that keeps a worker without it away. Each version includes the ones before:
+ * v2 carries the approval snapshot through admission, v3 proves a promoted
+ * steer's ownership before running it, and v4 runs a model-only chat's turn
+ * from its frozen run. The version is part of the delivery
+ * key, so a replica that projects an older version can neither publish the
+ * row's reserved delivery nor claim it.
+ */
+function deliveryVersion(
+  turn: Pick<AgentQueuedTurnRecord, 'codeApprovalMode' | 'steerSource' | 'ephemeralRun'>,
+): {
+  capability: string;
+  eventId: (queuedTurnId: string) => string;
+} {
+  if (turn.ephemeralRun != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+      eventId: (queuedTurnId) => `${queuedTurnId}:v4`,
+    };
+  }
+  if (turn.steerSource != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+      eventId: (queuedTurnId) => `${queuedTurnId}:v3`,
+    };
+  }
+  if (turn.codeApprovalMode != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+      eventId: (queuedTurnId) => `${queuedTurnId}:v2`,
+    };
+  }
+  return {
+    capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
+    eventId: (queuedTurnId) => queuedTurnId,
+  };
+}
+
 function deliveryEnvelope(
   turn: Pick<
     AgentQueuedTurnRecord,
@@ -713,6 +932,8 @@ function deliveryEnvelope(
     | 'conversationId'
     | 'parentMessageId'
     | 'codeApprovalMode'
+    | 'steerSource'
+    | 'ephemeralRun'
   >,
 ) {
   const occurredAt = turn.createdAt.getTime();
@@ -726,7 +947,7 @@ function deliveryEnvelope(
       ...(turn.tenantId != null && { tenantId: turn.tenantId }),
     },
     event: {
-      id: turn.codeApprovalMode != null ? `${turn.queuedTurnId}:v2` : turn.queuedTurnId,
+      id: deliveryVersion(turn).eventId(turn.queuedTurnId),
       type: AGENT_QUEUED_TURN_EVENT,
       occurredAt,
       source: { id: AGENT_QUEUED_TURN_SOURCE, type: 'internal' },
@@ -764,6 +985,7 @@ function createAgentQueuedTurnScheduler({
   let initialization: Promise<void> | undefined;
   let stopped = false;
   let recovery: Promise<{ repaired: number; idle: boolean }> | undefined;
+  let unconfirmedAfterMs = DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES * 60_000;
 
   const publish = async (turn: AgentQueuedTurnRecord): Promise<string> => {
     const envelope = deliveryEnvelope(turn);
@@ -785,10 +1007,7 @@ function createAgentQueuedTurnScheduler({
        * A lane per durable row prevents a later published delivery from
        * blocking recovery of an earlier record-first outbox row. */
       orderingKey: `agent-queued-turn-delivery:${turn.queuedTurnId}`,
-      requiredWorkerCapability:
-        turn.codeApprovalMode != null
-          ? AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2
-          : AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
+      requiredWorkerCapability: deliveryVersion(turn).capability,
     });
     if (receipt.deliveryKey !== deliveryKey) {
       throw new Error('The queued turn delivery identity changed during publication');
@@ -900,13 +1119,42 @@ function createAgentQueuedTurnScheduler({
             }
             continue;
           }
+          /** Where no evidence decides the admission: wait for it, until the last
+           * moment a late receipt could still arrive. Past that the turn stops
+           * fencing its lane; it is never re-sent and its owner decides. */
+          const deferOrExpire = async () => {
+            const startedAt = turn.admissionStartedAt?.getTime();
+            if (startedAt == null || reconciliationNow.getTime() - startedAt < unconfirmedAfterMs) {
+              await defer();
+              return;
+            }
+            const expired = await runAsSystem(() =>
+              methods.expireAgentQueuedTurnAdmission({
+                user: turn.user,
+                ...(turn.tenantId != null && { tenantId: turn.tenantId }),
+                conversationId: turn.conversationId,
+                queuedTurnId: turn.queuedTurnId,
+                deliveryKey,
+                claimId: reconciliationClaimId,
+                claimBy: PROCESS_CLAIM_OWNER,
+                startedBefore: new Date(reconciliationNow.getTime() - unconfirmedAfterMs),
+                settledAt: new Date(),
+              }),
+            );
+            if (expired) {
+              repaired += 1;
+              logger.warn(
+                `[agentQueuedTurns] Gave up an unconfirmed admission: queuedTurnId=${turn.queuedTurnId} deliveryKey=${deliveryKey} conversationId=${turn.conversationId}`,
+              );
+            }
+          };
           if (turn.admissionProtocolVersion === 2) {
             /** The provider may have been invoked before its Mongo receipt
              * became durable. Transient job evidence cannot decide that
              * boundary, so retain explicit indeterminate evidence and rotate
-             * the work with bounded backoff until an exact late receipt or
-             * operator reconciliation arrives. */
-            await defer();
+             * the work with bounded backoff until an exact late receipt
+             * arrives or the window for one has passed. */
+            await deferOrExpire();
             continue;
           }
           const admissionEvidence = await getGenerationAdmissionEvidence(
@@ -916,7 +1164,7 @@ function createAgentQueuedTurnScheduler({
             turn.conversationId,
           );
           if (admissionEvidence == null) {
-            await defer();
+            await deferOrExpire();
             continue;
           }
           const settled = await runAsSystem(() =>
@@ -993,9 +1241,16 @@ function createAgentQueuedTurnScheduler({
       if (stopped) {
         return Promise.resolve();
       }
-      const maxIdleIntervalMs =
-        options.maxIdleIntervalMs ??
-        Math.max(recoveryIntervalMs, DEFAULT_RECOVERY_MAX_IDLE_INTERVAL_MS);
+      if (options.admissionUnconfirmedAfterMinutes != null) {
+        unconfirmedAfterMs = options.admissionUnconfirmedAfterMinutes * 60_000;
+      }
+      const maxIdleIntervalMs = resolveIdleCeilingMs({
+        intervalMs: recoveryIntervalMs,
+        defaultMs:
+          options.maxIdleIntervalMs ??
+          Math.max(recoveryIntervalMs, DEFAULT_RECOVERY_MAX_IDLE_INTERVAL_MS),
+        ceilingMs: options.idleCeilingMs,
+      });
       const next = (async () => {
         loop = createIdleRecoveryLoop({
           intervalMs: recoveryIntervalMs,
@@ -1072,6 +1327,8 @@ async function cancelAgentQueuedTurn(
 export function createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob,
+  completeSteerHandoff,
+  authorizeEphemeralRun,
   getGenerationAdmissionEvidence,
   enqueue,
   retireDelivery,
@@ -1092,6 +1349,8 @@ export function createAgentQueuedTurnLifecycle({
     prepareContinue: createAgentQueuedTurnResolver({
       methods,
       getGenerationJob,
+      ...(completeSteerHandoff != null && { completeSteerHandoff }),
+      ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),
     }),

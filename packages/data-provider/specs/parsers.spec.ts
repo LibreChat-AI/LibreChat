@@ -5,6 +5,8 @@ import {
   parseThinkingContent,
   parseCompactConvo,
   replaceSpecialVars,
+  isLibreChatUserVar,
+  extractResolvedUserVarValues,
   getEphemeralSender,
   getResponseSender,
   isConfiguredSender,
@@ -171,6 +173,202 @@ describe('replaceSpecialVars', () => {
     expect(result).toContain('2024-04-29T16:34:56.000Z'); // iso_datetime
     expect(result).toContain('Test User'); // current_user
   });
+
+  describe('LIBRECHAT_USER_* placeholders', () => {
+    const fullUser = {
+      id: 'user-abc-123',
+      name: 'Test User',
+      username: 'tuser',
+      email: 'tuser@example.com',
+      role: 'USER',
+      provider: 'ldap',
+    } as TUser;
+
+    test('expands LIBRECHAT_USER_USERNAME and LIBRECHAT_USER_ID', () => {
+      const result = replaceSpecialVars({
+        text: 'USERNAME={{LIBRECHAT_USER_USERNAME}} USER_ID={{LIBRECHAT_USER_ID}}',
+        user: fullUser,
+      });
+      expect(result).toBe('USERNAME=tuser USER_ID=user-abc-123');
+    });
+
+    test('alongside {{current_date}} (modelSpecs.promptPrefix scenario from #12686)', () => {
+      const result = replaceSpecialVars({
+        text: [
+          'DATE={{current_date}}',
+          'USERNAME={{LIBRECHAT_USER_USERNAME}}',
+          'USER_ID={{LIBRECHAT_USER_ID}}',
+        ].join('\n'),
+        user: fullUser,
+      });
+      expect(result).toBe(
+        ['DATE=2024-04-29 (Monday)', 'USERNAME=tuser', 'USER_ID=user-abc-123'].join('\n'),
+      );
+    });
+
+    test('expands email, role, provider, and name fields', () => {
+      const result = replaceSpecialVars({
+        text:
+          'email={{LIBRECHAT_USER_EMAIL}} role={{LIBRECHAT_USER_ROLE}} ' +
+          'provider={{LIBRECHAT_USER_PROVIDER}} name={{LIBRECHAT_USER_NAME}}',
+        user: fullUser,
+      });
+      expect(result).toBe('email=tuser@example.com role=USER provider=ldap name=Test User');
+    });
+
+    test('is case-insensitive and tolerates surrounding whitespace', () => {
+      const result = replaceSpecialVars({
+        text: '{{ librechat_user_username }} / {{LIBRECHAT_USER_username}}',
+        user: fullUser,
+      });
+      expect(result).toBe('tuser / tuser');
+    });
+
+    test('leaves placeholder intact when the user field is missing', () => {
+      const partialUser = { id: 'u1', name: 'Only Name' } as TUser;
+      const result = replaceSpecialVars({
+        text: 'u={{LIBRECHAT_USER_USERNAME}} id={{LIBRECHAT_USER_ID}}',
+        user: partialUser,
+      });
+      expect(result).toBe('u={{LIBRECHAT_USER_USERNAME}} id=u1');
+    });
+
+    test('leaves placeholders intact when no user is supplied', () => {
+      const result = replaceSpecialVars({
+        text: '{{LIBRECHAT_USER_USERNAME}} {{LIBRECHAT_USER_ID}}',
+      });
+      expect(result).toBe('{{LIBRECHAT_USER_USERNAME}} {{LIBRECHAT_USER_ID}}');
+    });
+
+    test('does not expand fields outside the allowlist', () => {
+      const userWithExtras = {
+        id: 'u1',
+        name: 'N',
+        avatar: 'https://example.com/a.png',
+      } as TUser;
+      const result = replaceSpecialVars({
+        text: '{{LIBRECHAT_USER_AVATAR}} {{LIBRECHAT_USER_PASSWORD}}',
+        user: userWithExtras,
+      });
+      expect(result).toBe('{{LIBRECHAT_USER_AVATAR}} {{LIBRECHAT_USER_PASSWORD}}');
+    });
+
+    test('falls back to _id for lean user objects without id', () => {
+      expect(
+        replaceSpecialVars({
+          text: 'id={{LIBRECHAT_USER_ID}}',
+          user: { _id: 'mongo-str-1' },
+        }),
+      ).toBe('id=mongo-str-1');
+
+      expect(
+        replaceSpecialVars({
+          text: 'id={{LIBRECHAT_USER_ID}}',
+          user: { _id: { toString: () => '507f1f77bcf86cd799439011' } },
+        }),
+      ).toBe('id=507f1f77bcf86cd799439011');
+
+      expect(
+        replaceSpecialVars({
+          text: 'id={{LIBRECHAT_USER_ID}}',
+          user: { id: '', _id: 'mongo-fallback' },
+        }),
+      ).toBe('id=mongo-fallback');
+
+      expect(
+        replaceSpecialVars({
+          text: 'id={{LIBRECHAT_USER_ID}}',
+          user: { id: 'explicit-id', _id: 'mongo-fallback' },
+        }),
+      ).toBe('id=explicit-id');
+
+      expect(
+        replaceSpecialVars({
+          text: 'id={{LIBRECHAT_USER_ID}}',
+          user: { _id: {} },
+        }),
+      ).toBe('id={{LIBRECHAT_USER_ID}}');
+    });
+
+    test('performs single-pass expansion so user values cannot expand other placeholders', () => {
+      const trickyUser = {
+        id: '{{LIBRECHAT_USER_EMAIL}}',
+        name: '{{LIBRECHAT_USER_EMAIL}}',
+        username: '{{current_date}}',
+        email: 'secret@example.com',
+      } as TUser;
+      const result = replaceSpecialVars({
+        text: '{{current_user}} | {{LIBRECHAT_USER_NAME}} | {{LIBRECHAT_USER_ID}} | {{LIBRECHAT_USER_USERNAME}}',
+        user: trickyUser,
+      });
+      expect(result).toBe(
+        '{{LIBRECHAT_USER_EMAIL}} | {{LIBRECHAT_USER_EMAIL}} | {{LIBRECHAT_USER_EMAIL}} | {{current_date}}',
+      );
+    });
+
+    test('inserts dollar-sign replacement sequences literally', () => {
+      const dollarUser = {
+        id: 'id-$&-$1',
+        name: "A $' $$ B",
+        username: 'user$`1',
+        email: 'cost$$@example.com',
+      } as TUser;
+      const result = replaceSpecialVars({
+        text: '{{current_user}} | {{LIBRECHAT_USER_ID}} | {{LIBRECHAT_USER_USERNAME}} | {{LIBRECHAT_USER_EMAIL}}',
+        user: dollarUser,
+      });
+      expect(result).toBe("A $' $$ B | id-$&-$1 | user$`1 | cost$$@example.com");
+    });
+
+    test('leaves placeholder intact for empty string or non-string field values', () => {
+      const malformedUser = {
+        id: 'u1',
+        username: '',
+        email: { nested: 'x' } as unknown as string,
+      };
+      const result = replaceSpecialVars({
+        text: '{{LIBRECHAT_USER_ID}} {{LIBRECHAT_USER_USERNAME}} {{LIBRECHAT_USER_EMAIL}}',
+        user: malformedUser,
+      });
+      expect(result).toBe('u1 {{LIBRECHAT_USER_USERNAME}} {{LIBRECHAT_USER_EMAIL}}');
+    });
+  });
+
+  describe('isLibreChatUserVar and extractResolvedUserVarValues', () => {
+    test('identifies allowlisted LIBRECHAT_USER_* variable names', () => {
+      expect(isLibreChatUserVar('LIBRECHAT_USER_ID')).toBe(true);
+      expect(isLibreChatUserVar(' librechat_user_username ')).toBe(true);
+      expect(isLibreChatUserVar('LibreChat_User_Email')).toBe(true);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_ROLE')).toBe(true);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_PROVIDER')).toBe(true);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_NAME')).toBe(true);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_PASSWORD')).toBe(false);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_AVATAR')).toBe(false);
+      expect(isLibreChatUserVar('LIBRECHAT_USER_USERNAME:a|b')).toBe(false);
+      expect(isLibreChatUserVar('current_user')).toBe(false);
+    });
+
+    test('extracts distinct substituted user values without static text or unreferenced fields', () => {
+      const user = {
+        _id: 'uid-99',
+        name: 'Ada',
+        username: 'ada',
+        email: 'ada@example.com',
+        role: 'ADMIN',
+      };
+      expect(
+        extractResolvedUserVarValues({
+          text: 'Static BLOCK-STATIC {{current_user}} {{LIBRECHAT_USER_NAME}} {{LIBRECHAT_USER_EMAIL}} {{LIBRECHAT_USER_ID}} {{LIBRECHAT_USER_PASSWORD}}',
+          user,
+        }),
+      ).toEqual(['Ada', 'ada@example.com', 'uid-99']);
+
+      expect(extractResolvedUserVarValues({ text: 'No placeholders', user })).toEqual([]);
+      expect(extractResolvedUserVarValues({ text: '{{LIBRECHAT_USER_ID}}', user: null })).toEqual(
+        [],
+      );
+    });
+  });
 });
 
 describe('parseCompactConvo', () => {
@@ -245,24 +443,6 @@ describe('parseCompactConvo', () => {
       expect(result).not.toBeNull();
       expect(result?.['iconURL']).toBeUndefined();
       expect(result?.model).toBe('gemini-pro');
-    });
-
-    test('should strip iconURL from assistants endpoint conversation input', () => {
-      const maliciousIconURL = 'https://evil.com/track.png';
-      const conversation: Partial<TConversation> = {
-        assistant_id: 'asst_123',
-        iconURL: maliciousIconURL,
-        endpoint: EModelEndpoint.assistants,
-      };
-
-      const result = parseCompactConvo({
-        endpoint: EModelEndpoint.assistants,
-        conversation,
-      });
-
-      expect(result).not.toBeNull();
-      expect(result?.['iconURL']).toBeUndefined();
-      expect(result?.assistant_id).toBe('asst_123');
     });
 
     test('should preserve other conversation properties while stripping iconURL', () => {
@@ -890,6 +1070,40 @@ describe('getEphemeralSender', () => {
   test('an empty-string modelLabel short-circuits the chain', () => {
     expect(getEphemeralSender({ modelLabel: '', specLabel: 'Spec Label' })).toBe('');
   });
+
+  test('resolves a localized specLabel object deterministically and falls back when empty', () => {
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Fast Model');
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+        lang: 'de-DE',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
+        specLabel: {},
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Endpoint Label');
+    expect(
+      getEphemeralSender({
+        modelLabel: 'Custom Label',
+        specLabel: { en: 'Fast Model', de: 'Schnell' },
+      }),
+    ).toBe('Custom Label');
+  });
 });
 
 describe('isConfiguredSender', () => {
@@ -947,13 +1161,9 @@ describe('isConfiguredSender', () => {
     ).toBe(true);
   });
 
-  /* An agent or assistant is named by its author and `getResponseSender` has no branch
-     for it, so the header shows that name whether or not the response stored a sender. */
-  test('is true for an agent or assistant, stored sender or not', () => {
+  test('uses the authored name for an Agent or a retired conversation', () => {
     expect(isConfiguredSender({ sender: 'My Agent', endpoint: EModelEndpoint.agents })).toBe(true);
-    expect(
-      isConfiguredSender({ sender: 'My Assistant', endpoint: EModelEndpoint.assistants }),
-    ).toBe(true);
+    expect(isConfiguredSender({ sender: 'My Assistant', endpoint: 'assistants' })).toBe(true);
     expect(isConfiguredSender({ endpoint: EModelEndpoint.agents, model: 'gpt-4o' })).toBe(true);
   });
 

@@ -1,16 +1,17 @@
 import { useMemo, useCallback, useState, useEffect, useRef } from 'react';
 import { HatGlasses } from 'lucide-react';
 import { easings } from '@react-spring/web';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
-import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
+import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
-import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
 import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
+import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
+import { useChatContext, useAgentsMapContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
-import AgentContact from '~/components/Agents/AgentContact';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
+import { announceGreetingSettled } from './welcome';
 
 const containerClassName =
   'relative flex h-full items-center justify-center rounded-full bg-presentation text-text-primary';
@@ -39,13 +40,12 @@ function getTextSizeClass(text: string | undefined | null) {
 export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: boolean }) {
   const { conversation } = useChatContext();
   const agentsMap = useAgentsMapContext();
-  const assistantMap = useAssistantsMapContext();
-  const { data: startupConfig } = useGetStartupConfig();
+  const { data: startupConfig, isError: startupFailed } = useGetStartupConfig();
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { user } = useAuthContext();
   const localize = useLocalize();
   const remScale = useRemScale();
-  const { isTemporary } = useChatSettings();
+  const { isTemporary, lang } = useChatSettings();
 
   const [textHasMultipleLines, setTextHasMultipleLines] = useState(false);
   const [lineCount, setLineCount] = useState(1);
@@ -67,9 +67,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { entity, isAgent } = getEntity({
     endpoint: endpointType,
     agentsMap,
-    assistantMap,
     agent_id: conversation?.agent_id,
-    assistant_id: conversation?.assistant_id,
   });
 
   const modelSpec = useMemo(
@@ -77,12 +75,21 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     [conversation?.spec, startupConfig],
   );
 
-  const brandedSpecLabel = modelSpec?.showOnLanding ? modelSpec.label : '';
-  const brandedSpecDescription = (modelSpec?.showOnLanding && modelSpec.description) || '';
-  const name =
-    isTemporary || startupConfig?.interface?.landingHeading === 'greeting'
-      ? ''
-      : (entity?.name ?? brandedSpecLabel);
+  const brandedSpecLabel = modelSpec?.showOnLanding
+    ? resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name
+    : '';
+  const brandedSpecDescription =
+    modelSpec?.showOnLanding && modelSpec.description != null
+      ? resolveLocalizedString(modelSpec.description, lang, '')
+      : '';
+  const isGreetingHeading = startupConfig?.interface?.landingHeading === 'greeting';
+  /** `customWelcome` and `landingHeading` reach the client only with the authenticated startup
+   * config, so the welcome waits for it instead of painting the defaults that answer replaces.
+   * A failed request releases it, so the screen still greets. */
+  const awaitingConfig = startupConfig == null && !startupFailed;
+  /** Greeting mode drops the entity icon: the header selector already shows it. */
+  const showIcon = isTemporary || (!awaitingConfig && !isGreetingHeading);
+  const name = isTemporary || isGreetingHeading ? '' : (entity?.name ?? brandedSpecLabel);
   const description = isTemporary
     ? localize('com_ui_temporary_description')
     : ((entity?.description || brandedSpecDescription || conversation?.greeting) ?? '');
@@ -96,6 +103,29 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       : undefined;
 
   const scheduledGreeting = useGreeting(user?.name);
+
+  /** The greeting animates a grapheme at a time; when the last one settles the
+   * screen comes alive from that character (the composer takes focus, and a
+   * welcome backdrop can answer) instead of the title simply stopping. Once per
+   * visit: the title remounts when its text changes, such as an agent's name
+   * arriving after the time-based greeting has settled, and the screen has
+   * already come alive by then. */
+  const settledAnnounced = useRef(false);
+  const handleTitleSettled = useCallback(() => {
+    if (settledAnnounced.current) {
+      return;
+    }
+    const graphemes = contentRef.current?.querySelectorAll<HTMLElement>(
+      '.split-parent .will-change-transform',
+    );
+    const lastGrapheme = graphemes?.[graphemes.length - 1];
+    if (!lastGrapheme) {
+      return;
+    }
+    settledAnnounced.current = true;
+    const { left, top, width, height } = lastGrapheme.getBoundingClientRect();
+    announceGreetingSettled(left + width / 2, top + height / 2);
+  }, []);
 
   const handleLineCountChange = useCallback((count: number) => {
     setTextHasMultipleLines(count > 1);
@@ -133,47 +163,50 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? customWelcome.replace(/{{user.name}}/g, user.name)
       : customWelcome;
 
+  const defaultGreeting = awaitingConfig ? '' : scheduledGreeting;
+
   const greetingText = isTemporary
     ? localize('com_ui_temporary')
-    : (resolvedWelcome ?? scheduledGreeting);
+    : (resolvedWelcome ?? defaultGreeting);
 
   return (
     <div
-      className={`flex h-full transform-gpu flex-col items-center justify-center pb-16 transition-all duration-200 ${centerFormOnLanding ? 'max-h-full sm:max-h-0' : 'max-h-full'} ${getDynamicMargin}`}
+      className={`flex h-full w-full transform-gpu flex-col items-center justify-center pb-16 transition-all duration-200 ${centerFormOnLanding ? 'max-h-full sm:max-h-0' : 'max-h-full'} ${getDynamicMargin}`}
     >
       <div ref={contentRef} className="flex flex-col items-center gap-0 p-2">
         <div
           className={`flex ${textHasMultipleLines ? 'flex-col' : 'flex-col md:flex-row'} items-center justify-center gap-2`}
         >
-          <div className={`relative size-10 justify-center ${textHasMultipleLines ? 'mb-2' : ''}`}>
-            <div className="avatar-stroke size-full rounded-full dark:after:shadow-none">
-              {isTemporary ? (
-                <div className={containerClassName}>
-                  <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
-                </div>
-              ) : (
-                <ConvoIcon
-                  agentsMap={agentsMap}
-                  assistantMap={assistantMap}
-                  conversation={conversation}
-                  endpointsConfig={endpointsConfig}
-                  containerClassName={containerClassName}
-                  context="landing"
-                  className="text-text-primary h-2/3 w-2/3"
-                  size={41}
-                />
+          {showIcon && (
+            <div
+              className={`relative size-10 justify-center ${textHasMultipleLines ? 'mb-2' : ''}`}
+            >
+              <div className="avatar-stroke size-full rounded-full dark:after:shadow-none">
+                {isTemporary ? (
+                  <div className={containerClassName}>
+                    <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
+                  </div>
+                ) : (
+                  <ConvoIcon
+                    agentsMap={agentsMap}
+                    conversation={conversation}
+                    endpointsConfig={endpointsConfig}
+                    context="landing"
+                    size={41}
+                  />
+                )}
+              </div>
+              {startupConfig?.showBirthdayIcon && (
+                <TooltipAnchor
+                  className="absolute inset-e-2 bottom-[1.6875rem]"
+                  description={localize('com_ui_happy_birthday')}
+                  aria-label={localize('com_ui_happy_birthday')}
+                >
+                  <BirthdayIcon />
+                </TooltipAnchor>
               )}
             </div>
-            {startupConfig?.showBirthdayIcon && (
-              <TooltipAnchor
-                className="absolute inset-e-2 bottom-[1.6875rem]"
-                description={localize('com_ui_happy_birthday')}
-                aria-label={localize('com_ui_happy_birthday')}
-              >
-                <BirthdayIcon />
-              </TooltipAnchor>
-            )}
-          </div>
+          )}
           {name ? (
             <div className="flex flex-col items-center gap-0 p-2">
               <SplitText
@@ -188,6 +221,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                 threshold={0}
                 rootMargin="0px"
                 onLineCountChange={handleLineCountChange}
+                onLetterAnimationComplete={handleTitleSettled}
               />
             </div>
           ) : (
@@ -203,6 +237,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
               threshold={0}
               rootMargin="0px"
               onLineCountChange={handleLineCountChange}
+              onLetterAnimationComplete={handleTitleSettled}
             />
           )}
         </div>
@@ -215,7 +250,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
               : `animate-fadeIn mt-4 max-w-md text-center text-sm font-normal ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
           }
         />
-        {selectedAgent && !isTemporary && (
+        {!isTemporary && resolveAgentContact(selectedAgent) != null && (
           <AgentContact
             agent={selectedAgent}
             className="animate-fadeIn mt-2 max-w-md justify-center text-center text-sm"

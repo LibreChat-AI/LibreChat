@@ -34,6 +34,8 @@ export interface BuildCatalogInputs {
     webSearch: boolean;
     runCode: boolean;
     fileSearch: boolean;
+    /** `AGENTS.CREATE`, which the Agent Builder card needs on top of its capability. */
+    agentBuilder: boolean;
   };
   /**
    * Id of the signed-in user. When provided, skills authored by this user are
@@ -93,7 +95,7 @@ const BUILTIN_DEFINITIONS: BuiltinDef[] = [
   {
     id: AgentCapabilities.file_search,
     iconKey: 'file_search',
-    nameKey: 'com_assistants_file_search',
+    nameKey: 'com_ui_tool_name_file_search',
     descriptionKey: 'com_agents_file_search_info',
   },
 ];
@@ -139,6 +141,15 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       description: 'com_ui_agent_subagents_subtitle',
     });
   }
+  if (enabled.has(AgentCapabilities.subagent_graphs)) {
+    items.push({
+      kind: 'builtin',
+      id: AgentCapabilities.subagent_graphs,
+      iconKey: 'subagent_graphs',
+      name: 'com_ui_agent_graphs',
+      description: 'com_ui_agent_graphs_hint',
+    });
+  }
   for (const def of BUILTIN_DEFINITIONS) {
     if (!enabled.has(def.id)) {
       continue;
@@ -180,6 +191,16 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
     });
   }
 
+  if (enabled.has(AgentCapabilities.agent_builder) && inputs.permissions.agentBuilder) {
+    items.push({
+      kind: 'builtin',
+      id: AgentCapabilities.agent_builder,
+      iconKey: 'agent_builder',
+      name: 'com_ui_agent_builder',
+      description: 'com_agents_agent_builder_info',
+    });
+  }
+
   if (inputs.showMemory) {
     items.push({
       kind: 'builtin',
@@ -200,7 +221,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       items.push({
         kind: 'mcp',
         id: name,
-        name,
+        name: server.metadata?.name ?? name,
         description: server.metadata?.description ?? '',
         iconKey: 'mcp',
         server,

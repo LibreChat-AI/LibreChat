@@ -6,6 +6,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -17,8 +18,7 @@ jest.mock('@librechat/api', () => ({
   createContentFilter: jest.fn(() => (req, res, next) => next()),
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-  CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: () => jest.fn().mockResolvedValue(false),
   requireFeedbackEnabled: jest.fn((req, res, next) => next()),
   applyForcedRetention: jest.fn(),
 }));

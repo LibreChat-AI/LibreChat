@@ -25,7 +25,15 @@ jest.mock('@librechat/client', () => {
       React.TextareaHTMLAttributes<HTMLTextAreaElement>
     >((props, ref) => React.createElement('textarea', { ...props, ref })),
     Spinner: () => React.createElement('span', { 'data-testid': 'spinner' }),
-    TooltipAnchor: ({ render }: { render: ReactNode }) => render,
+    InfoHoverCard: ({
+      label,
+      text,
+      disabled,
+    }: {
+      label?: string;
+      text?: string;
+      disabled?: boolean;
+    }) => React.createElement('button', { type: 'button', 'aria-label': label ?? text, disabled }),
     OGDialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
       open ? React.createElement(React.Fragment, null, children) : null,
     OGDialogTemplate: ({

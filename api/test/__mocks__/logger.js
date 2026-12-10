@@ -19,12 +19,13 @@ jest.mock('winston', () => {
   mockFormatFunction.json = jest.fn();
   return {
     format: mockFormatFunction,
-    createLogger: jest.fn().mockReturnValue({
+    createLogger: jest.fn(() => ({
       info: jest.fn(),
       warn: jest.fn(),
       debug: jest.fn(),
       error: jest.fn(),
-    }),
+      write: jest.fn(),
+    })),
     transports: {
       Console: jest.fn(),
       DailyRotateFile: jest.fn(),

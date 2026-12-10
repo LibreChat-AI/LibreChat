@@ -43,20 +43,24 @@ jest.mock('../../../../packages/api/src/mcp/oauth/cleanup', () => ({
   prepareMCPServerOAuthDeletion: jest.fn(),
 }));
 
+const mockPurgeSubscriptions = jest.fn(async () => 0);
 jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn(), info: jest.fn() },
+  logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
   webSearchKeys: [],
+  createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
 }));
 
 jest.mock('librechat-data-provider', () => ({
   Tools: {},
   CacheKeys: {},
   Constants: { mcp_delimiter: '::', mcp_prefix: 'mcp_' },
-  FileSources: {},
+  FileSources: { text: 'text' },
+  getCodeEnvRefs: jest.fn(() => []),
 }));
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
+  isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
     confirmEmailChange: jest.fn(),
@@ -69,7 +73,12 @@ jest.mock('@librechat/api', () => ({
   needsRefresh: jest.fn(),
   getNewS3URL: jest.fn(),
   deleteAllSharedLinksWithCleanup: (...args) => mockDeleteAllSharedLinksWithCleanup(...args),
-  eraseUserData: jest.requireActual('../../../../packages/api/src/user/erasure.ts').eraseUserData,
+  eraseAccountData: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
+    .eraseAccountData,
+  createUserDeletionAttempt: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
+    .createUserDeletionAttempt,
+  cancelUserDataDeletion: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
+    .cancelUserDataDeletion,
   revokeUserCodeEnvironmentWorkers: (...args) => mockRevokeUserCodeEnvironmentWorkers(...args),
   GenerationJobManager: {
     getAccountCleanupJobIdsForUser: (...args) => mockGetCleanupBlockingJobIdsForUser(...args),
@@ -98,6 +107,7 @@ jest.mock('~/models', () => ({
   deleteUserById: (...args) => mockDeleteUserById(...args),
   deleteAllUserPluginAuths: (...args) => mockDeleteAllUserPluginAuths(...args),
   beginAgentTriggerUserDeletion: (...args) => mockBeginAgentTriggerUserDeletion(...args),
+  isAgentTriggerUserDeletionOwner: jest.fn().mockResolvedValue(true),
   cancelAgentTriggerUserDeletion: (...args) => mockCancelAgentTriggerUserDeletion(...args),
   deleteMessages: (...args) => mockDeleteMessages(...args),
   deletePresets: (...args) => mockDeletePresets(...args),
@@ -114,19 +124,19 @@ jest.mock('~/models', () => ({
   deleteUserSkills: (...args) => mockDeleteUserSkills(...args),
   deleteUserCodeEnvironments: (...args) => mockDeleteUserCodeEnvironments(...args),
   deleteTransactions: jest.fn(),
-  deleteBalances: jest.fn(),
+  deleteBalancesForUser: jest.fn(),
   deleteAllAgentApiKeys: jest.fn(),
-  deleteAssistants: jest.fn(),
+  deleteLegacyAssistants: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),
   deleteTokens: jest.fn(),
   removeUserFromAllGroups: jest.fn(),
-  deleteAclEntries: jest.fn(),
+  deleteAclEntriesForUser: jest.fn(),
   deleteUserChatProjects: jest.fn(),
   deleteUserToolFavorites: jest.fn(),
   deleteRefreshTokenBridges: jest.fn(),
-  deleteAllAgentQueuedTurnsForUser: jest.fn(),
+  deleteQueuedTurnsForUser: jest.fn(),
   deleteSchedulesByUser: (...args) => mockDeleteSchedulesByUser(...args),
   getSoleOwnedResourceIds: jest.fn().mockResolvedValue([]),
   findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
@@ -279,11 +289,26 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(fileRequest.user).toBe(req.user);
   });
 
+  it('keeps chats and the account when file preflight blocks erasure', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID }, body: {}, config: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    mockGetFiles.mockResolvedValueOnce([{ file_id: 'file-1', embedded: true }]);
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(mockDeleteConvos).not.toHaveBeenCalled();
+    expect(mockProcessDeleteRequest).not.toHaveBeenCalled();
+    expect(mockDeleteUserById).not.toHaveBeenCalled();
+    expect(mockCancelAgentTriggerUserDeletion).toHaveBeenCalled();
+  });
+
   it.each(['reported', 'thrown'])('retains the account on %s failure', async (failure) => {
     const req = { user: { id: USER_ID, _id: USER_ID }, body: {} };
     const res = createRes();
     mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
-    mockGetFiles.mockResolvedValue([{ file_id: 'file-1', embedded: true }]);
+    mockGetFiles.mockResolvedValueOnce([{ file_id: 'file-1', source: 'local' }]);
     if (failure === 'reported') {
       mockProcessDeleteRequest.mockResolvedValueOnce({
         deletedFileIds: [],
@@ -429,7 +454,10 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(mockBeginAgentTriggerUserDeletion).toHaveBeenCalledTimes(1);
     expect(mockDeleteMessages).toHaveBeenCalled();
-    expect(mockDeleteUserById).toHaveBeenCalledWith(USER_ID);
+    expect(mockDeleteUserById).toHaveBeenCalledWith(USER_ID, {
+      startedAt: mockBeginAgentTriggerUserDeletion.mock.calls[0][1],
+      attemptId: mockBeginAgentTriggerUserDeletion.mock.calls[0][2],
+    });
     expect(mockDeleteUserCodeEnvironments).not.toHaveBeenCalled();
     expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
     expect(mockCancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
@@ -445,6 +473,7 @@ describe('deleteUserController - 2FA enforcement', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
+    expect(mockPurgeSubscriptions).toHaveBeenCalledWith(req.user.id);
   });
 
   it('returns error when 2FA is enabled and verification fails with 400', async () => {

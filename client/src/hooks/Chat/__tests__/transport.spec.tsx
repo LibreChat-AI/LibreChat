@@ -2,7 +2,10 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { useAtomValue, getDefaultStore } from 'jotai';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
+import { useResumeOnLoad } from '@librechat/chat/react';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { useChat, resumeRequestsAtom } from '@librechat/chat/react';
+import { useChatHelpers, useResumableSSE } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Tools, QueryKeys, ContentTypes, EModelEndpoint, request } from 'librechat-data-provider';
 import {
@@ -31,16 +34,13 @@ import type { StreamStatusResponse } from '~/data-provider';
 import type { ChatContract } from '~/hooks/Chat/contract';
 import type { Transport } from '~/hooks/Chat/contract';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { usePaneConversation, usePaneConversationState } from '~/routes/ChatSettings';
 import { ChatTransportContext } from '~/Providers/ChatTransportContext';
 import { ChatContext, useChatContext } from '~/Providers/ChatContext';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
-import useResumableSSE from '~/hooks/SSE/useResumableSSE';
-import useResumeOnLoad from '~/hooks/SSE/useResumeOnLoad';
-import useChatHelpers from '~/hooks/Chat/useChatHelpers';
-import { resumeRequestsAtom } from '~/hooks/Chat/resume';
+import { StreamHostTestProvider } from 'test/streamHost';
 import { SteerHostTestProvider } from 'test/steerHost';
-import { useChat } from '~/hooks/Chat/facade';
-import useSSE from '~/hooks/SSE/useSSE';
+import { ChatHostTestProvider } from 'test/chatHost';
 import store from '~/store';
 
 jest.mock('~/hooks/AuthContext', () => {
@@ -78,7 +78,6 @@ function createFakeTransport(overrides: Partial<Transport> = {}) {
       generationProtocolVersion: 2,
     })),
     abort: jest.fn(async () => ({ success: true })),
-    abortRun: jest.fn(async () => new Response(null, { status: 204 })),
     steer: jest.fn(),
     cancelSteer: jest.fn(),
     armSteer: jest.fn(),
@@ -92,6 +91,8 @@ function createFakeTransport(overrides: Partial<Transport> = {}) {
 
 const chatSettings = {
   ...defaultChatSettings,
+  usePaneConversation,
+  usePaneConversationState,
   auth: { token: 'test-token', isAuthenticated: true },
 };
 
@@ -117,11 +118,15 @@ function createWrapper(
             }}
           >
             <SteerHostTestProvider>
-              <ChatSettingsContext.Provider value={chatSettings}>
-                <ChatTransportContext.Provider value={transport}>
-                  {children}
-                </ChatTransportContext.Provider>
-              </ChatSettingsContext.Provider>
+              <ChatHostTestProvider>
+                <StreamHostTestProvider>
+                  <ChatSettingsContext.Provider value={chatSettings}>
+                    <ChatTransportContext.Provider value={transport}>
+                      {children}
+                    </ChatTransportContext.Provider>
+                  </ChatSettingsContext.Provider>
+                </StreamHostTestProvider>
+              </ChatHostTestProvider>
             </SteerHostTestProvider>
           </RecoilRoot>
         </QueryClientProvider>
@@ -261,41 +266,6 @@ describe('chat transport boundary', () => {
     });
   });
 
-  describe('send (assistants)', () => {
-    it('streams the turn through the host transport and closes it on unmount', () => {
-      const fake = createFakeTransport();
-      const submission = buildSubmission('assistants');
-      const helpers = buildChatHelpers();
-      const { unmount } = renderHook(() => useSSE(submission, helpers), {
-        wrapper: createWrapper(fake.transport),
-      });
-
-      expect(fake.transport.stream).toHaveBeenCalledWith({ token: 'test-token' });
-      expect(fake.sends).toHaveLength(1);
-      expect(fake.sends[0].server).toBe('/api/assistants/v2/chat');
-      expect(fake.sends[0].payload).toEqual(expect.objectContaining({ text: 'Hello' }));
-      expect(helpers.setIsSubmitting).toHaveBeenCalledWith(true);
-
-      const { signal } = fake.sends[0].options;
-      expect(signal.aborted).toBe(false);
-      unmount();
-      expect(signal.aborted).toBe(true);
-    });
-
-    it('writes a stream error from the transport as an error message', () => {
-      const fake = createFakeTransport();
-      const submission = buildSubmission('assistants');
-      const helpers = buildChatHelpers();
-      renderHook(() => useSSE(submission, helpers), { wrapper: createWrapper(fake.transport) });
-
-      act(() => fake.sends[0].options.onEvent({ type: 'error', data: undefined }));
-
-      expect(helpers.setIsSubmitting).toHaveBeenLastCalledWith(false);
-      const written = helpers.setMessages.mock.calls.flatMap(([messages]) => messages);
-      expect(written.some((message: { error?: boolean }) => message.error === true)).toBe(true);
-    });
-  });
-
   describe('abort', () => {
     const seedRun = ({ set }: MutableSnapshot) => {
       set(store.conversationByIndex(0), {
@@ -334,24 +304,6 @@ describe('chat transport boundary', () => {
         await expect(result.current.stopGenerating()).resolves.toBeUndefined();
       });
       expect(fake.transport.abort).toHaveBeenCalledTimes(1);
-    });
-
-    it('stops an Assistants run through the host transport when its stream is cancelled', async () => {
-      const fake = createFakeTransport();
-      const submission = buildSubmission('assistants');
-      const helpers = buildChatHelpers();
-      renderHook(() => useSSE(submission, helpers), { wrapper: createWrapper(fake.transport) });
-
-      await act(async () => {
-        fake.sends[0].options.onEvent({ type: 'abort' });
-      });
-
-      await waitFor(() => expect(fake.transport.abortRun).toHaveBeenCalledTimes(1));
-      expect(fake.transport.abortRun).toHaveBeenCalledWith(
-        { endpoint: 'assistants', abortKey: 'convo-1:' },
-        { token: 'test-token' },
-      );
-      await waitFor(() => expect(helpers.setIsSubmitting).toHaveBeenLastCalledWith(false));
     });
   });
 
@@ -647,11 +599,11 @@ describe('chat transport boundary', () => {
     it('holds a request until the pane has loaded the conversation the route names', async () => {
       const store$ = getDefaultStore();
       const fake = createFakeTransport();
-      /** The pane still shows the Assistants conversation it is navigating away from. */
+      /** The pane still shows the other conversation it is navigating away from. */
       const { result } = renderPane(fake.transport, ({ set }) =>
         set(store.conversationByIndex(0), {
-          conversationId: 'assistants-convo',
-          endpoint: 'assistants',
+          conversationId: 'anthropic-convo',
+          endpoint: 'anthropic',
         } as TConversation),
       );
       status = runningStatus();
@@ -818,9 +770,17 @@ describe('chat transport boundary', () => {
       set(store.conversationByIndex(0), {
         conversationId: 'convo-1',
         endpoint: 'agents',
+        model: 'gpt-4o',
+        agent_id: 'agent-1',
       } as TConversation);
 
     const seedCache = (queryClient: QueryClient) => {
+      queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: { order: 0 } });
+      queryClient.setQueryData([QueryKeys.agent, 'agent-1'], {
+        id: 'agent-1',
+        provider: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+      });
       queryClient.setQueryData(startupConfigKey(false), {});
       queryClient.setQueryData([QueryKeys.messages, 'convo-1'], []);
     };
@@ -905,14 +865,12 @@ describe('chat transport boundary', () => {
       );
       act(() =>
         onEvent({
-          type: 'content',
+          type: 'text',
           data: {
-            type: ContentTypes.TEXT,
+            message: true,
             text: 'Hi there',
-            index: 0,
             messageId: responseMessageId,
-            conversationId: 'convo-1',
-            thread_id: '',
+            parentMessageId: userMessageId,
           },
         }),
       );

@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -25,15 +26,17 @@ jest.mock('@librechat/api', () => ({
   mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
   mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
   isContentFilterError: jest.fn(() => false),
-  CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+    .createConversationWriteGuard,
   requireFeedbackEnabled: (req, res, next) => next(),
   applyForcedRetention: jest.fn(),
 }));
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
+jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
+  isThreadActiveForOwner: jest.fn().mockReturnValue(false),
+}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -48,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('~/models', () => ({
   saveConvo: jest.fn(),
   saveMessage: jest.fn(),
+  getConvo: jest.fn().mockResolvedValue(null),
   getMessages: jest.fn(),
   updateMessage: jest.fn(),
 }));
@@ -67,7 +71,7 @@ jest.mock('~/server/middleware', () => ({
 
 describe('PUT /:conversationId/:messageId content edit', () => {
   let app;
-  const { getMessages, saveConvo, saveMessage, updateMessage } = require('~/models');
+  const { getConvo, getMessages, saveConvo, saveMessage, updateMessage } = require('~/models');
   const { assertStoredMessageMutationAllowed } = require('@librechat/api');
 
   beforeAll(() => {
@@ -86,6 +90,31 @@ describe('PUT /:conversationId/:messageId content edit', () => {
     updateMessage.mockResolvedValue({ messageId: 'message-1' });
     saveMessage.mockResolvedValue({ messageId: 'message-1', conversationId: 'conversation-1' });
     saveConvo.mockResolvedValue({ conversationId: 'conversation-1' });
+  });
+
+  it('refuses a direct edit to a retired conversation without rewriting it', async () => {
+    getConvo.mockResolvedValueOnce({ endpoint: 'assistants' });
+    getMessages.mockResolvedValueOnce([{ conversationId: 'conversation-1' }]);
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1')
+      .send({ text: 'Edited response' });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+    expect(getConvo).toHaveBeenCalledTimes(1);
+    expect(updateMessage).not.toHaveBeenCalled();
+  });
+
+  it('saves an inserted turn through the same validated edit route', async () => {
+    getMessages.mockResolvedValue([{ conversationId: 'conversation-1', playgroundOrigin: true }]);
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1')
+      .send({ text: 'Changed' });
+    expect(response.status).toBe(200);
+    expect(updateMessage).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ text: 'Changed' }),
+      { editPublishedTurn: true },
+    );
   });
 
   it('preserves content-part metadata when editing its text', async () => {
@@ -192,7 +221,7 @@ describe('PUT /:conversationId/:messageId content edit', () => {
   });
 
   /**
-   * A text part is `string | { value, annotations }`. The Assistants thread sync
+   * A text part is `string | { value, annotations }`. The retired provider sync
    * persists the structured form with its file citations intact and the editor reads
    * it through the same union, so writing the edit straight over the object dropped
    * every citation. Counting the object rather than its value is the same mistake

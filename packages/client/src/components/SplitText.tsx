@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useSprings, animated, SpringConfig } from '@react-spring/web';
 import useRemScale from '~/hooks/useRemScale';
 
@@ -162,36 +162,31 @@ const SplitText: React.FC<SplitTextProps> = ({
       <p
         ref={ref}
         dir="auto"
-        className={`split-parent inline overflow-hidden break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
+        /* Balanced: the heading is sized by its length, not the width it lands in, so an
+           unbalanced wrap on a narrow screen can leave its last word alone on a line. */
+        className={`split-parent inline overflow-hidden text-balance break-words whitespace-normal ${TEXT_ALIGN[textAlign]} ${className}`}
       >
         {/* The paragraph's auto direction ignores word boxes with their own dir. */}
         <span className="sr-only">{text}</span>
         {words.map((word, wordIndex) => (
-          <span
-            key={wordIndex}
-            dir="auto"
-            aria-hidden="true"
-            className="inline-block whitespace-nowrap"
-          >
-            {word.map((letter, letterIndex) => {
-              const index = offsets[wordIndex] + letterIndex;
+          <Fragment key={wordIndex}>
+            <span dir="auto" aria-hidden="true" className="inline-block whitespace-nowrap">
+              {word.map((letter, letterIndex) => {
+                const index = offsets[wordIndex] + letterIndex;
 
-              return (
-                <animated.span
-                  key={index}
-                  style={springs[index]}
-                  className="inline-block transform transition-opacity will-change-transform"
-                >
-                  {letter}
-                </animated.span>
-              );
-            })}
-            {wordIndex < words.length - 1 && (
-              <span className="inline-block" style={{ width: '0.3em' }}>
-                &nbsp;
-              </span>
-            )}
-          </span>
+                return (
+                  <animated.span
+                    key={index}
+                    style={springs[index]}
+                    className="inline-block transform transition-opacity will-change-transform"
+                  >
+                    {letter}
+                  </animated.span>
+                );
+              })}
+            </span>
+            {wordIndex < words.length - 1 && ' '}
+          </Fragment>
         ))}
       </p>
     </>

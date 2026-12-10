@@ -4,6 +4,7 @@ import {
   MOCK_ENDPOINTS,
   MOCK_REPLY_TEXT,
   NEW_CHAT_PATH,
+  keepQueueLocal,
   messagesView,
   replyPrompt,
   replyText,
@@ -89,10 +90,36 @@ test.describe('composer queue rail', () => {
     await expect(messageTurns(page).nth(5).locator('.agent-turn')).toBeVisible();
   });
 
+  test('Interrupt now on a queued row preempts the run and sends that message @scenario:interrupt-now-on-a-queued-row-sends-it-into-the-run', async ({
+    page,
+  }) => {
+    test.setTimeout(120000);
+    const label = uniqueLabel('queue-interrupt');
+    const queueText = `Interrupt with this ${label}`;
+
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    await establishConversation(page, `queue-interrupt-setup-${label}`);
+
+    await startSlowRun(page, label);
+    await typeDuringRun(page, queueText);
+    await messageInput(page).press('Enter');
+
+    const row = queuedRows(page).filter({ hasText: queueText });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    const interruptNow = row.getByRole('button', { name: `Interrupt now: ${queueText}` });
+    await expect(interruptNow).toBeEnabled({ timeout: 10000 });
+    await interruptNow.click();
+
+    await expect(row).toHaveCount(0, { timeout: 30000 });
+    await expect(messagesView(page).getByText(queueText)).toBeVisible({ timeout: 30000 });
+  });
+
   test('Queued rows reorder with the keyboard @scenario:queued-rows-reorder-with-the-keyboard', async ({
     page,
   }) => {
     test.setTimeout(120000);
+    await keepQueueLocal(page);
     const label = uniqueLabel('queue-reorder');
     const firstText = `First queued message ${label}`;
     const secondText = `Second queued message ${label}`;
@@ -112,7 +139,10 @@ test.describe('composer queue rail', () => {
 
     // The first row's handle owns ArrowDown; after the move, the second row is
     // the head that queue drain will send first.
-    await queuedRows(page).first().getByTestId('queued-message-grip').press('ArrowDown');
+    const firstGrip = queuedRows(page).first().getByTestId('queued-message-grip');
+    /** Enabled once every row it would pass is local, after the enqueue is refused. */
+    await expect(firstGrip).toHaveAttribute('aria-disabled', 'false');
+    await firstGrip.press('ArrowDown');
     await expect(queuedRows(page).first()).toContainText(secondText);
 
     await expect(messagesView(page).getByText(SLOW_REPLY_LAST_CHUNK)).toBeVisible({
@@ -137,6 +167,7 @@ test.describe('composer queue rail', () => {
       (page.viewportSize()?.width ?? 1280) <= 768,
       'HTML5 pointer drag requires hover support',
     );
+    await keepQueueLocal(page);
     const label = uniqueLabel('queue-pointer-reorder');
     const firstText = `First pointer message ${label}`;
     const secondText = `Second pointer message ${label}`;
@@ -155,6 +186,8 @@ test.describe('composer queue rail', () => {
     await expect(queuedRows(page)).toHaveCount(2, { timeout: 10000 });
 
     const firstGrip = queuedRows(page).first().getByTestId('queued-message-grip');
+    /** Enabled once every row it would pass is local, after the enqueue is refused. */
+    await expect(firstGrip).toHaveAttribute('aria-disabled', 'false');
     const secondRow = queuedRows(page).nth(1);
     await firstGrip.dragTo(secondRow);
     await expect(queuedRows(page).first()).toContainText(secondText);

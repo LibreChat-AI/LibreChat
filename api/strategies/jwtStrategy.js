@@ -1,50 +1,38 @@
 const { logger, runAsSystem } = require('@librechat/data-schemas');
-const { SystemRoles } = require('librechat-data-provider');
+const { CacheKeys, SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
 const {
-  AGENT_TRIGGER_SCOPE,
+  loadJwtUser,
   isTokenRetired,
+  getAuthUserDocCacheMode,
+  allowsTriggerBearer,
+  selectTriggerJwtKey,
   continueAfterBearerRetirement,
 } = require('@librechat/api');
 const { getUserById, updateUser } = require('~/models');
-
-const AGENT_TRIGGER_ADMISSION_PATHS = ['/api/agents/chat/agents', '/api/agents/chat/steer/deliver'];
-
-/** A trigger-scoped bearer is deliberately useless outside the two internal
- * admission routes that the execution host calls. */
-function isAgentTriggerAdmissionRequest(req) {
-  if (req?.method !== 'POST' || req?.headers?.['x-lc-agent-trigger'] !== '1') {
-    return false;
-  }
-  try {
-    const pathname = new URL(req.originalUrl ?? req.url ?? '', 'http://localhost').pathname;
-    return AGENT_TRIGGER_ADMISSION_PATHS.some((path) => pathname.endsWith(path));
-  } catch {
-    return false;
-  }
-}
+const getLogStores = require('~/cache/getLogStores');
 
 // JWT strategy
 const jwtLogin = () =>
   new JwtStrategy(
     {
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      secretOrKey: process.env.JWT_SECRET,
+      secretOrKeyProvider: (req, _token, done) =>
+        done(null, selectTriggerJwtKey(req, process.env.JWT_SECRET)),
       passReqToCallback: true,
     },
     async (req, payload, done) => {
       try {
-        if (payload?.scope === AGENT_TRIGGER_SCOPE && !isAgentTriggerAdmissionRequest(req)) {
+        if (!allowsTriggerBearer(payload?.scope, req)) {
           done(null, false, { message: 'Agent trigger token is not valid for this endpoint' });
           return;
         }
-        const user = await runAsSystem(() =>
-          getUserById(
-            payload?.id,
-            '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
-          ),
-        );
-        if (user?.agentTriggerDeletionStartedAt != null) {
+        const { user, deleting, remember } = await loadJwtUser(payload?.id, {
+          getUserById,
+          cacheMode: getAuthUserDocCacheMode(),
+          getCacheStore: () => getLogStores(CacheKeys.AUTH_USER_DOC),
+        });
+        if (deleting) {
           done(null, false, {
             message: 'Account deletion is in progress',
             code: 'ACCOUNT_DELETION_IN_PROGRESS',
@@ -63,16 +51,18 @@ const jwtLogin = () =>
               user.id = user._id.toString();
               /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
               user.idOnTheSource ??= null;
-              if (!user.role) {
+              const roleMissing = !user.role;
+              if (roleMissing) {
                 user.role = SystemRoles.USER;
                 await runAsSystem(() => updateUser(user.id, { role: user.role }));
               }
+              await remember(roleMissing);
               done(null, user);
             },
             isTokenRetired,
           );
         } else {
-          logger.warn('[jwtLogin] JwtStrategy => no user found: ' + payload?.id);
+          logger.warn('[jwtLogin] JwtStrategy => no user found');
           done(null, false);
         }
       } catch (err) {

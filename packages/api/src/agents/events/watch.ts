@@ -1,0 +1,629 @@
+import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
+import { Constants } from 'librechat-data-provider';
+import { tool } from '@librechat/agents/langchain/tools';
+import type {
+  AgentTriggerDeliveryMethods,
+  Watches,
+  Subscriptions,
+  Connections,
+  IUser,
+  EventStops,
+  TriggerRuns,
+} from '@librechat/data-schemas';
+import type {
+  Connection,
+  ListedWatch,
+  Subscription,
+  Watch,
+  WatchErrorCode,
+} from 'librechat-data-provider';
+import type { GenericTool } from '@librechat/agents';
+import type { Response } from 'express';
+import type {
+  AgentTriggerContinuePreparation,
+  AgentTriggerExecutionHostDeps,
+} from '~/agents/triggers/host';
+import type { ContinueGenerationState } from '~/agents/triggers/bindingResolver';
+import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { Providers, Referred } from './providers';
+import type { WatchSettings } from './settings';
+import type { EventConfig } from './settings';
+import type { ServerRequest } from '~/types';
+import {
+  claims,
+  governs,
+  pauseOf,
+  matchesWatchRevision,
+  WATCH_TOOL,
+  UNWATCH_TOOL,
+} from './controls';
+import {
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from '~/agents/triggers/envelope';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { generationBusy } from '~/agents/triggers/bindingResolver';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { eventSettings, watchSettings } from './settings';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { ProviderError } from './provider';
+import { describe } from './providers';
+import { eventItem } from './item';
+
+export { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL, WATCH_TOOLS } from './controls';
+
+/** True for a subscription under which this agent may follow pull requests from a chat. */
+export function allowsWatching(subscription: Subscription, agentId: string): boolean {
+  return subscription.enabled && subscription.watch && subscription.agentId === agentId;
+}
+
+/**
+ * Why a `watch` call followed nothing:
+ * - `invalid`: the pull request could not be read from what was given.
+ * - `not_accessible`: no active connection under a subscription that allows watching holds the
+ *   repository, so none would receive its events.
+ * - `limit`: the conversation already follows as many pull requests as it may.
+ * - `unavailable`: the provider could not be asked; trying again later may work.
+ */
+export type WatchRefusal = 'invalid' | 'not_accessible' | 'limit' | 'unavailable';
+
+export interface WatchToolDeps {
+  owner: { id: string; tenantId?: string };
+  agentId: string;
+  conversationId: string;
+  /** The owner's subscriptions on this agent that allow watching, already filtered. */
+  subscriptions: readonly Subscription[];
+  /** A connection of the caller's tenant by id, or `null`. */
+  connection: (id: string) => Promise<Pick<Connection, 'id' | 'status' | 'installation'> | null>;
+  /**
+   * Reads what was given as a pull request, by the provider that takes it: `null` when it is
+   * not one, and without the means to follow it while that provider is not configured.
+   */
+  refer: (input: string) => Promise<Referred | null>;
+  watches: Pick<Watches, 'add' | 'list' | 'remove'>;
+  settings: () => Promise<WatchSettings>;
+}
+
+type Answer =
+  | { status: 'watching'; pullRequest: string; url?: string; until: string; renewed: boolean }
+  | { status: 'stopped'; pullRequest: string }
+  | { status: 'refused'; reason: WatchRefusal | 'not_watching' };
+
+const answer = (value: Answer): string => JSON.stringify(value);
+
+/**
+ * Follows a pull request from this conversation: finds the first subscription allowing it whose
+ * connection's installation holds the repository, and stores a watch under it. The watch
+ * holds the repository's numeric id, so a rename does not lose it.
+ */
+export async function watchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
+  const referred = await deps.refer(input);
+  if (referred == null) return { status: 'refused', reason: 'invalid' };
+  const { reference, watch } = referred;
+  if (watch == null) return { status: 'refused', reason: 'not_accessible' };
+  const tried = new Set<string>();
+  let outage = false;
+  for (const subscription of deps.subscriptions) {
+    if (tried.has(subscription.connection)) continue;
+    tried.add(subscription.connection);
+    const connection = await deps.connection(subscription.connection);
+    if (connection?.status !== 'active') continue;
+    let found;
+    try {
+      found = await watch.find(connection.installation, reference);
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error;
+      outage = true;
+      continue;
+    }
+    if (!found.ok) {
+      if (found.error.code === 'limited') outage = true;
+      continue;
+    }
+    const settings = await deps.settings();
+    const added = await deps.watches.add(
+      deps.owner.id,
+      {
+        conversationId: deps.conversationId,
+        agentId: deps.agentId,
+        subscription: subscription.id,
+        connection: connection.id,
+        item: found.value.item,
+        label: found.value.label,
+        ...(found.value.url != null && { url: found.value.url }),
+      },
+      { max: settings.max, ttlMs: settings.ttlMs },
+    );
+    if (!added.ok) return { status: 'refused', reason: 'limit' };
+    return {
+      status: 'watching',
+      pullRequest: added.value.label,
+      ...(added.value.url != null && { url: added.value.url }),
+      until: added.value.expiresAt,
+      renewed: !added.created,
+    };
+  }
+  return { status: 'refused', reason: outage ? 'unavailable' : 'not_accessible' };
+}
+
+/** Stops following a pull request this conversation follows, found by its `owner/name#123`. */
+export async function unwatchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
+  const referred = await deps.refer(input);
+  if (referred == null) return { status: 'refused', reason: 'invalid' };
+  const wanted = referred.reference.toLowerCase();
+  const held = await deps.watches.list(deps.owner.id, deps.conversationId);
+  const watch = held.find((entry) => entry.label.toLowerCase() === wanted);
+  if (watch == null || !(await deps.watches.remove(watch.id, deps.owner.id))) {
+    return { status: 'refused', reason: 'not_watching' };
+  }
+  return { status: 'stopped', pullRequest: watch.label };
+}
+
+const reference = z
+  .string()
+  .min(3)
+  .max(500)
+  .describe('The pull request, as its page URL or as owner/name#number.');
+
+/**
+ * The `watch` and `unwatch` tools, for a run in a conversation whose agent has at least one
+ * subscription of its owner that allows watching. `undefined` when there is none.
+ */
+export function createWatchTools(deps: WatchToolDeps): GenericTool[] | undefined {
+  if (deps.subscriptions.length === 0) return;
+  const watch = tool(async ({ pullRequest }) => answer(await watchPullRequest(deps, pullRequest)), {
+    name: WATCH_TOOL,
+    description:
+      'Follow a GitHub pull request from this conversation. When a review is submitted, a ' +
+      'review or conversation comment is posted, its checks finish, or it is closed, the ' +
+      'event arrives here as a new turn, so there is no need to check on it. Use this after ' +
+      'opening or updating a pull request whose outcome you need. A watch ends on its own ' +
+      'after a while; calling this again on the same pull request renews it.',
+    schema: z.object({ pullRequest: reference }).strict(),
+  });
+  const unwatch = tool(
+    async ({ pullRequest }) => answer(await unwatchPullRequest(deps, pullRequest)),
+    {
+      name: UNWATCH_TOOL,
+      description:
+        'Stop following a GitHub pull request this conversation follows, for example once ' +
+        'nothing more is expected of it.',
+      schema: z.object({ pullRequest: reference }).strict(),
+    },
+  );
+  return [watch, unwatch];
+}
+
+type ContinueResolver = NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']>;
+
+/**
+ * How long a group's conversation may hold no reply before its claim is given up. The turn that
+ * starts it runs on a lane of its own, apart from the turns that continue it, so a continuation
+ * can find no reply and no running turn before that turn has run, or once it ended without one,
+ * as a refused or failed run does. The wait covers that turn's own retries; after it the claim
+ * is released, so the next event of the group starts a conversation again. A bound on recovery
+ * from a run that never started, not a setting an operator tunes.
+ */
+export const CLAIM_PENDING_MS: number = 10 * 60 * 1000;
+
+export interface WatchContinueResolverDeps {
+  watches: Pick<Watches, 'get' | 'remove'>;
+  /** The governing subscription as it stands, read again for every turn. */
+  subscriptions: Pick<Subscriptions, 'get'>;
+  getMessages: (
+    filter: { user: string; conversationId: string; isCreatedByUser: boolean },
+    select: string,
+    options: { sort: Record<string, 1 | -1>; limit: number },
+  ) => Promise<Array<{ messageId: string }>>;
+  getGenerationJob?: (
+    conversationId: string,
+  ) => Promise<ContinueGenerationState | null | undefined>;
+  recovery?: {
+    runs: Pick<TriggerRuns, 'get'>;
+    getDelivery: AgentTriggerDeliveryMethods['getAgentTriggerDelivery'];
+    stops: Pick<EventStops, 'covers' | 'cutoff'>;
+    getConvo: (user: string, id: string, options: { omitMessages: true }) => Promise<object | null>;
+    getEpoch: (id: string) => Promise<number>;
+  };
+  now?: () => number;
+}
+
+function refused(message: string, retryable: boolean, code: string): AgentTriggerExecutionError {
+  return new AgentTriggerExecutionError(message, {
+    mode: 'continue',
+    certainty: 'definite',
+    retryable,
+    code,
+    status: retryable ? 503 : 404,
+  });
+}
+
+/** The watch a subscription's continuation names in its payload, or `undefined`. */
+function watchOf(envelope: AgentContinueTriggerEnvelope): string | undefined {
+  const payload = envelope.event.payload;
+  if (payload == null || typeof payload !== 'object' || Array.isArray(payload)) return;
+  const id = (payload as Record<string, unknown>).watch;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+/** Keep the watch and its lane: queued turns already name this conversation. */
+async function recoverStart(
+  deps: NonNullable<WatchContinueResolverDeps['recovery']>,
+  envelope: AgentContinueTriggerEnvelope,
+  watch: Watch & { origin: string },
+  subscription: Subscription,
+  getGenerationJob: WatchContinueResolverDeps['getGenerationJob'],
+): Promise<AgentTriggerContinuePreparation | undefined> {
+  const { event } = envelope;
+  const provider = describe(watch.item.split(':', 1)[0]);
+  const item = eventItem(event.payload);
+  const types = item == null ? undefined : provider?.stopEvents?.(item);
+  if (
+    !claims(watch, subscription) ||
+    subscription.group?.only === true ||
+    item == null ||
+    !types?.includes(event.type)
+  )
+    return;
+
+  const scope = { id: watch.connection, tenantId: watch.tenantId };
+  if (await deps.stops.covers(scope, item, event.occurredAt)) return { status: 'settled' };
+  // Stoppable session starts are unbatched. The watch stores the original event ID,
+  // while its run key also incorporates the event type.
+  const origins = await Promise.all(
+    types.map((type) => {
+      const key = getAgentTriggerIdempotencyKey({
+        ...envelope,
+        mode: 'fire',
+        deliveryId: watch.origin,
+        event: { ...event, id: watch.origin, type },
+      });
+      return deps.runs.get(
+        { subject: { kind: 'subscription', id: watch.subscription }, delivery: { key, event } },
+        [
+          'status',
+          'error',
+          'owner',
+          'tenantId',
+          'conversationId',
+          'delivery',
+          'revision',
+          'stopItem',
+        ],
+      );
+    }),
+  );
+  const origin = origins.find(
+    (run) =>
+      run?.status === 'refused' &&
+      run.error === 'stopped' &&
+      run.owner === watch.user &&
+      (run.tenantId ?? null) === (watch.tenantId ?? null) &&
+      (run.revision ?? 0) === subscription.revision &&
+      run.conversationId == null,
+  );
+  if (origin == null) return;
+  const occurredAt = origin.delivery.at.getTime();
+  if (event.occurredAt <= occurredAt) return { status: 'settled' };
+  let original = origin.stopItem;
+  if (original == null && subscription.group?.by === 'item' && provider?.stopEvents?.(watch.item)) {
+    original = watch.item;
+  }
+  if (original == null && origin.delivery.key != null) {
+    // Older broad claims never stored the concrete item on the run. Its exact
+    // queued fire can prove it; the new prompt and group key cannot.
+    const stored = await deps.getDelivery(origin.delivery.key);
+    if (
+      stored != null &&
+      stored.user === watch.user &&
+      (stored.tenantId ?? null) === (watch.tenantId ?? null)
+    ) {
+      const fire = parseAgentTriggerEnvelope(stored.envelope);
+      if (
+        fire.mode === 'fire' &&
+        fire.run?.conversationId === watch.conversationId &&
+        fire.event.id === watch.origin &&
+        fire.event.occurredAt === occurredAt &&
+        getAgentTriggerIdempotencyKey(fire) === origin.delivery.key
+      ) {
+        original = eventItem(fire.event.payload);
+      }
+    }
+  }
+  if (original == null || provider?.stopEvents?.(original) == null) return;
+  // Do not guess a cutoff after its receipt expired, including for a different
+  // session in the same group. The candidate's own Stop is checked separately.
+  const cutoff = await deps.stops.cutoff(scope, original, occurredAt);
+  if (cutoff == null) return;
+  if (event.occurredAt <= cutoff) return { status: 'settled' };
+  // Read the epoch before rechecking the busy state and absence of a chat. A
+  // replacement after this read must lose the existing predecessor CAS.
+  const epoch = await deps.getEpoch(watch.conversationId);
+  const [active, conversation] = await Promise.all([
+    getGenerationJob?.(watch.conversationId),
+    deps.getConvo(watch.user, watch.conversationId, { omitMessages: true }),
+  ]);
+  if (active && generationBusy(active)) return;
+  if (conversation != null) return;
+  return {
+    status: 'ready',
+    input: envelope.input,
+    parentMessageId: Constants.NO_PARENT as string,
+    start: { revision: subscription.revision, stopOrigin: { item: original, occurredAt } },
+    expectedPredecessorCreatedAt: epoch,
+  };
+}
+
+/**
+ * Prepares a watched pull request's event as the next turn of the watching conversation. The
+ * watch is read again, so one stopped, expired or deleted with its conversation continues
+ * nothing; the turn waits while the conversation is still answering an earlier one; and the
+ * turn is appended below the conversation's latest reply at the time it runs, never a parent
+ * chosen when the event arrived.
+ */
+export function createWatchContinueResolver(deps: WatchContinueResolverDeps): ContinueResolver {
+  return async (envelope): Promise<AgentTriggerContinuePreparation | undefined> => {
+    if (envelope.event.source.type !== SUBSCRIPTION_SOURCE) return;
+    const id = watchOf(envelope);
+    if (id == null)
+      throw refused('A subscription continuation names no watch.', false, 'WATCH_GONE');
+    const user = envelope.principal.userId;
+    let watch: Watch | null;
+    try {
+      watch = await deps.watches.get(id, user);
+    } catch {
+      throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+    }
+    if (
+      watch == null ||
+      watch.user !== user ||
+      (watch.tenantId ?? null) !== (envelope.principal.tenantId ?? null) ||
+      watch.conversationId !== envelope.target.conversationId ||
+      watch.agentId !== envelope.target.agentId ||
+      watch.subscription !== envelope.event.source.id
+    ) {
+      throw refused('The watch no longer follows this pull request here.', false, 'WATCH_GONE');
+    }
+    // A turn queued behind a busy conversation runs later: the owner may have turned watching
+    // or the subscription off meanwhile, and then it does not run.
+    let subscription: Subscription | null;
+    try {
+      subscription = await deps.subscriptions.get(watch.subscription, user);
+    } catch {
+      throw refused('Subscription state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+    }
+    if (!governs(watch, subscription)) {
+      throw refused('Watching is no longer allowed here.', false, 'WATCH_NOT_ALLOWED');
+    }
+    if (!matchesWatchRevision(envelope.event.payload, subscription.revision)) {
+      throw refused('The subscription changed since this event was routed.', false, 'WATCH_STALE');
+    }
+    if (deps.getGenerationJob != null) {
+      let active;
+      try {
+        active = await deps.getGenerationJob(watch.conversationId);
+      } catch {
+        throw refused('Generation state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+      }
+      // Also while the last turn has ended but its reply is not written yet: the history would
+      // hold no reply to continue, and the turn would be refused for good.
+      if (generationBusy(active)) {
+        throw new AgentTriggerExecutionError(
+          'The conversation is still answering an earlier turn.',
+          {
+            mode: 'continue',
+            certainty: 'definite',
+            retryable: true,
+            deferWithoutAttempt: true,
+            code: 'WATCH_CONVERSATION_BUSY',
+            status: 409,
+          },
+        );
+      }
+    }
+    let latest;
+    try {
+      [latest] = await deps.getMessages(
+        { user, conversationId: watch.conversationId, isCreatedByUser: false },
+        'messageId createdAt',
+        { sort: { createdAt: -1, _id: -1 }, limit: 1 },
+      );
+    } catch {
+      throw refused('Conversation history is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+    }
+    if (latest == null && watch.origin != null) {
+      if (deps.recovery != null) {
+        try {
+          const recovered = await recoverStart(
+            deps.recovery,
+            envelope,
+            { ...watch, origin: watch.origin },
+            subscription,
+            deps.getGenerationJob,
+          );
+          if (recovered != null) return recovered;
+        } catch {
+          throw refused('Watch start state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+        }
+      }
+      // A group's conversation whose first turn has not answered yet: it may still be retried.
+      const age = (deps.now ?? Date.now)() - Date.parse(watch.createdAt);
+      if (age < CLAIM_PENDING_MS) {
+        throw new AgentTriggerExecutionError('The conversation has not been started yet.', {
+          mode: 'continue',
+          certainty: 'definite',
+          retryable: true,
+          deferWithoutAttempt: true,
+          code: 'WATCH_CONVERSATION_PENDING',
+          status: 409,
+        });
+      }
+      // Its first turn never started it: the claim is given up, so the next event starts one.
+      try {
+        await deps.watches.remove(watch.id, user);
+      } catch {
+        throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+      }
+    }
+    if (latest == null) {
+      throw refused('The watching conversation has no reply to continue.', false, 'WATCH_GONE');
+    }
+    return { status: 'ready', input: envelope.input, parentMessageId: latest.messageId };
+  };
+}
+
+export interface WatchToolHostDeps {
+  /** The deployment's config; events are read from the base config alone. */
+  getAppConfig: (options: {
+    baseOnly: true;
+  }) => Promise<{ endpoints?: { agents?: { events?: Partial<EventConfig> } } } | null | undefined>;
+  env: Record<string, string | undefined>;
+  subscriptions: Pick<Subscriptions, 'list'>;
+  connections: Pick<Connections, 'get'>;
+  watches: Pick<Watches, 'add' | 'list' | 'remove'>;
+  /** The providers whose items can be followed, opened for this host. */
+  providers: Pick<Providers, 'refer'>;
+  /**
+   * Whether the owner may use a connection: one not shared with them is never watched
+   * through. Absent, every connection of the tenant is usable, as before sharing.
+   */
+  usable?: (
+    connection: Connection,
+    user: { id: string; role?: string; tenantId?: string },
+  ) => Promise<boolean>;
+}
+
+/** What a run in a conversation is given to follow pull requests: its agent and the two tools. */
+export interface RunWatchTools {
+  agentId: string;
+  tools: GenericTool[];
+}
+
+/**
+ * Builds, per run, the `watch` and `unwatch` tools a conversation's agent is offered. Nothing is
+ * offered, and nothing is read beyond the config, while events are off; otherwise one read of
+ * the owner's subscriptions on the agent decides whether any allows watching. The providers
+ * are opened once for the host, so a provider's tokens are reused across runs.
+ */
+export function createWatchToolHost(
+  deps: WatchToolHostDeps,
+): (run: {
+  user: Pick<IUser, 'id' | 'tenantId' | 'role'>;
+  agentId: string;
+  conversationId?: string | null;
+}) => Promise<RunWatchTools | undefined> {
+  return async ({ user, agentId, conversationId }) => {
+    if (!user?.id || !agentId || !conversationId || conversationId === Constants.NEW_CONVO) return;
+    const events = (await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events;
+    const settings = eventSettings(events, deps.env);
+    if (settings == null) return;
+    const tenantId = user.tenantId ?? null;
+    const subscriptions = (await deps.subscriptions.list(user.id, agentId)).filter(
+      (subscription) =>
+        allowsWatching(subscription, agentId) && (subscription.tenantId ?? null) === tenantId,
+    );
+    const tools = createWatchTools({
+      owner: { id: user.id, ...(user.tenantId != null && { tenantId: user.tenantId }) },
+      agentId,
+      conversationId,
+      subscriptions,
+      connection: async (id) => {
+        const found = await deps.connections.get(id);
+        if (!found || !deps.usable) return found;
+        const owner = {
+          id: user.id,
+          ...(user.role != null && { role: user.role }),
+          ...(user.tenantId != null && { tenantId: user.tenantId }),
+        };
+        return (await deps.usable(found, owner)) ? found : null;
+      },
+      refer: async (input) => deps.providers.refer(input, settings),
+      watches: deps.watches,
+      settings: async () => watchSettings(events),
+    });
+    return tools == null ? undefined : { agentId, tools };
+  };
+}
+
+const WATCH_STATUSES: Record<WatchErrorCode, number> = {
+  watch_invalid: 400,
+  watch_not_found: 404,
+  watch_unavailable: 500,
+};
+
+class WatchRequestRefusal extends Error {
+  constructor(readonly code: WatchErrorCode) {
+    super(code);
+  }
+}
+
+export interface WatchHandlers {
+  /** The caller's watches on the conversation named by `?conversationId=`, in their tenant. */
+  list: (req: ServerRequest, res: Response) => Promise<void>;
+  /** Ends the caller's watch named in the path. */
+  remove: (req: ServerRequest, res: Response) => Promise<void>;
+}
+
+/**
+ * The REST surface an owner sees and stops their conversations' watches through. Every watch
+ * it reads or removes is the caller's own, in the caller's tenant; anyone else's answers as if
+ * it did not exist.
+ */
+export function createWatchHandlers(deps: {
+  watches: Pick<Watches, 'list' | 'get' | 'remove'>;
+  /** Each listed watch's governing subscription, so a paused one is not shown as live. */
+  subscriptions: Pick<Subscriptions, 'get'>;
+}): WatchHandlers {
+  const handler =
+    (operation: (req: ServerRequest & { user: IUser }, res: Response) => Promise<void>) =>
+    async (req: ServerRequest, res: Response): Promise<void> => {
+      try {
+        if (!req.user?.id) throw new WatchRequestRefusal('watch_not_found');
+        await operation(req as ServerRequest & { user: IUser }, res);
+      } catch (error) {
+        const code = error instanceof WatchRequestRefusal ? error.code : 'watch_unavailable';
+        if (!(error instanceof WatchRequestRefusal))
+          logger.error('[events] Watch request failed', getSafeErrorMetadata(error));
+        res.status(WATCH_STATUSES[code]).json({ code });
+      }
+    };
+  const mine = (watch: Watch | null, user: IUser): watch is Watch =>
+    watch != null && (watch.tenantId ?? null) === (user.tenantId ?? null);
+
+  return {
+    list: handler(async (req, res) => {
+      const { conversationId } = req.query as { conversationId?: unknown };
+      if (
+        typeof conversationId !== 'string' ||
+        conversationId === '' ||
+        conversationId.length > 200
+      )
+        throw new WatchRequestRefusal('watch_invalid');
+      const tenantId = req.user.tenantId ?? null;
+      const owned = (await deps.watches.list(req.user.id, conversationId)).filter(
+        (watch) => (watch.tenantId ?? null) === tenantId,
+      );
+      // One read per governing subscription, however many watches name it.
+      const ids = Array.from(new Set(owned.map((watch) => watch.subscription)));
+      const governing = new Map(
+        await Promise.all(
+          ids.map(async (id) => [id, await deps.subscriptions.get(id, req.user.id)] as const),
+        ),
+      );
+      const watches: ListedWatch[] = owned.map((watch) => {
+        const paused = pauseOf(watch, governing.get(watch.subscription));
+        return paused == null ? watch : { ...watch, paused };
+      });
+      res.json({ watches });
+    }),
+    remove: handler(async (req, res) => {
+      const { id } = req.params as { id?: string };
+      if (!id) throw new WatchRequestRefusal('watch_not_found');
+      const watch = await deps.watches.get(id, req.user.id);
+      if (!mine(watch, req.user) || !(await deps.watches.remove(watch.id, req.user.id)))
+        throw new WatchRequestRefusal('watch_not_found');
+      res.status(204).end();
+    }),
+  };
+}

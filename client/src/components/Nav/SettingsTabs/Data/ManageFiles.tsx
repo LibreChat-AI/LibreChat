@@ -10,7 +10,9 @@ export const ManageFiles = () => {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="manage-files-label">{localize('com_sidepanel_manage_files')}</Label>
+      <Label variant="row" id="manage-files-label">
+        {localize('com_sidepanel_manage_files')}
+      </Label>
       <Button
         ref={triggerRef}
         variant="outline"

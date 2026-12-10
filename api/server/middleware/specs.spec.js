@@ -1,6 +1,6 @@
 const express = require('express');
 const request = require('supertest');
-const { processModelSpecs } = require('@librechat/data-schemas');
+const { processModelSpecs, tenantStorage } = require('@librechat/data-schemas');
 const { EModelEndpoint, specsConfigSchema } = require('librechat-data-provider');
 const {
   createSubagentThreadTurnGuard,
@@ -13,9 +13,11 @@ const {
 const mockGetAgent = jest.fn(async ({ id }) => ({
   id,
   _id: id,
+  tenantId: 'tenant-1',
   provider: EModelEndpoint.openAI,
   model: 'test-model',
 }));
+const mockHasCapability = jest.fn(async () => false);
 const mockCheckPermission = jest.fn(async ({ resourceId }) => resourceId === 'agent_B');
 
 jest.mock('~/models', () => ({ getAgentWithVersionCount: mockGetAgent }));
@@ -23,15 +25,13 @@ jest.mock('~/server/services/PermissionService', () => ({
   checkPermission: mockCheckPermission,
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({
-  hasCapability: async () => false,
+  hasCapability: mockHasCapability,
 }));
 jest.mock('~/server/services/Config', () => ({
   getEndpointsConfig: async () => ({}),
   getMCPServerTools: jest.fn(),
 }));
 jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 jest.mock('~/server/services/Endpoints/agents', () =>
   jest.requireActual('~/server/services/Endpoints/agents/build'),
 );
@@ -46,7 +46,13 @@ const spec = (agentId, name = 'shared', preset = {}, options = {}) => ({
   ...options,
 });
 
-function createApp(mode, list, storedName = 'shared', endpoints) {
+function createApp(
+  mode,
+  list,
+  storedName = 'shared',
+  endpoints,
+  afterAccess = (_req, _res, next) => next(),
+) {
   const modelSpecs = processModelSpecs(endpoints, specsConfigSchema.parse({ enforce: true, list }));
   const child = {
     user: 'user-1',
@@ -84,12 +90,13 @@ function createApp(mode, list, storedName = 'shared', endpoints) {
     req._isAgentTrigger = isAgentTriggerRequest(req);
     req.baseUrl = '/api/agents/chat';
     state.req = req;
-    next();
+    tenantStorage.run({ tenantId: 'tenant-1' }, next);
   });
   app.post(
     '/chat',
     canAccessAgentFromBody({ requiredPermission: 1 }),
     guard,
+    afterAccess,
     buildEndpointOption,
     async (req, res) => {
       const option = req.body.endpointOption;
@@ -97,7 +104,7 @@ function createApp(mode, list, storedName = 'shared', endpoints) {
       res.json({ spec: option.spec, agentId: option.agent_id, loadedAgentId: agent?.id });
     },
   );
-  const post = ({ signed = true, selected } = {}) => {
+  const post = ({ signed = true, selected, submitted = 'agent_B' } = {}) => {
     const token = signed ? generateAgentTriggerToken('user-1') : generateShortLivedToken('user-1');
     return request(app)
       .post('/chat')
@@ -107,7 +114,7 @@ function createApp(mode, list, storedName = 'shared', endpoints) {
       .set('x-lc-agent-event-source-key', 'key-1')
       .send({
         endpoint: EModelEndpoint.agents,
-        agent_id: 'agent_B',
+        agent_id: submitted,
         ...(mode === 'fire'
           ? {
               newConversationId: 'conversation-1',
@@ -256,7 +263,7 @@ describe.each(['fire', 'binding', 'stored'])('enforced %s spec identity', (mode)
           agentId: 'agent_B',
           loadedAgentId: 'agent_B',
         });
-        expect(mockGetAgent).toHaveBeenCalledTimes(2); // Authorization read, then actual saved-agent load.
+        expect(mockGetAgent).toHaveBeenCalledTimes(1); // The primary load reuses the ACL lookup.
         expect(state.req.body.spec).toBe('shared');
         const restored = resolveModelSpecForEndpoint({
           modelSpecs,
@@ -322,4 +329,41 @@ describe('stored continuation spec invalidation', () => {
       expect(mockGetAgent).not.toHaveBeenCalledWith({ id: 'agent_A' });
     },
   );
+});
+
+describe('primary chat agent query count', () => {
+  it('loads an enforced effective ID once, even when the submitted ID differs', async () => {
+    const { post } = createApp('fire', [spec('agent_B', 'effective')]);
+    const response = await post({ selected: 'effective', submitted: 'agent_A' });
+    expect(response.status).toBe(200);
+    expect(response.body.loadedAgentId).toBe('agent_B');
+    expect(mockGetAgent.mock.calls).toEqual([[{ id: 'agent_B' }]]);
+  });
+
+  it('loads normally after a capability bypass', async () => {
+    mockHasCapability.mockResolvedValueOnce(true);
+    const { post } = createApp('fire', [spec('agent_B')]);
+    const response = await post({ selected: 'shared' });
+    expect(response.status).toBe(200);
+    expect(response.body.loadedAgentId).toBe('agent_B');
+    expect(mockCheckPermission).not.toHaveBeenCalled();
+    expect(mockGetAgent.mock.calls).toEqual([[{ id: 'agent_B' }]]);
+  });
+
+  it('loads normally on a replay even if the primary ACL resolved the same ID', async () => {
+    const { post } = createApp(
+      'fire',
+      [spec('agent_B')],
+      'shared',
+      undefined,
+      (req, _res, next) => {
+        req.resumeReplayed = true;
+        next();
+      },
+    );
+    const response = await post({ selected: 'shared' });
+    expect(response.status).toBe(200);
+    expect(response.body.loadedAgentId).toBe('agent_B');
+    expect(mockGetAgent.mock.calls).toEqual([[{ id: 'agent_B' }], [{ id: 'agent_B' }]]);
+  });
 });

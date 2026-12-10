@@ -10,6 +10,8 @@ import {
   isProcessMCPServerConfig,
   EModelEndpoint,
   configSchema,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
 } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type {
@@ -40,15 +42,6 @@ import {
   getConfigMergeArrayPath,
 } from './collections';
 import {
-  AZURE_RESOLVED_GROUP_FIELDS,
-  toAzureGroupMapEntry,
-  completeAzureResolution,
-  getEmptyAzureResolution,
-  narrowAzureServedModels,
-  lacksAzureAssistantModels,
-  resolveServedAzureGroups,
-} from './azure';
-import {
   getGroupNames,
   isVertexConfigured,
   createConfigTouches,
@@ -58,6 +51,14 @@ import {
   getDerivedConfigIssues,
   WRITE_ONLY_DERIVED_ISSUES,
 } from './derive';
+import {
+  AZURE_RESOLVED_GROUP_FIELDS,
+  toAzureGroupMapEntry,
+  completeAzureResolution,
+  getEmptyAzureResolution,
+  narrowAzureServedModels,
+  resolveServedAzureGroups,
+} from './azure';
 import { setConfigFields, toConfigOverrideState, renameConfigEntriesTombstones } from './mutations';
 import { parseFieldPath, isDotFreePath, isSegmentPrefix, isKeyedConfigPath } from './paths';
 import { isBaseConfigPrincipal, sortByConfigPrecedence } from './precedence';
@@ -77,7 +78,7 @@ export type ConfigOverrideLayer = Pick<Config, 'principalType' | 'priority' | 'o
 const MAX_MERGE_DEPTH = 10;
 const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
 /** Schemas whose children the path walk cannot see, so the stored value decides their shape. */
-const OPAQUE_SCHEMA_TYPES = new Set(['ZodAny', 'ZodUnknown', 'ZodIntersection']);
+const OPAQUE_SCHEMA_TYPES = new Set(['any', 'unknown', 'intersection']);
 const MAX_STRIP_PASSES = 16;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /** Filters are a fail-closed security boundary even during mixed-package rollouts. */
@@ -580,6 +581,108 @@ function hasOwn(target: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(target, key);
 }
 
+/** Apply validation transforms only to values this source supplied. Defaults belong to the
+ * runtime consumers, and unknown fields must survive mixed-version configuration loads. */
+function explicitValues(input: unknown, merged: unknown, parsed: unknown, path: string): unknown {
+  if (merged === parsed || input === undefined) {
+    return input;
+  }
+  if (Array.isArray(input) && Array.isArray(parsed) && Array.isArray(merged)) {
+    const key = ARRAY_MERGE_KEYS[path];
+    let indices: Map<unknown, number> | undefined;
+    if (key && input !== merged) {
+      indices = new Map();
+      for (const [index, item] of merged.entries()) {
+        if (isPlainObject(item)) {
+          indices.set(getMergeKey(item, key, path), index);
+        }
+      }
+    }
+    let result = input;
+    for (const [index, item] of input.entries()) {
+      const position =
+        indices && isPlainObject(item) ? indices.get(getMergeKey(item, key, path)) : index;
+      if (position === undefined) {
+        continue;
+      }
+      const value = explicitValues(item, merged[position], parsed[position], path);
+      if (value !== item) {
+        if (result === input) {
+          result = input.slice();
+        }
+        result[index] = value;
+      }
+    }
+    return result;
+  }
+  if (isPlainObject(input) && isPlainObject(merged) && isPlainObject(parsed)) {
+    let result = input;
+    for (const key of Object.keys(input)) {
+      if (!hasOwn(parsed, key) || !hasOwn(merged, key)) {
+        continue;
+      }
+      const value = explicitValues(input[key], merged[key], parsed[key], `${path}.${key}`);
+      if (value !== input[key]) {
+        if (result === input) {
+          result = { ...input };
+        }
+        result[key] = value;
+      }
+    }
+    return result;
+  }
+  return input === merged ? parsed : input;
+}
+
+/** MCP resolves environment references at use time, and skill sync parses its input paths
+ * (including "." for the root) at use time. Both consumers need the original representation. */
+function normalizedSection(section: string, input: unknown, merged: unknown, parsed: unknown) {
+  return section === 'mcpServers' || section === 'skillSync'
+    ? input
+    : explicitValues(input, merged, parsed, section);
+}
+
+const retiredAzureFields = ['assistants', 'assistantModels', 'assistantGroups'] as const;
+
+function omitRetiredAzureFields(value: unknown): unknown {
+  if (!isPlainObject(value) || !retiredAzureFields.some((key) => hasOwn(value, key))) {
+    return value;
+  }
+  const result = { ...value };
+  for (const key of retiredAzureFields) {
+    delete result[key];
+  }
+  return result;
+}
+
+export function normalizeLoadedConfig(input: TCustomConfig, parsed: TCustomConfig): TCustomConfig {
+  const config = Object.fromEntries(
+    Object.entries(input).map(([section, value]) => [
+      section,
+      hasOwn(parsed, section)
+        ? normalizedSection(section, value, value, parsed[section as keyof TCustomConfig])
+        : value,
+    ]),
+  ) as TCustomConfig;
+  if (config.endpoints) {
+    const endpoints = omitRetiredEndpointKeys(config.endpoints);
+    if (endpoints !== config.endpoints && Object.keys(endpoints).length === 0) {
+      delete config.endpoints;
+    } else {
+      const azure = endpoints.azureOpenAI;
+      const next = omitRetiredAzureFields(azure) as typeof azure;
+      config.endpoints = next === azure ? endpoints : { ...endpoints, azureOpenAI: next };
+    }
+  }
+  if (config.fileConfig?.endpoints) {
+    config.fileConfig = {
+      ...config.fileConfig,
+      endpoints: omitRetiredEndpointKeys(config.fileConfig.endpoints),
+    };
+  }
+  return config;
+}
+
 /**
  * Whether `key` is a top-level section an override may hold: one `configSchema` defines.
  * Anything else names runtime state the merge would otherwise reach (`paths`, the raw-YAML
@@ -626,36 +729,108 @@ function toIssueNumber(value: unknown): number | undefined {
 function getBoundParams(
   bound: 'minimum' | 'maximum',
   value: unknown,
-  issue: { inclusive: boolean; exact?: boolean; type: string },
+  issue: { inclusive?: boolean; exact?: boolean; origin: string },
 ): ConfigIssueParams {
   const number = toIssueNumber(value);
   return {
     ...(number !== undefined && { [bound]: number }),
-    inclusive: issue.inclusive,
+    inclusive: issue.inclusive ?? false,
     exact: issue.exact ?? false,
-    type: issue.type,
+    type: issue.origin,
   };
+}
+
+/** Expected-type names that the reported contract spells differently from zod. */
+const EXPECTED_TYPE_NAMES: Record<string, string> = {
+  int: 'integer',
+  record: 'object',
+  tuple: 'array',
+};
+
+/** String-format names that the reported contract spells as the check that failed. */
+const STRING_FORMAT_NAMES: Record<string, string> = {
+  starts_with: 'startsWith',
+  ends_with: 'endsWith',
+};
+
+/** The kind of the submitted value, by name only, so the value itself is never reported. */
+function getReceivedType(input: unknown, expected: string): string {
+  if (input === null) {
+    return 'null';
+  }
+  if (Array.isArray(input)) {
+    return 'array';
+  }
+  if (input instanceof Date) {
+    return 'date';
+  }
+  if (input instanceof Map) {
+    return 'map';
+  }
+  if (input instanceof Set) {
+    return 'set';
+  }
+  if (typeof input !== 'number') {
+    return typeof input;
+  }
+  if (Number.isNaN(input)) {
+    return 'nan';
+  }
+  return expected === 'int' && !Number.isInteger(input) ? 'float' : 'number';
+}
+
+/** Whether a union issue is the discriminator mismatch of a discriminated union. */
+function isDiscriminatorIssue(issue: SchemaIssue): issue is SchemaIssue & { options: unknown[] } {
+  return (
+    issue.code === 'invalid_union' &&
+    issue.discriminator != null &&
+    Array.isArray((issue as { options?: unknown }).options)
+  );
+}
+
+/**
+ * The stable code an issue is reported under. Codes keep the names the override contract was
+ * published with, so a zod release that renames its issue codes does not change the response.
+ */
+export function getConfigIssueCode(issue: SchemaIssue): string {
+  if (issue.code === 'invalid_value') {
+    return issue.values.length === 1 ? 'invalid_literal' : 'invalid_enum_value';
+  }
+  if (issue.code === 'invalid_format') {
+    return 'invalid_string';
+  }
+  return isDiscriminatorIssue(issue) ? 'invalid_union_discriminator' : issue.code;
 }
 
 /**
  * The parts of a zod issue that describe the schema rather than the submitted value, by an
  * allowlist per issue code: expected types and literals, accepted options, numeric bounds, the
  * failed string check, a multiple, and a refinement's stable `reason`. A value the client sent
- * is never copied (no `received` literal or enum value, no message), so the result is safe to
- * return. `undefined` when the issue carries none of these.
+ * is never copied (only the name of its type, no literal or enum value, no message), so the
+ * result is safe to return. `undefined` when the issue carries none of these.
  */
 export function getConfigIssueParams(issue: SchemaIssue): ConfigIssueParams | undefined {
   let params: ConfigIssueParams | undefined;
   switch (issue.code) {
     case 'invalid_type':
-      params = { expected: String(issue.expected), received: String(issue.received) };
+      params = {
+        expected: EXPECTED_TYPE_NAMES[issue.expected] ?? issue.expected,
+        ...('input' in issue && { received: getReceivedType(issue.input, issue.expected) }),
+      };
       break;
-    case 'invalid_literal':
-      params = isIssuePrimitive(issue.expected) ? { expected: issue.expected } : undefined;
+    case 'invalid_value': {
+      const [expected] = issue.values;
+      if (issue.values.length > 1) {
+        params = { options: issue.values.filter(isIssuePrimitive) };
+      } else {
+        params = isIssuePrimitive(expected) ? { expected } : undefined;
+      }
       break;
-    case 'invalid_enum_value':
-    case 'invalid_union_discriminator':
-      params = { options: (issue.options as unknown[]).filter(isIssuePrimitive) };
+    }
+    case 'invalid_union':
+      params = isDiscriminatorIssue(issue)
+        ? { options: issue.options.filter(isIssuePrimitive) }
+        : undefined;
       break;
     case 'too_small':
       params = getBoundParams('minimum', issue.minimum, issue);
@@ -663,15 +838,11 @@ export function getConfigIssueParams(issue: SchemaIssue): ConfigIssueParams | un
     case 'too_big':
       params = getBoundParams('maximum', issue.maximum, issue);
       break;
-    case 'invalid_string': {
-      const { validation } = issue;
-      params = {
-        validation: typeof validation === 'string' ? validation : Object.keys(validation)[0],
-      };
+    case 'invalid_format':
+      params = { validation: STRING_FORMAT_NAMES[issue.format] ?? issue.format };
       break;
-    }
     case 'not_multiple_of': {
-      const multipleOf = toIssueNumber(issue.multipleOf);
+      const multipleOf = toIssueNumber(issue.divisor);
       params = multipleOf !== undefined ? { multipleOf } : undefined;
       break;
     }
@@ -816,16 +987,35 @@ type SchemaIssue = NonNullable<
   ReturnType<typeof configSchema.safeParse>['error']
 >['issues'][number];
 
+/** A zod issue path as an override path; config keys are never symbols. */
+function toIssuePath(path: readonly PropertyKey[]): IssuePath {
+  return path.filter((segment): segment is string | number => typeof segment !== 'symbol');
+}
+
 /**
- * A union reports one issue at its own path; the branch whose failures are fewest, then
- * deepest, is the shape the value was written for, so its issues locate the actual fault.
+ * Unwrap record-key failures and select the closest union branch by issue count, then depth.
+ * Nested issues have relative paths, so each wrapper's path is prepended before recursing.
  */
-function expandUnionIssues(issues: SchemaIssue[], depth = 0): SchemaIssue[] {
+function expandSchemaIssues(issues: SchemaIssue[], depth = 0): SchemaIssue[] {
   return issues.flatMap((issue) => {
-    if (issue.code !== 'invalid_union' || depth >= MAX_MERGE_DEPTH) {
+    if (depth >= MAX_MERGE_DEPTH) {
       return [issue];
     }
-    const branches = issue.unionErrors.map((error) => error.issues);
+    if (issue.code === 'invalid_key') {
+      return expandSchemaIssues(
+        issue.issues.map((keyIssue) => ({
+          ...keyIssue,
+          path: [...issue.path, ...keyIssue.path],
+        })),
+        depth + 1,
+      );
+    }
+    if (issue.code !== 'invalid_union') {
+      return [issue];
+    }
+    const branches = (issue.errors as SchemaIssue[][]).map((branch) =>
+      branch.map((branchIssue) => ({ ...branchIssue, path: [...issue.path, ...branchIssue.path] })),
+    );
     const closest = branches.reduce<SchemaIssue[] | undefined>((best, branch) => {
       if (!best || branch.length < best.length) {
         return branch;
@@ -833,32 +1023,42 @@ function expandUnionIssues(issues: SchemaIssue[], depth = 0): SchemaIssue[] {
       const depthOf = (list: SchemaIssue[]) => Math.max(0, ...list.map((i) => i.path.length));
       return branch.length === best.length && depthOf(branch) > depthOf(best) ? branch : best;
     }, undefined);
-    return closest && closest.length > 0 ? expandUnionIssues(closest, depth + 1) : [issue];
+    return closest && closest.length > 0 ? expandSchemaIssues(closest, depth + 1) : [issue];
   });
 }
 
 /** The parts of a zod schema the shape walk reads, without depending on zod. */
 type SchemaNode = {
-  _def: {
-    typeName?: string;
+  def: {
+    type: string;
     innerType?: SchemaNode;
-    schema?: SchemaNode;
+    in?: SchemaNode;
+    out?: SchemaNode;
     getter?: () => SchemaNode;
-    type?: SchemaNode;
+    element?: SchemaNode;
     valueType?: SchemaNode;
     left?: SchemaNode;
     right?: SchemaNode;
-    options?: SchemaNode[] | Map<unknown, SchemaNode>;
+    options?: SchemaNode[];
   };
   shape?: Record<string, SchemaNode>;
   safeParse: (value: unknown) => { success: boolean };
 };
 
-/** The schema beneath optional, nullable, default, refinement and lazy wrappers. */
+/** The side of a pipe that validates the value: the input, unless it only preprocesses. */
+function getPipeSchema(node: SchemaNode): SchemaNode | undefined {
+  const { in: input, out } = node.def;
+  return input?.def.type === 'transform' ? out : input;
+}
+
+/** The schema beneath optional, nullable, default, transform, preprocess and lazy wrappers. */
 function unwrapSchema(schema: SchemaNode): SchemaNode {
   let node = schema;
   for (let depth = 0; depth < MAX_MERGE_DEPTH; depth++) {
-    const inner = node._def.innerType ?? node._def.schema ?? node._def.getter?.();
+    const inner =
+      node.def.innerType ??
+      (node.def.type === 'pipe' ? getPipeSchema(node) : undefined) ??
+      node.def.getter?.();
     if (!inner) {
       break;
     }
@@ -870,22 +1070,18 @@ function unwrapSchema(schema: SchemaNode): SchemaNode {
 /** The schema one segment below `node`, through objects, records, arrays and union options. */
 function getChildSchema(node: SchemaNode, segment: string, depth = 0): SchemaNode | undefined {
   const inner = unwrapSchema(node);
-  const { typeName } = inner._def;
-  if (typeName === 'ZodObject' && inner.shape) {
+  const { type } = inner.def;
+  if (type === 'object' && inner.shape) {
     return hasOwn(inner.shape, segment) ? inner.shape[segment] : undefined;
   }
-  if (typeName === 'ZodRecord') {
-    return inner._def.valueType;
+  if (type === 'record') {
+    return inner.def.valueType;
   }
-  if (typeName === 'ZodArray') {
-    return ARRAY_INDEX.test(segment) ? inner._def.type : undefined;
+  if (type === 'array') {
+    return ARRAY_INDEX.test(segment) ? inner.def.element : undefined;
   }
-  if (
-    (typeName === 'ZodUnion' || typeName === 'ZodDiscriminatedUnion') &&
-    inner._def.options &&
-    depth < MAX_MERGE_DEPTH
-  ) {
-    for (const option of inner._def.options.values()) {
+  if (type === 'union' && inner.def.options && depth < MAX_MERGE_DEPTH) {
+    for (const option of inner.def.options.values()) {
       const child = getChildSchema(option, segment, depth + 1);
       if (child) {
         return child;
@@ -898,18 +1094,14 @@ function getChildSchema(node: SchemaNode, segment: string, depth = 0): SchemaNod
 /** Whether {@link getChildSchema} reaches `segment` below `node` through an array. */
 function isArrayStep(node: SchemaNode, segment: string, depth = 0): boolean {
   const inner = unwrapSchema(node);
-  const { typeName } = inner._def;
-  if (typeName === 'ZodArray') {
+  const { type } = inner.def;
+  if (type === 'array') {
     return true;
   }
-  if (
-    (typeName !== 'ZodUnion' && typeName !== 'ZodDiscriminatedUnion') ||
-    !inner._def.options ||
-    depth >= MAX_MERGE_DEPTH
-  ) {
+  if (type !== 'union' || !inner.def.options || depth >= MAX_MERGE_DEPTH) {
     return false;
   }
-  for (const option of inner._def.options.values()) {
+  for (const option of inner.def.options.values()) {
     if (getChildSchema(option, segment, depth + 1)) {
       return isArrayStep(option, segment, depth + 1);
     }
@@ -943,7 +1135,7 @@ function resolveConfigSchemaPath(
     const segment = rest[index];
     /** `from` counts in `segments`, where `rest[index]` is `segments[index + 1]`. */
     const counts = index + 1 >= from;
-    if (!node || OPAQUE_SCHEMA_TYPES.has(unwrapSchema(node)._def.typeName ?? '')) {
+    if (!node || OPAQUE_SCHEMA_TYPES.has(unwrapSchema(node).def.type)) {
       node = undefined;
       throughArray = throughArray || (counts && ARRAY_INDEX.test(segment));
       continue;
@@ -962,7 +1154,7 @@ function resolveConfigSchemaPath(
  */
 export function isConfigRecordPath(segments: readonly string[]): boolean {
   const { node } = resolveConfigSchemaPath(segments);
-  return node != null && unwrapSchema(node)._def.typeName === 'ZodRecord';
+  return node != null && unwrapSchema(node).def.type === 'record';
 }
 
 /**
@@ -992,14 +1184,12 @@ export function isConfigEntryArrayItemPath(
  * side is not an object, so nothing is judged on a shape the walk cannot see whole.
  */
 function getIntersectionShape(node: SchemaNode, depth = 0): Record<string, SchemaNode> | undefined {
-  if (depth >= MAX_MERGE_DEPTH || !node._def.left || !node._def.right) {
+  if (depth >= MAX_MERGE_DEPTH || !node.def.left || !node.def.right) {
     return undefined;
   }
-  const [left, right] = [node._def.left, node._def.right].map((side) => {
+  const [left, right] = [node.def.left, node.def.right].map((side) => {
     const inner = unwrapSchema(side);
-    return inner._def.typeName === 'ZodIntersection'
-      ? getIntersectionShape(inner, depth + 1)
-      : inner.shape;
+    return inner.def.type === 'intersection' ? getIntersectionShape(inner, depth + 1) : inner.shape;
   });
   return left && right ? { ...left, ...right } : undefined;
 }
@@ -1007,15 +1197,11 @@ function getIntersectionShape(node: SchemaNode, depth = 0): Record<string, Schem
 /** Whether a schema accepts arbitrary keys at this level (a record, or a union with one). */
 function isRecordSchema(schema: SchemaNode): boolean {
   const node = unwrapSchema(schema);
-  const { typeName, options } = node._def;
-  if (typeName === 'ZodRecord') {
+  const { type, options } = node.def;
+  if (type === 'record') {
     return true;
   }
-  return (
-    (typeName === 'ZodUnion' || typeName === 'ZodDiscriminatedUnion') &&
-    options != null &&
-    [...options.values()].some(isRecordSchema)
-  );
+  return type === 'union' && options != null && [...options.values()].some(isRecordSchema);
 }
 
 type ShapeIssue = { code: 'union_dropped_key' | 'dotted_key'; path: IssuePath };
@@ -1068,34 +1254,30 @@ function findShapeIssues(
     return [];
   }
   const node = unwrapSchema(schema);
-  const { typeName } = node._def;
-  if (typeName === 'ZodObject' && node.shape && isPlainObject(value)) {
+  const { type } = node.def;
+  if (type === 'object' && node.shape && isPlainObject(value)) {
     return findObjectShapeIssues(node.shape, value, path, depth);
   }
-  if (typeName === 'ZodIntersection' && isPlainObject(value)) {
+  if (type === 'intersection' && isPlainObject(value)) {
     const shape = getIntersectionShape(node);
     return shape ? findObjectShapeIssues(shape, value, path, depth) : [];
   }
-  if (typeName === 'ZodArray' && node._def.type && Array.isArray(value)) {
-    const item = node._def.type;
+  if (type === 'array' && node.def.element && Array.isArray(value)) {
+    const item = node.def.element;
     return value.flatMap((entry, index) =>
       findShapeIssues(item, entry, [...path, index], depth + 1),
     );
   }
-  if (typeName === 'ZodRecord' && node._def.valueType && isPlainObject(value)) {
-    const entrySchema = node._def.valueType;
+  if (type === 'record' && node.def.valueType && isPlainObject(value)) {
+    const entrySchema = node.def.valueType;
     return Object.entries(value).flatMap(([key, entry]) =>
       findShapeIssues(entrySchema, entry, [...path, key], depth + 1),
     );
   }
-  if (
-    (typeName !== 'ZodUnion' && typeName !== 'ZodDiscriminatedUnion') ||
-    !node._def.options ||
-    !isPlainObject(value)
-  ) {
+  if (type !== 'union' || !node.def.options || !isPlainObject(value)) {
     return [];
   }
-  const options = [...node._def.options.values()];
+  const options = [...node.def.options.values()];
   const accepted = options.find((option) => option.safeParse(value).success);
   if (!accepted) {
     /** A strict option fails on the dotted key itself, and parsing reports it only as unrecognized. */
@@ -1146,6 +1328,15 @@ export function getConfigOverrideIssues(
   base: Partial<TCustomConfig> = {},
   derivation: ConfigDerivation = {},
 ): ConfigOverrideIssue[] {
+  return collectOverrideIssues(overrides, base, derivation);
+}
+
+function collectOverrideIssues(
+  overrides: unknown,
+  base: Partial<TCustomConfig>,
+  derivation: ConfigDerivation,
+  normalized?: AnyObject,
+): ConfigOverrideIssue[] {
   if (!isPlainObject(overrides)) {
     return [toIssue([], 'invalid_document')];
   }
@@ -1168,6 +1359,28 @@ export function getConfigOverrideIssues(
     const exact = schemaIssue != null && segments.length === issuePath.length;
     issues.push(toIssue(segments, code, exact ? getConfigIssueParams(schemaIssue) : undefined));
   };
+  const endpoints = overrides.endpoints;
+  if (isPlainObject(endpoints)) {
+    for (const key of Object.keys(endpoints)) {
+      if (isRetiredEndpoint(key)) {
+        report(['endpoints', key], 'retired_setting');
+      }
+    }
+    if (isPlainObject(endpoints.azureOpenAI)) {
+      for (const key of retiredAzureFields) {
+        if (hasOwn(endpoints.azureOpenAI, key)) {
+          report(['endpoints', 'azureOpenAI', key], 'retired_setting');
+        }
+      }
+    }
+  }
+  if (isPlainObject(overrides.fileConfig) && isPlainObject(overrides.fileConfig.endpoints)) {
+    for (const key of Object.keys(overrides.fileConfig.endpoints)) {
+      if (isRetiredEndpoint(key)) {
+        report(['fileConfig', 'endpoints', key], 'retired_setting');
+      }
+    }
+  }
   const shape = configSchema.shape;
   const validSections = new Set<string>();
   for (const section of Object.keys(overrides)) {
@@ -1178,18 +1391,28 @@ export function getConfigOverrideIssues(
       continue;
     }
     const schema = shape[section as keyof typeof shape] as unknown as SchemaNode;
-    const result = shape[section as keyof typeof shape].safeParse(merged[section]);
+    const result = shape[section as keyof typeof shape].safeParse(merged[section], {
+      reportInput: true,
+    });
     const shapeIssues = findShapeIssues(schema, merged[section], []);
-    const schemaIssues = result.success ? [] : expandUnionIssues(result.error.issues);
+    const schemaIssues = result.success ? [] : expandSchemaIssues(result.error.issues);
     if (result.success && shapeIssues.length === 0) {
       validSections.add(section);
+      if (normalized) {
+        normalized[section] = normalizedSection(
+          section,
+          overrides[section],
+          merged[section],
+          result.data,
+        );
+      }
     }
     for (const issue of shapeIssues) {
       report([section, ...issue.path], issue.code);
     }
     for (const issue of schemaIssues) {
       if (issue.code !== 'unrecognized_keys') {
-        report([section, ...issue.path], issue.code, issue);
+        report([section, ...toIssuePath(issue.path)], getConfigIssueCode(issue), issue);
       }
     }
   }
@@ -1467,8 +1690,8 @@ function stripInvalidOverrides(
 ): AnyObject {
   const principal = `${config.principalType}/${config.principalId}`;
   let stripped: unknown = combineStoredFoldedItems(config.overrides, principal, sink != null);
-  const getIssues = () =>
-    getConfigOverrideIssues(stripped, base, derivation).filter(
+  const getIssues = (normalized?: AnyObject) =>
+    collectOverrideIssues(stripped, base, derivation, normalized).filter(
       (issue) => !WRITE_ONLY_DERIVED_ISSUES.has(issue.code),
     );
   /**
@@ -1476,9 +1699,10 @@ function stripInvalidOverrides(
    * removals make progress. If they stop, only the sections that still fail are dropped.
    */
   for (let pass = 0; pass < MAX_STRIP_PASSES; pass++) {
-    const issues = getIssues();
+    const normalized: AnyObject = Object.create(null);
+    const issues = getIssues(normalized);
     if (issues.length === 0) {
-      return stripped as AnyObject;
+      return { ...(stripped as AnyObject), ...normalized };
     }
     if (issues.some((issue) => issue.segments.length === 0)) {
       if (sink) {
@@ -1508,8 +1732,9 @@ function stripInvalidOverrides(
       break;
     }
   }
+  const normalized: AnyObject = Object.create(null);
   const failing = new Map<string, string>();
-  for (const issue of getIssues()) {
+  for (const issue of getIssues(normalized)) {
     if (!failing.has(issue.segments[0])) {
       failing.set(issue.segments[0], issue.code);
     }
@@ -1525,7 +1750,9 @@ function stripInvalidOverrides(
     onStripped?.(toIssue([section], code));
   }
   return Object.fromEntries(
-    Object.entries(stripped as AnyObject).filter(([section]) => !failing.has(section)),
+    Object.entries({ ...(stripped as AnyObject), ...normalized }).filter(
+      ([section]) => !failing.has(section),
+    ),
   );
 }
 
@@ -1886,8 +2113,6 @@ function resolveLayerAzureGroups(params: {
     groupMap,
     modelGroupMap: resolved.modelGroupMap,
     modelNames: resolved.modelNames,
-    assistantModels: resolved.assistantModels,
-    assistantGroups: resolved.assistantGroups,
   };
   const next: AnyObject = { ...served };
   for (const field of AZURE_RESOLVED_GROUP_FIELDS) {
@@ -1906,17 +2131,8 @@ function resolveLayerAzureGroups(params: {
 }
 
 /**
- * `merged` with the Azure model lists narrowed to what its groups serve
- * (`narrowAzureServedModels`), and Azure assistants turned off when none of the models it serves
- * supports them (`lacksAzureAssistantModels`), a combination `azureConfigSetup` refuses in
- * librechat.yaml. A list an override writes directly, or one whose groups a later layer replaced
- * or tombstoned, could otherwise name a model no group serves, and groups without an assistant
- * model under an inherited `assistants: true` would leave the Azure Assistants client no model to
- * default to. Judged on the merged result, so a later layer whose groups serve assistants keeps
- * them on. An Azure endpoint the layers leave without the fields its groups resolve to (one a
- * layer recreates after a tombstone of it or of `endpoints`) serves no group
- * (`completeAzureResolution`), with or without `rederiveEndpoints`: nothing of what the removed
- * groups resolved to survives the tombstone.
+ * Serve only Azure models the merged groups still serve. An endpoint restored without groups
+ * after a tombstone serves none, rather than falling back to unusable environment defaults.
  */
 function withServedAzureModels<T extends AppConfig>(
   merged: T,
@@ -1935,25 +2151,19 @@ function withServedAzureModels<T extends AppConfig>(
     );
   }
   const { config: served, narrowed } = narrowAzureServedModels(complete);
-  if (narrowed.length > 0) {
+  if (narrowed) {
     logger.warn(
-      `[mergeConfigOverrides] Leaving out of ${narrowed.map((field) => `${AZURE_CONFIG_PATH}.${field}`).join(', ')} for ${principals} the Azure models and groups no merged group serves`,
+      `[mergeConfigOverrides] Leaving out of ${AZURE_CONFIG_PATH}.modelNames for ${principals} the Azure models no merged group serves`,
     );
   }
-  const assistantsOff = lacksAzureAssistantModels(served);
-  if (assistantsOff) {
-    logger.warn(
-      `[mergeConfigOverrides] Turning off ${AZURE_CONFIG_PATH}.assistants for ${principals}: none of the Azure models they serve supports assistants`,
-    );
-  }
-  if (completed.length === 0 && narrowed.length === 0 && !assistantsOff) {
+  if (completed.length === 0 && !narrowed) {
     return merged;
   }
   return {
     ...merged,
     endpoints: {
       ...endpoints,
-      [EModelEndpoint.azureOpenAI]: assistantsOff ? { ...served, assistants: false } : served,
+      [EModelEndpoint.azureOpenAI]: served,
     },
   };
 }
@@ -2058,8 +2268,6 @@ function withHiddenAzureGroups<T extends AnyObject>(
     groupMap,
     modelGroupMap: resolved.modelGroupMap,
     modelNames: resolved.modelNames,
-    assistantModels: resolved.assistantModels,
-    assistantGroups: resolved.assistantGroups,
   }) as T;
   return { merged: next, unresolved };
 }
@@ -2622,30 +2830,21 @@ function setResolved(tracker: FoldTracker, segments: readonly string[], value: u
       : (setPath(tracker.resolved, [...segments], value) as AnyObject);
 }
 
-/**
- * Replays on the YAML-shaped result what {@link withServedAzureModels} did to the served config:
- * an Azure model list a layer wrote directly, narrowed to what the merged groups serve, and
- * `assistants` turned off when none of them supports assistants.
- */
+/** Report which layer named Azure models that the merged groups no longer serve. */
 function replayAzureServed(tracker: FoldTracker, before: AppConfig, after: AppConfig): void {
-  const segments = AZURE_CONFIG_PATH.split('.');
+  const segments = [...AZURE_CONFIG_PATH.split('.'), 'modelNames'];
   const served = getPath(after, segments);
   const resolved = getPath(tracker.resolved, segments);
-  if (served === getPath(before, segments) || !isPlainObject(served) || !isPlainObject(resolved)) {
+  if (
+    served === getPath(before, segments) ||
+    resolved === undefined ||
+    isSameJson(resolved, served)
+  ) {
     return;
   }
-  for (const field of ['assistants', 'modelNames', 'assistantModels', 'assistantGroups']) {
-    if (!hasOwn(resolved, field) || isSameJson(resolved[field], served[field])) {
-      continue;
-    }
-    setResolved(tracker, [...segments, field], served[field]);
-    const writers =
-      field === 'assistants'
-        ? getWriters(tracker, segments)
-        : getWriters(tracker, [...segments, field]);
-    for (const track of writers) {
-      track.ignored.push(toLayerIgnored([...segments, field], 'azure_unserved'));
-    }
+  setResolved(tracker, segments, served);
+  for (const track of getWriters(tracker, segments)) {
+    track.ignored.push(toLayerIgnored(segments, 'azure_unserved'));
   }
 }
 
@@ -2793,12 +2992,11 @@ function mergeLayers(
  * Configs merge in precedence order (`compareConfigPrecedence`): Base first, then ascending
  * priority, then role < group < user, then document identity; the last layer wins. Each
  * config's `overrides` is deep-merged into the base config in that order. A stored web search
- * key is dropped when a layer other than its own decides the URL it is sent to, the Azure model
- * lists name only models the merged groups serve, and Azure assistants none of those supports
- * are turned off (`withServedAzureModels`). What AppService derives from the parts layers wrote
+ * key is dropped when a layer other than its own decides its destination. Azure lists retain
+ * only models the merged groups serve (`withServedAzureModels`). What AppService derives from the parts layers wrote
  * is derived again (`rederiveMergedConfig`): custom endpoint parameters (with
  * `expandCustomEndpoint`), the agents endpoint's memory capability, and with `rederiveEndpoints`
- * the Azure groups, Vertex AI and the Azure Assistants endpoint.
+ * the Azure groups and Vertex AI.
  */
 export function mergeConfigOverrides(
   baseConfig: AppConfig,
@@ -2836,7 +3034,7 @@ export function mergeConfigOverridesWithSource(
  * Not replayed, because they are AppService derivations librechat.yaml never holds: the fields
  * Azure `groups` resolve to (`groupMap`, `modelNames`, ...; `resolved` keeps the `groups`), what
  * `rederiveMergedConfig` derives again (expanded custom parameters, Vertex AI, the agents
- * capabilities, the Azure Assistants endpoint, and the model specs whose endpoint the layers
+ * capabilities and the model specs whose endpoint the layers
  * leave), and the `afterLayer` policy a caller adds (the admin API replays its secret rebinding
  * itself).
  */

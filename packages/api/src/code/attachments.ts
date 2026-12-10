@@ -114,6 +114,9 @@ export interface WorkspaceAttachmentDeps {
   timeoutMs?: number;
   /** Workspace requests in flight for the turn; defaults to three. */
   concurrency?: number;
+  /** Lists the attachments in upload order (`promptCache.stableContext`), not in the order
+   *  priming returned them, which follows each file's last use. */
+  uploadOrder?: boolean;
 }
 
 export interface WorkspaceAttachmentCandidate {
@@ -880,7 +883,9 @@ async function provisionQueued({
   turnSignal?: AbortSignal;
   deadline: AbortSignal;
 }): Promise<void> {
-  const provisioning = provisionFiles([AgentConstants.READ_FILE], agent.id, turnSignal).then(
+  /* Named as a code call because priming claims the handoff: refs that arrive in time seed
+   * the run's sessions, and a read_file batch would leave them queued for the next code call. */
+  const provisioning = provisionFiles([AgentConstants.EXECUTE_CODE], agent.id, turnSignal).then(
     (files) => files ?? [],
   );
   const onTime = await Promise.race([
@@ -1061,6 +1066,9 @@ async function primeAgentAttachments({
   }
   const routeKey = getCodeExecutionRouteKey(context);
   const candidates = [...primed, ...queued.map((item) => withProvisionedSource(item, routeKey))];
+  if (deps.uploadOrder) {
+    candidates.sort(compareCandidates);
+  }
   const outcomes = new Map<string, WorkspaceAttachmentOutcome>();
   const importable: WorkspaceAttachmentCandidate[] = [];
   for (const candidate of candidates) {

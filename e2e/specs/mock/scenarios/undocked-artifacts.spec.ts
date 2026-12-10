@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -8,6 +7,7 @@ import {
   sendMessage,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * The artifacts pane can leave the side panel for a window of its own. The pane
@@ -27,24 +27,12 @@ const UNDOCK = 'Open in new window';
 const DOCK = 'Dock back to panel';
 const HTML_ARTIFACT = 'E2E HTML Artifact';
 const UNDOCKED_PANE = '#undocked-artifacts-root #artifact-viewer';
-/**
- * The trigger row's accessible name carries its format badge and whether
- * opening it renders a preview, alongside the title and the action — so it is
- * matched on the title rather than spelled out here.
- */
-const artifactTrigger = (page: Page, title: string) =>
-  messagesView(page).getByRole('button', {
-    name: new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-  });
-
+/** The reply opens its artifact as it arrives; these cases start from a settled reply. */
 async function openHtmlArtifact(page: Page) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
-  /* Opened while the reply is still finalizing, the pane follows the stream
-   * onto the code tab; these cases start from a settled reply. */
   await sendMessageAndWaitForCompletion(page, 'E2E_HTML_ARTIFACT_REPLY', { timeout: 60000 });
 
-  await artifactTrigger(page, HTML_ARTIFACT).click();
   const panel = page.getByRole('region', { name: HTML_ARTIFACT });
   await expect(panel).toBeVisible();
   return panel;
@@ -58,6 +46,22 @@ async function undock(page: Page) {
   ]);
   await expect(popup.locator(UNDOCKED_PANE)).toBeVisible({ timeout: 20000 });
   return popup;
+}
+
+/**
+ * Docking closes the window from inside the press that asks for it, so the press can lose
+ * its reply to a page that is already gone. The window closing is the outcome that settles;
+ * a press that fails while the window is still open is a real failure.
+ */
+async function dockBack(popup: Page, press: () => Promise<void>) {
+  await Promise.all([
+    popup.waitForEvent('close'),
+    press().catch((error: Error) => {
+      if (!popup.isClosed()) {
+        throw error;
+      }
+    }),
+  ]);
 }
 
 /** The undock control is desktop-only: it is hidden below 868px. */
@@ -116,11 +120,11 @@ test.describe('undocked artifacts pane', () => {
     await openHtmlArtifact(page);
     const popup = await undock(page);
 
-    await popup.getByRole('button', { name: DOCK }).click();
+    await dockBack(popup, () => popup.getByRole('button', { name: DOCK }).click());
 
+    expect(popup.isClosed()).toBe(true);
     await expect(page.getByRole('region', { name: HTML_ARTIFACT })).toBeVisible({ timeout: 20000 });
     await expect(page.getByRole('button', { name: UNDOCK })).toBeVisible();
-    await expect.poll(() => popup.isClosed(), { timeout: 10000 }).toBe(true);
   });
 
   test('closing the window brings the pane home @scenario:closing-the-undocked-window-returns-the-pane', async ({
@@ -143,13 +147,9 @@ test.describe('undocked artifacts pane', () => {
     await openHtmlArtifact(page);
     const popup = await undock(page);
 
-    /* Keyboard path: the button pressed in the window disappears with it, so
-     * the press resolves against a page that is already gone. */
-    const dockButton = popup.getByRole('button', { name: DOCK });
-    await dockButton.focus();
-    const closed = popup.waitForEvent('close');
-    await popup.keyboard.press('Enter').catch(() => undefined);
-    await closed;
+    /* Keyboard path: the button pressed in the window disappears with it. */
+    await popup.getByRole('button', { name: DOCK }).focus();
+    await dockBack(popup, () => popup.keyboard.press('Enter'));
 
     const undockButton = page.getByRole('button', { name: UNDOCK });
     await expect(undockButton).toBeVisible({ timeout: 20000 });
@@ -181,7 +181,6 @@ test.describe('undocked artifacts pane', () => {
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
     await sendMessageAndWaitForCompletion(page, 'E2E_HTML_ARTIFACT_REPLY', { timeout: 60000 });
 
-    await artifactTrigger(page, HTML_ARTIFACT).click();
     const panel = page.getByRole('region', { name: HTML_ARTIFACT });
     await expect(panel).toBeVisible();
 
@@ -317,7 +316,7 @@ test.describe('undocked artifacts pane', () => {
       timeout: 30000,
     });
 
-    await popup.getByRole('button', { name: DOCK }).click();
+    await dockBack(popup, () => popup.getByRole('button', { name: DOCK }).click());
 
     const docked = page.getByRole('region', { name: HTML_ARTIFACT });
     await expect(docked).toBeVisible({ timeout: 20000 });
@@ -343,10 +342,9 @@ test.describe('artifacts sheet on a phone', () => {
     const response = await sendMessage(page, 'E2E_HTML_ARTIFACT_REPLY');
     expect(response.ok()).toBeTruthy();
 
-    await artifactTrigger(page, HTML_ARTIFACT).click();
-
+    /* The reply opens its artifact as it arrives, on a phone as a sheet. */
     const sheet = page.getByRole('dialog', { name: HTML_ARTIFACT });
-    await expect(sheet).toBeVisible();
+    await expect(sheet).toBeVisible({ timeout: 30000 });
     await expect(sheet.getByRole('button', { name: UNDOCK })).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Close' })).toBeVisible();
   });

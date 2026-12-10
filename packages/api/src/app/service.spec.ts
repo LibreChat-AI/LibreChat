@@ -1,4 +1,11 @@
-import { PrincipalType, getMaxSubagents, setMaxSubagents } from 'librechat-data-provider';
+import Keyv from 'keyv';
+import { createHash } from 'node:crypto';
+import {
+  FileSources,
+  PrincipalType,
+  getMaxSubagents,
+  setMaxSubagents,
+} from 'librechat-data-provider';
 import {
   logger,
   AppService,
@@ -12,6 +19,7 @@ import {
   createAppConfigService,
   createMessageBudgetReader,
   DEFAULT_OVERRIDE_CACHE_TTL,
+  BASE_OVERRIDE_SENTINEL,
   _resetOverrideStrictCache,
   getAppConfigOptionsFromUser,
 } from './service';
@@ -35,9 +43,8 @@ function createMockCache(namespace = 'app_config') {
   const store = new Map();
   return {
     get: jest.fn((key) => Promise.resolve(store.get(`${namespace}:${key}`))),
-    set: jest.fn((key, value) => {
+    set: jest.fn(async (key, value): Promise<boolean | void> => {
       store.set(`${namespace}:${key}`, value);
-      return Promise.resolve(undefined);
     }),
     delete: jest.fn((key) => {
       store.delete(`${namespace}:${key}`);
@@ -73,6 +80,27 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('reuses the base output policy object after loading a serialized principal config', async () => {
+      const outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
+      const deps = createDeps();
+      deps.loadBaseConfig.mockResolvedValue({ ...deps._baseConfig, config: { outputProtection } });
+      deps.getApplicableConfigs.mockResolvedValue([{ configs: { version: '1.3.5' } }]);
+      const cache = deps._cache;
+      cache.get.mockImplementation(async (key) => {
+        const value = cache._store.get(`app_config:${key}`);
+        return value == null ? value : JSON.parse(JSON.stringify(value));
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      const base = await getAppConfig({ baseOnly: true });
+      const read = () => getAppConfig({ userId: 'uid1', role: 'USER' });
+      const first = await read();
+      const cached = await read();
+      expect(base.config?.outputProtection).toBeDefined();
+      expect(first.config?.outputProtection).toBe(base.config.outputProtection);
+      expect(cached.config?.outputProtection).toBe(base.config.outputProtection);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
     it('loads base config on first call', async () => {
       const deps = createDeps();
       const { getAppConfig } = createAppConfigService(deps);
@@ -1102,6 +1130,88 @@ describe('createAppConfigService', () => {
       expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
     });
 
+    it('caches empty result using sentinel to avoid storing full config duplicates', async () => {
+      const deps = createDeps({ getApplicableConfigs: jest.fn().mockResolvedValue([]) });
+      const { getAppConfig } = createAppConfigService(deps);
+
+      await getAppConfig({ role: 'USER', userId: 'user-empty' });
+
+      const setCalls = deps._cache.set.mock.calls.filter(([key]: [string, unknown]) =>
+        key.includes('_OVERRIDE_'),
+      );
+      expect(setCalls).toHaveLength(1);
+      expect(setCalls[0][1]).toBe(BASE_OVERRIDE_SENTINEL);
+
+      const cached = await getAppConfig({ role: 'USER', userId: 'user-empty' });
+      expect(cached).toEqual(deps._baseConfig);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
+    describe.each([undefined, 'tenant-a'])('shared cache with tenantId=%s', (tenantId) => {
+      it.each(['missing', 'config', 'sentinel'] as const)(
+        'isolates sentinel writes from a base-v2 cache containing %s',
+        async (legacyEntry) => {
+          const store = new Map<string, string>();
+          const legacyCache = new Keyv({ store, namespace: 'app_config' });
+          const cache = new Keyv({ store, namespace: 'app_config' });
+          const deps = createDeps({ getCache: () => cache });
+          const service = createAppConfigService(deps);
+          const base = await service.getAppConfig({ baseOnly: true });
+          const scopeVersion = createHash('sha256')
+            .update(JSON.stringify([base, false, undefined]))
+            .digest('hex');
+          const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
+          const legacyKey = `_OVERRIDE_:${tenant}:USER:uid1:base-v2:${scopeVersion}`;
+          const options = { role: 'USER', userId: 'uid1', tenantId };
+          const legacyValue = legacyEntry === 'sentinel' ? BASE_OVERRIDE_SENTINEL : base;
+          if (legacyEntry !== 'missing') {
+            await legacyCache.set(legacyKey, legacyValue);
+          }
+
+          expect(await service.getAppConfig(options)).toEqual(base);
+          expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+          expect(await legacyCache.get(legacyKey)).toEqual(
+            legacyEntry === 'missing' ? undefined : legacyValue,
+          );
+          expect(
+            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v3:${scopeVersion}`),
+          ).toBe(BASE_OVERRIDE_SENTINEL);
+
+          // A legacy replica can populate its own key after the new replica writes.
+          await legacyCache.set(legacyKey, base);
+          const replicaDeps = createDeps({
+            getCache: () => new Keyv({ store, namespace: 'app_config' }),
+          });
+          const replica = createAppConfigService(replicaDeps);
+          expect(await replica.getAppConfig(options)).toEqual(base);
+          expect(await service.getAppConfig(options)).toEqual(base);
+          expect(replicaDeps.getApplicableConfigs).not.toHaveBeenCalled();
+          expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+          expect(await legacyCache.get(legacyKey)).toEqual(base);
+        },
+      );
+    });
+
+    it('caches merged config object when overrides exist', async () => {
+      const deps = createDeps({
+        getApplicableConfigs: jest
+          .fn()
+          .mockResolvedValue([
+            { priority: 10, overrides: { interface: { modelSelect: false } }, isActive: true },
+          ]),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+
+      await getAppConfig({ role: 'ADMIN', userId: 'admin-override' });
+
+      const setCalls = deps._cache.set.mock.calls.filter(([key]: [string, unknown]) =>
+        key.includes('_OVERRIDE_'),
+      );
+      expect(setCalls).toHaveLength(1);
+      expect(setCalls[0][1]).not.toBe(BASE_OVERRIDE_SENTINEL);
+      expect(typeof setCalls[0][1]).toBe('object');
+    });
+
     it('merges DB configs when found', async () => {
       const deps = createDeps({
         getApplicableConfigs: jest
@@ -1175,6 +1285,72 @@ describe('createAppConfigService', () => {
       expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
     });
 
+    describe.each([false, true])('optional override cache with failClosed=%s', (failClosed) => {
+      it.each(['read', 'write', 'cleanup'])(
+        'serves current restrictions when cache %s fails',
+        async (stage) => {
+          const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+          const deps = createDeps({
+            getApplicableConfigs: jest
+              .fn()
+              .mockResolvedValue([
+                { isActive: true, priority: 10, overrides: { interface: { modelSelect: false } } },
+              ]),
+          });
+          const service = createAppConfigService(deps);
+          await service.getAppConfig({ baseOnly: true });
+          const failure = new Error('cache failure with private content');
+          if (stage === 'read') {
+            deps._cache.get.mockRejectedValueOnce(failure);
+          } else if (stage === 'write') {
+            deps._cache.set.mockRejectedValueOnce(failure);
+          } else {
+            deps._cache.set.mockImplementationOnce(async () => {
+              await service.clearAppConfigCache();
+            });
+            deps._cache.delete.mockImplementation(async (key) => {
+              if (key.startsWith('_OVERRIDE_')) throw failure;
+              return deps._cache._store.delete(`app_config:${key}`);
+            });
+          }
+
+          const resolved = await service.getAppConfig({ role: 'USER', failClosed });
+
+          expect(resolved.interfaceConfig?.modelSelect).toBe(false);
+          expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+          if (stage === 'read') expect(deps._cache.set).toHaveBeenCalledTimes(1);
+          expect(warn).toHaveBeenCalled();
+          expect(JSON.stringify(warn.mock.calls)).not.toContain('private content');
+        },
+      );
+    });
+
+    it('separates shared merges when identical YAML derives different runtime settings', async () => {
+      const cache = createMockCache();
+      const firstDeps = createDeps({
+        getCache: () => cache,
+        loadBaseConfig: jest.fn().mockResolvedValue({
+          config: {},
+          interfaceConfig: { modelSelect: false },
+        }),
+      });
+      const secondDeps = createDeps({
+        getCache: () => cache,
+        loadBaseConfig: jest.fn().mockResolvedValue({
+          config: {},
+          interfaceConfig: { modelSelect: true },
+        }),
+      });
+      const first = createAppConfigService(firstDeps);
+      const second = createAppConfigService(secondDeps);
+
+      expect((await first.getAppConfig({ role: 'USER' })).interfaceConfig?.modelSelect).toBe(false);
+      expect((await second.getAppConfig({ role: 'USER' })).interfaceConfig?.modelSelect).toBe(true);
+      expect((await first.getAppConfig({ role: 'USER' })).interfaceConfig?.modelSelect).toBe(false);
+      expect(secondDeps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+      expect([...cache._store.keys()].filter((key) => key.includes('_OVERRIDE_'))).toHaveLength(2);
+    });
+
     it('uses separate cache keys per userId (no cross-user contamination)', async () => {
       const deps = createDeps({
         getApplicableConfigs: jest
@@ -1204,7 +1380,7 @@ describe('createAppConfigService', () => {
       const cachedKeys = [...deps._cache._store.keys()];
       const overrideKey = cachedKeys.find((k) => k.includes('_OVERRIDE_:'));
       expect(overrideKey).toMatch(
-        /^app_config:_OVERRIDE_:__default__:global:uid1:tenant-v1:[a-f0-9]{64}$/,
+        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v3:[a-f0-9]{64}$/,
       );
     });
 
@@ -1373,7 +1549,7 @@ describe('createAppConfigService', () => {
           k.includes('_OVERRIDE_:'),
         );
         expect(overrideKey).toMatch(
-          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:tenant-v1:[a-f0-9]{64}$/,
+          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v3:[a-f0-9]{64}$/,
         );
         expect(overrideKey).not.toContain('__default__');
       });
@@ -1578,7 +1754,7 @@ describe('createAppConfigService', () => {
       expect([...deps._cache._store.keys()]).toEqual(
         expect.arrayContaining([
           expect.stringMatching(
-            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:tenant-v1:[a-f0-9]{64}$/,
+            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v3:[a-f0-9]{64}$/,
           ),
         ]),
       );
@@ -1793,7 +1969,6 @@ describe('createAppConfigService', () => {
         {
           code: 'invalid_type',
           expected: 'string',
-          received: 'number',
           path: ['interface', 'customWelcome'],
           message: 'Expected string, received number',
         },
@@ -1870,6 +2045,80 @@ describe('createAppConfigService', () => {
 
       expect(result).toEqual({ ok: false, error: { code: 'LOAD_FAILED' } });
       expect(await getAppConfig({ baseOnly: true })).toBe(initial);
+    });
+
+    describe.each([false, true])('restoration after a clear=%s', (clear) => {
+      it.each(['tool rejection', 'tool refusal', 'base rejection', 'base refusal'])(
+        'repairs a %s on the next ordinary read',
+        async (stage) => {
+          jest.spyOn(logger, 'error').mockReturnValue(logger);
+          const good: AppConfig = {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            availableTools: {
+              good: {
+                type: 'function',
+                function: { name: 'good', description: 'good', parameters: { type: 'object' } },
+              },
+            },
+          };
+          const rejected: AppConfig = {
+            ...good,
+            availableTools: {
+              rejected: {
+                type: 'function',
+                function: {
+                  name: 'rejected',
+                  description: 'rejected',
+                  parameters: { type: 'object' },
+                },
+              },
+            },
+          };
+          let tools = good.availableTools;
+          let refuseTools = false;
+          const deps = createDeps({
+            loadBaseConfig: jest.fn().mockResolvedValue(good),
+            setCachedTools: jest.fn(async (next: AppConfig['availableTools']) => {
+              if (next === good.availableTools && refuseTools) {
+                refuseTools = false;
+                if (stage.endsWith('rejection')) throw new Error('tool restore unavailable');
+                return false;
+              }
+              tools = next;
+              return true;
+            }),
+          });
+          const service = createAppConfigService(deps);
+          await service.getAppConfig({ baseOnly: true });
+          if (clear) await service.clearAppConfigCache();
+          refuseTools = stage.startsWith('tool');
+          deps.loadBaseConfig.mockResolvedValueOnce(rejected).mockRejectedValue(invalidFile());
+          let writes = 0;
+          deps._cache.set.mockImplementation(async (key, value) => {
+            writes++;
+            if (writes === 1) throw new Error('new base unavailable');
+            if (writes === 2 && stage.startsWith('base')) {
+              if (stage.endsWith('rejection')) throw new Error('base restore unavailable');
+              return false;
+            }
+            deps._cache._store.set(`app_config:${key}`, value);
+          });
+
+          await expect(service.reloadBaseConfig()).resolves.toMatchObject({ ok: false });
+          if (stage.startsWith('tool')) expect(tools).toBe(rejected.availableTools);
+          const loads = deps.loadBaseConfig.mock.calls.length;
+
+          expect(await service.getAppConfig({ baseOnly: true })).toBe(good);
+          expect(deps.loadBaseConfig).toHaveBeenCalledTimes(loads + 1);
+          expect(tools).toBe(good.availableTools);
+          expect(deps._cache._store.get('app_config:_BASE_')).toBe(good);
+
+          expect(await service.getAppConfig({ baseOnly: true })).toBe(good);
+          expect(deps.loadBaseConfig).toHaveBeenCalledTimes(loads + 1);
+        },
+      );
     });
 
     it('resolves with the failure instead of rejecting when there is no last good config', async () => {
@@ -2502,7 +2751,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const AZURE = 'endpoints.azureOpenAI';
     const GROUPS = `${AZURE}.groups`;
-    const ASSISTANTS = `${AZURE}.assistants`;
     const ANTHROPIC = 'endpoints.anthropic';
     const VERTEX = `${ANTHROPIC}.vertex`;
     const MODELS = `${ANTHROPIC}.models`;
@@ -2514,7 +2762,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
       instanceName: 'east',
       version: '2024-10-21',
       deploymentName: 'gpt-4o',
-      assistants: true,
       models: { 'gpt-4o': true },
     };
     const west = {
@@ -2555,7 +2802,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     };
     const YAML: Yaml = {
       endpoints: {
-        azureOpenAI: { assistants: true, groups: [east] },
+        azureOpenAI: { groups: [east] },
         anthropic: { models: ['claude-direct'], vertex: yamlVertex },
         custom: [gateway],
       },
@@ -2577,7 +2824,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     const azure: Probe = ({ endpoints }) => {
       const served = endpoints?.azureOpenAI;
       return {
-        azureAssistants: endpoints?.azureAssistants != null,
         azure: served && {
           groups:
             served.groupMap &&
@@ -2589,21 +2835,14 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             ),
           modelGroupMap: served.modelGroupMap,
           models: served.modelNames,
-          assistantModels: served.assistantModels,
-          assistantGroups: served.assistantGroups,
-          assistants: Boolean(served.assistants),
         },
       };
     };
     const NO_GROUP = {
-      azureAssistants: false,
       azure: {
         groups: {},
         modelGroupMap: {},
         models: [],
-        assistantModels: [],
-        assistantGroups: [],
-        assistants: false,
       },
     };
     const anthropic: Probe = ({ endpoints }) => {
@@ -2677,7 +2916,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const matrix: Array<[string, Probe, Cell[]]> = [
       [
-        'Azure groups and assistants (the groupMap, model lists and the Azure Assistants endpoint)',
+        'Azure groups and model lists',
         azure,
         [
           {
@@ -2741,11 +2980,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             expected: NO_GROUP,
           },
           {
-            change: 'recreated with assistants on after a tombstone of the endpoint',
-            layers: [base({}, [AZURE]), role(write(ASSISTANTS, true))],
-            expected: NO_GROUP,
-          },
-          {
             change: 'recreated with groups after a tombstone of the endpoint',
             layers: [base({}, [AZURE]), role(write(GROUPS, [west]))],
             as: at(YAML, AZURE, { groups: [west] }),
@@ -2761,26 +2995,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: at(YAML, AZURE, { groups: [west] }),
           },
           {
-            change: 'assistants turned off',
-            layers: [role(write(ASSISTANTS, false))],
-            as: at(YAML, ASSISTANTS, false),
-          },
-          {
-            change: 'assistants tombstoned',
-            layers: [role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base turns off, tombstoned by a profile',
-            layers: [base(write(ASSISTANTS, false)), role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base tombstones, turned on by a profile',
-            layers: [base({}, [ASSISTANTS]), role(write(ASSISTANTS, true))],
-            as: YAML,
-          },
-          {
             change: 'switch off: a profile sets groups (inert)',
             layers: [role(write(GROUPS, [west]))],
             rederiveEndpoints: false,
@@ -2793,16 +3007,16 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: YAML,
           },
           {
-            change: 'switch off: tombstone of the endpoint (Azure Assistants not derived)',
+            change: 'switch off: tombstone of the endpoint',
             layers: [role({}, [AZURE])],
             rederiveEndpoints: false,
-            expected: { azure: undefined, azureAssistants: true },
+            expected: { azure: undefined },
           },
           {
             change: 'switch off: recreated by a profile after Base tombstones the endpoint',
             layers: [base({}, [AZURE]), role(write(`${AZURE}.titleModel`, 'gpt-4o'))],
             rederiveEndpoints: false,
-            expected: { ...NO_GROUP, azureAssistants: true },
+            expected: NO_GROUP,
           },
         ],
       ],

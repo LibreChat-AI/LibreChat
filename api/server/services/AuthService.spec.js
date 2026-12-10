@@ -13,6 +13,7 @@ jest.mock(
 jest.mock(
   'librechat-data-provider',
   () => ({
+    ...jest.requireActual('librechat-data-provider'),
     ErrorTypes: {},
     SystemRoles: { USER: 'USER', ADMIN: 'ADMIN' },
     errorsToString: jest.fn(),
@@ -29,6 +30,10 @@ jest.mock(
       /** Real bcrypt on the test thread; the worker pool has its own spec in packages/api. */
       hashSecret: jest.fn((plain) => require('bcryptjs').hash(plain, 4)),
       compareSecret: jest.fn((plain, hash) => require('bcryptjs').compare(plain, hash)),
+      getOpenIDBearerAudiences: jest.requireActual('@librechat/api').getOpenIDBearerAudiences,
+      getOpenIDAppAccessToken: jest.requireActual('@librechat/api').getOpenIDAppAccessToken,
+      createLogoutUser: jest.requireActual('@librechat/api').createLogoutUser,
+      createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
@@ -71,7 +76,14 @@ jest.mock(
       resolvePreAuthAppConfig: jest.fn((getAppConfig) =>
         getAppConfig({ skipRuntimeAugmentation: true, failClosed: true }),
       ),
-      commitPasswordReset: jest.fn(),
+      ...jest.requireActual('../../../packages/api/src/auth/resetRequest'),
+      resetPasswordWithToken: jest.fn(),
+      /** The notice policy is covered by passwordReset.spec.ts; this double keeps the wiring. */
+      sendPasswordResetNotice: jest.fn(async (user, deps) => {
+        if (deps.isEmailConfigured()) {
+          await deps.sendEmail({ email: user.email, template: 'passwordReset.handlebars' });
+        }
+      }),
       createOpenIDSessionIdentity: jest.fn(
         ({ user, userId, openidSubject, tenantId, openidIssuer }) => {
           const normalize = (value) => {
@@ -113,7 +125,8 @@ jest.mock('~/models', () => ({
   findToken: jest.fn(),
   createUser: jest.fn(),
   updateUser: jest.fn(),
-  countUsers: jest.fn(),
+  countUsersForBootstrap: jest.fn(),
+  withUserBootstrapLock: jest.fn((operation) => operation(jest.fn().mockResolvedValue(undefined))),
   getUserById: jest.fn(),
   findSession: jest.fn(),
   createToken: jest.fn(),
@@ -162,7 +175,8 @@ let findToken;
 let createUser;
 let updateUser;
 let deleteUserById;
-let countUsers;
+let countUsersForBootstrap;
+let withUserBootstrapLock;
 let getUserById;
 let generateToken;
 let generateRefreshToken;
@@ -183,7 +197,7 @@ let resendVerificationEmail;
 let setAuthTokens;
 let setCloudFrontAuthCookies;
 let verifyEmail;
-let commitPasswordReset;
+let resetPasswordWithToken;
 
 jest.isolateModules(() => {
   ({
@@ -191,7 +205,7 @@ jest.isolateModules(() => {
     isEmailDomainAllowed,
     resolveAppConfigForUser,
     resolvePreAuthAppConfig,
-    commitPasswordReset,
+    resetPasswordWithToken,
     setRefreshTokenCookie,
     setOpenIDMarkerCookies,
     setLocalSessionCookies,
@@ -209,7 +223,8 @@ jest.isolateModules(() => {
     createUser,
     updateUser,
     deleteUserById,
-    countUsers,
+    countUsersForBootstrap,
+    withUserBootstrapLock,
     getUserById,
     generateToken,
     generateRefreshToken,
@@ -335,6 +350,56 @@ describe('setOpenIDAuthTokens', () => {
       const result = setOpenIDAuthTokens(tokenset, req, res, 'user-123');
       expect(result).toBe('id-token-jwt-signed-by-idp');
       expect(result).not.toBe('opaque-graph-api-token');
+    });
+
+    describe('with configured bearer audiences', () => {
+      const originalClientId = process.env.OPENID_CLIENT_ID;
+      const originalAudience = process.env.OPENID_AUDIENCE;
+      const signAccessToken = (aud) =>
+        jwt.sign({ aud, exp: Math.floor(Date.now() / 1000) + 600 }, 'idp-secret');
+
+      beforeEach(() => {
+        process.env.OPENID_CLIENT_ID = 'app-client-id';
+        process.env.OPENID_AUDIENCE = 'api://app-resource';
+      });
+
+      afterEach(() => {
+        for (const [key, value] of [
+          ['OPENID_CLIENT_ID', originalClientId],
+          ['OPENID_AUDIENCE', originalAudience],
+        ]) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+      });
+
+      it('does not return a JWT access token minted for another resource', () => {
+        const tokenset = {
+          access_token: signAccessToken('00000003-0000-0000-c000-000000000000'),
+          refresh_token: 'the-refresh-token',
+        };
+
+        const result = setOpenIDAuthTokens(tokenset, mockRequest(), mockResponse(), 'user-123');
+        expect(result).toBeUndefined();
+      });
+
+      it('returns a JWT access token minted for a configured audience', () => {
+        const accessToken = signAccessToken('api://app-resource');
+        const tokenset = { access_token: accessToken, refresh_token: 'the-refresh-token' };
+
+        const result = setOpenIDAuthTokens(tokenset, mockRequest(), mockResponse(), 'user-123');
+        expect(result).toBe(accessToken);
+      });
+
+      it('keeps returning an opaque access token', () => {
+        const tokenset = { access_token: 'opaque-access-token', refresh_token: 'refresh' };
+
+        const result = setOpenIDAuthTokens(tokenset, mockRequest(), mockResponse(), 'user-123');
+        expect(result).toBe('opaque-access-token');
+      });
     });
   });
 
@@ -729,7 +794,7 @@ describe('registerUser', () => {
       registration: { allowedDomains: [] },
     });
     findUser.mockResolvedValue(null);
-    countUsers.mockResolvedValue(1);
+    countUsersForBootstrap.mockResolvedValue(1);
     createUser.mockResolvedValue({ _id: 'new-user-id' });
     updateUser.mockResolvedValue({ _id: 'new-user-id' });
   });
@@ -949,6 +1014,8 @@ describe('verifyEmail public response handling', () => {
 describe('requestPasswordReset', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    checkEmailConfig.mockReturnValue(true);
+    sendEmail.mockReset().mockResolvedValue(undefined);
     isEmailDomainAllowed.mockReturnValue(true);
     getAppConfig.mockResolvedValue({
       registration: { allowedDomains: ['example.com'] },
@@ -957,6 +1024,35 @@ describe('requestPasswordReset', () => {
       registration: { allowedDomains: ['example.com'] },
     });
   });
+
+  it.each([false, true])(
+    'never returns recovery credentials (email enabled: %s)',
+    async (enabled) => {
+      checkEmailConfig.mockReturnValue(enabled);
+      findUser.mockResolvedValue({ _id: 'user-reset', email: 'user@example.com' });
+
+      const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      findUser.mockResolvedValue(null);
+      const unknown = await requestPasswordReset({ body: { email: 'nobody@example.com' } });
+
+      expect(known).toEqual({
+        message: 'If an account with that email exists, a password reset link has been sent to it.',
+      });
+      expect(unknown).toEqual(known);
+      expect(known).not.toHaveProperty('link');
+      expect(known).not.toHaveProperty('token');
+      if (enabled) {
+        const { link } = sendEmail.mock.calls[0][0].payload;
+        expect(link).toContain('/reset-password?token=');
+        expect(createToken).toHaveBeenCalledTimes(1);
+        expect(loggedText()).not.toContain(link);
+      } else {
+        expect(deleteTokens).not.toHaveBeenCalled();
+        expect(createToken).not.toHaveBeenCalled();
+        expect(sendEmail).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('should fast-fail with the pre-auth config before DB lookup for blocked domains', async () => {
     isEmailDomainAllowed.mockReturnValue(false);
@@ -1104,9 +1200,14 @@ describe('resetPassword', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     checkEmailConfig.mockReturnValue(false);
-    commitPasswordReset.mockImplementation(async (deps, { userId }) => {
+    resetPasswordWithToken.mockImplementation(async (deps, { userId }) => {
       const resetToken = await deps.findResetToken(userId);
-      return resetToken ? { ok: true, user: resolvedUser, resetToken } : { ok: false };
+      if (!resetToken) {
+        return { ok: false };
+      }
+      await deps.consumeResetToken(resetToken);
+      await deps.sendResetNotice(resolvedUser);
+      return { ok: true, tokenConsumed: true };
     });
   });
 
@@ -1115,7 +1216,7 @@ describe('resetPassword', () => {
 
     const result = await resetPassword('user-reset', 'reset-token', 'new-password');
 
-    expect(result).toBeInstanceOf(Error);
+    expect(result).toEqual({ ok: false });
     expect(findToken).toHaveBeenNthCalledWith(
       1,
       { userId: 'user-reset', type: 'password_reset' },
@@ -1138,8 +1239,10 @@ describe('resetPassword', () => {
 
     await resetPassword('user-reset', 'reset-token', 'new-password');
 
-    expect(commitPasswordReset).toHaveBeenCalledWith(
+    expect(resetPasswordWithToken).toHaveBeenCalledWith(
       expect.objectContaining({
+        consumeResetToken: expect.any(Function),
+        sendResetNotice: expect.any(Function),
         findResetToken: expect.any(Function),
         getUserById: expect.any(Function),
         updateUser: expect.any(Function),
@@ -1161,7 +1264,7 @@ describe('resetPassword', () => {
 
     const result = await resetPassword('user-reset', 'reset-token', 'new-password');
 
-    expect(result).toEqual({ message: 'Password reset was successful' });
+    expect(result).toEqual({ ok: true, tokenConsumed: true });
     expect(deleteTokens).toHaveBeenCalledWith({ token: 'reset-hash', type: 'password_reset' });
   });
 
@@ -1174,7 +1277,7 @@ describe('resetPassword', () => {
 
     const result = await resetPassword('user-reset', 'legacy-reset-token', 'new-password');
 
-    expect(result).toEqual({ message: 'Password reset was successful' });
+    expect(result).toEqual({ ok: true, tokenConsumed: true });
     expect(deleteTokens).toHaveBeenCalledWith({
       token: 'legacy-hash',
       email: null,
@@ -1188,7 +1291,7 @@ describe('resetPassword', () => {
 
     const result = await resetPassword('user-reset', 'reset-token', 'new-password');
 
-    expect(result).toBeInstanceOf(Error);
+    expect(result).toEqual({ ok: false });
     expect(sendEmail).not.toHaveBeenCalled();
     expect(deleteTokens).not.toHaveBeenCalled();
   });
@@ -1830,7 +1933,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
       balance: undefined,
     });
     findUser.mockResolvedValue(null);
-    countUsers.mockResolvedValue(0);
+    countUsersForBootstrap.mockResolvedValue(0);
   });
 
   it('should resolve the pre-auth config so admin-panel overrides on the __base__ principal apply', async () => {
@@ -1864,7 +1967,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
 
     await registerUser(validUser);
 
-    expect(countUsers).not.toHaveBeenCalled();
+    expect(countUsersForBootstrap).not.toHaveBeenCalled();
     expect(createUser).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'USER' }),
       undefined,
@@ -1879,13 +1982,24 @@ describe('registerUser - allowedDomains admin-panel override', () => {
 
     await registerUser(validUser);
 
-    expect(countUsers).toHaveBeenCalledTimes(1);
+    expect(countUsersForBootstrap).toHaveBeenCalledTimes(2);
     expect(createUser).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'ADMIN' }),
       undefined,
       expect.any(Boolean),
       true,
     );
+  });
+
+  it('passes deployment bootstrap wait limits to the shared lease', async () => {
+    const bootstrap = { waitMs: 20_000, indexBuildWaitMs: 10_000 };
+    getAppConfig.mockResolvedValue({ registration: { bootstrap } });
+    createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
+
+    const result = await registerUser(validUser);
+
+    expect(result.status).toBe(200);
+    expect(withUserBootstrapLock).toHaveBeenCalledWith(expect.any(Function), bootstrap);
   });
 
   describe('the config of the role the account is created with', () => {
@@ -1898,7 +2012,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     };
 
     beforeEach(() => {
-      countUsers.mockResolvedValue(1);
+      countUsersForBootstrap.mockResolvedValue(1);
       resolveAppConfigForUser.mockImplementation(
         async (_getAppConfig, { role }) => roleConfigs[role],
       );
@@ -1930,7 +2044,7 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     });
 
     it("creates the deployment's first account under the ADMIN role's config", async () => {
-      countUsers.mockResolvedValue(0);
+      countUsersForBootstrap.mockResolvedValue(0);
       createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
 
       const result = await registerUser(validUser);

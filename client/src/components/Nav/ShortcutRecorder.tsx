@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { RefObject } from 'react';
-import type { ShortcutBinding } from '~/utils/shortcuts';
 import {
   bindingDisplayKeys,
   bindingHash,
@@ -9,7 +7,9 @@ import {
   isModifierKey,
   isValidBinding,
   normalizeKey,
-} from '~/utils/shortcuts';
+} from '@librechat/chat';
+import type { ShortcutBinding } from '@librechat/chat';
+import type { RefObject } from 'react';
 import { isMac } from '~/hooks/useKeyboardShortcuts';
 import ShortcutKeyCombo from './ShortcutKeyCombo';
 import { useLocalize } from '~/hooks';
@@ -169,7 +169,7 @@ export function RecorderPill({
   if (hasConflict) {
     stateBorder = 'border-status-warning-border';
   } else if (showInvalid) {
-    stateBorder = 'animate-shortcut-shake border-border-destructive';
+    stateBorder = 'motion-safe:animate-shortcut-shake border-border-destructive';
   }
   return (
     <div
@@ -177,12 +177,13 @@ export function RecorderPill({
       role="textbox"
       tabIndex={0}
       aria-label={ariaLabel}
+      aria-invalid={showInvalid || undefined}
       aria-describedby={`${ownerId}-recorder-hint`}
       data-testid={`shortcut-recorder-${ownerId}`}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
       className={cn(
-        'bg-surface-primary flex h-[1.875rem] items-center gap-1.5 rounded-md border px-2 outline-hidden transition-colors',
+        'bg-surface-primary flex h-[1.875rem] items-center gap-1.5 rounded-md border px-2 outline-hidden transition-colors motion-reduce:transition-none',
         'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary-alt focus-visible:ring-2 focus-visible:ring-offset-1',
         stateBorder,
       )}
@@ -245,6 +246,7 @@ export function RecorderInfo({
   return (
     <div id={`${ownerId}-recorder-hint`} className="flex items-center justify-end gap-2 ps-1">
       <span
+        role={showInvalid ? 'alert' : undefined}
         className={cn(
           'text-[11.5px]',
           showInvalid ? 'text-text-destructive' : 'text-text-secondary',

@@ -1,0 +1,289 @@
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
+import { PromptsHostContext } from '../../host';
+import PromptPage from '../Page';
+
+const mockUpdateGroup = jest.fn();
+const mockAddPrompt = jest.fn();
+const mockMakeProduction = jest.fn();
+let mockGroup: TPromptGroup | undefined;
+let mockCanEdit = true;
+let mockAlwaysMakeProd = false;
+let mockPrompts: TPrompt[] = [];
+
+const group = {
+  _id: 'g1',
+  name: 'Standup',
+  author: 'u1',
+  authorName: 'Dev',
+  source: 'native',
+  category: 'general',
+  oneliner: 'Daily summary',
+  command: 'standup',
+  productionId: 'p2',
+  productionPrompt: { prompt: 'Summarize {{topic}}' },
+} as TPromptGroup;
+
+const version = (id: string, prompt: string, createdAt: string) =>
+  ({ _id: id, groupId: 'g1', prompt, type: 'text', createdAt }) as TPrompt;
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useMediaQuery: () => true,
+  useToastContext: () => ({ showToast: jest.fn() }),
+}));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    values ? `${key}:${Object.values(values).join(',')}` : key,
+  useHasAccess: () => true,
+  useClockFormat: () => false,
+  useCategories: () => ({ categories: [{ label: 'General', value: 'general' }] }),
+  usePromptContent: () => ({
+    text: group.productionPrompt?.prompt ?? '',
+    isLoading: false,
+    error: undefined,
+    refetch: jest.fn(),
+  }),
+}));
+jest.mock('~/hooks/Prompts/usePromptGroupPermissions', () => ({
+  __esModule: true,
+  default: () => ({
+    isLoading: false,
+    isExternal: false,
+    canView: true,
+    canEdit: mockCanEdit,
+    canDelete: mockCanEdit,
+  }),
+}));
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
+jest.mock('~/data-provider', () => ({
+  useGetPromptGroup: () => ({
+    data: mockGroup,
+    isLoading: false,
+    isError: mockGroup == null,
+    refetch: jest.fn(),
+  }),
+  useGetPrompts: () => ({ data: mockPrompts, isLoading: false }),
+  useUpdatePromptGroup: () => ({ mutateAsync: mockUpdateGroup }),
+  useAddPromptToGroup: () => ({ mutateAsync: mockAddPrompt }),
+  useMakePromptProduction: (options?: unknown) => ({
+    mutateAsync: mockMakeProduction,
+    mutate: mockMakeProduction,
+    isLoading: false,
+    options,
+  }),
+}));
+jest.mock('../Settings', () => ({
+  __esModule: true,
+  default: ({ action }: { action?: React.ReactNode }) => <div data-testid="settings">{action}</div>,
+}));
+jest.mock('../Menu', () => ({ __esModule: true, default: () => <div data-testid="menu" /> }));
+jest.mock('../Preview', () => ({ __esModule: true, default: () => null }));
+jest.mock('~/components/Prompts/editor/VariablesDropdown', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+jest.mock('~/components/Prompts/display/PromptVariables', () => ({
+  __esModule: true,
+  default: ({ promptText }: { promptText: string }) => (
+    <div data-testid="variables">{promptText}</div>
+  ),
+}));
+
+function mount(onLeave = jest.fn()) {
+  render(
+    <MemoryRouter>
+      <PromptsHostContext.Provider value={{ alwaysMakeProd: mockAlwaysMakeProd }}>
+        <PromptPage promptId="g1" onLeave={onLeave} onOpen={jest.fn()} />
+      </PromptsHostContext.Provider>
+    </MemoryRouter>,
+  );
+  return onLeave;
+}
+
+describe('PromptPage', () => {
+  beforeEach(() => {
+    mockUpdateGroup.mockReset().mockResolvedValue({});
+    mockAddPrompt
+      .mockReset()
+      .mockResolvedValue({ prompt: { _id: 'p3', prompt: 'new text', groupId: 'g1' } });
+    mockMakeProduction.mockReset().mockResolvedValue({});
+    mockGroup = group;
+    mockCanEdit = true;
+    mockAlwaysMakeProd = false;
+    mockPrompts = [
+      version('p2', 'Summarize {{topic}}', '2026-11-02T00:00:00.000Z'),
+      version('p1', 'Older text', '2026-11-01T00:00:00.000Z'),
+    ];
+  });
+
+  it('is one editable form with Save off until something changes', () => {
+    mount();
+    expect(screen.getByLabelText(/com_ui_name/)).toHaveValue('Standup');
+    expect(screen.getByLabelText(/com_ui_description/)).toHaveValue('Daily summary');
+    expect(screen.getByLabelText(/^com_ui_prompt_text\*?$/)).toHaveValue('Summarize {{topic}}');
+    expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeDisabled();
+    expect(screen.getByTestId('variables')).toHaveTextContent('Summarize {{topic}}');
+    expect(screen.getByTestId('settings')).toBeInTheDocument();
+  });
+
+  it('puts the version history in its own pane and toggles inert/history state', async () => {
+    localStorage.removeItem('promptHistoryOpen');
+    mount();
+    const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
+    expect(within(pane).getAllByRole('button', { name: /^com_ui_version_var/ })).toHaveLength(2);
+    expect(within(pane).getByText('com_ui_live')).toBeInTheDocument();
+    expect(pane).not.toHaveAttribute('inert');
+
+    const root = pane.closest('[data-prompt-page]');
+    expect(root).toHaveAttribute('data-history', 'beside');
+    expect(root).toHaveAttribute('data-history-state', 'open');
+
+    const hideButton = screen.getByRole('button', {
+      name: 'com_ui_prompt_version_history_hide',
+    });
+    expect(hideButton).toHaveAttribute('aria-expanded', 'true');
+
+    await userEvent.click(hideButton);
+    expect(root).toHaveAttribute('data-history-state', 'closed');
+    expect(pane).toHaveAttribute('inert');
+
+    const showButton = screen.getByRole('button', {
+      name: 'com_ui_prompt_version_history_show',
+    });
+    expect(showButton).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(showButton);
+    expect(root).toHaveAttribute('data-history-state', 'open');
+    expect(pane).not.toHaveAttribute('inert');
+  });
+
+  it('saves a changed text as a new version and only the group fields that changed', async () => {
+    mount();
+    await userEvent.clear(screen.getByLabelText(/com_ui_name/));
+    await userEvent.type(screen.getByLabelText(/com_ui_name/), 'Daily');
+    const text = screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+    await userEvent.clear(text);
+    await userEvent.type(text, 'new text');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockAddPrompt).toHaveBeenCalled());
+    expect(mockUpdateGroup).toHaveBeenCalledWith({ id: 'g1', payload: { name: 'Daily' } });
+    expect(mockAddPrompt).toHaveBeenCalledWith({
+      prompt: { type: 'text', groupId: 'g1', prompt: 'new text' },
+      groupId: 'g1',
+    });
+    expect(mockMakeProduction).not.toHaveBeenCalled();
+  });
+
+  it('leaves on Save and leave when the edits normalise to nothing to save', async () => {
+    const onLeave = mount();
+    await userEvent.type(screen.getByLabelText(/com_ui_name/), ' ');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_prompts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await waitFor(() => expect(onLeave).toHaveBeenCalledTimes(1));
+    expect(mockUpdateGroup).not.toHaveBeenCalled();
+    expect(mockAddPrompt).not.toHaveBeenCalled();
+  });
+
+  it('deploys the new version when the setting asks for it', async () => {
+    mockAlwaysMakeProd = true;
+    mount();
+    const text = screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+    await userEvent.clear(text);
+    await userEvent.type(text, 'new text');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() =>
+      expect(mockMakeProduction).toHaveBeenCalledWith({
+        id: 'p3',
+        groupId: 'g1',
+        productionPrompt: { prompt: 'new text' },
+      }),
+    );
+    expect(mockUpdateGroup).not.toHaveBeenCalled();
+  });
+
+  it('retries only the failed deployment, without a second revision', async () => {
+    mockAlwaysMakeProd = true;
+    mockAddPrompt.mockImplementation(async () => {
+      const created = {
+        _id: 'p3',
+        groupId: 'g1',
+        prompt: 'new text',
+        type: 'text',
+        createdAt: '2026-11-03T00:00:00.000Z',
+      } as TPrompt;
+      mockPrompts = [created, ...mockPrompts];
+      return { prompt: created };
+    });
+    mockMakeProduction.mockRejectedValueOnce(new Error('deploy failed'));
+    mount();
+    const text = screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+    await userEvent.clear(text);
+    await userEvent.type(text, 'new text');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockMakeProduction).toHaveBeenCalledTimes(1));
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(mockMakeProduction).toHaveBeenCalledTimes(2));
+    expect(mockAddPrompt).toHaveBeenCalledTimes(1);
+    expect(mockMakeProduction).toHaveBeenLastCalledWith({
+      id: 'p3',
+      groupId: 'g1',
+      productionPrompt: { prompt: 'new text' },
+    });
+  });
+
+  it('loads an older version into the editor when it is picked', async () => {
+    mount();
+    const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
+    await userEvent.click(within(pane).getByRole('button', { name: 'com_ui_version_var:1' }));
+    expect(screen.getByLabelText(/^com_ui_prompt_text\*?$/)).toHaveValue('Older text');
+  });
+
+  it('deploys a version from its card in the history', async () => {
+    mount();
+    const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
+    await userEvent.click(
+      within(pane).getByRole('button', { name: 'com_ui_deploy com_ui_version_var:1' }),
+    );
+    expect(mockMakeProduction).toHaveBeenCalledWith({
+      id: 'p1',
+      groupId: 'g1',
+      productionPrompt: { prompt: 'Older text' },
+    });
+  });
+
+  it('puts the required-field message on the label line and saves nothing', async () => {
+    mount();
+    const name = screen.getByLabelText(/com_ui_name/);
+    await userEvent.clear(name);
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    const labelLine = name.parentElement?.firstElementChild as HTMLElement;
+    expect(await within(labelLine).findByRole('alert')).toHaveTextContent(
+      'com_ui_prompt_name_required',
+    );
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(mockUpdateGroup).not.toHaveBeenCalled();
+    expect(mockAddPrompt).not.toHaveBeenCalled();
+  });
+
+  it('is the same page, read only and without Save or history, for someone who cannot edit', () => {
+    mockCanEdit = false;
+    mount();
+    expect(screen.getByLabelText(/com_ui_name/)).toHaveAttribute('readonly');
+    expect(screen.getByLabelText(/^com_ui_prompt_text\*?$/)).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('com_agents_editor_view_only');
+  });
+
+  it('shows a card with a way back when the prompt cannot be loaded', async () => {
+    mockGroup = undefined;
+    const onLeave = mount();
+    expect(screen.getByText('com_ui_prompt_not_found_description')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_prompts' }));
+    expect(onLeave).toHaveBeenCalled();
+  });
+});

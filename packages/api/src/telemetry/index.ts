@@ -5,3 +5,8 @@ export { createSseStreamTelemetry } from './stream';
 export type { SseStreamTelemetry } from './stream';
 export type { TelemetryConfig, TelemetryStatus } from './config';
 export type { TelemetryController } from './sdk';
+export {
+  bindProtectedTelemetry,
+  protectChatReplayTelemetry,
+  protectChatTelemetry,
+} from '../protection/telemetry';

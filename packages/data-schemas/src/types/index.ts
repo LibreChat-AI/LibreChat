@@ -24,7 +24,6 @@ export * from './codeEnvironment';
 export * from './role';
 export * from './query';
 export * from './action';
-export * from './assistant';
 export * from './file';
 export * from './share';
 export * from './pluginAuth';
@@ -40,6 +39,7 @@ export * from './skillDeletion';
 export * from './triggerDelivery';
 export * from './queuedTurn';
 export * from './schedule';
+export * from './triggerRun';
 /* Access Control */
 export * from './accessRole';
 export * from './aclEntry';

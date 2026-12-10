@@ -1,7 +1,11 @@
 import type { TCheckpointerConfig } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type {
+  UserErasureDeps,
+  MCPOAuthErasureHooks,
+  ErasureFile,
+  UserErasureParams,
+} from './erasure';
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
-import type { UserErasureDeps, MCPOAuthErasureHooks } from './erasure';
 import type { FileDeletionOutcome } from '../files/deletion';
 import type { MCPServerLookupOptions } from '~/mcp/types';
 
@@ -15,11 +19,7 @@ type ErasureBaseDeps = Omit<
   | 'mcpOAuth'
 >;
 
-/** The stored-file fields deletion reads, without the document members of the persisted model. */
-export type ErasureFile = Pick<
-  IMongoFile,
-  'file_id' | 'filepath' | 'filename' | 'source' | 'type' | 'bytes' | 'embedded' | 'temp_file_id'
->;
+export type { ErasureFile } from './erasure';
 
 export interface ErasureResolverDeps {
   /** Runs an operation in the given tenant's data scope, or system scope when it has none. */
@@ -51,7 +51,14 @@ export interface ErasureResolverDeps {
     tenantId?: string;
     idOnTheSource?: string | null;
     failClosed?: boolean;
-  }) => Promise<{ endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } } } | undefined>;
+  }) => Promise<
+    | {
+        endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } };
+        fileConfig?: UserErasureParams['fileConfig'];
+      }
+    | undefined
+  >;
+  isRagEnabled: () => boolean;
   processDeleteRequest: (params: {
     req: Record<string, unknown>;
     files: ErasureFile[];
@@ -63,6 +70,7 @@ export interface ErasureResolverDeps {
     | undefined;
   openCheckpointDeletion: UserErasureDeps['openCheckpointDeletion'];
   deleteSharedLinks: UserErasureDeps['deleteSharedLinks'];
+  deleteSubscriptions: UserErasureDeps['deleteSubscriptions'];
 }
 
 /**
@@ -94,23 +102,37 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     const oauth = deps.mcpOAuth;
     const fileRequest = {
       user: { ...profile, id, _id: id, role, tenantId },
-      /** Assistants client setup reads these Express request fields. */
-      baseUrl: '',
-      query: {},
-      body: {},
       config: appConfig,
     };
     return {
       checkpointer: appConfig?.endpoints?.agents?.checkpointer,
+      fileConfig: appConfig?.fileConfig,
+      ragEnabled: deps.isRagEnabled(),
       deps: {
         ...deps.db,
         openCheckpointDeletion: deps.openCheckpointDeletion,
         deleteSharedLinks: deps.deleteSharedLinks,
+        deleteSubscriptions: (userId) =>
+          inTargetTenant(async () => deps.deleteSubscriptions(userId)),
+        deleteUserToolFavorites: (userId, deletionAttemptId) =>
+          inTargetTenant(async () =>
+            deletionAttemptId === undefined
+              ? deps.db.deleteUserToolFavorites(userId)
+              : deps.db.deleteUserToolFavorites(userId, deletionAttemptId),
+          ),
+        cancelUserToolFavoriteDeletion: (userId, deletionAttemptId) =>
+          inTargetTenant(async () =>
+            deps.db.cancelUserToolFavoriteDeletion?.(userId, deletionAttemptId),
+          ),
+        deleteLegacyAssistants: (userId) =>
+          inTargetTenant(async () => deps.db.deleteLegacyAssistants(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>
           inTargetTenant(async () => deps.db.findMCPServerOAuthTokenUserIds(serverName)),
         findMCPServerViewerEntries: (serverId) =>
           inTargetTenant(async () => deps.db.findMCPServerViewerEntries(serverId)),
+        findMCPServerViewerUserIds: (entries) =>
+          inTargetTenant(async () => deps.db.findMCPServerViewerUserIds(entries)),
         deleteStoredFiles: (files) =>
           inTargetTenant(async () => deps.processDeleteRequest({ req: fileRequest, files })),
         invalidateMCPServerTools: (serverName) =>
@@ -131,9 +153,15 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
             inTargetTenant(async () =>
               oauth.getRegistry().resolveAllowlists({ userId: candidateId }),
             ),
-          uninstallOAuthMCP: (candidateId, pluginKey, cleanupConfig, serverConfig) =>
+          uninstallOAuthMCP: (candidateId, pluginKey, cleanupConfig, serverConfig, teardown) =>
             inTargetTenant(async () =>
-              oauth.uninstallOAuthMCP(candidateId, pluginKey, cleanupConfig, serverConfig),
+              oauth.uninstallOAuthMCP(
+                candidateId,
+                pluginKey,
+                cleanupConfig,
+                serverConfig,
+                teardown,
+              ),
             ),
           invalidateUserTools: (candidateId, serverName) =>
             inTargetTenant(async () =>

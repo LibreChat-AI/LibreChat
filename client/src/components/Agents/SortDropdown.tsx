@@ -8,7 +8,7 @@ import { useLocalize, TranslationKeys } from '~/hooks';
  * Sort options offered by the marketplace, in the order they appear in the dropdown.
  * Also the allowlist `Marketplace.tsx` validates the `?sort=` URL param against, so an
  * option missing here is unreachable even by direct link. Keep in sync with
- * `AgentSortOption` in `packages/data-provider/src/types/assistants.ts` (the shared type)
+ * `AgentSortOption` in `packages/data-provider/src/types/agents.ts` (the shared type)
  * and with the server-side allowlist in `api/server/controllers/agents/v1.js`.
  */
 export const SORT_OPTIONS: Array<{ value: t.AgentSortOption; labelKey: TranslationKeys }> = [
@@ -37,7 +37,7 @@ const SortDropdown: React.FC<SortDropdownProps> = ({ value, onChange }) => {
   const labelId = useId();
 
   return (
-    <span className="flex shrink-0 items-center">
+    <span className="flex max-w-full min-w-0 items-center">
       <span id={labelId} className="sr-only">
         {localize('com_agents_sort_label')}
       </span>
@@ -45,11 +45,12 @@ const SortDropdown: React.FC<SortDropdownProps> = ({ value, onChange }) => {
         value={value}
         onChange={(v) => onChange(v as t.AgentSortOption)}
         options={options}
-        sizeClasses="w-40"
+        className="max-w-full min-w-0"
+        sizeClasses="w-40 max-w-[calc(100vw-1.5rem)]"
         icon={<ArrowDownWideNarrow className="size-3.5 shrink-0" aria-hidden="true" />}
         shape="default"
         variant="compact"
-        triggerClassName="w-40"
+        triggerClassName="w-40 max-w-full"
         testId="agent-sort-dropdown"
         aria-labelledby={labelId}
       />

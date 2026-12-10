@@ -104,6 +104,25 @@ async function captureMongoSnapshot(selectors: MongoSnapshotSelector[]): Promise
   });
 }
 
+/** The visible seed reply can precede the browser's deferred read-receipt write. */
+async function waitForSeedRead(conversationId: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        withMongo((db) =>
+          db.collection('conversations').countDocuments({
+            conversationId,
+            lastResponseAt: { $type: 'date' },
+            lastSeenAt: { $type: 'date' },
+            isMarkedUnread: { $ne: true },
+            $expr: { $gte: ['$lastSeenAt', '$lastResponseAt'] },
+          }),
+        ),
+      { message: 'Seed read receipt must settle before snapshot assertions', timeout: 30000 },
+    )
+    .toBe(1);
+}
+
 async function expectNoMongoSideEffects<T>(
   collections: string[],
   operation: () => Promise<T>,
@@ -553,6 +572,7 @@ test.describe('persisted source-aware content filters', () => {
           'persisted message conversation id',
         );
         fixtures.conversationIds.push(fixtures.messageConversationId);
+        await waitForSeedRead(fixtures.messageConversationId);
 
         const cloneSafeConversation = async (label: string): Promise<string> => {
           const cloned = await duplicateConversation(
@@ -1888,6 +1908,7 @@ test.describe('persisted source-aware content filters', () => {
         'granular first conversation id',
       );
       fixtures.conversationIds.push(firstConversationId);
+      await waitForSeedRead(firstConversationId);
 
       const secondConversation = await duplicateConversation(request, token, firstConversationId);
       expectSuccess(secondConversation, 201);
@@ -2029,6 +2050,7 @@ test.describe('persisted source-aware content filters', () => {
         'legacy persisted conversation id',
       );
       fixtures.conversationIds.push(fixtures.messageConversationId);
+      await waitForSeedRead(fixtures.messageConversationId);
 
       const storedMessage = await createStoredMessage(
         request,
@@ -2432,233 +2454,6 @@ test.describe('persisted source-aware content filters', () => {
         });
       }
       await cleanupFixtures(request, token, fixtures);
-    }
-  });
-
-  test('rechecks a provider-backed Assistant created before policy activation', async ({
-    request,
-  }) => {
-    test.setTimeout(240000);
-
-    const token = await loginAdmin(request);
-    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-    const marker = `E2E-PERSISTED-ASSISTANT-INSTRUCTION-${suffix}`;
-    const blockedChatText = `Safe existing Assistant invocation ${suffix}`;
-    const assistantProviderURL = `http://127.0.0.1:${process.env.E2E_ASSISTANTS_PORT || '8890'}`;
-    const conversationIds = new Set<string>();
-    let assistantId: string | undefined;
-    let filtersAttempted = false;
-    let filtersActive = false;
-
-    const filters = {
-      agentInstructions: {
-        pii: {
-          fields: ['instructions'],
-          starterPatterns: [],
-          customPatterns: [
-            {
-              id: `e2e-persisted-assistant-${suffix}`,
-              label: 'E2E persisted Assistant instruction',
-              regex: `^${marker}$`,
-            },
-          ],
-        },
-      },
-    } as FiltersConfig;
-    const assistantChat = async (text: string): Promise<RequestResult> => {
-      const messageId = randomUUID();
-      return requestResult(request, {
-        path: '/api/assistants/v2/chat',
-        token,
-        method: 'POST',
-        data: {
-          text,
-          sender: 'User',
-          clientTimestamp: new Date().toISOString(),
-          isCreatedByUser: true,
-          parentMessageId: NO_PARENT,
-          conversationId: null,
-          messageId,
-          responseMessageId: `${messageId}_response`,
-          endpoint: 'assistants',
-          endpointType: 'assistants',
-          model: 'gpt-4o-mini',
-          assistant_id: assistantId,
-          files: [],
-          isTemporary: false,
-          isRegenerate: false,
-          error: false,
-        },
-      });
-    };
-    const expectAssistantChatCompleted = (
-      result: RequestResult,
-      expectedReply: string,
-      label: string,
-    ): void => {
-      expectSuccess(result, 200);
-      expect(result.text).toContain(expectedReply);
-      expect(result.text).not.toContain('event: error');
-      const conversationId = result.text.match(/"conversationId":"([^"]+)"/)?.[1];
-      conversationIds.add(requireString(conversationId, label));
-    };
-
-    try {
-      await restoreRuntimeFilters(request, token);
-      const resetProvider = await requestResult(request, {
-        path: `${assistantProviderURL}/__e2e/reset`,
-        method: 'POST',
-      });
-      expectSuccess(resetProvider, 200);
-
-      const created = await requestResult(request, {
-        path: '/api/assistants/v2',
-        token,
-        method: 'POST',
-        data: {
-          endpoint: 'assistants',
-          model: 'gpt-4o-mini',
-          name: `E2E persisted Assistant ${suffix}`,
-          description: 'Created before persisted-content policy activation.',
-          instructions: marker,
-          tools: [],
-          conversation_starters: ['Ask a safe question'],
-        },
-      });
-      expectSuccess(created, 201);
-      assistantId = requireString(asObject(created.body).id, 'persisted Assistant id');
-
-      const preActivationRead = await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants`,
-        token,
-      });
-      expectStoredMarker(preActivationRead, marker);
-      expect(asObject(preActivationRead.body)).toEqual(
-        expect.objectContaining({
-          id: assistantId,
-          instructions: marker,
-          model: 'gpt-4o-mini',
-        }),
-      );
-
-      filtersAttempted = true;
-      await setRuntimeFilters(request, token, filters);
-      filtersActive = true;
-
-      const safePartialEdit = await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}`,
-        token,
-        method: 'PATCH',
-        data: {
-          endpoint: 'assistants',
-          description: 'Safe remediation metadata edit while policy is active.',
-        },
-      });
-      expectSuccess(safePartialEdit, 200);
-      expect(asObject(safePartialEdit.body)).toEqual(
-        expect.objectContaining({
-          id: assistantId,
-          description: 'Safe remediation metadata edit while policy is active.',
-          instructions: marker,
-        }),
-      );
-
-      const activePolicyRead = await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants`,
-        token,
-      });
-      expectStoredMarker(activePolicyRead, marker);
-
-      const blockedInvocation = await assistantChat(blockedChatText);
-      expectContentFilterBlock(blockedInvocation, {
-        source: 'agent_instruction',
-        field: 'instructions',
-        marker,
-      });
-
-      await withMongo(async (db) => {
-        expect(await db.collection('messages').countDocuments({ text: blockedChatText })).toBe(0);
-      });
-      const blockedProviderRequests = await requestResult(request, {
-        path: `${assistantProviderURL}/__e2e/requests`,
-      });
-      expectSuccess(blockedProviderRequests, 200);
-      const blockedProviderRequestItems = Array.isArray(
-        asObject(blockedProviderRequests.body).requests,
-      )
-        ? (asObject(blockedProviderRequests.body).requests as unknown[]).map(asObject)
-        : [];
-      expect(
-        blockedProviderRequestItems.some((item) =>
-          String(item.path).match(/^\/v1\/threads(?:\/|$)/),
-        ),
-      ).toBe(false);
-
-      await restoreRuntimeFilters(request, token);
-      filtersActive = false;
-
-      const rollbackRead = await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants`,
-        token,
-      });
-      expectStoredMarker(rollbackRead, marker);
-      expectAssistantChatCompleted(
-        await assistantChat('E2E_REPLY:rollback'),
-        'E2E assistant reply rollback',
-        'post-deactivation Assistant conversation id',
-      );
-
-      await setRuntimeFilters(request, token, filters);
-      filtersActive = true;
-      const remediated = await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}`,
-        token,
-        method: 'PATCH',
-        data: {
-          endpoint: 'assistants',
-          instructions: 'Safe recovered Assistant instructions.',
-        },
-      });
-      expectSuccess(remediated, 200);
-      expect(asObject(remediated.body)).toEqual(
-        expect.objectContaining({
-          id: assistantId,
-          instructions: 'Safe recovered Assistant instructions.',
-        }),
-      );
-      expectAssistantChatCompleted(
-        await assistantChat('E2E_REPLY:remediation'),
-        'E2E assistant reply remediation',
-        'post-remediation Assistant conversation id',
-      );
-    } finally {
-      try {
-        if (filtersAttempted || filtersActive) {
-          await restoreRuntimeFilters(request, token);
-          filtersActive = false;
-        }
-      } finally {
-        if (assistantId) {
-          const deleted = await requestResult(request, {
-            path: `/api/assistants/v2/${encodeURIComponent(
-              assistantId,
-            )}?endpoint=assistants&model=gpt-4o-mini`,
-            token,
-            method: 'DELETE',
-            data: { endpoint: 'assistants' },
-          });
-          expectSuccess(deleted, 200);
-          expect(deleted.body).toEqual(expect.objectContaining({ id: assistantId, deleted: true }));
-        }
-        for (const conversationId of conversationIds) {
-          await requestResult(request, {
-            path: '/api/convos',
-            token,
-            method: 'DELETE',
-            data: { arg: { conversationId } },
-          });
-        }
-      }
     }
   });
 

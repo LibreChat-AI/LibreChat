@@ -3,9 +3,6 @@ const request = require('supertest');
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
-  Tokenizer: {
-    getTokenCount: jest.fn().mockReturnValue(5),
-  },
   generateCheckAccess: jest.fn(() => (req, res, next) => next()),
 }));
 
@@ -33,7 +30,22 @@ jest.mock('~/server/middleware', () => ({
   configMiddleware: (req, res, next) => next(),
 }));
 
+const { Tokenizer } = require('@librechat/api');
 const { createMemory, getUserMemories, setMemory } = require('~/models');
+
+/** Over the tokenizer's 4 KiB slice length, where the cold-start estimate is the byte length. */
+const LONG_VALUE = 'The user prefers concise answers about gardening. '.repeat(100).trim();
+
+/** Drops the loaded o200k encoding so the next count runs as the first one after startup. */
+function resetTokenizer() {
+  delete Tokenizer.tokenizersCache.o200k_base;
+  delete Tokenizer.loadingPromises.o200k_base;
+}
+
+async function exactTokenCount(value) {
+  const count = await Tokenizer.createExactTokenCounter('o200k_base');
+  return count(value);
+}
 
 describe('memories routes', () => {
   let app;
@@ -61,7 +73,7 @@ describe('memories routes', () => {
         .send({ key: 'My Key!', value: 'some value' });
 
       expect(response.status).toBe(400);
-      expect(response.body.error).toContain('lowercase letters and underscores');
+      expect(response.body.error).toContain('lowercase letters, numbers, and underscores');
       expect(createMemory).not.toHaveBeenCalled();
     });
 
@@ -71,8 +83,24 @@ describe('memories routes', () => {
         .send({ key: 'myKey', value: 'some value' });
 
       expect(response.status).toBe(400);
-      expect(response.body.error).toContain('lowercase letters and underscores');
+      expect(response.body.error).toContain('lowercase letters, numbers, and underscores');
       expect(createMemory).not.toHaveBeenCalled();
+    });
+
+    it('creates a memory when the key contains digits', async () => {
+      const key = 'pull_request_feature_final_status_v2';
+      getUserMemories
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ key, value: 'ready for review', tokenCount: 5 }]);
+      createMemory.mockResolvedValue({ ok: true });
+
+      const response = await request(app)
+        .post('/api/memories')
+        .send({ key, value: 'ready for review' });
+
+      expect(response.status).toBe(201);
+      expect(response.body.created).toBe(true);
+      expect(createMemory).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-1', key }));
     });
 
     it('creates a memory when the key is valid', async () => {
@@ -91,17 +119,82 @@ describe('memories routes', () => {
         expect.objectContaining({ userId: 'user-1', key: 'my_key' }),
       );
     });
+
+    it('stores the exact token count for a long value saved before the tokenizer loads', async () => {
+      resetTokenizer();
+      getUserMemories.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      createMemory.mockResolvedValue({ ok: true });
+
+      const response = await request(app)
+        .post('/api/memories')
+        .send({ key: 'long_key', value: LONG_VALUE });
+
+      expect(response.status).toBe(201);
+      const { tokenCount } = createMemory.mock.calls[0][0];
+      expect(tokenCount).toBe(await exactTokenCount(LONG_VALUE));
+      expect(tokenCount).toBeLessThan(Buffer.byteLength(LONG_VALUE, 'utf8') / 2);
+    });
   });
 
   describe('PATCH /:key', () => {
+    it('stores the exact token count for a long update saved before the tokenizer loads', async () => {
+      resetTokenizer();
+      getUserMemories
+        .mockResolvedValueOnce([{ key: 'my_key', value: 'old value', tokenCount: 5 }])
+        .mockResolvedValueOnce([]);
+      setMemory.mockResolvedValue({ ok: true });
+
+      const response = await request(app).patch('/api/memories/my_key').send({ value: LONG_VALUE });
+
+      expect(response.status).toBe(200);
+      const { tokenCount } = setMemory.mock.calls[0][0];
+      expect(tokenCount).toBe(await exactTokenCount(LONG_VALUE));
+      expect(tokenCount).toBeLessThan(Buffer.byteLength(LONG_VALUE, 'utf8') / 2);
+    });
+
     it('returns 400 when renaming to a key with invalid characters', async () => {
       const response = await request(app)
         .patch('/api/memories/my_key')
         .send({ key: 'New Key', value: 'updated value' });
 
       expect(response.status).toBe(400);
-      expect(response.body.error).toContain('lowercase letters and underscores');
+      expect(response.body.error).toContain('lowercase letters, numbers, and underscores');
       expect(createMemory).not.toHaveBeenCalled();
+    });
+
+    it('allows renaming to a key containing digits', async () => {
+      const { deleteMemory } = require('~/models');
+      const nextKey = 'pull_request_feature_final_status_v2';
+      getUserMemories
+        .mockResolvedValueOnce([{ key: 'my_key', value: 'old value', tokenCount: 5 }])
+        .mockResolvedValueOnce([{ key: nextKey, value: 'updated value', tokenCount: 5 }]);
+      createMemory.mockResolvedValue({ ok: true });
+      deleteMemory.mockResolvedValue({ ok: true });
+
+      const response = await request(app)
+        .patch('/api/memories/my_key')
+        .send({ key: nextKey, value: 'updated value' });
+
+      expect(response.status).toBe(200);
+      expect(createMemory).toHaveBeenCalledWith(expect.objectContaining({ key: nextKey }));
+      expect(deleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'my_key' }));
+    });
+
+    it('allows updating the value of an existing legacy key without renaming it', async () => {
+      getUserMemories
+        .mockResolvedValueOnce([{ key: 'legacy-key', value: 'old value', tokenCount: 5 }])
+        .mockResolvedValueOnce([{ key: 'legacy-key', value: 'updated value', tokenCount: 5 }]);
+      setMemory.mockResolvedValue({ ok: true });
+
+      const response = await request(app)
+        .patch('/api/memories/legacy-key')
+        .send({ key: 'legacy-key', value: 'updated value' });
+
+      expect(response.status).toBe(200);
+      expect(response.body.updated).toBe(true);
+      expect(setMemory).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', key: 'legacy-key', value: 'updated value' }),
+      );
     });
 
     it('returns 400 when the key is not a string', async () => {

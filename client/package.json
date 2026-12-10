@@ -1,6 +1,6 @@
 {
   "name": "@librechat/frontend",
-  "version": "v0.8.9-rc1",
+  "version": "v0.8.9",
   "description": "",
   "type": "module",
   "scripts": {
@@ -75,14 +75,14 @@
     "copy-to-clipboard": "^3.3.3",
     "cross-env": "^7.0.3",
     "date-fns": "^3.3.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "downloadjs": "^1.4.7",
     "export-from-json": "^1.7.2",
     "filenamify": "^6.0.0",
     "framer-motion": "^12.40.0",
     "heic-to": "^1.1.14",
     "html-to-image": "^1.11.11",
-    "i18next": "^24.2.2",
+    "i18next": "^26.3.4",
     "i18next-browser-languagedetector": "^8.0.3",
     "input-otp": "^1.4.2",
     "jotai": "^2.12.5",
@@ -117,7 +117,7 @@
     "react-i18next": "^15.4.0",
     "react-markdown": "^9.0.1",
     "react-resizable-panels": "^4.7.4",
-    "react-router-dom": "^7.18.2",
+    "react-router-dom": "^7.18.7",
     "react-speech-recognition": "^3.10.0",
     "react-textarea-autosize": "^8.4.0",
     "react-transition-group": "^4.4.5",
@@ -137,7 +137,7 @@
     "tailwindcss-animate": "^1.0.5",
     "ts-md5": "^1.3.1",
     "web-vitals": "^3.5.2",
-    "zod": "^3.22.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@babel/plugin-transform-runtime": "^7.22.15",

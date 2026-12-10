@@ -59,6 +59,7 @@ const UPDATE_METHODS = new Set([
  * they have their own detectors below.
  */
 const FORBIDDEN_TOKENS = [
+  '$$NOW',
   '$$REMOVE',
   '$$CURRENT',
   // stages
@@ -531,6 +532,30 @@ function isUnjudgedDottedWhere(node: ts.Node): boolean {
   return !assignsCode;
 }
 
+/** AWS supports this option on aggregate, but not find. Judge only direct option
+ * properties in the aggregate call's second argument; nested pipeline fields and
+ * unproven aliases retain the conservative token verdict.
+ * https://docs.aws.amazon.com/documentdb/latest/devguide/functional-differences.html#functional-differences.lookup
+ */
+function isAggregateDiskOption(node: ts.Node): boolean {
+  const property = node.parent;
+  if (!ts.isPropertyAssignment(property) || property.name !== node) {
+    return false;
+  }
+  const options = property.parent;
+  if (!ts.isObjectLiteralExpression(options)) {
+    return false;
+  }
+  const use = outermostWrapper(options).parent;
+  return (
+    ts.isCallExpression(use) &&
+    ts.isPropertyAccessExpression(use.expression) &&
+    calleeName(use) === 'aggregate' &&
+    use.arguments.length >= 2 &&
+    unwrapExpression(use.arguments[1]) === options
+  );
+}
+
 function findForbiddenTokens(sourceFile: ts.SourceFile): string[] {
   if (OPERATOR_GUARDS.has(sourceFile.fileName)) {
     return [];
@@ -543,6 +568,9 @@ function findForbiddenTokens(sourceFile: ts.SourceFile): string[] {
         (ts.isIdentifier(node) && !ts.isPropertySignature(node.parent)))
     ) {
       for (const token of FORBIDDEN_TOKENS) {
+        if (token === 'allowDiskUse' && node.text === token && isAggregateDiskOption(node)) {
+          continue;
+        }
         if (node.text === token || node.text.startsWith(`${token}.`)) {
           offenses.push(offenseAt(sourceFile, node, token));
         }
@@ -853,6 +881,11 @@ describe('Amazon DocumentDB compatibility', () => {
 
   it('scans the backend workspaces', () => {
     expect(parsedSources.length).toBeGreaterThan(0);
+    expect(
+      parsedSources.some((source) =>
+        source.fileName.startsWith('packages/data-schemas/src/methods/discord/'),
+      ),
+    ).toBe(true);
   });
 
   it('uses no aggregation-pipeline updates', () => {
@@ -1056,7 +1089,30 @@ describe('Amazon DocumentDB compatibility', () => {
       expect(findMixedSelectStrings(parse('fixture.ts', source))).toEqual([]);
     });
 
+    it.each([
+      `collection.aggregate([], { allowDiskUse: false });`,
+      `collection.aggregate([], { 'allowDiskUse': true });`,
+      `collection.aggregate([], ({ allowDiskUse: false } as AggregateOptions));`,
+    ])('accepts the supported aggregation disk option: %s', (source) => {
+      expect(findForbiddenTokens(parse('fixture.ts', source))).toEqual([]);
+    });
+
+    it.each([
+      `collection.find({}, { allowDiskUse: false });`,
+      `collection.find({}).allowDiskUse(false);`,
+      `collection.aggregate([{ $project: { allowDiskUse: false } }]);`,
+      `collection.aggregate([], { nested: { allowDiskUse: false } });`,
+      `const options = { allowDiskUse: false }; collection.find({}, options);`,
+    ])('retains the disk-option guard outside proven aggregate options: %s', (source) => {
+      expect(findForbiddenTokens(parse('fixture.ts', source))).not.toEqual([]);
+    });
+
     it('flags forbidden operators in code but not in prose or type members', () => {
+      expect(
+        findForbiddenTokens(
+          parse('fixture.ts', `const filter = { $expr: { $gt: ['$expiresAt', '$$NOW'] } };`),
+        ),
+      ).not.toEqual([]);
       expect(
         findForbiddenTokens(parse('fixture.ts', `const projection = { x: '$$REMOVE' };`)),
       ).not.toEqual([]);

@@ -1,5 +1,7 @@
 const archiveAllHandler = jest.fn();
 const generationJobManager = {
+  getJob: jest.fn().mockResolvedValue(null),
+  getResumeState: jest.fn().mockResolvedValue(null),
   getCleanupJob: jest.fn().mockResolvedValue(null),
   abortJob: jest.fn().mockResolvedValue({ success: true }),
   getCleanupBlockingJobIdsForUser: jest.fn().mockResolvedValue([]),
@@ -59,9 +61,13 @@ const markConvoSeenHandler = jest.fn();
 const markConvoUnreadHandler = jest.fn();
 const renameConversationHandler = jest.fn((_req, res) => res.status(204).end());
 const renameHandlerInputs = [];
+const archiveConversationHandler = jest.fn((_req, res) => res.status(200).json({}));
+const archiveHandlerInputs = [];
 
 module.exports = {
   archiveAllHandler,
+  archiveConversationHandler,
+  archiveHandlerInputs,
   ownerPrefix,
   generationJobManager,
   subagentActivityHandlerInputs,
@@ -79,11 +85,29 @@ module.exports = {
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    createModelsService: jest.fn(() => ({ getEndpointModelsConfig: jest.fn() })),
+    createSavedSpecTargetResolver: jest.fn(() => jest.fn()),
+    createGetConversationHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/load.ts',
+    ).createGetConversationHandler,
+    createFileExclusionHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/exclusion.ts',
+    ).createFileExclusionHandler,
+    createFileExclusionReadHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/exclusion.ts',
+    ).createFileExclusionReadHandler,
+    createCodeApprovalModeHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/approval.ts',
+    ).createCodeApprovalModeHandler,
     withToolCallPreviews: (_req, result) => result,
     createGeneratedTitleHandler: jest.fn(() => jest.fn()),
     createRenameConversationHandler: jest.fn((deps) => {
       renameHandlerInputs.push(deps);
       return renameConversationHandler;
+    }),
+    createArchiveHandler: jest.fn((deps) => {
+      archiveHandlerInputs.push(deps);
+      return archiveConversationHandler;
     }),
     /** Mirrors the real helper so query-flag parsing (`isArchived`, `pinned`) is exercised. */
     isEnabled: jest.fn((value) => {
@@ -136,13 +160,16 @@ module.exports = {
     restoreTenantContextFromReq: jest.fn((req, res, next) => next()),
     createArchiveAllHandler: jest.fn(({ archiveAllConvos }) => {
       archiveAllHandler.mockImplementation(async (req, res) => {
-        const result = await archiveAllConvos(req.user.id);
+        const result = await archiveAllConvos(req.user.id, req.config?.interfaceConfig);
         return res.status(200).json(result);
       });
       return archiveAllHandler;
     }),
     createSubagentThreadViewHandler: jest.fn(() => (_req, res) => res.status(200).json({})),
     createSubagentTaskContentHandler: jest.fn(() => (_req, res) => res.status(200).json({})),
+    createChildThreadMessagesHandler: jest.fn(() => (_req, res) => res.status(200).json([])),
+    createChildThreadToolCallPartHandler: jest.fn(() => (_req, res) => res.status(200).json({})),
+    prepareToolCallPreviews: jest.fn(() => (messages) => messages),
     createSubagentControlHandler: jest.fn(() => (_req, res) => res.status(200).json({})),
     createSubagentControlReceiptHandler: () => jest.fn(),
     createBackgroundTaskIndexHandler: jest.fn(
@@ -231,6 +258,7 @@ module.exports = {
   }),
 
   dataSchemas: () => ({
+    MAX_EXCLUDED_FILES: 500,
     logger: {
       debug: jest.fn(),
       info: jest.fn(),
@@ -248,10 +276,10 @@ module.exports = {
   dataProvider: (overrides = {}) => ({
     conversationListConfigSchema:
       jest.requireActual('librechat-data-provider').conversationListConfigSchema,
+    CODE_APPROVAL_MODES: jest.requireActual('librechat-data-provider').CODE_APPROVAL_MODES,
     CacheKeys: { GEN_TITLE: 'GEN_TITLE' },
     EModelEndpoint: {
-      azureAssistants: 'azureAssistants',
-      assistants: 'assistants',
+      agents: 'agents',
     },
     ...overrides,
   }),
@@ -276,9 +304,13 @@ module.exports = {
     deleteMessages: jest.fn().mockResolvedValue({ deletedCount: 0 }),
     archiveAllConvos: jest.fn(),
     saveConvo: jest.fn(),
+    getConvoRetention: jest.fn(),
     setConvoPinned: jest.fn(),
     markConvoSeen: jest.fn(),
     markConvoUnread: jest.fn(),
+    setConvoFileExclusion: jest.fn(),
+    getConvoExcludedFiles: jest.fn(),
+    changeConvoCodeApprovalMode: jest.fn(),
     deleteAllSharedLinks: jest.fn(),
     deleteConvoSharedLink: jest.fn(),
     deleteToolCalls: jest.fn(),
@@ -295,11 +327,11 @@ module.exports = {
       forkIpLimiter: (req, res, next) => next(),
       forkUserLimiter: (req, res, next) => next(),
     })),
-    configMiddleware: (req, res, next) => next(),
+    configMiddleware: jest.fn((req, res, next) => next()),
     moderateText,
     messageIpLimiter,
     messageUserLimiter,
-    validateConvoAccess: (req, res, next) => next(),
+    validateConvoAccess: jest.fn((req, res, next) => next()),
   }),
 
   forkUtils: () => ({
@@ -323,8 +355,6 @@ module.exports = {
         next();
       }),
     })),
-
-  assistantEndpoint: () => ({ initializeClient: jest.fn() }),
 
   subagentThreadStore: () => ({
     subscribeActivity: jest.fn(),

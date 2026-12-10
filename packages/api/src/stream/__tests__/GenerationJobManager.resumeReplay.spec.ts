@@ -1,7 +1,13 @@
 import { StepEvents } from 'librechat-data-provider';
+import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ServerSentEvent } from '~/types';
+import {
+  getSourceKey,
+  getScheduleSource,
+  restoreExecutionContext,
+} from '~/agents/authority/context';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -67,6 +73,74 @@ describe('GenerationJobManager resume replay events', () => {
   afterEach(async () => {
     await manager?.destroy();
     manager = undefined;
+  });
+
+  test.each(['done', 'error'] as const)(
+    'retains replay protection during live %s detachment outside the request',
+    async (terminal) => {
+      const store = new InMemoryJobStore();
+      const transport = new InMemoryEventTransport();
+      manager = new GenerationJobManagerClass();
+      manager.configure({ jobStore: store, eventTransport: transport, isRedis: false });
+      manager.initialize();
+      const streamId = 'protected-replay';
+      const job = await manager.createJob(streamId, 'owner', streamId);
+      const detach = store.detachSubscriber.bind(store);
+      let observed: ReturnType<typeof getProtectedTelemetryScope>;
+      let finish!: () => void;
+      const detached = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      jest.spyOn(store, 'detachSubscriber').mockImplementation(async (...args) => {
+        observed = getProtectedTelemetryScope();
+        await detach(...args);
+        finish();
+      });
+      const scope = { tenantId: 'protected-tenant' };
+      const replay = await withProtectedTelemetryScope(scope, () =>
+        manager!.subscribeWithResume(streamId, jest.fn(), jest.fn(), jest.fn(), {
+          expectedCreatedAt: job.createdAt,
+        }),
+      );
+      expect(replay.subscription).not.toBeNull();
+      replay.subscription?.activate();
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+      if (terminal === 'done') transport.emitDone(streamId, { final: true }, job.createdAt);
+      else transport.emitError(streamId, 'synthetic failure', job.createdAt);
+      await detached;
+      expect(observed).toBe(scope);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+    },
+  );
+
+  test('retires a disconnected compaction during shutdown @scenario:shutdown', async () => {
+    const retireCompaction = jest.fn();
+    manager = new GenerationJobManagerClass();
+    manager.setCompactionRetirement(retireCompaction);
+    manager.initialize();
+    const job = await manager.createJob('stream', 'user', 'conversation', {
+      initialMetadata: { compact: true },
+    });
+    await manager.destroy();
+    manager = undefined;
+    expect(retireCompaction).toHaveBeenCalledWith(
+      expect.objectContaining({ streamId: 'stream', createdAt: job.createdAt }),
+    );
+  });
+
+  test('preserves a compaction anchor after the created event @scenario:resume-anchor', async () => {
+    manager = createInMemoryManager();
+    const streamId = 'compact-resume';
+    await manager.createJob(streamId, 'user', streamId, { initialMetadata: { compact: true } });
+    await manager.emitChunk(streamId, {
+      created: true,
+      message: { messageId: 'leaf', parentMessageId: 'parent', conversationId: streamId, text: '' },
+    } as ServerSentEvent);
+    expect((await manager.getResumeState(streamId))?.userMessage).toEqual({
+      messageId: 'leaf',
+      conversationId: streamId,
+      text: '',
+    });
   });
 
   test('projects regeneration ownership into resume state', async () => {
@@ -677,6 +751,44 @@ it('projects private completion authority for a freshly reconstructed approval j
     expect(rebuilt?.metadata.scheduleMCPCompletion).toEqual(identity);
     expect(rebuilt?.metadata.scheduleId).toBeUndefined();
     expect(rebuilt?.createdAt).toBe(job.createdAt);
+  } finally {
+    await manager.destroy();
+  }
+});
+
+it('projects the trigger that started a run for a freshly reconstructed approval job', async () => {
+  const store = new InMemoryJobStore();
+  const manager = createManagerWithStore(store);
+  const trigger = {
+    subject: { kind: 'key' as const, id: 'key-1' },
+    delivery: {
+      key: 'trigger_abc',
+      event: { id: 'event-1', type: 'review.submitted', occurredAt: 1_000 },
+    },
+  };
+  try {
+    await manager.createJob('triggered', 'owner', 'triggered', {
+      initialMetadata: { agent_id: 'root-agent', trigger },
+    });
+    await manager.createJob('untriggered', 'owner', 'untriggered', {
+      initialMetadata: { agent_id: 'root-agent', scheduleId: 'schedule', scheduleManual: true },
+    });
+    const rebuilt = await manager.getJob('triggered');
+    expect(rebuilt?.metadata.trigger).toEqual(trigger);
+    expect(
+      getSourceKey(restoreExecutionContext({ user: { id: 'owner' } }, rebuilt?.metadata)),
+    ).toBe('key-1');
+    // A job saved with schedule fields alone restores as a scheduled run, as it always has.
+    const legacy = await manager.getJob('untriggered');
+    expect(legacy?.metadata).not.toHaveProperty('trigger', expect.anything());
+    expect(
+      getScheduleSource(restoreExecutionContext({ user: { id: 'owner' } }, legacy?.metadata)),
+    ).toEqual({ id: 'schedule', manual: true, resumed: true });
+    // The patch path carries it the same way.
+    await manager.updateMetadata('untriggered', { trigger: { delivery: trigger.delivery } });
+    expect((await manager.getJob('untriggered'))?.metadata.trigger).toEqual({
+      delivery: trigger.delivery,
+    });
   } finally {
     await manager.destroy();
   }

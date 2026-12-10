@@ -1,4 +1,6 @@
+import userEvent from '@testing-library/user-event';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { OGDialog, OGDialogTitle, OGDialogContent } from '@librechat/client';
 import { render } from 'test/layout-test-utils';
 import ApprovalOption from '../ApprovalOption';
 
@@ -61,4 +63,26 @@ test('reset failures stay actionable and retry only the current user’s tool', 
   await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
   mockReset.mockClear();
   consoleError.mockRestore();
+});
+
+test('inside a dialog, Escape closes the menu first and the dialog second', async () => {
+  const title = 'Tool';
+  const user = userEvent.setup();
+  render(
+    <OGDialog defaultOpen={true}>
+      <OGDialogContent>
+        <OGDialogTitle>{title}</OGDialogTitle>
+        <ApprovalOption mode="chat" onChange={jest.fn()} />
+      </OGDialogContent>
+    </OGDialog>,
+  );
+  await user.click(screen.getByRole('button', { name: /com_ui_tool_approval_mode/ }));
+  expect(await screen.findByRole('menu')).toBeInTheDocument();
+
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 });

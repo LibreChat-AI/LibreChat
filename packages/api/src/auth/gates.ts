@@ -2,13 +2,19 @@ import jwt from 'jsonwebtoken';
 import { runAsSystem } from '@librechat/data-schemas';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
-import type { TokenIssuance, TokenRetirementSignals, TwoFactorAccount } from './twoFactor';
+import type {
+  TwoFactorConfigReader,
+  TokenIssuance,
+  TokenRetirementSignals,
+  TwoFactorAccount,
+} from './twoFactor';
 import type { CloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
 import {
   generateTwoFactorSetupToken,
   isTokenRetired,
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
+  readTwoFactorConfig,
 } from './twoFactor';
 
 type AuthUser = Pick<
@@ -19,6 +25,7 @@ type AuthUser = Pick<
 type AuthRequest = Request & { user?: AuthUser; authStrategy?: string };
 
 export interface TwoFactorGateDependencies {
+  getAppConfig?: TwoFactorConfigReader;
   clearCloudFrontCookies: (res: Response, scope: CloudFrontCookieScope) => void;
   getUserById: (userId: string, projection: string) => Promise<TokenRetirementSignals | null>;
   warn: (message: string) => void;
@@ -57,7 +64,8 @@ function isPolicyAllowlisted(req: Request): boolean {
   );
 }
 
-function getAuthorizingCredential(req: Request): TokenIssuance {
+/** Dates the bearer that authorized the request; an absent or undecodable one is undated. */
+export function getAuthorizingCredential(req: Request): TokenIssuance {
   const authorization = req.headers.authorization;
   const value = Array.isArray(authorization) ? authorization[0] : authorization;
   const token = typeof value === 'string' ? value.replace(/^Bearer\s+/i, '') : '';
@@ -91,6 +99,7 @@ export function createRequiredTwoFactorGate(deps: TwoFactorGateDependencies) {
       const tempToken = (deps.generateSetupToken ?? generateTwoFactorSetupToken)(
         userId,
         process.env.JWT_SECRET as string,
+        await readTwoFactorConfig(deps.getAppConfig),
       );
       /** Tenant context is established only after this gate, as the JWT strategy's own read is. */
       const retirement = await runAsSystem(() => deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS));

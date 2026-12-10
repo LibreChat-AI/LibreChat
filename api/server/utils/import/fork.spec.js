@@ -16,8 +16,15 @@ jest.mock('~/models', () => ({
   bulkSaveConvos: jest.fn(),
   getMessages: jest.fn(),
   bulkSaveMessages: jest.fn(),
+  deleteImportedMessages: jest.fn(),
+  deleteImportedConversations: jest.fn(),
   bulkIncrementTagCounts: jest.fn(),
-  getSharedMessages: jest.fn(),
+  getSharedForkSnapshot: jest.fn(),
+  getAgents: jest.fn(),
+  getRoleByName: jest.fn(),
+  getUserPrincipals: jest.fn(),
+  hasCapabilityForPrincipals: jest.fn(),
+  findAccessibleResources: jest.fn(),
 }));
 
 jest.mock('~/server/controllers/ModelController', () => ({
@@ -26,6 +33,11 @@ jest.mock('~/server/controllers/ModelController', () => ({
 
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({ interfaceConfig: {} }),
+  getEndpointsConfig: jest.fn().mockResolvedValue({}),
+}));
+
+jest.mock('~/server/services/Endpoints/agents', () => ({
+  buildOptions: jest.fn((_req, endpoint, options) => ({ ...options, endpoint })),
 }));
 
 let mockIdCounter = 0;
@@ -40,6 +52,7 @@ jest.mock('uuid', () => {
 
 const {
   forkConversation,
+  forkConversationWithAnchor,
   duplicateConversation,
   forkSharedConversation,
   splitAtTargetLevel,
@@ -53,11 +66,21 @@ const {
   bulkSaveConvos,
   getMessages,
   bulkSaveMessages,
-  getSharedMessages,
+  getSharedForkSnapshot,
+  getAgents,
+  getRoleByName,
+  getUserPrincipals,
+  hasCapabilityForPrincipals,
+  findAccessibleResources,
 } = require('~/models');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
 const BaseClient = require('~/app/clients/BaseClient');
+const buildEndpointOption = require('~/server/middleware/buildEndpointOption');
+
+const mockShareRead = (share) => getSharedForkSnapshot.mockResolvedValue(share && { share });
+const mockShareReadOnce = (share) =>
+  getSharedForkSnapshot.mockResolvedValueOnce(share && { share });
 
 /**
  *
@@ -116,6 +139,134 @@ describe('forkConversation', () => {
     getMessages.mockResolvedValue(mockMessages);
     bulkSaveConvos.mockResolvedValue(null);
     bulkSaveMessages.mockResolvedValue(null);
+  });
+
+  const input = {
+    originalConvoId: 'abc123',
+    targetMessageId: '2',
+    requestUserId: 'user1',
+    splitAtTarget: true,
+    latestMessageId: '4',
+  };
+
+  function readBack({ messages = (rows) => rows, missingConversation = false } = {}) {
+    getConvo
+      .mockResolvedValueOnce(mockConversation)
+      .mockImplementationOnce(async () =>
+        missingConversation ? null : bulkSaveConvos.mock.calls[0][0][0],
+      );
+    getMessages
+      .mockResolvedValueOnce(mockMessages)
+      .mockImplementationOnce(async () => messages(bulkSaveMessages.mock.calls[0][0]));
+  }
+
+  test('maps the effective split anchor, not the cut point or a same-text sibling', async () => {
+    // Messages 4 and 5 have the same text and parent. Map by source ID, not by content or position.
+    readBack({ messages: (rows) => [...rows].reverse() });
+    const result = await forkConversationWithAnchor({ ...input, latestMessageId: '5' });
+    const [conversation] = bulkSaveConvos.mock.calls[0][0];
+    const copies = bulkSaveMessages.mock.calls[0][0];
+    const sameText = copies.filter(({ text }) => text === 'Child of 2');
+    expect(sameText).toHaveLength(2);
+    expect(result).toEqual({
+      status: 'copied',
+      conversationId: conversation.conversationId,
+      anchor: { sourceMessageId: '5', messageId: sameText[1].messageId },
+    });
+    expect(getMessages).toHaveBeenLastCalledWith(
+      { conversationId: conversation.conversationId, user: input.requestUserId },
+      'messageId parentMessageId -_id',
+      { sort: false },
+    );
+  });
+
+  test('copies only the frozen direct lineage for a handoff', async () => {
+    readBack();
+    const options = {
+      ...input,
+      splitAtTarget: false,
+      targetMessageId: '5',
+      option: ForkOptions.DIRECT_PATH,
+    };
+    await expect(
+      forkConversationWithAnchor({ ...options, expectedLineage: ['1', '2', '5'] }),
+    ).resolves.toMatchObject({ status: 'copied', anchor: { sourceMessageId: '5' } });
+    expect(bulkSaveMessages.mock.calls[0][0]).toHaveLength(3);
+  });
+
+  test.each([
+    ['1', '3', '5'],
+    ['2', '5'],
+  ])(
+    'rejects a changed or incomplete frozen lineage before writing',
+    async (...expectedLineage) => {
+      await expect(
+        forkConversationWithAnchor({
+          originalConvoId: 'abc123',
+          targetMessageId: '5',
+          requestUserId: 'user1',
+          option: ForkOptions.DIRECT_PATH,
+          expectedLineage,
+        }),
+      ).resolves.toEqual({ status: 'anchor_not_selected' });
+      expect(bulkSaveConvos).not.toHaveBeenCalled();
+      expect(bulkSaveMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  test('leaves the existing fork response shape unchanged', async () => {
+    readBack();
+    const result = await forkConversation({ ...input, records: true });
+    expect(result).toEqual({
+      conversation: bulkSaveConvos.mock.calls[0][0][0],
+      messages: bulkSaveMessages.mock.calls[0][0],
+    });
+  });
+
+  test('does not write an internal fork when the effective anchor is not selected', async () => {
+    await expect(
+      forkConversationWithAnchor({ ...input, latestMessageId: 'missing' }),
+    ).resolves.toEqual({ status: 'anchor_not_selected' });
+    expect(bulkSaveConvos).not.toHaveBeenCalled();
+    expect(bulkSaveMessages).not.toHaveBeenCalled();
+  });
+
+  test('returns terminal unconfirmed on a rejected write without starting a second copy', async () => {
+    bulkSaveMessages.mockRejectedValueOnce(new Error('Write outcome unknown'));
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns terminal unconfirmed when the copy cannot be read back', async () => {
+    getMessages.mockResolvedValueOnce(mockMessages).mockRejectedValueOnce(new Error('Read failed'));
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledTimes(2);
+  });
+
+  test('returns terminal unconfirmed when the anchor exists but the readback is partial', async () => {
+    readBack({ messages: (rows) => rows.filter(({ text }) => text !== 'Child of 1') });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns unconfirmed when the persisted anchor has the wrong parent', async () => {
+    readBack({
+      messages: (rows) =>
+        rows.map((row) =>
+          row.text === 'Child of 2' ? { ...row, parentMessageId: Constants.NO_PARENT } : row,
+        ),
+    });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+  });
+
+  test('returns unconfirmed when the copied messages exist without their conversation', async () => {
+    readBack({ missingConversation: true });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
   });
 
   test('applies ephemeral retention to forked conversation and messages', async () => {
@@ -408,41 +559,46 @@ describe('forkConversation', () => {
     expect(bulkIncrementTagCounts).toHaveBeenCalledWith('user1', []);
   });
 
-  test('blocks filtered cloned content before writing any fork records', async () => {
-    getMessages.mockResolvedValue([
-      {
-        messageId: 'private-message',
-        parentMessageId: Constants.NO_PARENT,
-        isCreatedByUser: true,
-        text: 'PRIVATE-SENTINEL',
-        createdAt: '2021-01-01',
-      },
-    ]);
+  test.each([forkConversation, forkConversationWithAnchor])(
+    '%p blocks filtered cloned content before writing any fork records',
+    async (fork) => {
+      getMessages.mockResolvedValue([
+        {
+          messageId: 'private-message',
+          parentMessageId: Constants.NO_PARENT,
+          isCreatedByUser: true,
+          text: 'PRIVATE-SENTINEL',
+          createdAt: '2021-01-01',
+        },
+      ]);
 
-    await expect(
-      forkConversation({
-        originalConvoId: 'abc123',
-        targetMessageId: 'private-message',
-        requestUserId: 'user1',
-        option: ForkOptions.DIRECT_PATH,
-        filters: {
-          messages: {
-            pii: {
-              starterPatterns: [],
-              customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
+      await expect(
+        fork({
+          originalConvoId: 'abc123',
+          targetMessageId: 'private-message',
+          requestUserId: 'user1',
+          option: ForkOptions.DIRECT_PATH,
+          filters: {
+            messages: {
+              pii: {
+                starterPatterns: [],
+                customPatterns: [
+                  { id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' },
+                ],
+              },
             },
           },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: 'content_filter_block',
-      body: expect.objectContaining({ source: 'message', field: 'text' }),
-    });
+        }),
+      ).rejects.toMatchObject({
+        code: 'content_filter_block',
+        body: expect.objectContaining({ source: 'message', field: 'text' }),
+      });
 
-    expect(bulkSaveConvos).not.toHaveBeenCalled();
-    expect(bulkSaveMessages).not.toHaveBeenCalled();
-    expect(bulkIncrementTagCounts).not.toHaveBeenCalled();
-  });
+      expect(bulkSaveConvos).not.toHaveBeenCalled();
+      expect(bulkSaveMessages).not.toHaveBeenCalled();
+      expect(bulkIncrementTagCounts).not.toHaveBeenCalled();
+    },
+  );
 
   test('blocks unattributed assistant prose with strict legacy-only policy before forking', async () => {
     getMessages.mockResolvedValue([
@@ -478,6 +634,20 @@ describe('forkConversation', () => {
 });
 
 describe('duplicateConversation', () => {
+  const branch = [
+    ['q1', Constants.NO_PARENT],
+    ['a1', 'q1'],
+    ['q2', 'a1'],
+    ['a2', 'q2'],
+    ['q3', 'a2'],
+    ['a3', 'q3'],
+  ].map(([messageId, parentMessageId], index) => ({
+    messageId,
+    parentMessageId,
+    text: messageId,
+    createdAt: new Date(Date.UTC(2024, 0, 1, 0, 0, index)),
+  }));
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockIdCounter = 0;
@@ -486,6 +656,110 @@ describe('duplicateConversation', () => {
     bulkSaveConvos.mockResolvedValue(null);
     bulkSaveMessages.mockResolvedValue(null);
     bulkIncrementTagCounts.mockResolvedValue(null);
+  });
+
+  test.each([
+    [
+      'regenerated early reply',
+      [
+        ...branch,
+        { ...branch[1], messageId: 'a1-new', text: 'a1-new', createdAt: new Date('2024-01-02') },
+      ],
+    ],
+    [
+      'edited first message',
+      [
+        ...branch,
+        { ...branch[0], messageId: 'q1-edit', text: 'q1-edit', createdAt: new Date('2024-01-02') },
+      ],
+    ],
+    [
+      'unequal branch depths',
+      [
+        ...branch,
+        {
+          ...branch[1],
+          messageId: 'alternate',
+          text: 'alternate',
+          createdAt: new Date('2024-01-02'),
+        },
+        {
+          ...branch[2],
+          messageId: 'alternate-child',
+          parentMessageId: 'alternate',
+          text: 'alternate-child',
+          createdAt: new Date('2024-01-03'),
+        },
+      ],
+    ],
+    [
+      'tied timestamps with children first',
+      [...branch].reverse().map((entry) => ({ ...entry, createdAt: new Date('2024-01-01') })),
+    ],
+    [
+      'children timestamped before parents',
+      [...branch].reverse().map((entry, index) => ({
+        ...entry,
+        createdAt: new Date(Date.UTC(2024, 0, 1, 0, 0, index)),
+      })),
+    ],
+    ['ordinary linear history', branch],
+  ])('preserves the complete tree for %s', async (_name, sources) => {
+    const original = structuredClone(sources);
+    const conversation = { ...mockConversation, conversationId: 'source' };
+    getConvo
+      .mockResolvedValueOnce(conversation)
+      .mockImplementation(async () => bulkSaveConvos.mock.calls[0][0][0]);
+    getMessages
+      .mockResolvedValueOnce(sources)
+      .mockImplementation(async () => bulkSaveMessages.mock.calls[0][0]);
+
+    const result = await duplicateConversation({ userId: 'user1', conversationId: 'source' });
+
+    expect(result.messages).toHaveLength(sources.length);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+    expect(result.conversation.conversationId).not.toBe(conversation.conversationId);
+    const byText = new Map(result.messages.map((entry) => [entry.text, entry]));
+    expect(new Set(result.messages.map((entry) => entry.messageId)).size).toBe(sources.length);
+    for (const source of sources) {
+      const clone = byText.get(source.text);
+      expect(clone).toBeDefined();
+      expect(clone.messageId).not.toBe(source.messageId);
+      expect(clone.conversationId).toBe(result.conversation.conversationId);
+      expect(clone.user).toBe('user1');
+      const parent = sources.find((entry) => entry.messageId === source.parentMessageId);
+      const clonedParent = parent && byText.get(parent.text);
+      expect(clone.parentMessageId).toBe(clonedParent?.messageId ?? Constants.NO_PARENT);
+      if (clonedParent) {
+        expect(new Date(clone.createdAt).getTime()).toBeGreaterThan(
+          new Date(clonedParent.createdAt).getTime(),
+        );
+      }
+    }
+    expect(sources).toEqual(original);
+    expect(conversation).toEqual({ ...mockConversation, conversationId: 'source' });
+    expect(getMessages.mock.calls[0][0]).toEqual({ user: 'user1', conversationId: 'source' });
+  });
+
+  test('duplicates an empty conversation without reading a newest message', async () => {
+    getMessages.mockResolvedValue([]);
+
+    const result = await duplicateConversation({ userId: 'user1', conversationId: 'source' });
+
+    expect(result.messages).toEqual([]);
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledWith([], true);
+  });
+
+  test('does not attach an orphan to the previously cloned message', async () => {
+    getMessages.mockResolvedValueOnce([branch[0], { ...branch[1], parentMessageId: 'missing' }]);
+
+    await duplicateConversation({ userId: 'user1', conversationId: 'source' });
+
+    expect(bulkSaveMessages.mock.calls[0][0].map((entry) => entry.parentMessageId)).toEqual([
+      Constants.NO_PARENT,
+      Constants.NO_PARENT,
+    ]);
   });
 
   test('applies ephemeral retention to duplicated conversation and messages', async () => {
@@ -702,7 +976,7 @@ describe('forkSharedConversation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockIdCounter = 0;
-    getSharedMessages.mockResolvedValue(mockShare);
+    mockShareRead(mockShare);
     getConvo.mockResolvedValue(mockConversation);
     getMessages.mockResolvedValue(mockSharedMessages);
     bulkSaveConvos.mockResolvedValue(null);
@@ -711,7 +985,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should reject a fork aimed at a payload the owner has since republished', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       updatedAt: new Date('2026-01-02T00:00:00.000Z'),
     });
@@ -730,7 +1004,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should fork when the held revision still matches the published one', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     });
@@ -753,7 +1027,7 @@ describe('forkSharedConversation', () => {
       requestUserId: 'user1',
     });
 
-    expect(getSharedMessages).toHaveBeenCalledWith('share123', 'resource123', {
+    expect(getSharedForkSnapshot).toHaveBeenCalledWith('share123', 'resource123', {
       snapshotFiles: undefined,
       preflight: expect.any(Function),
     });
@@ -800,7 +1074,7 @@ describe('forkSharedConversation', () => {
         },
       },
     });
-    getSharedMessages.mockResolvedValueOnce({
+    mockShareReadOnce({
       ...mockShare,
       messages: [{ ...mockSharedMessages[0], text: 'PRIVATE-SENTINEL' }],
     });
@@ -817,6 +1091,60 @@ describe('forkSharedConversation', () => {
     });
     expect(bulkSaveConvos).not.toHaveBeenCalled();
     expect(bulkSaveMessages).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a still-configured non-default spec', 'specialist', 'specialist', 'anthropic', 'claude-test'],
+    ['an old link without a spec', undefined, 'default', 'google', 'gemini-test'],
+    ['a spec absent from the viewer config', 'owner-only', 'default', 'google', 'gemini-test'],
+    ['a spec backed by a private agent', 'by-agent', 'default', 'google', 'gemini-test'],
+  ])('accepts the first message after forking %s', async (_case, spec, name, endpoint, model) => {
+    getSharedForkSnapshot.mockResolvedValueOnce({ share: mockShare, spec });
+    if (spec === 'by-agent') {
+      getAgents.mockResolvedValueOnce([{ _id: 'private', id: 'agent_private' }]);
+      getRoleByName.mockResolvedValueOnce({ permissions: { AGENTS: { USE: true } } });
+      getUserPrincipals.mockResolvedValueOnce([{ principalType: 'user', principalId: 'viewer' }]);
+      hasCapabilityForPrincipals.mockResolvedValueOnce(false);
+      findAccessibleResources.mockResolvedValueOnce([]);
+    }
+    const config = {
+      modelSpecs: {
+        enforce: true,
+        list: [
+          { name: 'first', preset: { endpoint: 'openAI', model: 'gpt-test' } },
+          { name: 'by-agent', preset: { agent_id: 'agent_private' } },
+          { name: 'default', default: true, preset: { endpoint: 'google', model: 'gemini-test' } },
+          {
+            name: 'specialist',
+            preset: { endpoint: 'anthropic', model: 'claude-test', promptPrefix: 'private preset' },
+          },
+        ],
+      },
+    };
+    getConvo.mockImplementationOnce(async () => bulkSaveConvos.mock.calls[0][0][0]);
+    const { conversation } = await forkSharedConversation({
+      shareId: 'share123',
+      requestUserId: 'viewer',
+      userRole: 'USER',
+      userTenantId: 'viewer-tenant',
+      loadAppConfig: async () => config,
+    });
+
+    expect(conversation).toMatchObject({ spec: name, endpoint, model });
+    expect(conversation).not.toHaveProperty('agent_id');
+    expect(getAgents).toHaveBeenCalledTimes(spec === 'by-agent' ? 1 : 0);
+    expect(conversation).not.toHaveProperty('promptPrefix');
+    expect(getModelsConfig).not.toHaveBeenCalled();
+    expect(
+      bulkSaveMessages.mock.calls[0][0].every((message) => message.endpoint === endpoint),
+    ).toBe(true);
+
+    const req = { body: { ...conversation }, baseUrl: '/api/agents/chat', config };
+    const next = jest.fn();
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await buildEndpointOption(req, res, next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.body.endpointOption).toMatchObject({ spec: name, endpoint, model });
   });
 
   test('should use an available endpoint when the deployment does not expose OpenAI', async () => {
@@ -836,7 +1164,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should return null when the share is not found', async () => {
-    getSharedMessages.mockResolvedValue(null);
+    mockShareRead(null);
 
     const result = await forkSharedConversation({
       shareId: 'missing',
@@ -848,7 +1176,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should return null when the share has no messages', async () => {
-    getSharedMessages.mockResolvedValue({ ...mockShare, messages: [] });
+    mockShareRead({ ...mockShare, messages: [] });
 
     const result = await forkSharedConversation({
       shareId: 'share123',
@@ -860,7 +1188,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should normalize orphaned parentMessageId references to NO_PARENT', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       messages: [
         {
@@ -881,7 +1209,7 @@ describe('forkSharedConversation', () => {
     expect(savedMessages[0].parentMessageId).toBe(Constants.NO_PARENT);
   });
 
-  test('should forward snapshotFiles to getSharedMessages so the kill switch is honored', async () => {
+  test('should forward snapshotFiles to getSharedForkSnapshot so the kill switch is honored', async () => {
     await forkSharedConversation({
       shareId: 'share123',
       shareResourceId: 'resource123',
@@ -889,7 +1217,7 @@ describe('forkSharedConversation', () => {
       snapshotFiles: false,
     });
 
-    expect(getSharedMessages).toHaveBeenCalledWith('share123', 'resource123', {
+    expect(getSharedForkSnapshot).toHaveBeenCalledWith('share123', 'resource123', {
       snapshotFiles: false,
       preflight: expect.any(Function),
     });
@@ -905,17 +1233,17 @@ describe('forkSharedConversation', () => {
       sharedContentPreflight,
     });
 
-    const options = getSharedMessages.mock.calls[0][2];
+    const options = getSharedForkSnapshot.mock.calls[0][2];
     await options.preflight(mockShare, { canonicalMessages: [] });
     expect(sharedContentPreflight).toHaveBeenCalledWith(mockShare, { canonicalMessages: [] });
-    expect(getSharedMessages).toHaveBeenCalledWith('share123', 'resource123', {
+    expect(getSharedForkSnapshot).toHaveBeenCalledWith('share123', 'resource123', {
       snapshotFiles: undefined,
       preflight: expect.any(Function),
     });
   });
 
   test('should strip anonymized model identifiers from cloned messages', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       messages: [
         {
@@ -938,7 +1266,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should strip file_id from cloned files and attachments', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       messages: [
         {
@@ -978,6 +1306,7 @@ describe('forkSharedConversation', () => {
       shareId: 'share123',
       requestUserId: 'user1',
       userRole: 'USER',
+      idOnTheSource: 'viewer-source-id',
       userTenantId: 'tenant-viewer',
       loadAppConfig,
       builderFactory,
@@ -986,6 +1315,7 @@ describe('forkSharedConversation', () => {
     expect(loadAppConfig).toHaveBeenCalledWith({
       role: 'USER',
       userId: 'user1',
+      idOnTheSource: 'viewer-source-id',
       tenantId: 'tenant-viewer',
     });
     expect(builderFactory).toHaveBeenCalledWith('user1', interfaceConfig, undefined);
@@ -1031,7 +1361,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should clone only the active branch path when targetMessageIndex is provided', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       messages: [
         {
@@ -1069,7 +1399,7 @@ describe('forkSharedConversation', () => {
   });
 
   test('should select the correct branch even when siblings share a createdAt', async () => {
-    getSharedMessages.mockResolvedValue({
+    mockShareRead({
       ...mockShare,
       messages: [
         {
@@ -1983,9 +2313,9 @@ describe('native copy protected token admission', () => {
       conversationId: 'anonymous',
       shareId: 'shared',
     };
-    getSharedMessages.mockImplementationOnce(async (_id, _resource, options) => {
+    getSharedForkSnapshot.mockImplementationOnce(async (_id, _resource, options) => {
       await options.preflight(share, { canonicalMessages: [source] });
-      return share;
+      return { share };
     });
     getConvo.mockResolvedValue({ conversationId: 'copy', endpoint: 'agents' });
     getMessages.mockResolvedValue([]);

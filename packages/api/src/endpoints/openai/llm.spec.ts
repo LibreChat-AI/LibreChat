@@ -8,7 +8,13 @@ import {
   ReasoningParameterFormat,
 } from 'librechat-data-provider';
 import type * as t from '~/types';
-import { getOpenAILLMConfig, extractDefaultParams, applyDefaultParams } from './llm';
+import {
+  getOpenAILLMConfig,
+  extractDefaultParams,
+  applyDefaultParams,
+  takesReasoningEffort,
+  clearSamplingControls,
+} from './llm';
 
 describe('getOpenAILLMConfig', () => {
   describe('Basic Configuration', () => {
@@ -315,7 +321,8 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
       expect(result.llmConfig).not.toHaveProperty('temperature');
     });
   });
@@ -416,6 +423,29 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.tools).not.toContainEqual({ type: 'web_search' });
     });
+
+    it.each([
+      ['a saved false on the native endpoint', { useResponsesApi: false }, {}],
+      [
+        'a direct Chat Completions URL',
+        {},
+        { directEndpoint: true, baseURL: 'https://gateway.example.com/v1/chat/completions' },
+      ],
+    ])(
+      'should keep Chat Completions without the web_search tool after %s',
+      (_case, modelOptions, options) => {
+        const result = getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.openAI,
+          ...options,
+          modelOptions: { model: 'gpt-4.1', web_search: true, ...modelOptions },
+        });
+
+        expect(result.llmConfig.useResponsesApi).not.toBe(true);
+        expect(result.tools).toEqual([]);
+      },
+    );
   });
 
   describe('GPT-5 max_tokens Handling', () => {
@@ -452,7 +482,8 @@ describe('getOpenAILLMConfig', () => {
   });
 
   describe('Reasoning Parameters', () => {
-    it('should handle reasoning_effort for OpenAI endpoint', () => {
+    /** The Chat Completions client never reads a flat `reasoning_effort`. */
+    it('should send reasoning_effort through modelKwargs for the OpenAI endpoint', () => {
       const result = getOpenAILLMConfig({
         apiKey: 'test-api-key',
         streaming: true,
@@ -463,7 +494,8 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
     });
 
     it('should pass reasoning_effort through modelKwargs for custom endpoints', () => {
@@ -703,7 +735,8 @@ describe('getOpenAILLMConfig', () => {
       /** Chat Completions uses reasoning_effort; mode/context are Responses-only
        *  and must never leak as top-level params or a reasoning object. */
       expect(result.llmConfig).not.toHaveProperty('reasoning');
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toEqual({ reasoning_effort: ReasoningEffort.high });
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
       expect(result.llmConfig).not.toHaveProperty('reasoning_mode');
       expect(result.llmConfig).not.toHaveProperty('reasoning_context');
     });
@@ -801,7 +834,7 @@ describe('getOpenAILLMConfig', () => {
       );
     });
 
-    it('does not declare it for Azure serverless without Azure OpenAI configuration', () => {
+    it('does not declare it for Azure without a base URL or native options', () => {
       expect(configFor({ endpoint: EModelEndpoint.azureOpenAI }).llmConfig).not.toHaveProperty(
         'firstPartyEndpoint',
       );
@@ -904,6 +937,90 @@ describe('getOpenAILLMConfig', () => {
     });
   });
 
+  describe('Azure serverless resource-v1 routing', () => {
+    const modelOptions = {
+      model: 'gpt-6.1-sol',
+      reasoning_effort: ReasoningEffort.high,
+      temperature: 0.7,
+      topP: 0.9,
+    };
+    const config = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+      getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: false,
+        endpoint: EModelEndpoint.azureOpenAI,
+        baseURL: 'https://test-instance.openai.azure.com/openai/v1',
+        modelOptions,
+        ...overrides,
+      }).llmConfig;
+
+    it.each([
+      'https://test-instance.openai.azure.com/openai/v1',
+      'https://test-instance.services.ai.azure.com/openai/v1/',
+      'https://test-instance.cognitiveservices.azure.com/openai/v1',
+      'https://test-instance.openai.azure.us/openai/v1',
+      'https://test-instance.openai.azure.cn/openai/v1',
+    ])('defaults to Responses and clears sampling with reasoning at %s', (baseURL) => {
+      const result = config({ baseURL });
+      expect(result).toMatchObject({
+        firstPartyEndpoint: true,
+        useResponsesApi: true,
+        reasoning: { effort: ReasoningEffort.high },
+      });
+      expect(result).not.toHaveProperty('temperature');
+      expect(result).not.toHaveProperty('topP');
+    });
+
+    it('retains sampling when reasoning is explicitly disabled', () => {
+      expect(
+        config({ modelOptions: { ...modelOptions, reasoning_effort: ReasoningEffort.none } }),
+      ).toMatchObject({
+        useResponsesApi: true,
+        reasoning: { effort: ReasoningEffort.none },
+        temperature: 0.7,
+        topP: 0.9,
+      });
+    });
+
+    it('applies first-party constraints with an explicit Responses opt-in', () => {
+      const result = config({ addParams: { useResponsesApi: true } });
+      expect(result).toMatchObject({ firstPartyEndpoint: true, useResponsesApi: true });
+      expect(result).not.toHaveProperty('temperature');
+      expect(result).not.toHaveProperty('topP');
+    });
+
+    it.each([
+      { overrides: { modelOptions: { ...modelOptions, useResponsesApi: false } }, route: false },
+      { overrides: { addParams: { useResponsesApi: false } }, route: false },
+      { overrides: { dropParams: ['useResponsesApi'] }, route: undefined },
+    ])('keeps the explicit Chat Completions choice $overrides', ({ overrides, route }) => {
+      const result = config(overrides);
+      expect(result.useResponsesApi).toBe(route);
+      expect(result).toMatchObject({
+        firstPartyEndpoint: true,
+        temperature: 0.7,
+        topP: 0.9,
+        modelKwargs: { reasoning_effort: ReasoningEffort.high },
+      });
+    });
+
+    it.each([
+      'https://gateway.internal/openai/v1',
+      'https://test-instance.openai.azure.com.example.org/openai/v1',
+      'https://openai.azure.com/openai/v1',
+      'https://test-instance.services.ai.azure.com/api/projects/project/openai/v1',
+      'https://test-instance.openai.azure.com/openai/deployments/test-model',
+      'https://test-instance.openai.azure.com/openai/v1/chat/completions',
+      'http://test-instance.openai.azure.com/openai/v1',
+      'not-a-url',
+    ])('leaves non-resource-v1 routing and sampling unchanged at %s', (baseURL) => {
+      const result = config({ baseURL });
+      expect(result.firstPartyEndpoint).toBeUndefined();
+      expect(result.useResponsesApi).toBeUndefined();
+      expect(result).toMatchObject({ temperature: 0.7, topP: 0.9 });
+    });
+  });
+
   describe('GPT-5.6 Responses API Requirement', () => {
     it.each(['gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6'])(
       'should default to Responses API for %s when reasoning_effort is set',
@@ -924,21 +1041,40 @@ describe('getOpenAILLMConfig', () => {
       },
     );
 
-    it('should NOT default to Responses API without reasoning params', () => {
+    it.each(['gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6'])(
+      'should default to Responses API for %s without reasoning params',
+      (model) => {
+        const result = getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.openAI,
+          modelOptions: { model },
+        });
+
+        expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
+        expect(result.llmConfig).not.toHaveProperty('reasoning');
+        expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
+      },
+    );
+
+    it('should default to Responses API when reasoning_effort is unset', () => {
       const result = getOpenAILLMConfig({
         apiKey: 'test-api-key',
         streaming: true,
         endpoint: EModelEndpoint.openAI,
         modelOptions: {
           model: 'gpt-5.6-terra',
+          reasoning_effort: ReasoningEffort.unset,
         },
       });
 
-      expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
       expect(result.llmConfig).not.toHaveProperty('reasoning');
     });
 
-    it('should NOT default to Responses API when reasoning_effort is none', () => {
+    /** GPT-5.6 defaults to the Responses API whatever the effort, so `none`
+     * reaches OpenAI there as `reasoning.effort`. */
+    it('should default to Responses API when reasoning_effort is none', () => {
       const result = getOpenAILLMConfig({
         apiKey: 'test-api-key',
         streaming: true,
@@ -949,8 +1085,84 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.none);
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
+      expect(result.llmConfig.reasoning).toEqual({ effort: ReasoningEffort.none });
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
+    });
+
+    it('should default to Responses API when only reasoning_mode is set', () => {
+      const result = getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: true,
+        endpoint: EModelEndpoint.openAI,
+        modelOptions: {
+          model: 'gpt-5.6',
+          reasoning_mode: ReasoningMode.pro,
+        },
+      });
+
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
+      expect(result.llmConfig.reasoning).toEqual({ mode: ReasoningMode.pro });
+    });
+
+    it('should shape token and verbosity params for the Responses API without reasoning params', () => {
+      const result = getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: true,
+        endpoint: EModelEndpoint.openAI,
+        modelOptions: {
+          model: 'gpt-5.6',
+          max_tokens: 2048,
+          verbosity: Verbosity.low,
+        },
+      });
+
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
+      expect(result.llmConfig.modelKwargs).toEqual({
+        max_output_tokens: 2048,
+        text: { format: { type: 'text' }, verbosity: Verbosity.low },
+      });
+    });
+
+    it('should respect an explicit useResponsesApi: false without reasoning params', () => {
+      const result = getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: true,
+        endpoint: EModelEndpoint.openAI,
+        modelOptions: {
+          model: 'gpt-5.6-terra',
+          useResponsesApi: false,
+        },
+      });
+
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', false);
+      expect(result.llmConfig).not.toHaveProperty('reasoning');
+    });
+
+    it.each([
+      [
+        'a custom gateway base URL',
+        { endpoint: EModelEndpoint.openAI, baseURL: 'https://gw.test/v1' },
+      ],
+      ['OpenRouter', { endpoint: EModelEndpoint.openAI, useOpenRouter: true }],
+      ['a custom endpoint', { endpoint: 'custom' }],
+      [
+        'a useResponsesApi drop',
+        { endpoint: EModelEndpoint.openAI, dropParams: ['useResponsesApi'] },
+      ],
+      [
+        'a disabled reasoning format',
+        { endpoint: EModelEndpoint.openAI, reasoningFormat: ReasoningParameterFormat.disabled },
+      ],
+    ])('should NOT default to Responses API for %s without reasoning params', (_name, config) => {
+      const result = getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: true,
+        modelOptions: { model: 'gpt-5.6-terra' },
+        ...config,
+      });
+
+      expect(result.llmConfig.useResponsesApi).not.toBe(true);
     });
 
     it('should respect an explicit useResponsesApi: false', () => {
@@ -966,11 +1178,12 @@ describe('getOpenAILLMConfig', () => {
       });
 
       expect(result.llmConfig).toHaveProperty('useResponsesApi', false);
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
       expect(result.llmConfig).not.toHaveProperty('reasoning');
     });
 
-    it.each(['gpt-5', 'gpt-5-pro', 'gpt-5.4-nano', 'gpt-5.5-preview', 'gpt-5-chat', 'o3-mini'])(
+    it.each(['gpt-5', 'gpt-5-pro', 'gpt-5.4-nano', 'gpt-5.5-preview', 'o3-mini'])(
       'should NOT default to Responses API for %s',
       (model) => {
         const result = getOpenAILLMConfig({
@@ -984,9 +1197,30 @@ describe('getOpenAILLMConfig', () => {
         });
 
         expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
-        expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+        expect(result.llmConfig.modelKwargs).toHaveProperty(
+          'reasoning_effort',
+          ReasoningEffort.high,
+        );
+        expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
       },
     );
+
+    /** `gpt-5-chat` does not reason and rejects the parameter. */
+    it('should NOT default to Responses API for gpt-5-chat, which takes no effort', () => {
+      const result = getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: true,
+        endpoint: EModelEndpoint.openAI,
+        modelOptions: {
+          model: 'gpt-5-chat',
+          reasoning_effort: ReasoningEffort.high,
+        },
+      });
+
+      expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
+      expect(result.llmConfig.modelKwargs?.reasoning_effort).toBeUndefined();
+    });
 
     it('should NOT default to Responses API for non-OpenAI endpoints', () => {
       const result = getOpenAILLMConfig({
@@ -1056,10 +1290,12 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.llmConfig).toHaveProperty('model', 'gpt-4.1');
       expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      /** GPT-4.1 takes no effort, so the one saved for GPT-5.6 stays unsent. */
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
+      expect(result.llmConfig.modelKwargs?.reasoning_effort).toBeUndefined();
     });
 
-    it('should NOT default to Responses API when dropParams removes reasoning_effort', () => {
+    it('should still default to Responses API when dropParams removes reasoning_effort', () => {
       const result = getOpenAILLMConfig({
         apiKey: 'test-api-key',
         streaming: true,
@@ -1071,7 +1307,7 @@ describe('getOpenAILLMConfig', () => {
         dropParams: ['reasoning_effort'],
       });
 
-      expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
+      expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
       expect(result.llmConfig).not.toHaveProperty('reasoning');
       expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
     });
@@ -1107,7 +1343,8 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
       expect(result.llmConfig).not.toHaveProperty('reasoning');
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
     });
 
     it('should NOT default to Responses API for OpenRouter-backed OpenAI endpoints', () => {
@@ -1165,7 +1402,8 @@ describe('getOpenAILLMConfig', () => {
       });
 
       expect(result.llmConfig).not.toHaveProperty('useResponsesApi');
-      expect(result.llmConfig).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
+      expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
     });
 
     it('should default to Responses API for the canonical OpenAI base URL', () => {
@@ -1509,6 +1747,7 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.llmConfig).not.toHaveProperty('verbosity');
       expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
         verbosity: 'xhigh',
       });
     });
@@ -1863,7 +2102,10 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig.modelKwargs).toHaveProperty('text', { verbosity: Verbosity.low });
+      expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
+        verbosity: Verbosity.low,
+      });
       expect(result.llmConfig.modelKwargs).not.toHaveProperty('verbosity');
     });
   });
@@ -1916,5 +2158,401 @@ describe('applyDefaultParams', () => {
       maxTokens: 4096,
       topP: 0.9,
     });
+  });
+});
+
+describe('Responses text format', () => {
+  it('should stamp a plain-text format when useResponsesApi is true and no text is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+
+  it('should keep verbosity when stamping the text format', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'text' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should not stamp a text format when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should not stamp a text format when useResponsesApi is false', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-4o',
+        useResponsesApi: false,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should preserve a valid configured text format in modelKwargs for the wire', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: { format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } } },
+        useResponsesApi: true,
+      },
+    });
+
+    const expected = {
+      format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } },
+    };
+    expect(result.llmConfig).toMatchObject({ text: expected });
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', expected);
+  });
+
+  it('should merge a configured valid text format with verbosity instead of letting modelKwargs clobber it', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+      addParams: {
+        text: { format: { type: 'json_object' } },
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should merge a configured valid text format over a malformed modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+        text: { format: { type: 'json_object' } },
+      } as Partial<t.OpenAIParameters>,
+      inferenceParameters: { text: { format: {} } },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+    });
+  });
+
+  it('should not stamp a text format when response_format is set in modelKwargs', () => {
+    const fromInference = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: {
+        response_format: { type: 'json_object' },
+      },
+    });
+
+    expect(fromInference.llmConfig.modelKwargs?.text).toBeUndefined();
+
+    const fromAddParams = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      addParams: {
+        modelKwargs: { response_format: { type: 'json_object' } },
+      },
+    });
+
+    expect(fromAddParams.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should remove a malformed modelKwargs.text when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      inferenceParameters: {
+        text: { format: {} },
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should derive text.format from response_format when verbosity creates modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+      },
+      addParams: {
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'answer',
+            schema: { type: 'object' },
+            strict: true,
+          },
+        },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      verbosity: Verbosity.low,
+      format: {
+        type: 'json_schema',
+        name: 'answer',
+        schema: { type: 'object' },
+        strict: true,
+      },
+    });
+  });
+
+  it('should stamp a text format over an empty text value configured on llmConfig', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: {},
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+
+  it('should merge a configured text value without a format when stamping', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: { verbosity: Verbosity.low },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig).toMatchObject({ text: { verbosity: Verbosity.low } });
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'text' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should not stamp a text format when dropParams contains text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      dropParams: ['text'],
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should stamp a text format over a malformed format without a type', () => {
+    const missingType = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: { text: { format: {} } },
+    });
+
+    expect(missingType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+
+    const blankType = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: { text: { format: { type: '   ' } } },
+    });
+
+    expect(blankType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+});
+
+describe('takesReasoningEffort', () => {
+  it.each([
+    'o1',
+    'o3',
+    'o3-mini',
+    'o4-mini',
+    'gpt-5',
+    'gpt-5-mini',
+    'gpt-5.1',
+    'gpt-5.5-pro',
+    'gpt-6-sol',
+    'gpt-oss-120b',
+    'openai/o3',
+    'openai/gpt-5.2',
+  ])('treats %s as taking a reasoning effort', (model) => {
+    expect(takesReasoningEffort(model)).toBe(true);
+  });
+
+  it.each([
+    'gpt-4o',
+    'gpt-4o-mini',
+    'gpt-4.1',
+    'chatgpt-4o-latest',
+    'chat-latest',
+    'gpt-5-chat-latest',
+    'gpt-5.1-chat-latest',
+    'gpt-5-search-api',
+    'o1-mini',
+    'o1-mini-2024-09-12',
+    'o1-preview',
+    'gpt-3.5-turbo',
+    'production-west',
+    '',
+    undefined,
+  ])('treats %s as taking none', (model) => {
+    expect(takesReasoningEffort(model)).toBe(false);
+  });
+});
+
+describe('clearSamplingControls', () => {
+  it('clears sampling controls a summary would inherit from the options under it', () => {
+    const inherited = {
+      temperature: 0.7,
+      topP: 0.9,
+      include: ['message.output_text.logprobs', 'reasoning.encrypted_content'],
+      modelKwargs: { top_logprobs: 2, max_completion_tokens: 100 },
+    };
+    const cleared = clearSamplingControls({ reasoning: { effort: 'high' } }, inherited);
+    const effective = { ...inherited, ...cleared };
+
+    expect(effective.temperature).toBeUndefined();
+    expect(effective.topP).toBeUndefined();
+    expect(effective.include).toEqual(['reasoning.encrypted_content']);
+    expect(effective.modelKwargs).toEqual({ max_completion_tokens: 100 });
+    expect(effective).toMatchObject({ reasoning: { effort: 'high' } });
+    expect(inherited.modelKwargs).toEqual({ top_logprobs: 2, max_completion_tokens: 100 });
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache levers', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('sends the configured retention to first-party OpenAI but not to a gateway', () => {
+    expect(build({ promptCacheRetention: '24h' }).promptCacheRetention).toBe('24h');
+    expect(
+      build({ promptCacheRetention: '24h', baseURL: 'https://gateway.example.com/v1' })
+        .promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('keeps a hand-set prompt_cache_key from being overwritten by the serializer', () => {
+    const config = build({ addParams: { prompt_cache_key: 'pinned' } });
+    expect(config.promptCacheKey).toBe('pinned');
+    expect(config.modelKwargs).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it('lets an administrator drop retention in either spelling, and an author not set it', () => {
+    expect(
+      build({ promptCacheRetention: '24h', dropParams: ['prompt_cache_retention'] })
+        .promptCacheRetention,
+    ).toBeUndefined();
+    expect(
+      build({
+        modelOptions: { model: 'gpt-5.6', promptCacheRetention: '24h' } as never,
+      }).promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('does not promote a raw cache control past a whole-modelKwargs drop', () => {
+    const config = build({
+      addParams: { prompt_cache_retention: '24h', prompt_cache_key: 'pinned' },
+      dropParams: ['modelKwargs'],
+    });
+    expect(config.promptCacheRetention).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
   });
 });

@@ -106,4 +106,13 @@ describe('ApiKeys', () => {
     fireEvent.click(getByRole('button', { name: 'Cancel' }));
     expect(mutateAsync).not.toHaveBeenCalled();
   });
+
+  it('constrains dialog grid track and lets footer actions wrap on narrow viewports', () => {
+    const { getByRole, getAllByRole } = openManageDialog();
+    const dialog = getByRole('dialog');
+    expect(dialog).toHaveClass('grid-cols-1');
+    const footerCreateButton = getAllByRole('button', { name: 'Create API Key' }).slice(-1)[0];
+    expect(footerCreateButton).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
+    expect(footerCreateButton.parentElement).toHaveClass('flex-wrap', 'min-w-0');
+  });
 });

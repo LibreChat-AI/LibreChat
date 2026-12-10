@@ -39,4 +39,20 @@ describe('BlinkAnimation', () => {
     expect(container.querySelector('style')).not.toBeInTheDocument();
     expect(container.textContent).toBe(CHILD_TEXT);
   });
+
+  test('keeps a stable wrapper and child DOM node when active toggles off', () => {
+    const { container, rerender } = renderBlink(true);
+    const wrapperBefore = container.firstElementChild;
+    const childBefore = screen.getByText(CHILD_TEXT);
+
+    rerender(
+      <BlinkAnimation active={false}>
+        <span>{CHILD_TEXT}</span>
+      </BlinkAnimation>,
+    );
+
+    expect(container.firstElementChild).toBe(wrapperBefore);
+    expect(screen.getByText(CHILD_TEXT)).toBe(childBefore);
+    expect(container.querySelector('[class*="logo-blink"]')).not.toBeInTheDocument();
+  });
 });

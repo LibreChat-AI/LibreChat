@@ -1,12 +1,15 @@
 import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs';
 
 const esModules = [
+  '@librechat/agents',
   '@librechat/code',
   '@langchain/langgraph',
   '@langchain/langgraph-checkpoint',
   '@langchain/langgraph-sdk',
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
+  // The real OTLP HTTP transport lazily imports node:http and node:https.
+  '@opentelemetry/otlp-exporter-base',
   'domelementtype',
   'domhandler',
   'dom-serializer',
@@ -32,7 +35,7 @@ export default {
   coverageReporters: ['text', 'cobertura'],
   testResultsProcessor: 'jest-junit',
   transform: {
-    '\\.[jt]sx?$': [
+    '\\.[cm]?[jt]sx?$': [
       'babel-jest',
       {
         presets: [
@@ -56,7 +59,12 @@ export default {
   //     lines: 57,
   //   },
   // },
-  setupFiles: ['<rootDir>/jest.setup.cjs', '<rootDir>/../../config/jest.setup.logging.cjs'],
+  testEnvironment: '<rootDir>/../../config/jest.environment.cjs',
+  setupFiles: [
+    '<rootDir>/jest.setup.cjs',
+    '<rootDir>/../../config/jest.setup.logging.cjs',
+    '<rootDir>/../../config/jest.setup.mongo.cjs',
+  ],
   maxWorkers,
   workerIdleMemoryLimit,
   restoreMocks: true,

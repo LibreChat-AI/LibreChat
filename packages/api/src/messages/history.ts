@@ -1,0 +1,304 @@
+import { Constants } from 'librechat-data-provider';
+import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { TMessage } from 'librechat-data-provider';
+import type { Response } from 'express';
+import { getSafeErrorMetadata } from '../utils/errors';
+
+/**
+ * Fields the history read selects beyond the default projection. `trigger` is read so a model
+ * is given, on every turn, what the event that started a subscription's turn was about
+ * (`appendEvent`); nothing else of it reaches a model.
+ */
+const HISTORY_SELECT = '+privateTextTokens +trigger';
+
+/**
+ * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
+ * query sends every branch id to the database, so a long conversation with one regenerated answer
+ * would send thousands of ids to skip a single row: measured locally, that read is no faster than
+ * the whole-conversation one until about a tenth of the rows are off the branch.
+ */
+const MIN_SKIPPED_SHARE = 0.1;
+
+/** One message reduced to the fields the branch walks read. */
+export interface BranchLinkRow {
+  messageId: string;
+  parentMessageId?: string | null;
+  isCreatedByUser?: boolean;
+  reasoningOverride?: unknown;
+}
+
+/** A one-shot hint from reasoning inheritance, never a source of message content. */
+export interface HistoryBranch {
+  user: string;
+  conversationId: string;
+  parentMessageId: string;
+  revision?: string;
+  parents: ReadonlyMap<string, string>;
+}
+
+/** The server-owned part of a request the history read consumes. */
+export interface HistoryRequest {
+  config?: { interfaceConfig?: { playground?: boolean } };
+  user?: { id?: string };
+  resolvedConversation?: { conversationId?: string; messageHistoryRevision?: string } | null;
+  observedHistory?: { revision?: string };
+  historyBranch?: HistoryBranch;
+}
+
+export function historyRevision(
+  request: HistoryRequest,
+  conversationId: string,
+): string | undefined {
+  const conversation = request.resolvedConversation;
+  return conversation?.conversationId === conversationId
+    ? conversation.messageHistoryRevision
+    : undefined;
+}
+
+export function requestHistoryOptions(
+  request?: Pick<HistoryRequest, 'config'> | null,
+): { enabled: boolean } | undefined {
+  const enabled = request?.config?.interfaceConfig?.playground;
+  return enabled == null ? undefined : { enabled };
+}
+
+export function historyOwner(
+  request?: { user?: { id?: string } } | null,
+  fallback?: string | null,
+): string | null | undefined {
+  return request?.user?.id ?? fallback;
+}
+
+export interface HistoryFilter {
+  conversationId: string;
+  user?: string | null;
+  messageId?: { $in: string[] };
+}
+
+type StoredRow = {
+  parentMessageId?: string | null;
+  messageId?: string;
+  id?: string;
+  isCreatedByUser?: boolean;
+  createdAt?: Date | string | null;
+};
+
+export interface ReusedUserMessage {
+  id: string;
+  createdAt?: Date | string;
+}
+
+/** Reuse the index needed by the history walk rather than searching the rows again. */
+export function indexHistoryRows<T extends StoredRow>(
+  rows: readonly T[],
+  reused?: ReusedUserMessage,
+): Map<string | undefined, T> {
+  const byId = new Map<string | undefined, T>();
+  for (const row of rows) {
+    const id = row.messageId ?? row.id;
+    if (!byId.has(id)) {
+      byId.set(id, row);
+    }
+  }
+  if (reused != null) {
+    restoreCreatedAt(reused, byId.get(reused.id));
+  }
+  return byId;
+}
+
+/** Follow the selected branch through omitted rows without putting them in the prompt. */
+export function orderHistory({
+  messages,
+  parentMessageId,
+  mapMethod,
+  mapCondition,
+  checkpointFor,
+  reusedUserMessage,
+  omit,
+}: {
+  messages?: readonly TMessage[] | null;
+  parentMessageId?: string | null;
+  mapMethod?: ((row: TMessage) => TMessage) | null;
+  mapCondition?: ((row: TMessage) => boolean) | null;
+  checkpointFor?: (row: TMessage) => TMessage | null;
+  reusedUserMessage?: ReusedUserMessage;
+  omit?: (row: TMessage) => boolean;
+}): TMessage[] {
+  if (!messages?.length) return [];
+  const byId = indexHistoryRows(messages, reusedUserMessage);
+  const ordered: TMessage[] = [];
+  const visited = new Set<string>();
+  let id = parentMessageId;
+  while (id && !visited.has(id)) {
+    const row = byId.get(id);
+    if (!row) break;
+    visited.add(id);
+    if (!omit?.(row)) {
+      const checkpoint = checkpointFor?.(row);
+      const resolved = checkpoint ?? row;
+      ordered.push(
+        mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
+      );
+      if (checkpoint) break;
+    }
+    id = row.parentMessageId === Constants.NO_PARENT ? null : row.parentMessageId;
+  }
+  return ordered.reverse();
+}
+
+function restoreCreatedAt(reused: ReusedUserMessage, row: StoredRow | undefined): void {
+  const createdAt = row?.createdAt;
+  if (
+    row?.isCreatedByUser === true &&
+    createdAt != null &&
+    Number.isFinite(new Date(createdAt).getTime())
+  ) {
+    reused.createdAt = createdAt;
+  }
+}
+
+/**
+ * The rows on the branch that ends at `head`, newest first. This is the parent walk the history
+ * builder makes, run to the branch root: it never stops at a checkpoint summary. It ends at a
+ * missing parent, at the root sentinel, or when a row repeats.
+ */
+export function walkBranch(rows: readonly BranchLinkRow[], head: string): BranchLinkRow[] {
+  const byId = new Map<string, BranchLinkRow>();
+  for (const row of rows) {
+    if (!byId.has(row.messageId)) {
+      byId.set(row.messageId, row);
+    }
+  }
+  const branch: BranchLinkRow[] = [];
+  const visited = new Set<string>();
+  let id: string | null | undefined = head;
+  while (id != null && id !== Constants.NO_PARENT && !visited.has(id)) {
+    visited.add(id);
+    const row = byId.get(id);
+    if (row == null) {
+      break;
+    }
+    branch.push(row);
+    id = row.parentMessageId;
+  }
+  return branch;
+}
+
+/** Save only complete branches worth narrowing. A missing ancestor can appear after admission. */
+export function prepareHistoryBranch(
+  scope: Omit<HistoryBranch, 'parents'>,
+  branch: readonly BranchLinkRow[],
+  total: number,
+): HistoryBranch | undefined {
+  const root = branch[branch.length - 1];
+  if (
+    root == null ||
+    (root.parentMessageId != null && root.parentMessageId !== Constants.NO_PARENT) ||
+    total - branch.length < total * MIN_SKIPPED_SHARE
+  ) {
+    return undefined;
+  }
+  const parents = new Map<string, string>();
+  for (const row of branch) {
+    parents.set(row.messageId, row.parentMessageId ?? Constants.NO_PARENT);
+  }
+  return { ...scope, parents };
+}
+
+/** A row read may race admission or a history rewrite; validate without another parent walk. */
+function matchesBranch<T extends StoredRow>(
+  rows: readonly T[],
+  parents: ReadonlyMap<string, string>,
+  reused?: ReusedUserMessage,
+): boolean {
+  let matched = 0;
+  for (const row of rows) {
+    const id = row.messageId ?? row.id;
+    const parent = id == null ? undefined : parents.get(id);
+    if (parent == null) {
+      if (id != null && id === reused?.id) continue;
+      return false;
+    }
+    if (parent !== (row.parentMessageId ?? Constants.NO_PARENT)) return false;
+    matched++;
+  }
+  return matched === parents.size;
+}
+
+/**
+ * Load current rows, including ancestors of a checkpoint for the retained-answer scan. The hint
+ * only narrows the query; checkpoint selection and message ordering still use the fresh rows.
+ * Consume it even when it cannot be used, so streaming requests do not retain the branch.
+ */
+export async function loadHistoryRows<T extends StoredRow>({
+  getMessages,
+  user: fallback,
+  conversationId,
+  parentMessageId,
+  request,
+  reusedUserMessage,
+}: {
+  getMessages: (
+    filter: HistoryFilter,
+    select: string,
+    options?: { enabled: boolean },
+  ) => Promise<T[] | null | undefined>;
+  user?: string | null;
+  conversationId: string;
+  parentMessageId?: string | null;
+  request?: HistoryRequest | null;
+  reusedUserMessage?: ReusedUserMessage;
+}): Promise<T[]> {
+  const user = fallback ?? request?.user?.id;
+  const branch = request?.historyBranch;
+  if (request != null) {
+    delete request.historyBranch;
+  }
+  if (parentMessageId === Constants.NO_PARENT) {
+    if (reusedUserMessage != null && user) {
+      const rows = await getMessages(
+        { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
+        'messageId isCreatedByUser createdAt',
+      );
+      restoreCreatedAt(reusedUserMessage, rows?.[0]);
+    }
+    return [];
+  }
+  const options = requestHistoryOptions(request);
+  const filter = { conversationId, user };
+  const read = async (query: HistoryFilter): Promise<T[]> =>
+    (await (options
+      ? getMessages(query, HISTORY_SELECT, options)
+      : getMessages(query, HISTORY_SELECT))) ?? [];
+  if (
+    branch != null &&
+    request != null &&
+    user === branch.user &&
+    (request.user?.id == null || request.user.id === user) &&
+    conversationId === branch.conversationId &&
+    parentMessageId === branch.parentMessageId &&
+    historyRevision(request, conversationId) === branch.revision &&
+    (request.observedHistory == null || request.observedHistory.revision === branch.revision)
+  ) {
+    const ids = [...branch.parents.keys()];
+    if (reusedUserMessage != null && !branch.parents.has(reusedUserMessage.id)) {
+      ids.push(reusedUserMessage.id);
+    }
+    const rows = await read({ ...filter, messageId: { $in: ids } });
+    if (matchesBranch(rows, branch.parents, reusedUserMessage)) return rows;
+  }
+  return read(filter);
+}
+
+export function sendHistoryReadError(
+  res: Response,
+  error: unknown,
+  logger: { error: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void },
+  operation = 'Error fetching messages',
+): Response {
+  if (error instanceof PlaygroundHistoryBusy) {
+    return res.status(409).json({ code: 'conversation_busy' });
+  }
+  logger.error(operation, getSafeErrorMetadata(error));
+  return res.status(500).json({ error: 'Internal server error' });
+}

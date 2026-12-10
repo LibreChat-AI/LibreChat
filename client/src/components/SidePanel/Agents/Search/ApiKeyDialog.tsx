@@ -14,22 +14,7 @@ import { useGetStartupConfig } from '~/data-provider';
 import InputSection from './InputSection';
 import { useLocalize } from '~/hooks';
 
-export default function ApiKeyDialog({
-  isOpen,
-  onSubmit,
-  onRevoke,
-  onOpenChange,
-  authTypes,
-  isToolAuthenticated,
-  register,
-  setValue,
-  handleSubmit,
-  triggerRef,
-  triggerRefs,
-  searchProvider,
-  scraperProvider,
-  rerankerType,
-}: {
+type ApiKeyDialogProps = {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (data: SearchApiKeyFormData) => void;
@@ -44,7 +29,40 @@ export default function ApiKeyDialog({
   searchProvider?: SearchProviders;
   scraperProvider?: ScraperProviders;
   rerankerType?: RerankerTypes;
-}) {
+};
+
+export default function ApiKeyDialog(props: ApiKeyDialogProps) {
+  const [hasOpened, setHasOpened] = useState(props.isOpen);
+
+  useEffect(() => {
+    if (props.isOpen) {
+      setHasOpened(true);
+    }
+  }, [props.isOpen]);
+
+  if (!props.isOpen && !hasOpened) {
+    return null;
+  }
+
+  return <ApiKeyDialogContent {...props} />;
+}
+
+function ApiKeyDialogContent({
+  isOpen,
+  onSubmit,
+  onRevoke,
+  onOpenChange,
+  authTypes,
+  isToolAuthenticated,
+  register,
+  setValue,
+  handleSubmit,
+  triggerRef,
+  triggerRefs,
+  searchProvider,
+  scraperProvider,
+  rerankerType,
+}: ApiKeyDialogProps) {
   const localize = useLocalize();
   const { data: config } = useGetStartupConfig();
 
@@ -229,7 +247,7 @@ export default function ApiKeyDialog({
           type: 'text' as const,
         },
         firecrawlApiKey: {
-          placeholder: localize('com_ui_enter_api_key'),
+          placeholder: localize('com_ui_web_search_firecrawl_key'),
           type: 'password' as const,
           link: {
             url: 'https://docs.firecrawl.dev/introduction#api-key',

@@ -1,10 +1,14 @@
 import { useCallback } from 'react';
-import download from 'downloadjs';
 import { useParams } from 'react-router-dom';
-import exportFromJSON from 'export-from-json';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { buildTree, Constants, dataService, QueryKeys } from 'librechat-data-provider';
+import {
+  buildTree,
+  isRetiredEndpoint,
+  Constants,
+  dataService,
+  QueryKeys,
+} from 'librechat-data-provider';
 import type { TConversation, TMessage, TPreset } from 'librechat-data-provider';
 import {
   ScreenshotLimitError,
@@ -13,6 +17,7 @@ import {
 } from '~/hooks/ScreenshotContext';
 import useBuildMessageTree from '~/hooks/Messages/useBuildMessageTree';
 import { isUnacknowledgedUserMessage } from '~/utils/messages';
+import { importWithRecovery } from '~/lib/assets/lazy';
 import { NotificationSeverity } from '~/common';
 import { formatMessageText } from './format';
 import { cleanupPreset } from '~/utils';
@@ -23,6 +28,51 @@ type ExportValues = {
   fieldValues: string[];
 };
 type ExportEntries = ExportValues[];
+
+/** A historical export is a snapshot, not a runnable preset. */
+function exportOptions(conversation: TConversation | null): Record<string, unknown> {
+  if (
+    !conversation ||
+    (!isRetiredEndpoint(conversation.endpoint) && !isRetiredEndpoint(conversation.endpointType))
+  ) {
+    return cleanupPreset({ preset: conversation as TPreset });
+  }
+
+  // Do not serialize the entire record: only include user-visible endpoint options.
+  const {
+    endpoint,
+    endpointType,
+    title,
+    model,
+    instructions,
+    promptPrefix,
+    artifacts,
+    iconURL,
+    greeting,
+    spec,
+    chatProjectId,
+  } = conversation;
+  return Object.fromEntries(
+    Object.entries({
+      endpoint,
+      endpointType,
+      title,
+      model,
+      instructions,
+      promptPrefix,
+      artifacts,
+      iconURL,
+      greeting,
+      spec,
+      chatProjectId,
+    }).filter(([, value]) => value !== undefined),
+  );
+}
+
+/** Export and download helpers load on first use, since most sessions never export. */
+const loadDownload = () => importWithRecovery(() => import('downloadjs')).then((m) => m.default);
+const loadExportFromJSON = () =>
+  importWithRecovery(() => import('export-from-json')).then((m) => m.default);
 
 export default function useExportConversation({
   conversation,
@@ -123,6 +173,7 @@ export default function useExportConversation({
       });
       return;
     }
+    const download = await loadDownload();
     if (refuseUnsafeScreenshot()) {
       return;
     }
@@ -151,6 +202,7 @@ export default function useExportConversation({
       data.push(messages);
     }
 
+    const exportFromJSON = await loadExportFromJSON();
     exportFromJSON({
       data: data,
       fileName: filename,
@@ -203,7 +255,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\n## Options\n';
-      const options = cleanupPreset({ preset: conversation as TPreset });
+      const options = exportOptions(conversation);
 
       for (const key of Object.keys(options)) {
         data += `- ${key}: ${options[key]}\n`;
@@ -240,6 +292,7 @@ export default function useExportConversation({
       }
     }
 
+    const exportFromJSON = await loadExportFromJSON();
     exportFromJSON({
       data: data,
       fileName: filename,
@@ -259,7 +312,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\nOptions\n########################\n';
-      const options = cleanupPreset({ preset: conversation as TPreset });
+      const options = exportOptions(conversation);
 
       for (const key of Object.keys(options)) {
         data += `${key}: ${options[key]}\n`;
@@ -296,6 +349,7 @@ export default function useExportConversation({
       }
     }
 
+    const exportFromJSON = await loadExportFromJSON();
     exportFromJSON({
       data: data,
       fileName: filename,
@@ -315,7 +369,7 @@ export default function useExportConversation({
     };
 
     if (includeOptions === true) {
-      data['options'] = cleanupPreset({ preset: conversation as TPreset });
+      data['options'] = exportOptions(conversation);
     }
 
     const messages = await buildMessageTree({
@@ -335,6 +389,7 @@ export default function useExportConversation({
     /** Use JSON.stringify without indentation to minimize file size for deeply nested recursive exports */
     const jsonString = JSON.stringify(data);
     const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
+    const download = await loadDownload();
     download(blob, `${filename}.json`, 'application/json');
   };
 

@@ -1,8 +1,49 @@
 const fs = require('fs');
 const path = require('path');
+const express = require('express');
+const request = require('supertest');
+const { rejectClusteredAgentEvents } = require('@librechat/api');
 
 describe('Experimental server configuration', () => {
   const source = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+  it('reports clustered Automations as unsupported without mounting event ingress or arming schedules', () => {
+    const eventGuard = source.indexOf(
+      "app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);",
+    );
+    expect(source).toContain("app.locals.automationsUnavailable = 'clustered';");
+    expect(eventGuard).toBeGreaterThan(-1);
+    expect(eventGuard).toBeLessThan(source.indexOf("app.use('/api/agents', routes.agents);"));
+    expect(source).not.toMatch(
+      /routes\.(?:events|ingress|adminEvents)\b|initializeScheduleEngine\(/,
+    );
+  });
+
+  it('refuses event setup and ingress without falling through to agent routes', async () => {
+    const app = express();
+    const authenticate = (req, res, next) =>
+      req.get('Authorization') === 'Bearer signed-in' ? next() : res.sendStatus(401);
+    const agents = jest.fn((_req, res) => res.sendStatus(200));
+    app.use('/api/agents/events', authenticate, rejectClusteredAgentEvents);
+    app.use('/api/agents', agents);
+
+    const [anonymous, setup, ingress] = await Promise.all([
+      request(app).post('/api/agents/events/in/github'),
+      request(app).get('/api/agents/events/setup/access').set('Authorization', 'Bearer signed-in'),
+      request(app)
+        .post('/api/agents/events/in/github/source')
+        .set('Authorization', 'Bearer signed-in'),
+    ]);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).not.toHaveProperty('code');
+    for (const response of [setup, ingress]) {
+      expect(response.status).toBe(501);
+      expect(response.body).toMatchObject({ code: 'AGENT_EVENTS_NOT_SUPPORTED' });
+      expect(response.headers['retry-after']).toBeUndefined();
+    }
+    expect(agents).not.toHaveBeenCalled();
+    await request(app).get('/api/agents/agent-1').expect(200);
+  });
 
   it('configures HTTP timeouts for each cluster worker server', () => {
     const listenIndex = source.indexOf('const server = app.listen');
@@ -11,6 +52,21 @@ describe('Experimental server configuration', () => {
     expect(listenIndex).toBeGreaterThan(-1);
     expect(timeoutConfigIndex).toBeGreaterThan(-1);
     expect(listenIndex).toBeLessThan(timeoutConfigIndex);
+  });
+
+  it.each([
+    ['File', 'Files'],
+    ['Model', 'Models'],
+  ])('installs the SDK %s host from base config before serving requests', (host, setting) => {
+    const configIndex = source.indexOf('await getAppConfig({ baseOnly: true });');
+    const binding = `app.locals.sdk${host}Host = createSdk${host}Host(appConfig?.endpoints?.agents?.sdkHost${setting});`;
+    const bindingIndex = source.indexOf(binding);
+    const listenIndex = source.indexOf('const server = app.listen');
+
+    expect(configIndex).toBeGreaterThan(-1);
+    expect(bindingIndex).toBeGreaterThan(configIndex);
+    expect(listenIndex).toBeGreaterThan(bindingIndex);
+    expect(source.indexOf(binding, bindingIndex + 1)).toBe(-1);
   });
 
   it('lets each worker drain registered services before cluster shutdown', () => {
@@ -47,27 +103,45 @@ describe('Experimental server configuration', () => {
 
   it('starts erasure-only schedule maintenance after connecting to Mongo, once per worker', () => {
     const connectIndex = source.indexOf('await connectDb();');
-    const sweepIndex = source.indexOf('initializeScheduleErasureSweep();');
+    const sweepIndex = source.indexOf('initializeScheduleErasureSweep({ idleCeilingMs });');
 
     expect(connectIndex).toBeGreaterThan(-1);
     expect(sweepIndex).toBeGreaterThan(-1);
     // Mongo must be up before the sweep reads soft-deleted rows.
     expect(sweepIndex).toBeGreaterThan(connectIndex);
     // Idempotent guard lives in the service; started exactly once from this entrypoint.
-    expect(source.match(/initializeScheduleErasureSweep\(\);/g)).toHaveLength(1);
+    expect(source.match(/initializeScheduleErasureSweep\(\{ idleCeilingMs \}\);/g)).toHaveLength(1);
   });
 
   it('starts code-environment lifecycle reconciliation after Mongo connects in each worker', () => {
     const connectIndex = source.indexOf('await connectDb();');
-    const reconcileIndex = source.indexOf('startCodeEnvironmentLifecycleReconciler({ mongoose });');
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
     const listenIndex = source.indexOf('const server = app.listen');
 
     expect(connectIndex).toBeGreaterThan(-1);
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose \}\);/g),
+      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
     ).toHaveLength(1);
+  });
+
+  it('reads the deployment-wide idle ceiling from the base config before it starts an idle loop', () => {
+    const configIndex = source.indexOf('const appConfig = await getAppConfig({ baseOnly: true });');
+    const ceilingIndex = source.indexOf(
+      'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
+    );
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
+    const sweepIndex = source.indexOf('initializeScheduleErasureSweep({ idleCeilingMs });');
+
+    expect(configIndex).toBeGreaterThan(-1);
+    expect(ceilingIndex).toBeGreaterThan(configIndex);
+    expect(reconcileIndex).toBeGreaterThan(ceilingIndex);
+    expect(sweepIndex).toBeGreaterThan(ceilingIndex);
   });
 
   it('never arms the full schedule engine in a clustered worker', () => {
@@ -116,6 +190,7 @@ describe('Experimental server configuration', () => {
       expect(start).toBeGreaterThan(-1);
       const call = entrypoint.slice(start, entrypoint.indexOf('});', start));
       expect(call).toContain('idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling');
+      expect(call).toContain('idleCeilingMs,');
       expect(call.replace(/\s+/g, ' ')).toContain(
         'deadLetterRetentionDays: appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays',
       );
@@ -154,5 +229,23 @@ describe('Experimental server configuration', () => {
       "app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);",
     );
     expect(source).toContain("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
+  });
+
+  it('warms the durable agent checkpointer before reporting readiness in both server entries', () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const call = 'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);';
+
+    for (const [name, contents, readyMarker] of [
+      ['index.js', standard, 'serverReady = true;'],
+      ['experimental.js', source, 'readiness.markReady();'],
+    ]) {
+      const triggerIndex = contents.indexOf('await initializeAgentTriggerService({');
+      const checkpointerIndex = contents.indexOf(call);
+      const readyIndex = contents.indexOf(readyMarker);
+
+      expect([name, triggerIndex > -1]).toEqual([name, true]);
+      expect([name, checkpointerIndex > triggerIndex]).toEqual([name, true]);
+      expect([name, readyIndex > checkpointerIndex]).toEqual([name, true]);
+    }
   });
 });

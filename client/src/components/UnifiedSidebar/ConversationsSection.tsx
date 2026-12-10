@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { Shimmer, Spinner } from '@librechat/client';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
@@ -21,13 +22,16 @@ import {
   useAuthContext,
   useLocalStorage,
   useNavScrolling,
-  useScrollFade,
+  useProjectsAccess,
 } from '~/hooks';
+import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
+import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
@@ -42,7 +46,7 @@ const ConversationsSection = memo(() => {
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
-  useTitleGeneration(isAuthenticated);
+  useTitleGeneration(isAuthenticated, useSignedInTransport());
 
   const [isChatsExpanded, setIsChatsExpanded] = useLocalStorage('chatsExpanded', true);
 
@@ -55,28 +59,47 @@ const ConversationsSection = memo(() => {
   /** Keeps the date facets' midnight anchor advancing while the list is mounted. */
   useFreshLocalDay();
   const search = useRecoilValue(store.search);
+  const searchEnabledStatus = useSearchEnabledStatus();
+  /** Settled only once the role has loaded, so an allowed account keeps today's first list
+   *  query instead of fetching every chat and then again without its project chats. */
+  const projects = useProjectsAccess();
+  const projectsOff = projects.loaded && !projects.canUse;
+  const rolePending = useRoleInitialPending();
   /** The same projects ProjectsSection reads, so an empty Chats list can tell "every
    *  chat lives under a project" from "this account has nothing yet". Shared key, so
    *  this costs no second request. */
   const {
     data: projectsData,
+    isLoading: projectsLoading,
+    isFetching: projectsFetching,
     isSuccess: projectsLoaded,
     isError: projectsFailed,
   } = useProjectsInfiniteQuery(
     { sortBy: 'lastConversationAt', sortDirection: 'desc', limit: 25 },
     { enabled: isAuthenticated, staleTime: 30000, cacheTime: 300000 },
   );
+  const isProjectsPending =
+    !projectsOff &&
+    (rolePending ||
+      (projects.canUse &&
+        projectsLoading === true &&
+        projectsFetching !== false &&
+        !projectsLoaded &&
+        !projectsFailed));
   /** Only a loaded, empty project list proves the account has nothing yet. While the
    *  projects are loading or failed to load, an empty Chats list claims no more than
    *  that nothing sits outside a project. */
-  const hasProjects = !projectsLoaded || (projectsData?.pages[0]?.projects?.length ?? 0) > 0;
+  const hasProjects =
+    !projectsOff && (!projectsLoaded || (projectsData?.pages[0]?.projects?.length ?? 0) > 0);
   /** By default each project chat shows only under its project. Turning the preference on
    *  lists it under Chats too, badged with its folder, for users who look for recent work
    *  there first. Search and the archived view stay whole either way: both are places the user
    *  goes to find something, and a project chat that appears in neither list nor result
    *  would have no way back. So does a list whose projects failed to load, which would
-   *  otherwise hide every project chat behind a section that cannot show them. */
+   *  otherwise hide every project chat behind a section that cannot show them, and so does
+   *  a role without Chat Projects, which has no section at all. */
   const scopeToUnassigned =
+    !projectsOff &&
     !showProjectChats &&
     !isArchivedView &&
     !search.debouncedQuery &&
@@ -189,20 +212,10 @@ const ConversationsSection = memo(() => {
     search.isTyping ||
     (!!search.query && (isLoading || (isFetching && conversations.length === 0)));
 
-  /** Projects, Pinned and Chats share one scroll container so the sidebar scrolls
+  /** Pinned, Projects and Chats share one scroll container so the sidebar scrolls
    *  as a single surface: the chats list is virtualized against this viewport
    *  rather than scrolling inside a pane of its own. */
   const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
-  const { attach: attachScrollFade, hasMore: hasMoreBelow } = useScrollFade<HTMLDivElement>();
-  /** The viewport is both the element sections measure against and the one that
-   *  scrolls, so the fade and the state setter share one callback ref. */
-  const setScrollViewportNode = useCallback(
-    (node: HTMLDivElement | null) => {
-      setScrollViewport(node);
-      attachScrollFade(node);
-    },
-    [attachScrollFade],
-  );
   const [scrollContent, setScrollContent] = useState<HTMLDivElement | null>(null);
 
   /** Searching replaces what the surface holds: Projects and Pinned leave and
@@ -217,76 +230,91 @@ const ConversationsSection = memo(() => {
     }
   }, [isSearching, scrollViewport]);
 
+  const isDesktopSearchPending = !isSmallScreen && searchEnabledStatus === 'pending';
+
   return (
     <ProjectNamesProvider data={projectsData} isPending={!projectsLoaded && !projectsFailed}>
       <div
         className="flex h-full min-h-0 flex-col overflow-hidden pt-2 pb-3"
         role="region"
-        aria-label={localize('com_ui_chat_history')}
+        aria-label={localize('com_ui_chats')}
       >
-        {/* The search field owns this row alone; filtering and ordering moved beside the
-          Chats heading, where the list they act on is labelled. On mobile the field
-          itself lives in the drawer's bottom bar, within thumb reach. */}
-        {!isSmallScreen && search.enabled && (
-          <div className="flex items-center px-3">
-            <SearchBar isSmallScreen={isSmallScreen} />
-          </div>
-        )}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Wait for desktop search availability before mounting the stacked SearchBar and
+          scroll pane so enabling search never pushes the list +36px down and disabling
+          search never collapses an empty spacer. All queries above still fetch in parallel. */}
+        {isDesktopSearchPending ? (
           <div
-            ref={setScrollViewportNode}
-            className="min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto"
+            className="text-text-primary flex min-h-0 flex-1 items-center justify-center"
+            role="status"
+            aria-busy="true"
+            data-testid="convo-section-loading"
           >
-            {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats
-            list still claims the space below them when there is little to show. */}
-            <div ref={setScrollContent} className="flex min-h-full flex-col">
-              {!search.query && (
-                <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
-              )}
-              {!search.query && (
-                <PinnedSection
-                  conversations={pinnedConversations}
-                  toggleNav={toggleNav}
-                  isSmallScreen={isSmallScreen}
-                  /* Only a successful drain proves the list is whole: a failed later
-                 page still publishes partial data and stops fetching. The Chats filters
-                 never reach this query, so nothing else can truncate it. */
-                  membershipComplete={isPinnedComplete}
-                  /* When that drain last ran, which decides whether it is current
-                 enough to prune the stored order against. */
-                  membershipUpdatedAt={pinnedUpdatedAt}
-                />
-              )}
-              <Conversations
-                conversations={conversations}
-                moveToTop={moveToTop}
-                toggleNav={toggleNav}
-                containerRef={conversationsRef}
-                loadMoreConversations={loadMoreConversations}
-                isLoading={isFetchingNextPage || isLoading}
-                isSearchLoading={isSearchLoading || isPreviousData}
-                isChatsExpanded={isChatsExpanded}
-                setIsChatsExpanded={setIsChatsExpanded}
-                hasNextPage={computedHasNextPage}
-                isError={isError}
-                onRetry={retryConversations}
-                chatsHeaderTrailing={chatsHeaderTrailing}
-                accountHasProjects={scopeToUnassigned && hasProjects}
-                scrollViewport={scrollViewport}
-                scrollContent={scrollContent}
-              />
-            </div>
+            <Spinner className="m-0" />
+            <Shimmer className="ms-2">{localize('com_ui_loading')}</Shimmer>
           </div>
-          {/* The last row fades rather than being cut off, so a list that continues
-          below the fold says so without a scrollbar having to appear. */}
-          <div
-            aria-hidden="true"
-            className={cn(
-              'from-surface-sidebar pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
-              hasMoreBelow ? 'opacity-100' : 'opacity-0',
+        ) : (
+          <>
+            {/* The search field owns this row alone; filtering and ordering moved beside the
+              Chats heading, where the list they act on is labelled. On mobile the field
+              itself lives in the drawer's bottom bar, within thumb reach. */}
+            {!isSmallScreen && searchEnabledStatus === 'enabled' && (
+              <div className="flex items-center px-3">
+                <SearchBar isSmallScreen={isSmallScreen} />
+              </div>
             )}
-          />
-        </div>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={setScrollViewport}
+                className={cn(
+                  'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
+                  fadeInset,
+                )}
+              >
+                {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats
+                list still claims the space below them when there is little to show. */}
+                <div ref={setScrollContent} className="flex min-h-full flex-col">
+                  {!search.query && (
+                    <PinnedSection
+                      conversations={pinnedConversations}
+                      toggleNav={toggleNav}
+                      isSmallScreen={isSmallScreen}
+                      /* Only a successful drain proves the list is whole: a failed later
+                     page still publishes partial data and stops fetching. The Chats filters
+                     never reach this query, so nothing else can truncate it. */
+                      membershipComplete={isPinnedComplete}
+                      /* When that drain last ran, which decides whether it is current
+                     enough to prune the stored order against. */
+                      membershipUpdatedAt={pinnedUpdatedAt}
+                    />
+                  )}
+                  {!search.query && !projectsOff && (
+                    <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
+                  )}
+                  <Conversations
+                    conversations={conversations}
+                    moveToTop={moveToTop}
+                    toggleNav={toggleNav}
+                    containerRef={conversationsRef}
+                    loadMoreConversations={loadMoreConversations}
+                    isLoading={isFetchingNextPage || isLoading}
+                    isSearchLoading={isSearchLoading || isPreviousData}
+                    isChatsExpanded={isChatsExpanded}
+                    setIsChatsExpanded={setIsChatsExpanded}
+                    hasNextPage={computedHasNextPage}
+                    isError={isError}
+                    onRetry={retryConversations}
+                    chatsHeaderTrailing={chatsHeaderTrailing}
+                    accountHasProjects={scopeToUnassigned && hasProjects}
+                    isProjectsPending={isProjectsPending}
+                    scrollViewport={scrollViewport}
+                    scrollContent={scrollContent}
+                  />
+                </div>
+              </div>
+              <EdgeFades surface="sidebar" />
+            </div>
+          </>
+        )}
       </div>
     </ProjectNamesProvider>
   );

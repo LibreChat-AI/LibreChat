@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** RFC 5321 maximum email address length, aligned with `packages/api/src/auth/email.ts`. */
+export const AUTH_EMAIL_MAX_LENGTH = 254;
+
 /**
  * Zod email validation schema
  * Uses Zod's built-in email validation which is more robust than simple regex
@@ -22,7 +25,7 @@ export const validateEmail = (email: string, errorMessage?: string): true | stri
   return (
     result.success ||
     errorMessage ||
-    result.error.errors[0]?.message ||
+    result.error.issues[0]?.message ||
     'Please enter a valid email address'
   );
 };

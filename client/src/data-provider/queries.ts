@@ -1,13 +1,6 @@
 import { useRef } from 'react';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useQuery, useQueries, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  QueryKeys,
-  dataService,
-  EModelEndpoint,
-  isAgentsEndpoint,
-  defaultOrderQuery,
-  defaultAssistantsVersion,
-} from 'librechat-data-provider';
 import type {
   Action,
   TPreset,
@@ -15,11 +8,6 @@ import type {
   ConversationListParams,
   MessagesListParams,
   MessagesListResponse,
-  AssistantListParams,
-  AssistantListResponse,
-  AssistantDocument,
-  TEndpointsConfig,
-  TCheckUserKeyResponse,
   SharedLinksListParams,
   SharedLinksResponse,
 } from 'librechat-data-provider';
@@ -37,6 +25,11 @@ import {
   isNotFoundError,
   toSidebarConversation,
 } from '~/utils';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
 
 export const useGetPresetsQuery = (
   config?: UseQueryOptions<TPreset[]>,
@@ -52,25 +45,29 @@ export const useGetPresetsQuery = (
 
 export const useGetConvoIdQuery = (
   id: string,
-  config?: UseQueryOptions<t.TConversation>,
+  {
+    useListCache = true,
+    ...config
+  }: UseQueryOptions<t.TConversation> & {
+    useListCache?: boolean;
+  } = {},
 ): QueryObserverResult<t.TConversation> => {
   const queryClient = useQueryClient();
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
-    () => {
-      // Try to find in all fetched infinite pages
-      const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
-        [QueryKeys.allConversations],
-        { exact: false },
-      );
-      const found = findConversationInInfinite(convosQuery, id);
-
-      if (found && found.messages != null) {
-        return found;
+    (request) => {
+      if (useListCache) {
+        const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
+          [QueryKeys.allConversations],
+          { exact: false },
+        );
+        const found = findConversationInInfinite(convosQuery, id);
+        if (found?.messages != null) {
+          return applyDraftApproval(queryClient, found);
+        }
       }
-      // Otherwise, fetch from API
-      return dataService.getConversationById(id);
+      return fetchConversationRecord(queryClient, id, request);
     },
     {
       refetchOnWindowFocus: false,
@@ -108,7 +105,10 @@ async function hasActiveSharedLink(
  * Rows for running chats that no loaded sidebar list holds: chats filed in a project,
  * pinned chats, and chats past the pages fetched so far. Each row refreshes while it is
  * shown, so a title generated mid-run reaches it. A chat whose record is not written yet
- * reads as absent and is asked again within seconds, so a short run is not missed.
+ * reads as absent and is asked again within seconds, so a short run is not missed. It is asked
+ * for with `getConversationIfFound`, which the server answers 204 rather than 404 for nothing
+ * to show: a brand-new chat runs before its record exists, and a 404 on every poll would be
+ * logged by the browser as a failed resource load.
  *
  * The rows live under their own key so a pending or absent result never lands in the
  * cache the chat view reads; a complete record seeds that cache only where it is empty.
@@ -124,10 +124,13 @@ export const useRunningConversationsQuery = (
         queryFn: async ({ signal }): Promise<t.TConversation | null> => {
           try {
             const [conversation, isShared] = await Promise.all([
-              dataService.getConversationById(conversationId, signal),
+              dataService.getConversationIfFound(conversationId, signal),
               hasActiveSharedLink(conversationId, signal),
             ]);
             signal?.throwIfAborted();
+            if (conversation == null) {
+              return null;
+            }
             return isShared === undefined ? conversation : { ...conversation, isShared };
           } catch (error) {
             if (isNotFoundError(error)) {
@@ -145,7 +148,12 @@ export const useRunningConversationsQuery = (
           }
           const conversationKey = [QueryKeys.conversation, conversationId];
           if (queryClient.getQueryData(conversationKey) === undefined) {
-            queryClient.setQueryData(conversationKey, conversation);
+            queryClient.setQueryData(
+              conversationKey,
+              conversation.conversationId === conversationId
+                ? mergeDraftApproval(queryClient, conversation)
+                : conversation,
+            );
           }
         },
         staleTime: RUNNING_CONVERSATION_REFRESH_MS,
@@ -379,127 +387,32 @@ export const useConversationTagsQuery = (
   );
 };
 
-/**
- * ASSISTANTS
- */
-
-/**
- * Hook for getting available LibreChat tools (excludes MCP tools)
- * For MCP tools, use `useMCPToolsQuery` from mcp-queries.ts
- */
+/** Gets the Agent builder's built-in tools; MCP tools have their own query. */
 export const useAvailableToolsQuery = <TData = t.TPlugin[]>(
-  endpoint: t.AssistantsEndpoint | EModelEndpoint.agents,
   config?: UseQueryOptions<t.TPlugin[], unknown, TData>,
 ): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!endpointsConfig?.[endpoint]?.userProvide;
-  const keyProvided = userProvidesKey ? !!keyExpiry?.expiresAt : true;
-  const enabled = isAgentsEndpoint(endpoint) ? true : !!endpointsConfig?.[endpoint] && keyProvided;
-  const version: string | number | undefined =
-    endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
   return useQuery<t.TPlugin[], unknown, TData>(
     [QueryKeys.tools],
-    () => dataService.getAvailableTools(endpoint, version),
+    () => dataService.getAvailableTools(),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
       refetchOnMount: false,
-      enabled,
       ...config,
     },
   );
 };
 
-/**
- * Hook for listing all assistants, with optional parameters provided for pagination and sorting
- */
-export const useListAssistantsQuery = <TData = AssistantListResponse>(
-  endpoint: t.AssistantsEndpoint,
-  params: Omit<AssistantListParams, 'endpoint'> = defaultOrderQuery,
-  config?: UseQueryOptions<AssistantListResponse, unknown, TData>,
-): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!(endpointsConfig?.[endpoint]?.userProvide ?? false);
-  const keyProvided = userProvidesKey ? !!(keyExpiry?.expiresAt ?? '') : true;
-  const enabled = !!endpointsConfig?.[endpoint] && keyProvided;
-  const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-  return useQuery<AssistantListResponse, unknown, TData>(
-    [QueryKeys.assistants, endpoint, params],
-    () => dataService.listAssistants({ ...params, endpoint }, version),
-    {
-      // Example selector to sort them by created_at
-      // select: (res) => {
-      //   return res.data.sort((a, b) => a.created_at - b.created_at);
-      // },
-      staleTime: 1000 * 5,
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-      refetchOnMount: false,
-      retry: false,
-      ...config,
-      enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
-    },
-  );
-};
-
-/**
- * Hook for retrieving user's saved Assistant Actions
- */
+/** Gets the user's saved Agent actions. */
 export const useGetActionsQuery = <TData = Action[]>(
-  endpoint: t.AssistantsEndpoint | EModelEndpoint.agents,
   config?: UseQueryOptions<Action[], unknown, TData>,
 ): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!endpointsConfig?.[endpoint]?.userProvide;
-  const keyProvided = userProvidesKey ? !!keyExpiry?.expiresAt : true;
-  const enabled =
-    (!!endpointsConfig?.[endpoint] && keyProvided) || endpoint === EModelEndpoint.agents;
-
   return useQuery<Action[], unknown, TData>([QueryKeys.actions], () => dataService.getActions(), {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: false,
     ...config,
-    enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
   });
-};
-
-/**
- * Hook for retrieving user's saved Assistant Documents (metadata saved to Database)
- */
-export const useGetAssistantDocsQuery = <TData = AssistantDocument[]>(
-  endpoint: t.AssistantsEndpoint | string,
-  config?: UseQueryOptions<AssistantDocument[], unknown, TData>,
-): QueryObserverResult<TData> => {
-  const queryClient = useQueryClient();
-  const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  const keyExpiry = queryClient.getQueryData<TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-  const userProvidesKey = !!(endpointsConfig?.[endpoint]?.userProvide ?? false);
-  const keyProvided = userProvidesKey ? !!(keyExpiry?.expiresAt ?? '') : true;
-  const enabled = !!endpointsConfig?.[endpoint] && keyProvided;
-  const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-
-  return useQuery<AssistantDocument[], unknown, TData>(
-    [QueryKeys.assistantDocs, endpoint],
-    () =>
-      dataService.getAssistantDocs({
-        endpoint,
-        version,
-      }),
-    {
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-      refetchOnMount: false,
-      ...config,
-      enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
-    },
-  );
 };
 
 /** STT/TTS */

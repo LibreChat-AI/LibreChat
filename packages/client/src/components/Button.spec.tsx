@@ -10,6 +10,57 @@ jest.mock('react-i18next', () => ({
 }));
 
 describe('Button', () => {
+  it('keeps fold headers in inherited typography with their original hover and focus geometry', () => {
+    render(<Button variant="fold-header">Tool activity</Button>);
+    const header = screen.getByRole('button', { name: 'Tool activity' });
+    expect(header).toHaveAttribute('type', 'button');
+    expect(header).not.toHaveAttribute('data-activity-card');
+    expect(header).toHaveClass(
+      'text-text-secondary',
+      'hover:text-text-secondary',
+      'bg-transparent',
+      'hover:bg-transparent',
+      'rounded-none',
+      'p-0',
+      'py-1',
+      'focus-visible:ring-focus-subtle',
+      'focus-visible:ring-2',
+      'focus-visible:ring-offset-0',
+    );
+    expect(header).not.toHaveClass(
+      'text-sm',
+      'font-theme-control',
+      'whitespace-nowrap',
+      'transition-colors',
+      'h-theme-button',
+    );
+  });
+
+  it('keeps the ordinary button recipe after adding the fold header bypass', () => {
+    render(<Button>Continue</Button>);
+    const button = screen.getByRole('button', { name: 'Continue' });
+    expect(button).toHaveClass('text-sm', 'font-theme-control', 'h-theme-button');
+    expect(button).not.toHaveClass('rounded-none', 'py-1');
+    expect(button).not.toHaveAttribute('data-activity-card');
+  });
+
+  it('keeps the activity card content-sized with native focus and disabled semantics', () => {
+    render(
+      <Button variant="activity-card" disabled>
+        <span>Agent activity</span>
+        <ul>
+          <li>Details</li>
+        </ul>
+      </Button>,
+    );
+    const card = screen.getByRole('button', { name: 'Agent activity Details' });
+    expect(card).toBeDisabled();
+    expect(card).toHaveClass('flex-col', 'w-full', 'text-start', 'bg-surface-secondary');
+    expect(card).not.toHaveClass('h-theme-button', 'whitespace-nowrap', 'disabled:opacity-50');
+    expect(card.className).not.toContain('theme-disabled:');
+    expect(card.className).not.toContain('focus-visible:outline');
+  });
+
   it('keeps a confirming destructive button solid in every theme', () => {
     const destructive = cn(buttonVariants({ variant: 'destructive' }));
 
@@ -30,16 +81,6 @@ describe('Button', () => {
     expect(destructive).toContain('theme-destructive-soft:hover:active:bg-surface-destructive/17');
   });
 
-  it('rests a quiet button in the secondary ink and raises it to the primary one on hover', () => {
-    const quiet = cn(buttonVariants({ variant: 'quiet' }));
-    const ghost = cn(buttonVariants({ variant: 'ghost' }));
-
-    expect(quiet).toContain('text-text-secondary');
-    expect(quiet).toContain('hover:text-text-primary');
-    expect(quiet).toContain('hover:bg-surface-hover');
-    expect(ghost).not.toContain('text-text-secondary');
-  });
-
   it('marks the current nav destination with aria-pressed and the theme navigation roles', () => {
     const nav = cn(buttonVariants({ variant: 'nav', size: 'icon' }));
     expect(nav).toContain('text-text-secondary');
@@ -47,13 +88,6 @@ describe('Button', () => {
     expect(nav).toContain('aria-pressed:bg-surface-nav-selected');
     expect(nav).toContain('aria-pressed:text-text-primary');
     expect(nav).toContain('size-theme-button');
-  });
-
-  it('presses the message action to the pressed fill like ghost and keeps the carousel arrows on the fixed surface', () => {
-    expect(cn(buttonVariants({ variant: 'message-action' }))).toContain(
-      'hover:active:bg-surface-pressed',
-    );
-    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).not.toContain('bg-surface-pressed');
   });
 
   it('offers the message, link, carousel and toolbar roles as variants', () => {
@@ -65,17 +99,18 @@ describe('Button', () => {
     expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
       'hover:bg-surface-fixed-hover',
     );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-reduce:transition-none',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-safe:no-touch:hover:scale-[1.03]',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-safe:active:scale-[0.97]',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).not.toContain('transition-all');
     expect(cn(buttonVariants({ variant: 'toolbar' }))).toContain('text-xs');
     expect(cn(buttonVariants({ variant: 'toolbar' }))).toContain('hover:bg-surface-hover');
-  });
-
-  it('lets the message, link, carousel and toolbar roles keep their own box at the default size', () => {
-    expect(cn(buttonVariants({ variant: 'message-action' }))).not.toContain('px-4');
-    expect(cn(buttonVariants({ variant: 'inline-link' }))).not.toContain('h-theme-button');
-    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain('p-2');
-    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).not.toContain('px-4');
-    expect(cn(buttonVariants({ variant: 'toolbar' }))).toContain('py-1');
-    expect(cn(buttonVariants({ variant: 'toolbar' }))).not.toContain('py-2');
   });
 
   it('gives a floating control a surface only when its chrome outline is gone', () => {
@@ -88,8 +123,12 @@ describe('Button', () => {
     expect(floating).toContain('theme-chrome-quiet:hover:active:bg-surface-pressed');
   });
 
-  it('outlines a toggle in the control border', () => {
-    expect(cn(buttonVariants({ variant: 'outline-toggle' }))).toContain('border-border-control');
+  it('outlines a toggle in the control border and dims only its ink when disabled', () => {
+    const classes = cn(buttonVariants({ variant: 'outline-toggle' }));
+    expect(classes).toContain('border-border-control');
+    expect(classes).toContain('disabled:opacity-100');
+    expect(classes).toContain('disabled:text-text-primary/50');
+    expect(classes).not.toContain('disabled:opacity-50');
   });
 
   it('outlines an icon button in the chrome border and a text button in the light one', () => {
@@ -222,8 +261,8 @@ describe('Button', () => {
      *  text through itself while every neighbour sits on `bg-presentation`. */
     expect(screen.getByRole('button', { name: 'Toggle' })).toHaveClass(
       'bg-presentation',
-      'border-border-chrome',
-      'rounded-xl',
+      'border-border-light',
+      'rounded-theme-control',
       'duration-0',
       'hover:bg-surface-active-alt',
     );
@@ -241,7 +280,7 @@ describe('Button', () => {
     );
 
     const button = screen.getByRole('button', { name: 'Back' });
-    expect(button).toHaveClass('rounded-xl', 'h-theme-button-sm', 'bg-presentation');
+    expect(button).toHaveClass('rounded-theme-control', 'h-theme-button-sm', 'bg-presentation');
     expect(button).not.toHaveClass('rounded-lg');
 
     rerender(
@@ -294,6 +333,10 @@ describe('Button', () => {
       'p-0',
       'rounded-md',
       'hover:bg-surface-hover-alt',
+      'aria-expanded:bg-surface-hover-alt',
+      'aria-expanded:text-text-primary',
+      'data-[state=open]:bg-surface-hover-alt',
+      'data-[state=open]:text-text-primary',
     );
     expect(button).not.toHaveClass('rounded-lg');
   });
@@ -366,41 +409,14 @@ describe('Button', () => {
     expect(row).toContain('transition-opacity');
     expect(row).toContain('enabled:duration-500');
     expect(row).toContain('disabled:duration-500');
+    expect(row).toContain('disabled:transition-[opacity,color,background-color,border-color]');
+    expect(row).not.toContain('disabled:transition-all');
     /** Reduced motion drops both fades, the disabled one included. */
     expect(row).toContain('motion-reduce:transition-none');
     expect(row).toContain('motion-reduce:disabled:transition-none');
     expect(row).toContain('h-auto');
     expect(row).not.toContain('h-theme-button');
     expect(row).not.toMatch(/(^|\s)transition-colors(\s|$)/);
-  });
-
-  it('still takes a size when a caller asks for one', () => {
-    expect(cn(buttonVariants({ variant: 'section-header', size: 'sm' }))).toContain(
-      'h-theme-button-sm',
-    );
-  });
-
-  /** A templated dialog's legacy `selection` action sits beside the shared cancel Button, so it
-   *  has to take the same height and primary fill roles or the two part under a theme. */
-  it('draws a templated dialog’s legacy confirm action from the Button roles', () => {
-    render(
-      <OGDialog open={true}>
-        <OGDialogTemplate
-          title="Delete"
-          selection={{ selectHandler: jest.fn(), selectText: 'Delete' }}
-        />
-      </OGDialog>,
-    );
-
-    const cancel = screen.getByRole('button', { name: 'com_ui_cancel' });
-    const confirm = screen.getByRole('button', { name: 'Delete' });
-    expect(cancel).toHaveClass('h-theme-button');
-    expect(confirm).toHaveClass(
-      'h-theme-button',
-      'bg-button-primary',
-      'hover:bg-button-primary-hover',
-    );
-    expect(confirm).not.toHaveClass('h-10');
   });
 
   /** The spinner stood in text-primary on the primary fill, dark on dark; it now paints in the
@@ -431,10 +447,18 @@ describe('Button', () => {
     expect(cn(buttonVariants({ size: 'auth-action' }))).toContain('h-theme-auth-action');
     expect(cn(buttonVariants({ shape: 'auth-action' }))).toContain('rounded-theme-auth-action');
     expect(cn(buttonVariants({ shape: 'auth-action' }))).not.toContain('rounded-lg');
+    expect(cn(buttonVariants({ size: 'sm', shape: 'nested' }))).toContain('rounded-md');
+    expect(cn(buttonVariants({ size: 'sm', shape: 'nested' }))).not.toContain('rounded-lg');
     expect(cn(buttonVariants({ size: 'snug' }))).toContain('p-1');
     expect(cn(buttonVariants({ size: 'wide' }))).toContain('px-8');
     expect(cn(buttonVariants({ size: 'bare' }))).toContain('p-0');
     expect(cn(buttonVariants({ variant: 'link-accent' }))).toContain('text-accent-primary');
     expect(cn(buttonVariants({ variant: 'hyperlink' }))).toContain('text-link');
+    const alertAction = cn(buttonVariants({ variant: 'alert-action' }));
+    expect(alertAction).toContain('text-current');
+    expect(alertAction).toContain('h-auto');
+    expect(alertAction).toContain('p-0');
+    expect(alertAction).not.toContain('h-theme-button');
+    expect(alertAction).not.toContain('py-2');
   });
 });

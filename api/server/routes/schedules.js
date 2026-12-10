@@ -5,6 +5,10 @@ const {
   SCHEDULE_FILE_HOLD,
   generateCheckAccess,
   createSchedulesHandlers,
+  createFixedPauseHandler,
+  createFixedStopHandlers,
+  GenerationJobManager,
+  rejectClusteredScheduleWrites,
 } = require('@librechat/api');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
 const {
@@ -14,12 +18,13 @@ const {
   isUserDeleting,
 } = require('~/server/services/Schedules');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
+const canAccessFixedPause = require('~/server/services/Schedules/pause');
 const methods = require('~/models');
 
 const { getRoleByName } = methods;
 
 const router = express.Router();
-router.use(requireJwtAuth);
+router.use(requireJwtAuth, rejectClusteredScheduleWrites);
 router.use(configMiddleware);
 
 const checkSchedulesAccess = generateCheckAccess({
@@ -84,15 +89,47 @@ const handlers = createSchedulesHandlers({
   // Durable account-deletion barrier. A one-shot disable scan cannot close the
   // create race, so every scheduling WRITE consults the user-level flag instead.
   isUserDeleting,
+  // Where consent is on, a schedule is authorized in the same write that creates it.
+  grant: (identity, choice, options) =>
+    require('~/server/services/Schedules/consent').consent.service.grant(identity, choice, options),
+  renew: (identity, choice, revision, options) =>
+    require('~/server/services/Schedules/consent').consent.service.renew(
+      identity,
+      choice,
+      revision,
+      options,
+    ),
 });
 
 const consentHost = require('~/server/services/Schedules/consent').consent;
 
-router.get('/:id/mcp-consent', consentHost.handlers.get);
+/** Before the `/:id` routes: what the owner could allow a schedule of an agent not yet created. */
+router.post('/mcp-consent/offer', checkSchedulesCreate, consentHost.handlers.draft);
+router.get('/:id/mcp-consent', checkSchedulesAccess, consentHost.handlers.get);
 router.post('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.confirm);
-router.delete('/:id/mcp-consent', consentHost.handlers.revoke);
+router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.revoke);
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
+router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);
+router.get(
+  '/runs/:runId/pause',
+  checkSchedulesAccess,
+  createFixedPauseHandler({
+    getKey: () => process.env.CREDS_KEY,
+    canAccess: canAccessFixedPause,
+    registry: methods,
+    jobs: GenerationJobManager,
+  }),
+);
+const fixedStop = createFixedStopHandlers({
+  getKey: () => process.env.CREDS_KEY,
+  canAccess: canAccessFixedPause,
+  registry: methods,
+  jobs: GenerationJobManager,
+  stop: require('~/server/services/Agents/stop'),
+});
+router.get('/runs/:runId/stop', checkSchedulesAccess, fixedStop.issue);
+router.post('/runs/:runId/stop', checkSchedulesAccess, fixedStop.stop);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

@@ -32,15 +32,20 @@ describe('List', () => {
     });
   });
 
-  it('shows a loading indicator', () => {
+  it('shows an accessible loading indicator', () => {
     mockQuery.mockReturnValue({
       data: undefined,
       isLoading: true,
       isError: false,
       refetch: jest.fn(),
     });
-    const { getByTestId } = renderList();
-    expect(getByTestId('api-keys-loading')).toBeInTheDocument();
+    const { getByTestId, getByRole } = renderList();
+    const status = getByRole('status');
+    expect(status).toBe(getByTestId('api-keys-loading'));
+    expect(status).toHaveTextContent('Loading...');
+    const spinner = status.querySelector('svg.spinner');
+    expect(spinner).toHaveAttribute('width', '24');
+    expect(spinner).toHaveAttribute('height', '24');
   });
 
   it('shows the error state and retries', () => {
@@ -52,8 +57,8 @@ describe('List', () => {
       isFetching: false,
       refetch,
     });
-    const { getByText, getByRole } = renderList();
-    expect(getByText('Failed to load API keys')).toBeInTheDocument();
+    const { getByRole } = renderList();
+    expect(getByRole('alert')).toHaveTextContent('Failed to load API keys');
     fireEvent.click(getByRole('button', { name: 'Retry' }));
     expect(refetch).toHaveBeenCalled();
   });
@@ -83,6 +88,21 @@ describe('List', () => {
     expect(getByRole('list', { name: 'Agent API Keys' })).toBeInTheDocument();
     expect(getByText('Alpha')).toBeInTheDocument();
     expect(getByText('Beta')).toBeInTheDocument();
+  });
+
+  it('offers MCP access on each key only when the server says grants are in use', () => {
+    const keys = [
+      { id: '1', name: 'Alpha', keyPrefix: 'lc-aaa', createdAt: '2026-01-01T00:00:00Z' },
+    ];
+    const state = { isLoading: false, isError: false, isFetching: false, refetch: jest.fn() };
+    mockQuery.mockReturnValue({ data: { keys }, ...state });
+    const without = renderList();
+    expect(without.queryByRole('button', { name: /MCP access/ })).not.toBeInTheDocument();
+    without.unmount();
+    mockQuery.mockReturnValue({ data: { keys, grants: true }, ...state });
+    expect(
+      renderList().getByRole('button', { name: 'MCP access for API key Alpha' }),
+    ).toBeInTheDocument();
   });
 
   it('keeps showing cached keys when a background refetch fails', () => {

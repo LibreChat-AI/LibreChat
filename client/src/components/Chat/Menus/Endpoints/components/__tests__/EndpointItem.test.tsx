@@ -16,7 +16,6 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
   useModelSelectorContext: () => ({
     agentsMap: undefined,
-    assistantsMap: undefined,
     modelSpecs: [],
     selectedValues: mockSelectedValues,
     endpointSearchValues: {},

@@ -3,23 +3,22 @@ import {
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
   INSIGHTS_AGENT_ID_MAX_LENGTH,
-  type TInsightsAgent,
+  type InsightsScope,
   type TInsightsParams,
 } from 'librechat-data-provider';
 import type { InsightsMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { InsightsAccess, InsightsAccessOptions } from './access';
 import type { ServerRequest } from '~/types';
 
 type InsightsHandlerDeps = {
-  isInsightsEnabled: () => boolean;
+  resolveAccess: (
+    user: NonNullable<ServerRequest['user']>,
+    options: InsightsAccessOptions,
+  ) => Promise<InsightsAccess>;
   getInsights: InsightsMethods['getInsights'];
-  getAccessibleAgents: (user: NonNullable<ServerRequest['user']>) => Promise<TInsightsAgent[]>;
+  getInsightsConversations: InsightsMethods['getInsightsConversations'];
 };
-
-type InsightsAccessHandlerDeps = Pick<
-  InsightsHandlerDeps,
-  'isInsightsEnabled' | 'getAccessibleAgents'
->;
 
 const firstQueryValue = (value: unknown): string | undefined => {
   if (Array.isArray(value)) {
@@ -65,28 +64,91 @@ const timeZoneValue = (value: unknown): string | undefined => {
   }
 };
 
+/** The deployment's `interface.insights`: `false`, or `{ enabled: false }`, turns the
+ *  administrator default off, and `{ limit }` sets the rows in each ranking. */
+const insightsConfig = (req: ServerRequest) => {
+  const setting = req.config?.interfaceConfig?.insights;
+  return typeof setting === 'object' && setting != null
+    ? { enabled: setting.enabled !== false, limit: setting.limit }
+    : { enabled: setting !== false, limit: undefined };
+};
+
+const accessOptions = (req: ServerRequest): InsightsAccessOptions => ({
+  adminDefault: insightsConfig(req).enabled,
+});
+
+const refusals = {
+  401: { message: 'Authentication required' },
+  404: { message: 'Not found' },
+  403: { message: 'Forbidden' },
+};
+
+/** Reads the scope and filters every Insights request shares, or the refusal when the viewer may
+ *  not read what they asked for. */
+async function readRequest(
+  req: ServerRequest,
+  resolveAccess: InsightsHandlerDeps['resolveAccess'],
+) {
+  if (!req.user) {
+    return { status: 401 as const };
+  }
+  const access = await resolveAccess(req.user, accessOptions(req));
+  if (!access.enabled) {
+    return { status: 404 as const };
+  }
+  if (access.scopes.length === 0) {
+    return { status: 403 as const };
+  }
+  const requestedScope = stringValue(req.query.scope) as InsightsScope | undefined;
+  if (requestedScope != null && !access.scopes.includes(requestedScope)) {
+    return { status: 403 as const };
+  }
+  const scope = requestedScope ?? access.scopes[0];
+  const requestedAgentIds = stringValues(req.query.agentIds);
+  const authorizedAgentIds = new Set(access.agents.map((agent) => agent.id));
+  if (
+    requestedAgentIds.some(
+      (agentId) =>
+        agentId.length > INSIGHTS_AGENT_ID_MAX_LENGTH || !authorizedAgentIds.has(agentId),
+    )
+  ) {
+    return { status: 403 as const };
+  }
+  return {
+    status: 200 as const,
+    options: {
+      scope,
+      agents: access.agents,
+      agentIds: requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds],
+      tenantId: stringValue(req.user.tenantId),
+      limit: insightsConfig(req).limit,
+      range: insightsRange(req.query.range),
+      fromTimestamp: stringValue(req.query.fromTimestamp),
+      toTimestamp: stringValue(req.query.toTimestamp),
+      timeZone: timeZoneValue(req.query.timeZone),
+    },
+  };
+}
+
 export function createInsightsAccessHandler({
-  isInsightsEnabled,
-  getAccessibleAgents,
-}: InsightsAccessHandlerDeps) {
+  resolveAccess,
+}: Pick<InsightsHandlerDeps, 'resolveAccess'>) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     try {
-      if (!isInsightsEnabled()) {
-        res.status(404).json({ message: 'Not found' });
-        return;
-      }
-
       if (!req.user) {
-        res.status(401).json({ message: 'Authentication required' });
+        res.status(401).json(refusals[401]);
         return;
       }
-      const agents = await getAccessibleAgents(req.user);
-      if (agents.length === 0) {
-        res.status(403).json({ message: 'Forbidden' });
+      const { enabled, scopes } = await resolveAccess(req.user, accessOptions(req));
+      if (!enabled) {
+        res.status(404).json(refusals[404]);
         return;
       }
-
-      res.json({ access: true });
+      if (scopes.length === 0) {
+        res.status(403).json(refusals[403]);
+        return;
+      }
+      res.json({ access: true, scopes });
     } catch (error) {
       logger.error('[Insights] Failed to load access status', error);
       res.status(500).json({ message: 'Failed to load insights access' });
@@ -95,63 +157,50 @@ export function createInsightsAccessHandler({
 }
 
 export function createInsightsHandler({
-  isInsightsEnabled,
+  resolveAccess,
   getInsights,
-  getAccessibleAgents,
-}: InsightsHandlerDeps) {
+}: Pick<InsightsHandlerDeps, 'resolveAccess' | 'getInsights'>) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     try {
-      if (!isInsightsEnabled()) {
-        res.status(404).json({ message: 'Not found' });
+      const request = await readRequest(req, resolveAccess);
+      if (request.status !== 200) {
+        res.status(request.status).json(refusals[request.status]);
         return;
       }
-      if (!req.user) {
-        res.status(401).json({ message: 'Authentication required' });
-        return;
-      }
-
-      const agents = await getAccessibleAgents(req.user);
-      if (agents.length === 0) {
-        res.status(403).json({ message: 'Forbidden' });
-        return;
-      }
-      const requestedAgentIds = stringValues(req.query.agentIds);
-      const authorizedAgentIds = new Set(agents.map((agent) => agent.id));
-      if (
-        requestedAgentIds.some(
-          (agentId) =>
-            agentId.length > INSIGHTS_AGENT_ID_MAX_LENGTH || !authorizedAgentIds.has(agentId),
-        )
-      ) {
-        res.status(403).json({ message: 'Forbidden' });
-        return;
-      }
-      const agentIds = requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds];
-
-      const page = positiveInteger(req.query.page, 1);
-      const pageSize = Math.min(50, Math.max(5, positiveInteger(req.query.pageSize, 10)));
-      const tenantId = stringValue(req.user?.tenantId);
-      const requestedSearch = stringValue(req.query.search)?.slice(0, INSIGHTS_SEARCH_MAX_LENGTH);
-      const search =
-        requestedSearch && requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH
-          ? requestedSearch
-          : undefined;
-      const insights = await getInsights({
-        page,
-        pageSize,
-        tenantId,
-        agents,
-        agentIds,
-        search,
-        range: insightsRange(req.query.range),
-        fromTimestamp: stringValue(req.query.fromTimestamp),
-        toTimestamp: stringValue(req.query.toTimestamp),
-        timeZone: timeZoneValue(req.query.timeZone),
-      });
-      res.json(insights);
+      res.json(await getInsights(request.options));
     } catch (error) {
       logger.error('[Insights] Failed to load dashboard', error);
       res.status(500).json({ message: 'Failed to load insights' });
+    }
+  };
+}
+
+export function createInsightsConversationsHandler({
+  resolveAccess,
+  getInsightsConversations,
+}: Pick<InsightsHandlerDeps, 'resolveAccess' | 'getInsightsConversations'>) {
+  return async (req: ServerRequest, res: Response): Promise<void> => {
+    try {
+      const request = await readRequest(req, resolveAccess);
+      if (request.status !== 200) {
+        res.status(request.status).json(refusals[request.status]);
+        return;
+      }
+      const requestedSearch = stringValue(req.query.search)?.slice(0, INSIGHTS_SEARCH_MAX_LENGTH);
+      res.json(
+        await getInsightsConversations({
+          ...request.options,
+          page: positiveInteger(req.query.page, 1),
+          pageSize: Math.min(50, Math.max(5, positiveInteger(req.query.pageSize, 10))),
+          search:
+            requestedSearch && requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH
+              ? requestedSearch
+              : undefined,
+        }),
+      );
+    } catch (error) {
+      logger.error('[Insights] Failed to load conversations', error);
+      res.status(500).json({ message: 'Failed to load insights conversations' });
     }
   };
 }

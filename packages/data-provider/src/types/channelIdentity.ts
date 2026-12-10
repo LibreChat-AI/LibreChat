@@ -1,0 +1,107 @@
+/** Supplied by authenticated channel ingress, never by browser identity fields. */
+export interface SlackChannelExternalIdentity {
+  provider?: never;
+  applicationId?: never;
+  guildId?: never;
+  tenantId: string;
+  channelId: string;
+  channelRevision: string;
+  teamId: string;
+  externalUserId: string;
+  agentId: string;
+}
+
+export interface DiscordChannelExternalIdentity {
+  provider: 'discord';
+  tenantId: string;
+  channelId: string;
+  channelRevision: string;
+  agentId: string;
+  applicationId: string;
+  guildId: string;
+  externalUserId: string;
+  teamId?: never;
+}
+
+export type ProviderChannelExternalIdentity =
+  | SlackChannelExternalIdentity
+  | DiscordChannelExternalIdentity;
+
+export type ChannelExternalIdentity = SlackChannelExternalIdentity;
+
+export interface ChannelLink {
+  identity: ChannelExternalIdentity;
+  linkId: string;
+  revision: string;
+  userId: string;
+  expiresAtMs: number;
+}
+
+export interface ChannelLinkView {
+  identity: ChannelExternalIdentity;
+  linkId: string;
+  revision: string;
+  /** Unavailable is a current-authority projection; the owner can still revoke stored consent. */
+  state: 'pending' | 'accepted' | 'active' | 'revoked' | 'expired' | 'unavailable';
+  expiresAtMs: number;
+  /** Populated only for the signed-in owner or verified external actor. */
+  accountLabel?: string;
+}
+
+/** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
+export interface DiscordConsentPreview {
+  provider: 'discord';
+  state: 'pending' | 'accepted';
+  revision: string;
+  expiresAtMs: number;
+  accountLabel: string;
+}
+export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
+
+export interface DiscordPersonalLink {
+  provider: 'discord';
+  linkId: string;
+  revision: string;
+  state: 'accepted' | 'active' | 'unavailable' | 'revoked' | 'expired';
+  destination?: { guild: string; channel: string };
+}
+
+export type PersonalChannelLink = ChannelLinkView | DiscordPersonalLink;
+export type ChannelLinkRevocation =
+  | ChannelLinkView
+  | Pick<DiscordPersonalLink, 'provider' | 'linkId' | 'state'>;
+
+export interface ChannelLinkTicket {
+  linkId: string;
+  /** Digest of the random ticket, used only to bind a signed Slack reply. */
+  attempt: string;
+  url: string;
+  expiresAtMs: number;
+}
+
+export type ChannelIdentityError =
+  | 'invalid_ticket'
+  | 'expired'
+  | 'changed'
+  | 'forbidden'
+  | 'already_linked'
+  | 'confirmation_required'
+  | 'revoked'
+  | 'unavailable';
+
+export type ChannelIdentityResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: ChannelIdentityError } };
+
+export interface ChannelLinkAcceptance {
+  ticket: string;
+  expectedRevision: string;
+}
+
+/** Browser adapter supplied by the authenticated route host. */
+export interface ChannelIdentityClient {
+  preview(ticket: string): Promise<ChannelIdentityResult<ChannelConsentView>>;
+  accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelConsentView>>;
+  list(): Promise<PersonalChannelLink[]>;
+  revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkRevocation>>;
+}

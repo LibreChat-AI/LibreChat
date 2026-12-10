@@ -35,22 +35,22 @@ describe('expired file sweep helpers', () => {
     delete process.env.FILE_RETENTION_SWEEP_MAX_ATTEMPTS;
   });
 
-  it('loads endpoint config and deletes expired OpenAI storage files', async () => {
+  it('loads ordinary Azure config for an expired provider file', async () => {
     const getExpiredFiles = jest.fn().mockResolvedValue([
       {
-        file_id: 'expired-openai-file',
-        source: FileSources.openai,
+        file_id: 'expired-provider-file',
+        source: FileSources.azure,
         user: { toString: () => 'user-123' },
         tenantId: 'tenant-a',
       },
     ]);
     const processDeleteRequest = jest.fn().mockResolvedValue({
-      deletedFileIds: ['expired-openai-file'],
+      deletedFileIds: ['expired-provider-file'],
       failedFileIds: [],
     });
     const loadAppConfig = jest.fn().mockResolvedValue({
       endpoints: {
-        [EModelEndpoint.assistants]: { version: 'v3' },
+        [EModelEndpoint.azureOpenAI]: { modelNames: ['deployment'] },
       },
     } as AppConfig);
 
@@ -70,12 +70,12 @@ describe('expired file sweep helpers', () => {
     expect(loadAppConfig).toHaveBeenCalledTimes(1);
     expect(processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
-        baseUrl: '/api/assistants/v3',
-        originalUrl: '/api/assistants/v3/files',
-        body: { endpoint: EModelEndpoint.assistants, version: '3' },
+        baseUrl: '/api/files',
+        originalUrl: '/api/files',
+        config: await loadAppConfig.mock.results[0]?.value,
         user: { id: 'user-123', tenantId: 'tenant-a' },
       }),
-      files: [expect.objectContaining({ file_id: 'expired-openai-file' })],
+      files: [expect.objectContaining({ file_id: 'expired-provider-file' })],
     });
     expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
   });
@@ -151,6 +151,64 @@ describe('expired file sweep helpers', () => {
 
     expect(deferExpiredFile).toHaveBeenCalledWith('stuck-file', expect.any(Date));
     expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+  });
+
+  it('releases the files a departed permanent holder kept before it selects the expired ones', async () => {
+    const order: string[] = [];
+    const releaseHeldFiles = jest.fn().mockImplementation(async () => {
+      order.push('release');
+      return { examined: 3, released: 2 };
+    });
+    const getExpiredFiles = jest.fn().mockImplementation(async () => {
+      order.push('select');
+      return [];
+    });
+
+    const result = await sweepExpiredFiles(
+      { appConfig: {} as AppConfig, limit: 7 },
+      {
+        getExpiredFiles,
+        processDeleteRequest: jest.fn(),
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        releaseHeldFiles,
+        logger,
+      },
+    );
+
+    expect(releaseHeldFiles).toHaveBeenCalledWith(7);
+    expect(getExpiredFiles).toHaveBeenCalledWith(7);
+    expect(order).toEqual(['release', 'select']);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Released 2 files'));
+    expect(result).toEqual({ scanned: 0, deleted: 0, failed: 0 });
+  });
+
+  it('keeps deleting expired files when releasing the held ones fails', async () => {
+    const failure = new Error('database unreachable');
+    const releaseHeldFiles = jest.fn().mockRejectedValue(failure);
+    const getExpiredFiles = jest.fn().mockResolvedValue([{ file_id: 'due-file', user: 'user-1' }]);
+    const processDeleteRequest = jest
+      .fn()
+      .mockResolvedValue({ deletedFileIds: ['due-file'], failedFileIds: [] });
+
+    const result = await sweepExpiredFiles(
+      { appConfig: {} as AppConfig, limit: 1 },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        releaseHeldFiles,
+        logger,
+      },
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('releasing files kept by a permanent holder'),
+      failure,
+    );
+    expect(processDeleteRequest).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
   });
 
   it('reports parking once the file reaches the attempt cap', async () => {

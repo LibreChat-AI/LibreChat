@@ -68,22 +68,6 @@ describe('DataTable Hooks', () => {
       expect(result.current).toBe('change3');
     });
 
-    it('should handle different data types', () => {
-      // Test with number
-      const { result: numberResult } = renderHook(() => useDebounced(42, 100));
-      expect(numberResult.current).toBe(42);
-
-      // Test with object
-      const obj = { foo: 'bar' };
-      const { result: objectResult } = renderHook(() => useDebounced(obj, 100));
-      expect(objectResult.current).toEqual({ foo: 'bar' });
-
-      // Test with array
-      const arr = [1, 2, 3];
-      const { result: arrayResult } = renderHook(() => useDebounced(arr, 100));
-      expect(arrayResult.current).toEqual([1, 2, 3]);
-    });
-
     it('should handle zero delay', () => {
       const { result, rerender } = renderHook(({ value, delay }) => useDebounced(value, delay), {
         initialProps: { value: 'initial', delay: 0 },
@@ -123,14 +107,6 @@ describe('DataTable Hooks', () => {
 
       const [selection] = result.current;
       expect(selection).toEqual({ row1: true });
-    });
-
-    it('should return tuple with selection and setter', () => {
-      const { result } = renderHook(() => useOptimizedRowSelection());
-      const [selection, setSelection] = result.current;
-
-      expect(typeof selection).toBe('object');
-      expect(typeof setSelection).toBe('function');
     });
 
     it('should support functional updates', () => {

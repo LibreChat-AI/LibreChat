@@ -228,7 +228,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 beforeEach(async () => {
@@ -641,9 +641,12 @@ describe('MCP authority proofs', () => {
       }
     });
 
-    const proof = await resolve(targets);
-
-    mongoose.set('debug', false);
+    let proof: Awaited<ReturnType<typeof resolve>>;
+    try {
+      proof = await resolve(targets);
+    } finally {
+      mongoose.set('debug', false);
+    }
     expect(proof.servers).toHaveLength(25);
     expect(operations).toHaveLength(14);
     expect(new Set(operations)).toEqual(

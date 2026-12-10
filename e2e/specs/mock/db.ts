@@ -1,32 +1,10 @@
-import fs from 'fs';
-import path from 'path';
+import { hash } from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import { MongoClient, ObjectId } from 'mongodb';
 import type { Db } from 'mongodb';
+import { getMongoUri } from '../../setup/env';
 
-const DEFAULT_MONGO_URI = 'mongodb://127.0.0.1:27017/LibreChat-e2e';
-
-/**
- * e2e/setup/start-server.js writes the active Mongo URI (memory-Mongo port included)
- * here on boot. It honors `E2E_RUNTIME_ENV_PATH`, so resolve the same override the
- * server used before falling back to the default location.
- */
-function getRuntimeEnvPath(): string {
-  return (
-    process.env.E2E_RUNTIME_ENV_PATH ?? path.resolve(__dirname, '../.test-results/runtime-env.json')
-  );
-}
-
-export function getMongoUri(): string {
-  try {
-    const env = JSON.parse(fs.readFileSync(getRuntimeEnvPath(), 'utf8')) as { MONGO_URI?: string };
-    if (env.MONGO_URI) {
-      return env.MONGO_URI;
-    }
-  } catch {
-    /* fall through to env/default */
-  }
-  return process.env.MONGO_URI ?? DEFAULT_MONGO_URI;
-}
+export { getMongoUri };
 
 async function resolveUserId(db: Db, userEmail: string): Promise<string> {
   const user = await db.collection('users').findOne({ email: userEmail });
@@ -124,11 +102,15 @@ export interface SeedMessage {
   content?: Record<string, unknown>[];
   /** Why the turn stopped; the hover Continue is offered only for some values. */
   finish_reason?: string;
+  /** A turn the server left incomplete, such as one that ran out of agent steps. */
+  unfinished?: boolean;
   model?: string;
   /** Attachments on the turn, as the client renders them (an image opens the lightbox). */
   files?: Record<string, unknown>[];
   /** Tool attachments on the turn, such as the web search results behind its sources. */
   attachments?: Record<string, unknown>[];
+  /** What the server recorded about the turn, such as the tokens a reply used. */
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -149,7 +131,7 @@ export async function seedMessages(
       user: userId,
       endpoint: 'openAI',
       error: false,
-      unfinished: false,
+      unfinished: message.unfinished ?? false,
       createdAt: new Date(start + index * 1000),
       updatedAt: new Date(start + index * 1000),
       __v: 0,
@@ -170,6 +152,14 @@ export async function clearUserConversations(userEmail: string): Promise<void> {
   await withMongo(async (db) => {
     const userId = await resolveUserId(db, userEmail);
     await db.collection('conversations').deleteMany({ user: userId });
+  });
+}
+
+/** Clears every project for the user, which other specs create and leave in the sidebar. */
+export async function clearUserProjects(userEmail: string): Promise<void> {
+  await withMongo(async (db) => {
+    const userId = await resolveUserId(db, userEmail);
+    await db.collection('chatprojects').deleteMany({ user: userId });
   });
 }
 
@@ -233,5 +223,62 @@ export async function deleteUserByEmail(userEmail: string): Promise<void> {
       db.collection('tokens').deleteMany({ userId: user._id }),
     ]);
     await db.collection('users').deleteOne({ _id: user._id });
+  });
+}
+
+/** Test-only recovery credential, independent of the public reset request response. */
+export async function seedPasswordReset(userEmail: string): Promise<string> {
+  const token = randomBytes(32).toString('hex');
+  const tokenHash = await hash(token, 4);
+  await withMongo(async (db) => {
+    const userId = new ObjectId(await resolveUserId(db, userEmail));
+    await db.collection('tokens').insertOne({
+      userId,
+      email: userEmail.toLowerCase(),
+      type: 'password_reset',
+      token: tokenHash,
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 900_000),
+    });
+  });
+  return token;
+}
+
+const TERMINAL_TRIGGER_DELIVERY_STATUSES = ['succeeded', 'dead', 'capability_dead'] as const;
+
+export interface DetachedSubagentSettlement {
+  childConversationIds: string[];
+  activeLeaseCount: number;
+  pendingDeliveryCount: number;
+}
+
+/**
+ * Inspects MongoDB for detached subagent child threads and wake-up trigger
+ * deliveries belonging to `parentConversationId`.
+ */
+export async function readDetachedSubagentSettlement(
+  parentConversationId: string,
+): Promise<DetachedSubagentSettlement> {
+  return withMongo(async (db) => {
+    const [children, pendingDeliveryCount] = await Promise.all([
+      db
+        .collection('conversations')
+        .find(
+          { 'subagentThread.parentConversationId': parentConversationId },
+          { projection: { conversationId: 1, subagentThreadLease: 1 } },
+        )
+        .toArray(),
+      db.collection('agenttriggerdeliveries').countDocuments({
+        'envelope.target.conversationId': parentConversationId,
+        status: { $nin: [...TERMINAL_TRIGGER_DELIVERY_STATUSES] },
+      }),
+    ]);
+
+    const childConversationIds = children
+      .map((child) => child.conversationId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const activeLeaseCount = children.filter((child) => child.subagentThreadLease != null).length;
+
+    return { childConversationIds, activeLeaseCount, pendingDeliveryCount };
   });
 }

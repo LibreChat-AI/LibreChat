@@ -1,5 +1,6 @@
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -10,12 +11,18 @@ import type {
   AgentTriggerMode,
 } from './envelope';
 import type { AgentTriggerDispatchContext } from './dispatch';
+import type { RunTrigger } from '~/agents/authority/trigger';
 import type { AgentRunPrincipal } from '../envelope';
 import {
   EVENT_ACTOR_DETACHED_COMPLETION_SOURCE,
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   parseAgentEventActorDetachedCompletion,
 } from './detachedAction';
+import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
+import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
+import { readRunTrigger } from '~/agents/authority/trigger';
+import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 
 const DEFAULT_FIRE_TIMEOUT_MS = 30_000;
@@ -24,6 +31,16 @@ const GENERATION_PROTOCOL_HEADER = 'x-librechat-generation-protocol';
 const TRIGGER_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 LibreChat-Agent-Trigger/1';
+
+/** Only server-authenticated automation can supply an already reserved new conversation ID. */
+export function getTrustedNewConversationId(input: {
+  isScheduledFire: boolean;
+  isAgentTrigger: boolean;
+  newConversationId?: string | null;
+}): string | null {
+  if (!input.isScheduledFire && !input.isAgentTrigger) return null;
+  return typeof input.newConversationId === 'string' ? input.newConversationId : null;
+}
 
 const PRE_CONNECT_ERROR_CODES = new Set([
   'ECONNREFUSED',
@@ -54,6 +71,8 @@ export type AgentTriggerContinuePreparation =
       scheduleMCPIdentity?: ScheduledMCPIdentity;
       input: string;
       parentMessageId: string;
+      /** A stopped first turn left this reserved conversation unstarted. */
+      start?: { revision: number; stopOrigin: { item: string; occurredAt: number } };
       expectedPredecessorCreatedAt?: number;
       /** Complete user-turn context for internal continuations that must start
        * a fresh ordinary Agent turn rather than inject into an existing run. */
@@ -64,6 +83,9 @@ export type AgentTriggerContinuePreparation =
        * revalidates it against live policy; event payloads cannot supply it. */
       codeApprovalMode?: CodeApprovalMode;
       reasoningOverride?: TReasoningOverride;
+      /** A model-only chat's frozen run: the endpoint route it posts to and the
+       * settings and tool toggles its body carries in place of an agent. */
+      ephemeral?: { endpoint: string; body: Record<string, unknown> };
       /** Trusted source identity committed by execution enrollment before the
        * provider-start fence opens. */
       admissionSource?: AgentContinuationAdmissionSource;
@@ -89,6 +111,8 @@ export interface AgentTriggerExecutionErrorOptions {
   code?: string;
   status?: number;
   retryAfter?: string;
+  /** Exact readiness deadline, not subject to the polling backoff floor. */
+  deferUntil?: Date;
 }
 
 /**
@@ -104,6 +128,7 @@ export class AgentTriggerExecutionError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly retryAfter?: string;
+  readonly deferUntil?: Date;
 
   constructor(message: string, options: AgentTriggerExecutionErrorOptions) {
     super(message);
@@ -115,6 +140,7 @@ export class AgentTriggerExecutionError extends Error {
     this.code = options.code;
     this.status = options.status;
     this.retryAfter = options.retryAfter;
+    this.deferUntil = options.deferUntil;
   }
 }
 
@@ -124,6 +150,8 @@ export interface AgentTriggerFireResult {
   conversationId: string;
   streamId?: string;
   generationCreatedAt?: number;
+  /** Exact saved reply identity, retained after the generation cache is cleaned. */
+  responseMessageId?: string;
 }
 
 export interface AgentTriggerSteerResult {
@@ -145,18 +173,33 @@ export interface AgentTriggerContinueResult {
   conversationId: string;
   streamId?: string;
   generationCreatedAt?: number;
+  responseMessageId?: string;
+}
+
+export interface AgentTriggerBalanceSkip {
+  mode: 'fire' | 'continue';
+  status: 'skipped_balance';
+  conversationId?: string;
+  streamId?: never;
+  generationCreatedAt?: never;
+  responseMessageId?: never;
 }
 
 export type AgentTriggerExecutionResult =
   | AgentTriggerContinueResult
   | AgentTriggerFireResult
-  | AgentTriggerSteerResult;
+  | AgentTriggerSteerResult
+  | AgentTriggerBalanceSkip;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
   getBaseUrl: (options?: { localOnly?: boolean }) => string;
   /** Mint a short-lived token for the envelope's already-authenticated principal. */
-  mintToken: (principal: AgentRunPrincipal, envelope: AgentTriggerEnvelope) => MaybePromise<string>;
+  mintToken: (
+    principal: AgentRunPrincipal,
+    envelope: AgentTriggerEnvelope,
+    digest?: string,
+  ) => MaybePromise<string>;
   /** Optional user-timezone resolver for dynamic date variables in a new run. */
   getTimezone?: (
     principal: AgentRunPrincipal,
@@ -168,6 +211,11 @@ export interface AgentTriggerExecutionHostDeps {
     envelope: AgentContinueTriggerEnvelope,
     context: AgentTriggerDispatchContext,
   ) => MaybePromise<AgentTriggerContinuePreparation | undefined>;
+  /** Source-owned admission that can settle a delivery before contacting chat. */
+  skipForBalance?: (
+    envelope: AgentFireTriggerEnvelope | AgentContinueTriggerEnvelope,
+    context: AgentTriggerDispatchContext,
+  ) => Promise<boolean>;
   fetch?: AgentTriggerFetch;
   /** Total bound for setup, admission, and the bounded response read. */
   timeoutMs?: number;
@@ -179,8 +227,10 @@ export interface AgentTriggerExecutionHost {
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
@@ -203,6 +253,29 @@ function executionError(
   options: AgentTriggerExecutionErrorOptions,
 ): AgentTriggerExecutionError {
   return new AgentTriggerExecutionError(message, options);
+}
+
+/** The deliveries that report work a run sent to the background, each in a turn of its own. */
+const COMPLETION_SOURCES = ['subagent-completion', 'background-tool-completion'];
+
+/**
+ * What the work a delivery reports kept of the run that began it, for the turn to act for the
+ * same subject. Read only from a delivery the server made for itself, whose payload the
+ * server wrote: an event from outside brings a payload of its sender's choosing, and is never
+ * read here. One that cannot be read ends the delivery before anything is claimed for it: its
+ * turn would otherwise run for nobody, under no grant.
+ */
+function keptTrigger(payload: unknown, mode: AgentTriggerMode): RunTrigger | undefined {
+  try {
+    return readRunTrigger(payload);
+  } catch {
+    throw executionError('The run that began this work cannot be read.', {
+      mode,
+      certainty: 'definite',
+      retryable: false,
+      code: 'RUN_TRIGGER_INVALID',
+    });
+  }
 }
 
 function requireTimeout(timeoutMs: number | undefined): number {
@@ -469,14 +542,6 @@ function triggerUrl(baseUrl: string, path: string, mode: AgentTriggerMode): stri
   return url.toString();
 }
 
-function fireUrl(baseUrl: string): string {
-  return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'fire');
-}
-
-function continueUrl(baseUrl: string): string {
-  return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'continue');
-}
-
 function steerUrl(baseUrl: string): string {
   return triggerUrl(baseUrl, '/api/agents/chat/steer/deliver', 'steer');
 }
@@ -516,13 +581,44 @@ function parseStartResult(
   const generationCreatedAt = requireSafeInteger(
     'generationCreatedAt' in payload ? payload.generationCreatedAt : undefined,
   );
+  const responseMessageId = requireString(
+    'responseMessageId' in payload ? payload.responseMessageId : undefined,
+  );
   return {
     mode,
     status,
     conversationId,
     ...(streamId != null && { streamId }),
     ...(generationCreatedAt != null && { generationCreatedAt }),
+    ...(responseMessageId != null && { responseMessageId }),
   };
+}
+
+function parseFixedStartResult(
+  payload: unknown,
+  conversationId: string | undefined,
+  deliveryKey: string,
+): AgentTriggerFireResult | undefined {
+  if (
+    payload == null ||
+    typeof payload !== 'object' ||
+    !conversationId ||
+    !('fixedDispatchVersion' in payload) ||
+    payload.fixedDispatchVersion !== 1 ||
+    !('status' in payload) ||
+    (payload.status !== 'started' && payload.status !== 'resumed') ||
+    !('conversationId' in payload) ||
+    payload.conversationId !== conversationId ||
+    !('deliveryKey' in payload) ||
+    payload.deliveryKey !== deliveryKey ||
+    'streamId' in payload
+  )
+    return;
+  const epoch = requireSafeInteger(
+    'generationCreatedAt' in payload ? payload.generationCreatedAt : undefined,
+  );
+  if (!epoch) return;
+  return { mode: 'fire', status: payload.status, conversationId, generationCreatedAt: epoch };
 }
 
 function resolveParentMessageId(
@@ -551,6 +647,7 @@ function canReleasePreparedResult(error: AgentTriggerExecutionError): boolean {
     return true;
   }
   if (
+    (error.code === 'GENERATION_PREDECESSOR_MISMATCH' && error.deferWithoutAttempt === true) ||
     error.code === 'PARENT_NOT_READY' ||
     error.code === 'PARENT_STATE_UNAVAILABLE' ||
     error.code === 'EVENT_ACTOR_NOT_READY'
@@ -560,24 +657,37 @@ function canReleasePreparedResult(error: AgentTriggerExecutionError): boolean {
   return error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 409;
 }
 
+/**
+ * A turn's input as the run is given it: a subscription's instructions with the placeholders
+ * its event fills in (`fill`), any other input as it is. Filled in here, as the turn is sent,
+ * and not where the router queued it, so every delivery a window gathers keeps one input.
+ */
+function placed(
+  envelope: AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope,
+  input: string,
+): string {
+  if (envelope.event.source.type !== SUBSCRIPTION_SOURCE) return input;
+  return fill(input, envelope.event.type, envelope.event.occurredAt, envelope.event.payload);
+}
+
 function startRun(
   envelope: AgentFireTriggerEnvelope,
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerFireResult>;
+): Promise<AgentTriggerFireResult | AgentTriggerBalanceSkip>;
 function startRun(
   envelope: AgentContinueTriggerEnvelope,
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerContinueResult>;
+): Promise<AgentTriggerContinueResult | AgentTriggerBalanceSkip>;
 async function startRun(
-  envelope: AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope,
+  envelope: AgentFireTriggerEnvelope | AgentContinueTriggerEnvelope,
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerContinueResult | AgentTriggerFireResult> {
+): Promise<AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerBalanceSkip> {
   const mode = envelope.mode;
   const detachedCompletion =
     mode === 'continue' &&
@@ -585,6 +695,14 @@ async function startRun(
     envelope.event.source.type === 'internal' &&
     envelope.event.source.id === EVENT_ACTOR_DETACHED_COMPLETION_SOURCE
       ? parseAgentEventActorDetachedCompletion(envelope.event.payload)
+      : undefined;
+  const completion =
+    mode === 'continue' &&
+    envelope.event.source.type === 'internal' &&
+    COMPLETION_SOURCES.includes(envelope.event.source.id);
+  const kept =
+    completion || detachedCompletion != null
+      ? keptTrigger(envelope.event.payload, mode)
       : undefined;
   const scope = abortScope(context.signal, timeoutMs);
   let preparation: AgentTriggerContinuePreparation | undefined;
@@ -610,16 +728,46 @@ async function startRun(
         conversationId: envelope.target.conversationId,
       };
     }
-    const readyPreparation = preparation?.status === 'ready' ? preparation : undefined;
-    const input = readyPreparation?.input ?? envelope.input;
-    const parentMessageId = resolveParentMessageId(preparation, envelope);
-    const [token, resolvedTimezone, baseUrl] = await Promise.all([
-      setupValue(
-        () => deps.mintToken(envelope.principal, envelope),
+    const skipForBalance = deps.skipForBalance;
+    if (
+      envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+      skipForBalance &&
+      (await setupValue(
+        () => skipForBalance(envelope, { ...context, signal: scope.signal }),
         mode,
         scope,
         context.signal,
-      ).then((value) => requireToken(value, mode)),
+      ))
+    ) {
+      const conversationId =
+        envelope.mode === 'continue'
+          ? envelope.target.conversationId
+          : envelope.run?.conversationId;
+      return { mode, status: 'skipped_balance', ...(conversationId && { conversationId }) };
+    }
+    const readyPreparation = preparation?.status === 'ready' ? preparation : undefined;
+    const input = placed(envelope, readyPreparation?.input ?? envelope.input);
+    const anchor = fixedDispatchAnchor(envelope);
+    const fixed = anchor != null;
+    if (
+      fixed !==
+      (context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1)
+    ) {
+      throw executionError('Fixed schedule dispatch requires its exact worker capability', {
+        mode,
+        certainty: 'definite',
+        retryable: false,
+        code: 'FIXED_DISPATCH_UNAVAILABLE',
+      });
+    }
+    const parentMessageId = anchor ?? resolveParentMessageId(preparation, envelope);
+    const [legacyToken, resolvedTimezone, baseUrl] = await Promise.all([
+      setupValue(
+        () => (fixed ? undefined : deps.mintToken(envelope.principal, envelope)),
+        mode,
+        scope,
+        context.signal,
+      ).then((value) => (fixed ? undefined : requireToken(value, mode))),
       setupValue(
         () => deps.getTimezone?.(envelope.principal, envelope),
         mode,
@@ -629,9 +777,14 @@ async function startRun(
       setupValue(
         () =>
           deps.getBaseUrl(
-            detachedCompletion == null && readyPreparation?.admissionSource == null
-              ? undefined
-              : { localOnly: true },
+            fixed ||
+              detachedCompletion != null ||
+              readyPreparation?.admissionSource != null ||
+              (mode === 'fire' &&
+                envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+                envelope.event.type === MANUAL_SUBSCRIPTION_EVENT)
+              ? { localOnly: true }
+              : undefined,
           ),
         mode,
         scope,
@@ -641,11 +794,155 @@ async function startRun(
       scope.abort();
       throw error;
     });
+    const start = envelope.mode === 'continue' ? readyPreparation?.start : undefined;
+    const fire = envelope.mode === 'fire' || start != null;
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
+    const newConversationId =
+      start != null && envelope.mode === 'continue'
+        ? envelope.target.conversationId
+        : run?.conversationId;
+    const scheduleRetry =
+      run?.conversationId != null &&
+      envelope.event.source.type === 'schedule' &&
+      envelope.event.type === 'schedule.occurrence' &&
+      ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
-    const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
+    const ephemeral = readyPreparation?.ephemeral;
+    // Model-only turns use the same admission route; the body selects the model.
+    const path = fixed ? FIXED_SCHEDULE_DISPATCH_PATH : `/api/agents/chat/${EModelEndpoint.agents}`;
+    const url = triggerUrl(baseUrl, path, fire ? 'fire' : mode);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
+    const body = JSON.stringify({
+      ...ephemeral?.body,
+      text: input,
+      ...(ephemeral != null
+        ? { endpoint: ephemeral.endpoint }
+        : { endpoint: EModelEndpoint.agents, agent_id: envelope.target.agentId }),
+      parentMessageId,
+      ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
+        expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,
+      }),
+      ...(!fire &&
+        envelope.mode === 'continue' && {
+          conversationId: envelope.target.conversationId,
+        }),
+      ...(readyPreparation?.files != null && {
+        files: readyPreparation.files,
+      }),
+      ...(readyPreparation?.quotes != null && {
+        quotes: readyPreparation.quotes,
+      }),
+      ...(readyPreparation?.codeApprovalMode != null && {
+        codeApprovalMode: readyPreparation.codeApprovalMode,
+      }),
+      ...(readyPreparation?.manualSkills != null && {
+        manualSkills: readyPreparation.manualSkills,
+      }),
+      ...(readyPreparation?.reasoningOverride != null && {
+        reasoningOverride: readyPreparation.reasoningOverride,
+      }),
+      isContinued: false,
+      isRegenerate: false,
+      clientRequestId: context.idempotencyKey,
+      generationProtocolVersion: 2,
+      ...(readyPreparation?.admissionSource != null && {
+        agentContinuationAdmission: readyPreparation.admissionSource,
+      }),
+      ...(envelope.mode === 'continue' &&
+        envelope.target.bindingId != null && {
+          agentEventDelivery: {
+            deliveryKey: context.idempotencyKey,
+            /** Identity only, matching the `fire` body: the actor uses this
+             * to bind an invocation, never to build the turn's prompt. The
+             * source payload is unbounded and would push large deliveries
+             * past the chat route's body limit. */
+            event: {
+              id: envelope.event.id,
+              type: envelope.event.type,
+              occurredAt: envelope.event.occurredAt,
+              source: envelope.event.source,
+            },
+            ...(envelope.expectedAction != null && {
+              expectedAction: envelope.expectedAction,
+            }),
+            ...(detachedCompletion == null ? {} : { internalCompletion: detachedCompletion }),
+            ...(kept && { trigger: kept }),
+          },
+        }),
+      /** Any other continuation names its event here, identity only as above, so the
+       * route can tell what delivery started every run the engine starts. */
+      ...(!fire &&
+        envelope.mode === 'continue' &&
+        envelope.target.bindingId == null && {
+          agentEvent: {
+            id: envelope.event.id,
+            type: envelope.event.type,
+            occurredAt: envelope.event.occurredAt,
+            source: envelope.event.source,
+            /** A subscription's continuation carries its event for the turn, as a fire does. */
+            ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+              envelope.event.payload != null && {
+                detail: envelope.event.payload,
+              }),
+          },
+        }),
+      ...(completion && {
+        agentCompletion: {
+          version: 1,
+          sourceId: envelope.event.source.id,
+          ...(readyPreparation?.scheduleMCPIdentity && {
+            scheduleMCPIdentity: readyPreparation.scheduleMCPIdentity,
+          }),
+          ...(kept && { trigger: kept }),
+        },
+      }),
+      ...(fire && {
+        agentTrigger: {
+          version: envelope.version,
+          deliveryId: envelope.deliveryId,
+          event: {
+            id: envelope.event.id,
+            type: envelope.event.type,
+            occurredAt: envelope.event.occurredAt,
+            source: envelope.event.source,
+          },
+          ...(start != null
+            ? { metadata: { ...start, watchRecovery: true } }
+            : run?.metadata !== undefined && { metadata: run.metadata }),
+          ...(scheduleRetry && { scheduleRetry: true }),
+          /** What a subscription's event was about, for the turn's first message and
+           * the model. The router wrote this payload from the bounded catalog fields, so
+           * unlike an outside sender's payload it cannot outgrow the chat route's body
+           * limit; the route reads each field again before keeping it. */
+          ...(envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+            envelope.event.payload != null && {
+              detail: envelope.event.payload,
+            }),
+        },
+      }),
+      ...(fixed
+        ? { fixedDispatchVersion: 1, conversationId: run?.conversationId }
+        : newConversationId != null && { newConversationId }),
+      ...(run?.chatProjectId != null && {
+        chatProjectId: run.chatProjectId,
+      }),
+      ...(run?.files != null && { files: run.files }),
+      ...(typeof timezone === 'string' && timezone.trim().length > 0
+        ? { timezone: timezone.trim() }
+        : {}),
+    });
+    const token = fixed
+      ? requireToken(
+          await setupValue(
+            () => deps.mintToken(envelope.principal, envelope, fixedDispatchDigest(body)),
+            mode,
+            scope,
+            context.signal,
+          ),
+          mode,
+        )
+      : legacyToken;
     await readyPreparation?.beginDispatch?.();
     try {
       response = await fetcher(url, {
@@ -666,98 +963,8 @@ async function startRun(
             : {}),
           [GENERATION_PROTOCOL_HEADER]: '2',
         },
-        body: JSON.stringify({
-          text: input,
-          endpoint: EModelEndpoint.agents,
-          agent_id: envelope.target.agentId,
-          parentMessageId,
-          ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
-            expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,
-          }),
-          ...(envelope.mode === 'continue' && {
-            conversationId: envelope.target.conversationId,
-          }),
-          ...(readyPreparation?.files != null && {
-            files: readyPreparation.files,
-          }),
-          ...(readyPreparation?.quotes != null && {
-            quotes: readyPreparation.quotes,
-          }),
-          ...(readyPreparation?.codeApprovalMode != null && {
-            codeApprovalMode: readyPreparation.codeApprovalMode,
-          }),
-          ...(readyPreparation?.manualSkills != null && {
-            manualSkills: readyPreparation.manualSkills,
-          }),
-          ...(readyPreparation?.reasoningOverride != null && {
-            reasoningOverride: readyPreparation.reasoningOverride,
-          }),
-          isContinued: false,
-          isRegenerate: false,
-          clientRequestId: context.idempotencyKey,
-          generationProtocolVersion: 2,
-          ...(readyPreparation?.admissionSource != null && {
-            agentContinuationAdmission: readyPreparation.admissionSource,
-          }),
-          ...(envelope.mode === 'continue' &&
-            envelope.target.bindingId != null && {
-              agentEventDelivery: {
-                deliveryKey: context.idempotencyKey,
-                /** Identity only, matching the `fire` body: the actor uses this
-                 * to bind an invocation, never to build the turn's prompt. The
-                 * source payload is unbounded and would push large deliveries
-                 * past the chat route's body limit. */
-                event: {
-                  id: envelope.event.id,
-                  type: envelope.event.type,
-                  occurredAt: envelope.event.occurredAt,
-                  source: envelope.event.source,
-                },
-                ...(envelope.expectedAction != null && {
-                  expectedAction: envelope.expectedAction,
-                }),
-                ...(detachedCompletion == null ? {} : { internalCompletion: detachedCompletion }),
-              },
-            }),
-          ...(envelope.mode === 'continue' &&
-            envelope.event.source.type === 'internal' &&
-            ['subagent-completion', 'background-tool-completion'].includes(
-              envelope.event.source.id,
-            ) && {
-              agentCompletion: {
-                version: 1,
-                sourceId: envelope.event.source.id,
-                ...(readyPreparation?.scheduleMCPIdentity && {
-                  scheduleMCPIdentity: readyPreparation.scheduleMCPIdentity,
-                }),
-              },
-            }),
-          ...(envelope.mode === 'fire' && {
-            agentTrigger: {
-              version: envelope.version,
-              deliveryId: envelope.deliveryId,
-              event: {
-                id: envelope.event.id,
-                type: envelope.event.type,
-                occurredAt: envelope.event.occurredAt,
-                source: envelope.event.source,
-              },
-              ...(run?.metadata !== undefined && {
-                metadata: run.metadata,
-              }),
-            },
-          }),
-          ...(run?.conversationId != null && {
-            newConversationId: run.conversationId,
-          }),
-          ...(run?.chatProjectId != null && {
-            chatProjectId: run.chatProjectId,
-          }),
-          ...(run?.files != null && { files: run.files }),
-          ...(typeof timezone === 'string' && timezone.trim().length > 0
-            ? { timezone: timezone.trim() }
-            : {}),
-        }),
+        body,
+        ...(fixed && { redirect: 'error' }),
       });
     } catch (error) {
       const definite = isDefiniteConnectFailure(error);
@@ -794,18 +1001,26 @@ async function startRun(
     }
     const payload = parseJson(boundedBody.text);
     if (!response.ok) {
+      const code = errorCode(payload);
       const message =
         errorMessage(payload) ?? (boundedBody.text.slice(0, 300) || 'request rejected');
       const deferredContinue =
         mode === 'continue' &&
         response.status === 409 &&
-        ['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '');
+        (['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(code ?? '') ||
+          (code === 'GENERATION_PREDECESSOR_MISMATCH' &&
+            (start != null ||
+              envelope.event.type === 'subagent.completion' ||
+              envelope.event.type === 'background-tool.completion')));
       throw executionError(`Agent trigger ${mode} was rejected (${response.status}): ${message}`, {
         mode,
         certainty: 'definite',
-        retryable: isRetryableStatus(response.status) || deferredContinue,
+        retryable:
+          isRetryableStatus(response.status) ||
+          deferredContinue ||
+          (fixed && response.status === 409 && errorCode(payload) === 'PARENT_NOT_READY'),
         deferWithoutAttempt: deferredContinue,
-        code: errorCode(payload) ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
+        code: code ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
         status: response.status,
         ...(response.headers.get('retry-after') != null && {
           retryAfter: response.headers.get('retry-after') ?? undefined,
@@ -835,7 +1050,9 @@ async function startRun(
         status: response.status,
       });
     }
-    const result = parseStartResult(payload, mode);
+    const result = fixed
+      ? parseFixedStartResult(payload, run?.conversationId, context.idempotencyKey)
+      : parseStartResult(payload, mode);
     if (result == null) {
       throw executionError(`Agent trigger ${mode} returned an invalid success response`, {
         mode,

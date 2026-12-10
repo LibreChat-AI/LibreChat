@@ -1,12 +1,13 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import {
-  applyModelSpecPreset,
+  sanitizeModelSpecs,
   findModelSpecByName,
+  applyModelSpecPreset,
   isModelSpecEndpointMatch,
   resolveModelSpecForEndpoint,
   resolveModelSpecPromptPrefixVariables,
-  sanitizeModelSpecs,
+  inspectModelSpecPromptPrefixUserVariables,
 } from './index';
 
 describe('modelSpecs helpers', () => {
@@ -45,7 +46,39 @@ describe('modelSpecs helpers', () => {
       model: 'gpt-4o',
       greeting: 'Hello',
     });
-    expect(sanitizedModelSpecs.list[0]).not.toHaveProperty('skills');
+    /** Narrowed to the boolean the chat badge needs; the names never leave the server. */
+    expect(sanitizedModelSpecs.list[0].skills).toBe(true);
+    expect(JSON.stringify(sanitizedModelSpecs.list[0])).not.toContain('private-skill');
+  });
+
+  it('should narrow model spec skills to a boolean without leaking names', () => {
+    const build = (skills?: TModelSpec['skills']) =>
+      ({
+        enforce: false,
+        prioritize: true,
+        list: [
+          {
+            name: 'skills-spec',
+            label: 'Skills Spec',
+            ...(skills === undefined ? {} : { skills }),
+            preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+          },
+        ],
+      }) as { enforce: boolean; prioritize: boolean; list: TModelSpec[] };
+
+    /** The client seeds its skills badge from this field, so an enabled spec has
+     *  to stay distinguishable from `skills: false` and from no config at all. */
+    expect(sanitizeModelSpecs(build(['a', 'b'])).list[0].skills).toBe(true);
+    /** An empty allowlist scopes to no skills but keeps `skills_enabled` true,
+     *  which still permits skill authoring — so it must narrow to `true`, the
+     *  same answer `resolveSpecSkillsEnabled` gives the loaders. */
+    expect(sanitizeModelSpecs(build([])).list[0].skills).toBe(true);
+    expect(sanitizeModelSpecs(build(true)).list[0].skills).toBe(true);
+    expect(sanitizeModelSpecs(build(false)).list[0].skills).toBe(false);
+    expect(sanitizeModelSpecs(build()).list[0]).not.toHaveProperty('skills');
+    expect(JSON.stringify(sanitizeModelSpecs(build(['secret-skill'])))).not.toContain(
+      'secret-skill',
+    );
   });
 
   it('should preserve conversation starters on model specs', () => {
@@ -261,9 +294,63 @@ describe('modelSpecs helpers', () => {
 
   it('should resolve special variables in model spec prompt prefixes', () => {
     expect(
-      resolveModelSpecPromptPrefixVariables({ promptPrefix: 'Help {{current_user}}.' }, {
-        name: 'Ada',
-      } as never).promptPrefix,
+      resolveModelSpecPromptPrefixVariables(
+        { promptPrefix: 'Help {{current_user}}.' },
+        {
+          name: 'Ada',
+        },
+      ).promptPrefix,
     ).toBe('Help Ada.');
+
+    expect(
+      resolveModelSpecPromptPrefixVariables(
+        {
+          promptPrefix:
+            'USERNAME={{LIBRECHAT_USER_USERNAME}} USER_ID={{LIBRECHAT_USER_ID}} EMAIL={{LIBRECHAT_USER_EMAIL}}',
+        },
+        {
+          _id: 'user-42',
+          username: 'ada',
+          email: 'ada@example.com',
+        },
+      ).promptPrefix,
+    ).toBe('USERNAME=ada USER_ID=user-42 EMAIL=ada@example.com');
+  });
+
+  it('should inspect substituted LIBRECHAT_USER_* values without flagging static text or unreferenced fields', () => {
+    const filters = {
+      prompts: {
+        pii: {
+          fields: ['preset_text' as const],
+          starterPatterns: [],
+          customPatterns: [
+            {
+              id: 'blocked',
+              label: 'blocked content',
+              regex: 'BLOCK-[A-Z]+',
+            },
+          ],
+        },
+      },
+    };
+
+    expect(
+      inspectModelSpecPromptPrefixUserVariables(
+        'Static BLOCK-STATIC. User: {{LIBRECHAT_USER_USERNAME}}',
+        { username: 'ada', email: 'BLOCK-EMAIL@example.com' },
+        filters,
+      ),
+    ).toBeNull();
+
+    expect(
+      inspectModelSpecPromptPrefixUserVariables(
+        'Static text. Email: {{LIBRECHAT_USER_EMAIL}}',
+        { username: 'ada', email: 'BLOCK-EMAIL@example.com' },
+        filters,
+      ),
+    ).toMatchObject({
+      source: 'prompt',
+      field: 'preset_text',
+    });
   });
 });

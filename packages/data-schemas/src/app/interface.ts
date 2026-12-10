@@ -79,9 +79,12 @@ export async function loadDefaultInterface({
 
   const loadedInterface: AppConfig['interfaceConfig'] = removeNullishValues({
     // UI elements - use schema defaults
+    sidebarLabels: interfaceConfig?.sidebarLabels,
+    sidebarPresentation: interfaceConfig?.sidebarPresentation,
     modelSelect:
       interfaceConfig?.modelSelect ??
       (hasModelSpecs ? includesAddedEndpoints : defaults.modelSelect),
+    playground: interfaceConfig?.playground ?? defaults.playground,
     runningChatRename: interfaceConfig?.runningChatRename ?? defaults.runningChatRename,
     codeHighlightThrottleMs:
       interfaceConfig?.codeHighlightThrottleMs ?? defaults.codeHighlightThrottleMs,
@@ -94,16 +97,24 @@ export async function loadDefaultInterface({
     customWelcome: interfaceConfig?.customWelcome ?? defaults.customWelcome,
     landingHeading: interfaceConfig?.landingHeading ?? defaults.landingHeading,
     landingFooter: interfaceConfig?.landingFooter ?? defaults.landingFooter,
+    messageAuthor: interfaceConfig?.messageAuthor ?? defaults.messageAuthor,
+    conversationIcons: interfaceConfig?.conversationIcons ?? defaults.conversationIcons,
     autoSubmitFromUrl: interfaceConfig?.autoSubmitFromUrl ?? defaults.autoSubmitFromUrl,
     colorModeFromUrl: interfaceConfig?.colorModeFromUrl ?? defaults.colorModeFromUrl,
     buildInfo: interfaceConfig?.buildInfo ?? defaults.buildInfo,
     mascot: interfaceConfig?.mascot ?? defaults.mascot,
     contextUsage: interfaceConfig?.contextUsage ?? defaults.contextUsage,
     artifactUndocking: interfaceConfig?.artifactUndocking ?? defaults.artifactUndocking,
+    sideChat: interfaceConfig?.sideChat ?? defaults.sideChat,
+    sessionRail: interfaceConfig?.sessionRail ?? defaults.sessionRail,
+    sessionRailAutoOpen: interfaceConfig?.sessionRailAutoOpen ?? defaults.sessionRailAutoOpen,
+    analyticsConsent: interfaceConfig?.analyticsConsent,
     contextCost: interfaceConfig?.contextCost ?? defaults.contextCost,
     feedback: interfaceConfig?.feedback ?? defaults.feedback,
+    insights: interfaceConfig?.insights ?? defaults.insights,
     currency: interfaceConfig?.currency ?? defaults.currency,
     theme: interfaceConfig?.theme,
+    logo: interfaceConfig?.logo,
     steerArmConfirmationTimeoutMs:
       interfaceConfig?.steerArmConfirmationTimeoutMs ?? defaults.steerArmConfirmationTimeoutMs,
     queuedTurnReconciliationTimeoutMs:
@@ -120,6 +131,7 @@ export async function loadDefaultInterface({
     bookmarks: interfaceConfig?.bookmarks,
     memories: shouldDisableMemories ? false : interfaceConfig?.memories,
     prompts: interfaceConfig?.prompts,
+    projects: interfaceConfig?.projects,
     multiConvo: interfaceConfig?.multiConvo,
     agents: interfaceConfig?.agents,
     temporaryChat: interfaceConfig?.temporaryChat,
@@ -136,6 +148,7 @@ export async function loadDefaultInterface({
     peoplePicker: interfaceConfig?.peoplePicker,
     marketplace: interfaceConfig?.marketplace,
     remoteAgents: interfaceConfig?.remoteAgents,
+    agentEvents: interfaceConfig?.agentEvents,
     skills: interfaceConfig?.skills,
     sharedLinks: interfaceConfig?.sharedLinks,
     schedules: interfaceConfig?.schedules,

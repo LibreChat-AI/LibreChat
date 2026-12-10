@@ -7,8 +7,7 @@ const {
   uaParser,
   checkBan,
 } = require('~/server/middleware');
-const { restoreTenantContextFromReq } = require('@librechat/api');
-const { avatar: asstAvatarRouter } = require('~/server/routes/assistants/v1');
+const { isFileMetadataPath, restoreTenantContextFromReq } = require('@librechat/api');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
 const { createMulterInstance } = require('./multer');
 
@@ -33,19 +32,11 @@ const initialize = async () => {
   const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
   const fileUsageLimiter = createFileUsageLimiter();
 
-  /** Non-strict routing means `/usage/` reaches the same handler, so match the
-   *  route the way Express does. An exact comparison would push a
-   *  trailing-slash request onto the upload quota instead. */
-  const isUsagePath = (path) => path.replace(/\/+$/, '') === '/usage';
-
-  /** Apply rate limiters to all POST routes (excluding /speech which is handled
-   *  above). `/usage` is a metadata touch, so it gets its own limiter rather
-   *  than consuming upload quota, but it is never left unmetered. */
   router.use((req, res, next) => {
     if (req.method !== 'POST' || req.path.startsWith('/speech')) {
       return next();
     }
-    if (isUsagePath(req.path)) {
+    if (isFileMetadataPath(req.path)) {
       return fileUsageLimiter(req, res, next);
     }
     return fileUploadIpLimiter(req, res, (err) => {
@@ -64,17 +55,11 @@ const initialize = async () => {
     upload.single('file'),
     restoreTenantContextFromReq,
   );
-  router.post(
-    '/images/assistants/:assistant_id/avatar',
-    upload.single('file'),
-    restoreTenantContextFromReq,
-  );
 
   router.use('/', files);
   router.use('/images', images);
   router.use('/images/avatar', avatar);
   router.use('/images/agents', agentAvatarRouter);
-  router.use('/images/assistants', asstAvatarRouter);
   return router;
 };
 

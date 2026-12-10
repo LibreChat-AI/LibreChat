@@ -16,7 +16,8 @@ jest.mock('jotai', () => ({
   ),
 }));
 
-jest.mock('~/components/Chat/Input/skillsState', () => ({
+jest.mock('@librechat/chat/react', () => ({
+  ...jest.requireActual('@librechat/chat/react'),
   showSkillsPopoverFamily: (idx: number) => `showSkillsPopoverFamily-${idx}`,
 }));
 
@@ -468,37 +469,7 @@ describe('useHandleKeyUp', () => {
   });
 
   describe('endpoint gating', () => {
-    it('does NOT trigger + command on assistants endpoint', () => {
-      mockEndpoint.current = 'assistants';
-      const ref = makeTextAreaRef('+', 1);
-      const { handleKeyUp, setShowPlusPopover } = renderUseHandleKeyUp(ref);
-      setShowPlusPopover.mockClear();
-
-      act(() => handleKeyUp(makeKeyEvent('+')));
-
-      expect(setShowPlusPopover).not.toHaveBeenCalledWith(true);
-    });
-
-    it('does NOT trigger + command on azureAssistants endpoint', () => {
-      mockEndpoint.current = 'azureAssistants';
-      const ref = makeTextAreaRef('+', 1);
-      const { handleKeyUp, setShowPlusPopover } = renderUseHandleKeyUp(ref);
-      setShowPlusPopover.mockClear();
-
-      act(() => handleKeyUp(makeKeyEvent('+')));
-
-      expect(setShowPlusPopover).not.toHaveBeenCalledWith(true);
-    });
-
-    it('resets + popover when endpoint switches to assistants', () => {
-      mockEndpoint.current = 'assistants';
-      const ref = makeTextAreaRef('', 0);
-      const { setShowPlusPopover } = renderUseHandleKeyUp(ref);
-
-      expect(setShowPlusPopover).toHaveBeenCalledWith(false);
-    });
-
-    it('triggers + command on non-assistants endpoint', () => {
+    it('triggers + command', () => {
       mockEndpoint.current = 'openAI';
       const ref = makeTextAreaRef('+', 1);
       const { handleKeyUp, setShowPlusPopover } = renderUseHandleKeyUp(ref);
@@ -506,34 +477,6 @@ describe('useHandleKeyUp', () => {
       act(() => handleKeyUp(makeKeyEvent('+')));
 
       expect(setShowPlusPopover).toHaveBeenCalledWith(true);
-    });
-
-    it('does NOT trigger $ skill command on assistants endpoint', () => {
-      mockEndpoint.current = 'assistants';
-      const ref = makeTextAreaRef('$', 1);
-      const { handleKeyUp, setShowSkillsPopover } = renderUseHandleKeyUp(ref);
-
-      act(() => handleKeyUp(makeKeyEvent('$')));
-
-      expect(setShowSkillsPopover).not.toHaveBeenCalledWith(true);
-    });
-
-    it('does NOT trigger $ skill command on azureAssistants endpoint', () => {
-      mockEndpoint.current = 'azureAssistants';
-      const ref = makeTextAreaRef('$', 1);
-      const { handleKeyUp, setShowSkillsPopover } = renderUseHandleKeyUp(ref);
-
-      act(() => handleKeyUp(makeKeyEvent('$')));
-
-      expect(setShowSkillsPopover).not.toHaveBeenCalledWith(true);
-    });
-
-    it('resets $ skills popover when endpoint switches to assistants', () => {
-      mockEndpoint.current = 'assistants';
-      const ref = makeTextAreaRef('', 0);
-      const { setShowSkillsPopover } = renderUseHandleKeyUp(ref);
-
-      expect(setShowSkillsPopover).toHaveBeenCalledWith(false);
     });
   });
 

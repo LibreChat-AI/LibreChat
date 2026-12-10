@@ -1,6 +1,7 @@
 import { useMemo, useCallback } from 'react';
+import { v4 } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
-import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
+import { Constants, QueryKeys } from 'librechat-data-provider';
 import {
   getOptimisticMessages,
   isInitialNewConversation,
@@ -8,22 +9,65 @@ import {
   buildOptimisticConversation,
 } from '@librechat/chat';
 import type { TMessage, TSubmission, TConversation } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import type { ResumableCache } from '@librechat/chat';
 import type { ActiveJobsResponse } from '~/data-provider';
 import {
   adoptComposerConversation,
   bindComposerLaunch,
+  isNotFoundError,
   upsertConvoInAllQueries,
   removeConvoFromAllQueries,
+  clearNewConversationAlias,
   invalidateConversationLists,
 } from '~/utils';
+import {
+  adoptDraftApproval,
+  applyDraftApproval,
+  forgetDraftApproval,
+  fetchConversationRecord,
+  refreshDraftApproval,
+} from '~/utils/draftApproval';
 import {
   queueTitleGeneration,
   streamStatusQueryKey,
   fetchConversationMessages,
 } from '~/data-provider';
+import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import { transferFileSearchPreference } from '~/hooks/Files/search';
 import { fetchConvoSnapshot } from '~/utils/convos';
+
+/** Lists a generation as running before the active-job poll has seen it. */
+export function addActiveJob(queryClient: QueryClient, jobId: string): void {
+  queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
+    activeJobIds: [...new Set([...(old?.activeJobIds ?? []), jobId])],
+  }));
+}
+
+/** Takes a generation that ended off the list before the active-job poll has seen it end. */
+export function removeActiveJob(queryClient: QueryClient, jobId: string): void {
+  queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
+    activeJobIds: (old?.activeJobIds ?? []).filter((id) => id !== jobId),
+  }));
+}
+
+/**
+ * Takes a new chat's first turn out of the new chat's messages once the pane's stream on it is
+ * closed, unless the pane still shows the turn, as after a Stop. The pane is read from the latest
+ * state, because the reset that left the turn has not rendered yet when its stream closes.
+ */
+export function useReleaseNewConversation(runIndex = 0): (conversationId: string) => void {
+  const queryClient = useQueryClient();
+  const getConversation = useGetConversation(runIndex);
+  return useCallback(
+    (conversationId: string) => {
+      if (getConversation()?.conversationId !== conversationId) {
+        clearNewConversationAlias(queryClient, conversationId);
+      }
+    },
+    [getConversation, queryClient],
+  );
+}
 
 /** The app's query cache, as a resumable run reads and refreshes it. */
 export default function useResumableCache(
@@ -31,30 +75,14 @@ export default function useResumableCache(
   runIndex = 0,
 ): ResumableCache {
   const queryClient = useQueryClient();
+  const releaseNewConversation = useReleaseNewConversation(runIndex);
 
-  /**
-   * Optimistically add a job ID to the active jobs cache.
-   * Called when generation starts.
-   */
-  const addActiveJob = useCallback(
-    (jobId: string) => {
-      queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
-        activeJobIds: [...new Set([...(old?.activeJobIds ?? []), jobId])],
-      }));
-    },
-    [queryClient],
-  );
+  /** Called when generation starts. */
+  const addJob = useCallback((jobId: string) => addActiveJob(queryClient, jobId), [queryClient]);
 
-  /**
-   * Optimistically remove a job ID from the active jobs cache.
-   * Called when generation completes, aborts, or errors.
-   */
-  const removeActiveJob = useCallback(
-    (jobId: string) => {
-      queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
-        activeJobIds: (old?.activeJobIds ?? []).filter((id) => id !== jobId),
-      }));
-    },
+  /** Called when generation completes, aborts, or errors. */
+  const removeJob = useCallback(
+    (jobId: string) => removeActiveJob(queryClient, jobId),
     [queryClient],
   );
 
@@ -64,7 +92,12 @@ export default function useResumableCache(
         return currentSubmission;
       }
 
-      const optimisticConversation = buildOptimisticConversation(currentSubmission, conversationId);
+      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
+      adoptDraftApproval(queryClient, currentSubmission, conversationId, hydrated);
+      const optimisticConversation = applyDraftApproval(
+        queryClient,
+        buildOptimisticConversation(currentSubmission, conversationId),
+      );
       const optimisticMessages = getOptimisticMessages(
         currentSubmission,
         conversationId,
@@ -85,7 +118,6 @@ export default function useResumableCache(
       );
       upsertConvoInAllQueries(queryClient, optimisticConversation);
 
-      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
       if (
         adoptComposerConversation(
           currentSubmission.conversation,
@@ -110,9 +142,13 @@ export default function useResumableCache(
         }),
       fetchMessages: (conversationId, fallback) =>
         queryClient.fetchQuery<TMessage[]>({
-          queryKey: [QueryKeys.messages, conversationId],
-          ...(fallback === true && {
-            // The first stream can finish before CREATED mounts the saved-chat query.
+          // Recovery must observe a response to its own read. The display query may have
+          // an earlier request in flight or keep an optimistic tail after a short response.
+          queryKey: fallback
+            ? [QueryKeys.messages, conversationId, v4()]
+            : [QueryKeys.messages, conversationId],
+          ...(fallback && {
+            cacheTime: 0,
             queryFn: () => fetchConversationMessages(conversationId),
           }),
         }),
@@ -130,12 +166,20 @@ export default function useResumableCache(
         queryClient.removeQueries({ queryKey: streamStatusQueryKey(conversationId) }),
       invalidateStreamStatus: (conversationId) =>
         queryClient.invalidateQueries({ queryKey: streamStatusQueryKey(conversationId) }),
-      addActiveJob,
-      removeActiveJob,
-      fetchConversation: (conversationId) =>
-        fetchConvoSnapshot(queryClient, conversationId, () =>
-          dataService.getConversationById(conversationId),
-        ),
+      addActiveJob: addJob,
+      removeActiveJob: removeJob,
+      fetchConversation: async (id, draft) => {
+        if (draft != null) adoptDraftApproval(queryClient, draft, id);
+        try {
+          return await fetchConvoSnapshot(queryClient, id, () =>
+            fetchConversationRecord(queryClient, id, undefined, draft != null),
+          );
+        } catch (error) {
+          if (draft != null && isNotFoundError(error)) forgetDraftApproval(queryClient, draft, id);
+          throw error;
+        }
+      },
+      refreshDraftApproval: (id) => refreshDraftApproval(queryClient, id),
       setConversation: (conversationId, conversation) =>
         queryClient.setQueryData([QueryKeys.conversation, conversationId], conversation),
       upsertConversation: (conversation) =>
@@ -150,7 +194,8 @@ export default function useResumableCache(
       },
       queueTitleGeneration,
       addOptimisticConversation,
+      releaseNewConversation,
     }),
-    [addActiveJob, addOptimisticConversation, queryClient, removeActiveJob],
+    [addJob, addOptimisticConversation, queryClient, releaseNewConversation, removeJob],
   );
 }

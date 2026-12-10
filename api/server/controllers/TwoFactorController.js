@@ -1,5 +1,10 @@
 const { encryptV3, logger } = require('@librechat/data-schemas');
-const { clearEnrollmentNonces } = require('@librechat/api');
+const {
+  clearCloudFrontCookies,
+  clearEnrollmentNonces,
+  createFinishTwoFactorSetup,
+  createOptInTwoFactorConfirmation,
+} = require('@librechat/api');
 const {
   verifyOTPOrBackupCode,
   generateBackupCodes,
@@ -8,7 +13,17 @@ const {
   getTOTPSecret,
   verifyTOTP,
 } = require('~/server/services/twoFactorService');
-const { getUserById, updateUser } = require('~/models');
+const { setAuthTokens } = require('~/server/services/AuthService');
+const {
+  getUserById,
+  updateUser,
+  updateTwoFactorEnrollment,
+  findSession,
+  deleteAllUserSessions,
+  awaitAuthUserDocEviction,
+} = require('~/models');
+
+const finishSetup = createFinishTwoFactorSetup({ updateUser, updateTwoFactorEnrollment });
 
 const safeAppTitle = (process.env.APP_TITLE || 'LibreChat').replace(/\s+/g, '');
 
@@ -44,18 +59,15 @@ const enable2FA = async (req, res) => {
     const { plainCodes, codeObjects } = await generateBackupCodes();
     const encryptedSecret = encryptV3(secret);
 
-    const user = await updateUser(
+    return await finishSetup(req, res, {
       userId,
-      clearEnrollmentNonces({
-        pendingTotpSecret: encryptedSecret,
-        pendingBackupCodes: codeObjects,
-      }),
-    );
-
-    const email = user.email || (existingUser && existingUser.email) || '';
-    const otpauthUrl = `otpauth://totp/${safeAppTitle}:${email}?secret=${secret}&issuer=${safeAppTitle}`;
-
-    return res.status(200).json({ otpauthUrl, backupCodes: plainCodes });
+      encryptedSecret,
+      backupCodes: codeObjects,
+      plainCodes,
+      email: existingUser?.email,
+      otpauthUrl: (email) =>
+        `otpauth://totp/${safeAppTitle}:${email}?secret=${secret}&issuer=${safeAppTitle}`,
+    });
   } catch (err) {
     logger.error('[enable2FA]', err);
     return res.status(500).json({ message: err.message });
@@ -98,40 +110,17 @@ const verify2FA = async (req, res) => {
 /**
  * Confirm and enable 2FA after a successful verification.
  */
-const confirm2FA = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { token } = req.body;
-    const user = await getUserById(
-      userId,
-      '+totpSecret +pendingTotpSecret +pendingBackupCodes _id',
-    );
-    const secretSource = user?.pendingTotpSecret ?? user?.totpSecret;
-
-    if (!user || !secretSource) {
-      return res.status(400).json({ message: '2FA not initiated' });
-    }
-
-    const secret = await getTOTPSecret(secretSource);
-    if (await verifyTOTP(secret, token)) {
-      const update = {
-        totpSecret: user.pendingTotpSecret ?? user.totpSecret,
-        twoFactorEnabled: true,
-        pendingTotpSecret: null,
-        pendingBackupCodes: [],
-      };
-      if (user.pendingBackupCodes?.length) {
-        update.backupCodes = user.pendingBackupCodes;
-      }
-      await updateUser(userId, clearEnrollmentNonces(update));
-      return res.status(200).json();
-    }
-    return res.status(400).json({ message: 'Invalid token.' });
-  } catch (err) {
-    logger.error('[confirm2FA]', err);
-    return res.status(500).json({ message: err.message });
-  }
-};
+const confirm2FA = createOptInTwoFactorConfirmation({
+  getUserById,
+  getTOTPSecret,
+  verifyTOTP,
+  updateUser,
+  findSession,
+  deleteAllUserSessions,
+  awaitAuthUserDocEviction,
+  clearCloudFrontCookies,
+  setAuthTokens,
+});
 
 /**
  * Disable 2FA by clearing the stored secret and backup codes.

@@ -1,7 +1,11 @@
 import { Types } from 'mongoose';
-import { ReasoningEffort } from 'librechat-data-provider';
 import { AgentQueuedTurnLaneRetiredError } from '@librechat/data-schemas';
-import type { AgentQueuedTurnMethods, AgentQueuedTurnRecord } from '@librechat/data-schemas';
+import { ReasoningEffort, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
+import type {
+  AgentQueuedTurnMethods,
+  AgentQueuedTurnRecord,
+  IMongoFile,
+} from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { AgentQueuedTurnHttpDeps } from './queuedTurnHttp';
 import {
@@ -75,6 +79,141 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ parentMessageId }));
     },
   );
+
+  it('resolves trusted previews and preserves them on list and different-snippet replays', async () => {
+    const text = ` \n${'trusted stored paste '.repeat(30)}`;
+    const files = [
+      {
+        file_id: 'paste-1',
+        type: 'text/plain',
+        llmDeliveryPath: 'text' as const,
+        textPreview: text.slice(0, MAX_FILE_TEXT_PREVIEW_LENGTH),
+      },
+    ];
+    const saved = { ...turn('queued'), files };
+    const getFiles = jest.fn(async () => [
+      {
+        ...files[0],
+        text,
+        textPreview: 'stale stored preview',
+        user: USER_ID,
+        tenantId: 'tenant-1',
+      } as unknown as IMongoFile,
+    ]);
+    const updateFilesUsage = jest.fn(async () => [{ file_id: 'paste-1' }]);
+    const getConvo = jest.fn(async () => ({
+      agent_id: 'agent_1',
+      endpoint: 'agents',
+      tenantId: 'tenant-1',
+    }));
+    const methods = {
+      getConvo,
+      getAgentQueuedTurnByClientRequestId: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockImplementation(async () => saved),
+      enqueueAgentQueuedTurn: jest.fn(async () => ({ turn: saved, replayed: false })),
+      listActiveAgentQueuedTurns: jest.fn(async () => [saved]),
+      listAgentQueuedTurnReceipts: jest.fn(async () => [saved]),
+    };
+    const deps = {
+      methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
+      getFiles,
+      updateFilesUsage,
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+    } satisfies AgentQueuedTurnHttpDeps;
+    const user = { id: USER_ID, tenantId: 'tenant-1' };
+    const body = {
+      ...requestBody(),
+      files: [{ file_id: 'paste-1', text: 'malicious text', textPreview: 'malicious preview' }],
+    };
+    await expect(handleAgentQueuedTurnEnqueue(user, body, deps)).resolves.toMatchObject({
+      status: 202,
+      body: { receipt: { files } },
+    });
+    expect(getFiles).toHaveBeenCalledWith(
+      {
+        file_id: { $in: ['paste-1'] },
+        user: USER_ID,
+        tenantId: 'tenant-1',
+      },
+      {},
+      {},
+    );
+    expect(updateFilesUsage).toHaveBeenCalledWith([{ file_id: 'paste-1' }], undefined, {
+      user: USER_ID,
+      tenantId: 'tenant-1',
+    });
+    expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledWith(expect.objectContaining({ files }));
+    for (const textPreview of [undefined, 'different snippet']) {
+      await expect(
+        handleAgentQueuedTurnEnqueue(
+          user,
+          {
+            ...body,
+            files: [{ file_id: 'paste-1', textPreview }],
+          },
+          deps,
+        ),
+      ).resolves.toMatchObject({ status: 202, body: { receipt: { files } } });
+    }
+    await expect(handleAgentQueuedTurnList(user, 'conversation-1', deps)).resolves.toMatchObject({
+      status: 200,
+      body: { queuedTurns: [expect.objectContaining({ files })] },
+    });
+    saved.status = 'admitted';
+    await expect(
+      handleAgentQueuedTurnEnqueue(
+        user,
+        {
+          ...body,
+          files: [{ file_id: 'paste-1', textPreview: 'changed terminal preview' }],
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({ status: 200, body: { receipt: { status: 'admitted', files } } });
+    await expect(
+      handleAgentQueuedTurnList(user, 'conversation-1', deps, ['client-request-1']),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { queuedTurns: [expect.objectContaining({ status: 'admitted', files })] },
+    });
+    expect(getFiles).toHaveBeenCalledTimes(1);
+    expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resolve file previews before conversation ownership is validated', async () => {
+    const getFiles = jest.fn();
+    const updateFilesUsage = jest.fn();
+    const getConvo = jest.fn(async () => ({
+      agent_id: 'agent_1',
+      endpoint: 'agents',
+      tenantId: 'other-tenant',
+    }));
+    const methods = {
+      getConvo,
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+      enqueueAgentQueuedTurn: jest.fn(),
+    };
+    await expect(
+      handleAgentQueuedTurnEnqueue(
+        { id: USER_ID, tenantId: 'tenant-1' },
+        {
+          ...requestBody(),
+          files: [{ file_id: 'paste-1', textPreview: 'untrusted preview' }],
+        },
+        {
+          methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
+          getFiles,
+          updateFilesUsage,
+          lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+        },
+      ),
+    ).resolves.toMatchObject({ status: 404, body: { code: 'CONVERSATION_NOT_FOUND' } });
+    expect(getFiles).not.toHaveBeenCalled();
+    expect(updateFilesUsage).not.toHaveBeenCalled();
+    expect(methods.enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
 
   it('rejects oversized response parents before ownership lookup or persistence', async () => {
     const getConvo = jest.fn();
@@ -211,6 +350,8 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         admissionId: 'client-request-1',
         generationId: 'generation-1',
         generationCreatedAt: 43,
+        userMessageId: 'admitted-user',
+        responseMessageId: 'admitted-reply',
         effectivePredecessorCreatedAt: 42,
       },
     };
@@ -251,6 +392,8 @@ describe('Agent queued-turn HTTP admission receipts', () => {
           queuedTurnId: 'queued-turn-1',
           clientRequestId: 'client-request-1',
           status: 'admitted',
+          userMessageId: 'admitted-user',
+          responseMessageId: 'admitted-reply',
           effectivePredecessorCreatedAt: 42,
         },
       },
@@ -425,6 +568,93 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       handleAgentQueuedTurnCancel({ id: USER_ID }, 'queued-turn-1', deps),
     ).resolves.toMatchObject({ status: 200 });
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('queued turns in a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    settings: { model: 'gpt-5' },
+    ephemeralAgent: { web_search: true },
+    tools: ['web_search'],
+  };
+  const RUN_CREATED_AT = 1_000;
+  const setup = (job: unknown, endpoint = 'openAI', endpointType?: string) => {
+    const saved = { ...turn('queued'), agentId: 'ephemeral', ephemeralRun };
+    const getConvo = jest.fn(async () => ({ endpoint, endpointType }));
+    const enqueueAgentQueuedTurn = jest.fn(async () => ({ turn: saved, replayed: false }));
+    const methods = {
+      getConvo,
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+      enqueueAgentQueuedTurn,
+      listActiveAgentQueuedTurns: jest.fn(async () => [saved]),
+      listAgentQueuedTurnReceipts: jest.fn(async () => [saved]),
+    } as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo };
+    const deps = {
+      methods,
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+      getGenerationJob: jest.fn(async () => job as never),
+    } satisfies AgentQueuedTurnHttpDeps;
+    return { deps, enqueueAgentQueuedTurn };
+  };
+  const body = { ...requestBody(), expectedPredecessorCreatedAt: RUN_CREATED_AT };
+
+  it("queues behind the user's own run with that run's settings frozen on the row", async () => {
+    const { deps, enqueueAgentQueuedTurn } = setup({
+      createdAt: RUN_CREATED_AT,
+      metadata: { userId: USER_ID, ephemeralRun },
+    });
+
+    await expect(handleAgentQueuedTurnEnqueue({ id: USER_ID }, body, deps)).resolves.toMatchObject({
+      status: 202,
+    });
+    expect(enqueueAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'ephemeral',
+        ephemeralRun,
+        deliveryReservation: expect.objectContaining({ deliveryKey: expect.any(String) }),
+      }),
+    );
+  });
+
+  it.each([
+    ['no run is active', null],
+    [
+      'the active run is a newer one',
+      { createdAt: RUN_CREATED_AT + 1, metadata: { userId: USER_ID, ephemeralRun } },
+    ],
+    [
+      "the run is another user's",
+      { createdAt: RUN_CREATED_AT, metadata: { userId: 'someone-else', ephemeralRun } },
+    ],
+    ['the run recorded no settings', { createdAt: RUN_CREATED_AT, metadata: { userId: USER_ID } }],
+  ])('leaves the turn to the local queue when %s', async (_case, job) => {
+    const { deps, enqueueAgentQueuedTurn } = setup(job);
+
+    await expect(handleAgentQueuedTurnEnqueue({ id: USER_ID }, body, deps)).resolves.toEqual({
+      status: 501,
+      body: { code: 'QUEUED_TURNS_UNSUPPORTED' },
+    });
+    expect(enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
+
+  it('lists the turns of a model-only chat but not of a retired conversation', async () => {
+    await expect(
+      handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null).deps),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { queuedTurns: [{ queuedTurnId: 'queued-turn-1' }] },
+    });
+    await expect(
+      handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null, 'assistants').deps),
+    ).resolves.toMatchObject({ status: 501 });
+    await expect(
+      handleAgentQueuedTurnList(
+        { id: USER_ID },
+        'conversation-1',
+        setup(null, 'openAI', 'azureAssistants').deps,
+      ),
+    ).resolves.toMatchObject({ status: 501 });
   });
 });
 

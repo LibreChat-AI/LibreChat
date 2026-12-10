@@ -12,10 +12,16 @@ import {
   retainedOutcome,
   RESUME_HANDOFF_STALE_MS,
 } from './types';
+import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
+import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { registerShutdownTask } from '~/app/shutdown';
 
 const SWEEP_MS = 5 * 60_000;
 const SWEEP_JITTER_MS = 30_000;
+/** While a sweep finds nothing the wait doubles up to this ceiling, the same four-fold span the
+ *  durable agent loops use. A sweep that finds work returns the loop to the base interval. The
+ *  deployment-wide `eventDriven.idlePolling.maxIntervalMs` replaces it while set. */
+const SWEEP_MAX_IDLE_MS = 4 * SWEEP_MS;
 const SWEEP_BATCH = 100;
 /** Runs with no readable job older than this are presumed owner-dead (matches the
  *  engine reconciler's orphan cutoff). */
@@ -35,13 +41,19 @@ const TERMINAL_JOB_OUTCOMES: Record<string, 'success' | 'error' | 'interrupted' 
 export interface ScheduleErasureSweep {
   stop: () => void;
   sweep: () => Promise<void>;
+  /** A local delete left a `deleting` row behind: sweep again after one base interval instead of
+   *  waiting out an idle back-off. Best effort, and local to this process. */
+  hint: () => void;
 }
 
 export interface ScheduleErasureDeps {
   abortScheduledJob: ScheduleEngineDeps['abortScheduledJob'];
-  /** Retries held job outcomes even after the run's Mongo bookkeeping committed. */
-  reconcileRetainedJobs?: () => Promise<void>;
+  /** Retries held job outcomes even after the run's Mongo bookkeeping committed. Resolves how many
+   *  retained jobs it examined, so the sweep can tell an empty outbox from a busy one. */
+  reconcileRetainedJobs?: () => Promise<number | void>;
   eraseSettledSchedule?: ScheduleEngineDeps['eraseSettledSchedule'];
+  drainFixedRun?: ScheduleEngineDeps['drainFixedRun'];
+  reconcileFixedHolds?: ScheduleEngineDeps['reconcileFixedHolds'];
   methods: Pick<
     ScheduleMethods,
     | 'getDeletingSchedules'
@@ -53,6 +65,7 @@ export interface ScheduleErasureDeps {
     | 'markRunsReconciled'
     | 'finalizeBookkeeping'
     | 'recordRunOutcome'
+    | 'cancelFixedScheduleRun'
   >;
   /** Job state at a run's conversationId; null = confirmed absent, throw = unknown. */
   getJobStatus: (conversationId: string) => Promise<JobState | null>;
@@ -66,6 +79,8 @@ export interface ScheduleErasureDeps {
   /** Whether absence in this process's job store proves absence deployment-wide.
    * False for the process-local fallback whose scheduler refused unsafe topology. */
   canInferOwnerDeathFromMissingJob: boolean;
+  /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. */
+  idleCeilingMs?: number;
 }
 
 /** Whether the observed job still carries THIS occurrence's scheduled identity. */
@@ -85,10 +100,18 @@ function jobMatchesRun(job: JobState | null, run: IScheduleRun): boolean {
  * (a terminal identity-matched job, or a confirmed-absent job past the owner-death
  * cutoff), and defer anything fenced by an in-flight abort or resume hand-off.
  */
-async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string): Promise<void> {
+async function settleAbandonedRuns(
+  deps: ScheduleErasureDeps,
+  scheduleId: string,
+  userId: string,
+): Promise<void> {
   const runs = await deps.methods.getActiveRunsForSchedule(scheduleId);
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob || run.fixedScheduleTarget) {
+      await deps.drainFixedRun?.(run, userId);
+      continue;
+    }
     try {
       if (hasAbortInFlight(run, now) || hasResumeHandoffInFlight(run, now)) {
         continue;
@@ -153,6 +176,12 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
         ))
       )
         continue;
+      if (
+        !identity &&
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+      )
+        continue;
       await deps.methods.recordRunOutcome({
         scheduleId: run.scheduleId,
         scheduledFor: run.scheduledFor,
@@ -165,6 +194,7 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
           identity ? readScheduleMCPReceipts(job.state?.scheduleOutcomeError) : [],
         ),
         conversationId: run.conversationId,
+        ...(identity && job.state?.fixedTerminal && { fixedTerminal: job.state.fixedTerminal }),
         autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
       });
     } catch (err) {
@@ -261,6 +291,7 @@ async function settleFromObservedJob(
     ...(terminal === 'interrupted' && job.createdEventEmitted !== true
       ? { clearConversationId: true }
       : { conversationId: run.conversationId }),
+    ...(job.fixedTerminal && { fixedTerminal: job.fixedTerminal }),
     autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
   });
   // AFTER the outcome write, never before: the retained job is the only surviving
@@ -300,13 +331,14 @@ async function settleFromObservedJob(
  * no-auto-disable policy; a durable MCP configuration receipt still disables via the
  * run-row transition, including when a retained job originally ended as a success.
  */
-async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<void> {
+async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<number> {
   const runs = await deps.methods.getRunsForReconciliation(
     new Date(Date.now() - STRANDED_RUN_MIN_AGE_MS),
     SWEEP_BATCH,
   );
   const now = Date.now();
   for (const run of runs) {
+    if (run.fixedJob) continue; // Never use the foreground job as proof for a private occurrence.
     try {
       // `started` is the capacity-consuming state this pass exists to release. A paused
       // row holds no slot, and its approval-expiry path owns its own durable retry.
@@ -355,6 +387,11 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<void> {
       if (delivery.lastError?.certainty !== 'definite' && !deps.canInferOwnerDeathFromMissingJob) {
         continue;
       }
+      if (
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+      )
+        continue;
       await deps.methods.recordRunOutcome({
         scheduleId: run.scheduleId,
         scheduledFor: run.scheduledFor,
@@ -370,10 +407,11 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<void> {
       logger.warn(`[schedules] stranded-run settle failed for ${run.scheduleId}:`, err);
     }
   }
+  return runs.length;
 }
 
 /** Replays a crashed permanent-MCP terminal projection where no engine is armed. */
-async function replayUnbookkeptMCPRuns(deps: ScheduleErasureDeps): Promise<void> {
+async function replayUnbookkeptMCPRuns(deps: ScheduleErasureDeps): Promise<number> {
   const runs = await deps.methods.getUnbookkeptRuns(
     new Date(Date.now() - STRANDED_RUN_MIN_AGE_MS),
     SWEEP_BATCH,
@@ -397,6 +435,7 @@ async function replayUnbookkeptMCPRuns(deps: ScheduleErasureDeps): Promise<void>
     }
   }
   await deps.methods.markRunsReconciled(runs);
+  return runs.length;
 }
 
 /**
@@ -412,20 +451,37 @@ async function replayUnbookkeptMCPRuns(deps: ScheduleErasureDeps): Promise<void>
  * This is deliberately NOT the engine: it never claims, leases, fires or advances.
  * Every convergence write is idempotent and guarded by the run or schedule's current
  * state, so concurrent clustered sweepers can re-drive cleanup safely.
+ *
+ * It sweeps every five minutes while there is anything to converge and backs off to twenty
+ * while there is not. A delete that leaves its row behind calls `hint()`, so a local leftover
+ * is still revisited within one base interval.
  */
 export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleErasureSweep {
-  let stopped = false;
-  let timer: NodeJS.Timeout | undefined;
-
-  async function sweep(): Promise<void> {
+  /**
+   * One pass. Resolves true only when it confirmed there was nothing to do: no retained job, no
+   * `deleting` schedule, no started or paused run old enough to examine, no unbookkept run, and no
+   * step failed. A run still in flight is inspected and left alone, but catching one that died is
+   * what the sweep is for, so it keeps the base interval, as does a failed step.
+   */
+  async function pass(): Promise<boolean> {
+    let idle = true;
     try {
       await runAsSystem(async () => {
+        const retained = await deps.reconcileRetainedJobs?.().catch((error) => {
+          logger.warn('[schedules] retained job recovery failed:', error);
+          idle = false;
+        });
+        if (typeof retained === 'number' && retained > 0) idle = false;
         await deps
-          .reconcileRetainedJobs?.()
-          .catch((error) => logger.warn('[schedules] retained job recovery failed:', error));
+          .reconcileFixedHolds?.(new Date(Date.now() - STRANDED_RUN_MIN_AGE_MS), SWEEP_BATCH)
+          .catch((error) => {
+            logger.warn('[schedules] fixed hold release deferred:', error);
+            idle = false;
+          });
         const deleting = await deps.methods.getDeletingSchedules(SWEEP_BATCH);
+        if (deleting.length > 0) idle = false;
         for (const schedule of deleting) {
-          await settleAbandonedRuns(deps, schedule.id).catch((err) => {
+          await settleAbandonedRuns(deps, schedule.id, String(schedule.user)).catch((err) => {
             logger.warn(`[schedules] abandoned-run pass failed for ${schedule.id}:`, err);
           });
           await (
@@ -440,44 +496,58 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
         // cannot re-fill it every sweep and starve the rows behind them.
         await deps.methods
           .markEraseAttempted(deleting.map((schedule) => schedule.id))
-          .catch((err) => logger.warn('[schedules] failed to stamp erase attempts:', err));
+          .catch((err) => {
+            logger.warn('[schedules] failed to stamp erase attempts:', err);
+            idle = false;
+          });
         // Live schedules too: converge reservations left stranded by a retained terminal
         // job or a dead delivery, so neither can hold a global capacity slot — and no
         // generation evidence can outlive its run — where no engine is armed.
-        await settleStrandedRuns(deps).catch((err) =>
-          logger.warn('[schedules] stranded-run convergence pass failed:', err),
-        );
-        await replayUnbookkeptMCPRuns(deps).catch((err) =>
-          logger.warn('[schedules] MCP bookkeeping replay pass failed:', err),
-        );
+        const stranded = await settleStrandedRuns(deps).catch((err) => {
+          logger.warn('[schedules] stranded-run convergence pass failed:', err);
+          idle = false;
+          return 0;
+        });
+        if (stranded > 0) idle = false;
+        const unbookkept = await replayUnbookkeptMCPRuns(deps).catch((err) => {
+          logger.warn('[schedules] MCP bookkeeping replay pass failed:', err);
+          idle = false;
+          return 0;
+        });
+        if (unbookkept > 0) idle = false;
       });
     } catch (err) {
       logger.error('[schedules] erasure sweep failed:', err);
+      return false;
     }
+    return idle;
   }
 
-  function schedule(): void {
-    if (stopped) {
-      return;
-    }
-    // Jittered so replicas of a clustered deployment do not sweep in lockstep.
-    const delay = SWEEP_MS + Math.floor(Math.random() * SWEEP_JITTER_MS);
-    timer = setTimeout(() => {
-      void sweep().finally(schedule);
-    }, delay);
-    timer.unref?.();
+  async function sweep(): Promise<void> {
+    await pass();
   }
 
-  schedule();
+  // The first sweep comes one jittered interval after start, as before; the jitter also keeps
+  // replicas of a clustered deployment from sweeping in lockstep once they back off.
+  const loop = createIdleRecoveryLoop({
+    intervalMs: SWEEP_MS,
+    maxIdleIntervalMs: resolveIdleCeilingMs({
+      intervalMs: SWEEP_MS,
+      defaultMs: SWEEP_MAX_IDLE_MS,
+      ceilingMs: deps.idleCeilingMs,
+    }),
+    jitterMs: SWEEP_JITTER_MS,
+    initialDelayMs: SWEEP_MS,
+    scan: pass,
+    onError: (error) => logger.error('[schedules] erasure sweep failed:', error),
+  });
+  void loop.start();
 
   const engineSweep: ScheduleErasureSweep = {
     sweep,
+    hint: () => loop.hint(new Date(Date.now() + SWEEP_MS)),
     stop: () => {
-      stopped = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
+      void loop.stop();
     },
   };
 

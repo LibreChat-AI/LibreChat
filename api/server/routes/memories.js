@@ -1,7 +1,6 @@
 const express = require('express');
-const { isValidMemoryKey } = require('@librechat/data-schemas');
 const {
-  Tokenizer,
+  countTokens,
   generateCheckAccess,
   getMemoryAgentIdParam,
   createAgentMemoryPartitionMiddleware,
@@ -14,6 +13,8 @@ const {
   PermissionBits,
   ResourceType,
   Permissions,
+  isValidMemoryKey,
+  MEMORY_KEY_ERROR_MESSAGE,
 } = require('librechat-data-provider');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -65,7 +66,7 @@ const opaqueMemoryHandlers = createMemoryManagementHandlers({
   setMemoryById,
   deleteMemoryById,
   projectStoredMemories,
-  countTokens: (value) => Tokenizer.getTokenCount(value, 'o200k_base'),
+  countTokens,
 });
 
 router.use(requireJwtAuth);
@@ -191,7 +192,7 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
   if (!isValidMemoryKey(key.trim())) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 
@@ -217,7 +218,7 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
   }
 
   try {
-    const tokenCount = Tokenizer.getTokenCount(value, 'o200k_base');
+    const tokenCount = await countTokens(value);
 
     const memories = await getUserMemories({ userId: req.user.id, agentId });
 
@@ -330,7 +331,7 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
 
   if (newKey !== urlKey && !isValidMemoryKey(newKey)) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 
@@ -355,7 +356,7 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
   }
 
   try {
-    const tokenCount = Tokenizer.getTokenCount(value, 'o200k_base');
+    const tokenCount = await countTokens(value);
 
     const memories = await getUserMemories({ userId: req.user.id, agentId });
     const existingMemory = memories.find((m) => m.key === urlKey);

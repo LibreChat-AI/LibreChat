@@ -139,7 +139,9 @@ describe('Kagi web search integration', () => {
       },
     });
     post.mockResolvedValueOnce({
-      data: { data: [{ url: 'https://example.com', markdown: '# Example\n\nExtracted content.' }] },
+      data: {
+        data: [{ url: 'https://example.com/', markdown: '# Example\n\nExtracted content.' }],
+      },
     });
     const result = await authenticate();
     const { authResult } = result;
@@ -154,7 +156,7 @@ describe('Kagi web search integration', () => {
       safeSearch: authResult.safeSearch,
     });
     const output: string = await tool.invoke({ query: 'example' });
-    expect(output).toContain('Example');
+    expect(output).toContain('Extracted content.');
     expect(post).toHaveBeenNthCalledWith(
       1,
       'https://kagi.com/api/v1/search',
@@ -166,7 +168,7 @@ describe('Kagi web search integration', () => {
     expect(post).toHaveBeenNthCalledWith(
       2,
       'https://kagi.com/api/v1/extract',
-      { pages: [{ url: 'https://example.com' }], format: 'json' },
+      { pages: [{ url: 'https://example.com/' }], format: 'json' },
       expect.objectContaining({ timeout: 7500 }),
     );
   });

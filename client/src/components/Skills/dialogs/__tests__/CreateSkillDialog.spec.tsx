@@ -11,6 +11,7 @@ let mockOnError: ((error: unknown) => void) | undefined;
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
+  useLocation: () => ({ search: '' }),
 }));
 
 jest.mock('@librechat/client', () => {
@@ -32,6 +33,8 @@ jest.mock('@librechat/client', () => {
       open ? React.createElement(React.Fragment, null, children) : null,
     OGDialogContent: ({ children }: { children: ReactNode }) =>
       ReactDOM.createPortal(React.createElement('div', null, children), globalThis.document.body),
+    OGDialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
     TextareaAutosize: React.forwardRef<
       HTMLTextAreaElement,
       React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
@@ -150,5 +153,16 @@ describe('CreateSkillDialog', () => {
       }),
     );
     expect(handleAgentSubmit).not.toHaveBeenCalled();
+  });
+
+  it('enables vertical scrolling on the form container so footer buttons remain accessible', () => {
+    render(<CreateSkillDialog isOpen={true} setIsOpen={mockSetIsOpen} />);
+
+    const createButton = screen.getByRole('button', { name: 'Create' });
+    const form = createButton.closest('form');
+
+    expect(form).not.toBeNull();
+    expect(form).toHaveClass('max-h-[85vh]', 'overflow-y-auto');
+    expect(form).not.toHaveClass('overflow-hidden');
   });
 });

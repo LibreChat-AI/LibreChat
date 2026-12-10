@@ -89,28 +89,12 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
   }: UpdatePluginAuthParams): Promise<IPluginAuth> {
     try {
       const PluginAuth: Model<IPluginAuth> = mongoose.models.PluginAuth;
-      const existingAuth = await PluginAuth.findOne({
-        userId,
-        pluginKey,
-        authField,
-      }).lean<IPluginAuth>();
-
-      if (existingAuth) {
-        return await PluginAuth.findOneAndUpdate(
-          { userId, pluginKey, authField },
-          { $set: { value } },
-          { new: true, upsert: true },
-        ).lean<IPluginAuth>();
-      } else {
-        const newPluginAuth = await new PluginAuth({
-          userId,
-          authField,
-          value,
-          pluginKey,
-        });
-        await newPluginAuth.save();
-        return newPluginAuth.toObject();
-      }
+      /** Single atomic upsert: a find-then-save let concurrent writers insert duplicates. */
+      return await PluginAuth.findOneAndUpdate(
+        { userId, pluginKey, authField },
+        { $set: { value } },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      ).lean<IPluginAuth>();
     } catch (error) {
       throw new Error(
         `Failed to update plugin auth: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -141,7 +125,12 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
         throw new Error('authField is required when all is false');
       }
 
-      return await PluginAuth.deleteOne({ userId, authField });
+      /** A pluginKey limits the delete to that plugin: MCP servers can share a variable name. */
+      const filter: DeletePluginAuthParams = { userId, authField };
+      if (pluginKey) {
+        filter.pluginKey = pluginKey;
+      }
+      return await PluginAuth.deleteOne(filter);
     } catch (error) {
       throw new Error(
         `Failed to delete plugin auth: ${error instanceof Error ? error.message : 'Unknown error'}`,

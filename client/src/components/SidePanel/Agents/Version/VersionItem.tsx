@@ -154,9 +154,13 @@ export default function VersionItem({
               )}
             </div>
             {versionName && (
-              <span className="text-text-secondary mt-0.5 truncate text-xs" title={versionName}>
-                {versionName}
-              </span>
+              <TooltipAnchor
+                description={versionName}
+                tabIndex={-1}
+                render={
+                  <span className="text-text-secondary mt-0.5 truncate text-xs">{versionName}</span>
+                }
+              />
             )}
           </div>
           {!isActive && (
@@ -167,10 +171,10 @@ export default function VersionItem({
                   side={inlineSide(direction, 'start')}
                   render={
                     <Button
-                      variant="quiet"
-                      size="icon"
+                      variant="row-action-reveal"
+                      size="icon-xs"
+                      data-open={open || undefined}
                       aria-label={localize('com_ui_agent_version_restore')}
-                      className="border-border-light hover:border-border-medium size-7 shrink-0 border opacity-0 transition-all group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                     </Button>

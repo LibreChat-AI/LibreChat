@@ -26,14 +26,22 @@ import type { Types } from 'mongoose';
 import type { CustomConfigLoadMode, ConfigLoadFailure, ConfigLoadResult } from './loader';
 import type { EnvReferencePolicy } from './allowlist';
 import type { SecretRebinding } from './rebinding';
+import type { ServerRequest } from '~/types/http';
 import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './overrides';
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { normalizeEndpointReferences } from './references';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getConfigLoadFailure } from './loader';
 import { checkAppConfigTheme } from './theme';
 
 const BASE_CONFIG_KEY = '_BASE_';
+
+/**
+ * Sentinel stored in the override cache when a principal has no DB overrides.
+ * Avoids storing duplicate serialized copies of the full base config per user.
+ */
+export const BASE_OVERRIDE_SENTINEL = '__BASE_OVERRIDE__';
 
 /** A base-config load: the config it serves, and why it failed when that is the last good one. */
 interface BaseConfigLoad {
@@ -311,6 +319,16 @@ function withSpecInterface(
   return interfaceConfig === config.interfaceConfig ? config : { ...config, interfaceConfig };
 }
 
+/** Base-only policy must share the same SDK buffer across cached principal configs. */
+function withBaseOutputProtection(config: AppConfig, base: AppConfig): AppConfig {
+  const policy = base.config?.outputProtection;
+  if (config.config?.outputProtection === policy) return config;
+  const yaml = { ...config.config };
+  if (policy == null) delete yaml.outputProtection;
+  else yaml.outputProtection = policy;
+  return { ...config, config: yaml };
+}
+
 /** Re-derive only spec-dependent controls before principal overrides are applied. */
 function scopeBaseConfig(config: AppConfig, tenantId?: string): AppConfig {
   const scoped = scopeCustomEndpoints(config, tenantId);
@@ -471,6 +489,8 @@ interface CacheStore {
   opts?: {
     store?: {
       keys?: () => IterableIterator<string>;
+      /** Local retention policy; Redis and custom stores keep their existing behavior. */
+      configure?: (limits?: TCustomConfig['configCache']) => void;
     };
   };
 }
@@ -478,12 +498,14 @@ interface CacheStore {
 export interface AppConfigServiceDeps {
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
+  /** Synchronous process-wide effects, after tools and the current base config publish. */
+  onBaseConfigPublished?: (config: AppConfig) => void;
   /** Cache tools after base config is loaded. */
-  setCachedTools: (tools: Record<string, unknown>) => Promise<void>;
+  setCachedTools: (tools: Record<string, unknown>) => Promise<boolean | void>;
   /** Get a cache store by key. */
   getCache: (key: string) => CacheStore;
   /** The CacheKeys constants from librechat-data-provider. */
-  cacheKeys: { APP_CONFIG: string };
+  cacheKeys: { APP_CONFIG: string; AGENT_AUTHOR_ORDER?: string };
   /** Fetch applicable DB config overrides for a set of principals. */
   getApplicableConfigs: (principals?: AppConfigPrincipal[]) => Promise<ConfigOverrideLayer[]>;
   /** Resolve full principal list (user + role + groups) from userId/role. */
@@ -508,8 +530,7 @@ export interface AppConfigServiceDeps {
    */
   overrideEnvAllowlist?: string;
   /**
-   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) and the
-   * Azure Assistants switch derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
+   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
    * Off, those overrides stay inert, as before.
    */
   rederiveEndpoints?: boolean;
@@ -613,7 +634,7 @@ export function _resetOverrideStrictCache(): void {
   _warnedNoTenantInStrictMode = false;
 }
 
-/** Versioned so older heads cannot supply override entries built under a stale tenant ID. */
+/** Versioned so older replicas expecting config objects cannot read base-config sentinels. */
 function overrideCacheKey(
   role: string | undefined,
   userId: string | undefined,
@@ -623,7 +644,7 @@ function overrideCacheKey(
   const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
   const principal =
     userId && role ? `${role}:${userId}` : userId || role || BASE_CONFIG_PRINCIPAL_ID;
-  return `_OVERRIDE_:${tenant}:${principal}:tenant-v1:${scopeVersion}`;
+  return `_OVERRIDE_:${tenant}:${principal}:base-v3:${scopeVersion}`;
 }
 
 /**
@@ -681,7 +702,14 @@ function createRebindingWarner(): (rebinding: SecretRebinding) => void {
 
 // ── Service factory ──────────────────────────────────────────────────
 
+type AttachAuditPolicy = (
+  req: Pick<ServerRequest, 'auditFailClosed'>,
+  res: unknown,
+  next: () => void,
+) => void;
+
 export function createAppConfigService(deps: AppConfigServiceDeps): {
+  attachAuditPolicy: AttachAuditPolicy;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   /** One set of override documents merged as `getAppConfig` merges them, layer by layer. */
   resolveConfigLayers: (options: ResolveConfigLayersOptions) => Promise<ResolvedConfigLayers>;
@@ -691,11 +719,12 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   reloadBaseConfig: () => Promise<ConfigLoadResult>;
   /** The TTL in ms this service caches per-principal merged configs for. */
   overrideCacheTtl: number;
-  /** Whether this service derives Azure groups, Vertex AI and Azure Assistants again. */
+  /** Whether this service derives Azure groups and Vertex AI again. */
   rederiveEndpoints: boolean;
 } {
   const {
     loadBaseConfig,
+    onBaseConfigPublished,
     setCachedTools,
     getCache,
     cacheKeys,
@@ -710,6 +739,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   const cache = getCache(cacheKeys.APP_CONFIG);
   const envAllowlist = parseEnvAllowlist(overrideEnvAllowlist);
   const envPolicies = new WeakMap<AppConfig, Map<string, EnvReferencePolicy>>();
+  const scopeVersions = new WeakMap<AppConfig, string>();
   const warnRebinding = createRebindingWarner();
   const runtimeConfigs = new WeakMap<AppConfig, AppConfig>();
 
@@ -754,6 +784,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     return policy;
   }
   let lastGoodBaseConfig: AppConfig | undefined;
+  let publishedBaseGeneration = -1;
   let baseConfigFlight: { promise: Promise<BaseConfigLoad>; generation: number } | undefined;
 
   /**
@@ -825,6 +856,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     if (generation !== baseGeneration) {
       return lastGood;
     }
+    publishedBaseGeneration = -1;
     const restorations = [cache.set(BASE_CONFIG_KEY, lastGood)];
     if (lastGood.availableTools) {
       restorations.push(setCachedTools(lastGood.availableTools));
@@ -832,13 +864,20 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     const results = await Promise.allSettled(restorations);
     for (const result of results) {
       if (result.status === 'rejected') {
-        logger.error('[ensureBaseConfig] Failed to restore last-good config state:', result.reason);
+        logger.error(
+          '[ensureBaseConfig] Failed to restore last-good config state:',
+          getSafeErrorMetadata(result.reason),
+        );
+      } else if (result.value === false) {
+        logger.error('[ensureBaseConfig] Cache refused last-good config restoration.');
       }
     }
     if (generation !== baseGeneration) {
       await cache.delete(BASE_CONFIG_KEY).catch((deleteError: unknown) => {
         logger.error('[ensureBaseConfig] Failed to drop an overtaken restoration:', deleteError);
       });
+    } else if (results.every((result) => result.status === 'fulfilled' && result.value !== false)) {
+      publishedBaseGeneration = generation;
     }
     return lastGood;
   }
@@ -863,18 +902,28 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     if (generation !== baseGeneration) {
       return baseConfig;
     }
-    if (baseConfig.availableTools) {
-      await setCachedTools(baseConfig.availableTools);
+    if (baseConfig.availableTools && (await setCachedTools(baseConfig.availableTools)) === false) {
+      throw new Error('Tool cache refused base configuration publication.');
     }
     if (generation !== baseGeneration) {
       return baseConfig;
     }
-    await cache.set(BASE_CONFIG_KEY, baseConfig);
+    cache.opts?.store?.configure?.(baseConfig.config?.configCache);
+    if (cacheKeys.AGENT_AUTHOR_ORDER != null) {
+      getCache(cacheKeys.AGENT_AUTHOR_ORDER).opts?.store?.configure?.(
+        baseConfig.config?.authorOrderCache,
+      );
+    }
+    if ((await cache.set(BASE_CONFIG_KEY, baseConfig)) === false) {
+      throw new Error('Base cache refused configuration publication.');
+    }
     if (generation !== baseGeneration) {
       await cache.delete(BASE_CONFIG_KEY);
       return baseConfig;
     }
+    onBaseConfigPublished?.(loaded);
     lastGoodBaseConfig = baseConfig;
+    publishedBaseGeneration = generation;
     return baseConfig;
   }
 
@@ -900,12 +949,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    * subagent cap) end with the newest librechat.yaml rather than whichever read finished last.
    */
   async function loadBase(refresh?: boolean): Promise<BaseConfigLoad> {
-    const cached = (await cache.get(BASE_CONFIG_KEY)) as AppConfig | undefined;
-    if (cached) {
-      lastGoodBaseConfig ??= cached;
-      if (!refresh) {
-        return { config: cached };
-      }
+    // Another process's cached YAML cannot replace this process's runtime configuration.
+    if (!refresh && lastGoodBaseConfig && publishedBaseGeneration === baseGeneration) {
+      return { config: lastGoodBaseConfig };
     }
 
     const generation = baseGeneration;
@@ -1028,10 +1074,13 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     }
 
     const augment = async (appConfig: AppConfig): Promise<AppConfig> => {
-      const scopedConfig = scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints);
+      const scopedConfig = withBaseOutputProtection(
+        scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints),
+        scopedBaseConfig,
+      );
       if (augmentConfig == null || skipRuntimeAugmentation === true) return scopedConfig;
       try {
-        return scopeCustomEndpoints(
+        const augmented = scopeCustomEndpoints(
           await augmentConfig({
             appConfig: scopedConfig,
             baseConfig: scopedBaseConfig,
@@ -1041,6 +1090,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           effectiveTenantId,
           hiddenEndpoints,
         );
+        return withBaseOutputProtection(augmented, scopedBaseConfig);
       } catch (error) {
         if (failClosed) throw error;
         logger.error('[getAppConfig] Error augmenting principal config:', error);
@@ -1048,31 +1098,48 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       }
     };
 
-    const scopeVersion = createHash('sha256')
-      .update(
-        JSON.stringify([
-          baseConfig.endpoints?.custom?.map(({ name, tenantId }) => [name, tenantId]),
-          baseConfig.config?.endpoints?.custom?.map(({ name, tenantId }) => [name, tenantId]),
-        ]),
-      )
-      .digest('hex');
+    let scopeVersion = scopeVersions.get(baseConfig);
+    if (!scopeVersion) {
+      // Hash once per local base, including derived settings and override policy, never values in keys.
+      scopeVersion = createHash('sha256')
+        .update(JSON.stringify([baseConfig, rederiveEndpoints, overrideEnvAllowlist]))
+        .digest('hex');
+      scopeVersions.set(baseConfig, scopeVersion);
+    }
     const cacheKey = overrideCacheKey(role, userId, cacheTenantId, scopeVersion);
     /**
      * The key names a role and user, not a principal set: principals resolved elsewhere are
      * cached only when a user id ties them to the key.
      */
-    const cacheable = bypassOverrideCache !== true && (resolvedPrincipals == null || !!userId);
+    let cacheable = bypassOverrideCache !== true && (resolvedPrincipals == null || !!userId);
     if (cacheable && !refresh) {
-      const cachedMerged = (await cache.get(cacheKey)) as AppConfig | undefined;
+      let cachedMerged: AppConfig | typeof BASE_OVERRIDE_SENTINEL | undefined;
+      try {
+        cachedMerged = (await cache.get(cacheKey)) as
+          | AppConfig
+          | typeof BASE_OVERRIDE_SENTINEL
+          | undefined;
+      } catch (error) {
+        cacheable = false;
+        logger.warn(
+          '[getAppConfig] Failed to read merged config cache; resolving uncached.',
+          getSafeErrorMetadata(error),
+        );
+      }
       if (cachedMerged) {
+        if (cachedMerged === BASE_OVERRIDE_SENTINEL) {
+          return await augment(withRuntimeSecrets(scopedBaseConfig));
+        }
         return await augment(withRuntimeSecrets(cachedMerged));
       }
     }
 
     let merged = scopedBaseConfig;
+    let hasOverrides = false;
     try {
       const configs = await getApplicableConfigs(principals);
       if (configs.length > 0) {
+        hasOverrides = true;
         const { appConfig: layered, raw } = mergeOverrideLayersWithSource(
           scopedBaseConfig,
           configs,
@@ -1108,9 +1175,16 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     }
 
     if (cacheable && getOverrideGeneration(cacheTenantId) === generation) {
-      await cache.set(cacheKey, merged, overrideCacheTtl);
-      if (getOverrideGeneration(cacheTenantId) !== generation) {
-        await cache.delete(cacheKey);
+      try {
+        await cache.set(cacheKey, hasOverrides ? merged : BASE_OVERRIDE_SENTINEL, overrideCacheTtl);
+        if (getOverrideGeneration(cacheTenantId) !== generation) {
+          await cache.delete(cacheKey);
+        }
+      } catch (error) {
+        logger.warn(
+          '[getAppConfig] Failed to cache merged config; serving the resolved configuration.',
+          getSafeErrorMetadata(error),
+        );
       }
     }
     return await augment(withRuntimeSecrets(merged));
@@ -1244,7 +1318,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     );
   }
 
+  /** Capture the deployment policy for this request without loading principal overrides. */
+  const attachAuditPolicy: AttachAuditPolicy = (req, _res, next) => {
+    req.auditFailClosed = lastGoodBaseConfig?.config?.audit?.failClosed;
+    next();
+  };
+
   return {
+    attachAuditPolicy,
     getAppConfig,
     resolveConfigLayers,
     clearAppConfigCache,

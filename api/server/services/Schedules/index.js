@@ -10,7 +10,6 @@ function getService() {
   if (service != null) {
     return service;
   }
-  const mongoose = require('mongoose');
   const { createSchedulesService } = require('@librechat/api');
   const { getAppConfig } = require('~/server/services/Config/app');
   const {
@@ -25,21 +24,12 @@ function getService() {
     preflightMCP: require('./mcp'),
     methods,
     getAppConfig,
-    findUserById: (userId) =>
-      mongoose.models.User.findById(userId).select('_id tenantId role').lean(),
+    findUserById: (userId) => methods.findScheduleOwner(userId.toString()),
     findBalance: (userId, options) =>
       methods.findBalanceByUser(userId, { includeReservedCredits: true, ...options }),
     upsertBalance: (userId, { set, setOnInsert }) =>
       methods.upsertBalanceFields(userId, set ?? {}, setOnInsert ?? {}),
-    // Compare-and-set: only initialize an existing record while its credit is still null.
-    // No upsert — a CAS miss must re-read the winner, not insert a fresh balance. `null`
-    // in the filter also matches a legacy record whose `tokenCredits` field is absent.
-    initializeNullBalance: (userId, { tokenCredits, sync }) =>
-      mongoose.models.Balance.findOneAndUpdate(
-        { user: userId, tokenCredits: null },
-        { $set: { tokenCredits, ...(sync && Object.keys(sync).length > 0 ? sync : {}) } },
-        { new: true, sort: { _id: 1 } },
-      ).lean(),
+    initializeNullBalance: methods.initializeNullBalance,
     enqueueAgentTrigger,
     // Reconciliation reads the durable delivery to tell a still-live admission (a
     // deferred Retry-After) or a dead-letter apart from a genuinely orphaned run.
@@ -60,27 +50,6 @@ const invoke =
   (...args) =>
     getService()[method](...args);
 
-/** Host adapter for the generic generation runtime's approval-expiry seam. The
- * callback is intentionally idempotent: a replica relay or schedule reconciliation
- * may re-drive the same retained terminal evidence after a transient failure. */
-async function recordExpiredScheduleApproval(streamId, job) {
-  if (!job?.scheduleId || !job?.scheduledFor) {
-    return;
-  }
-  const recorded = await getService().recordScheduleOutcome({
-    scheduleId: job.scheduleId,
-    scheduledFor: job.scheduledFor,
-    streamId,
-    jobCreatedAt: job.createdAt,
-    status: 'interrupted',
-    conversationId: job.conversationId ?? streamId,
-    error: 'Approval expired before a decision was made',
-  });
-  if (!recorded) {
-    throw new Error(`Failed to settle expired scheduled approval ${job.scheduleId}`);
-  }
-}
-
 module.exports = {
   getLimits: invoke('getLimits'),
   fireScheduleNow: invoke('fireScheduleNow'),
@@ -92,6 +61,10 @@ module.exports = {
       () => getService().recordMCPToolAuthFailure,
       () => getService().getMCPReceiptRetryPolicy(input),
     ),
+  beginFixedScheduleStop: invoke('beginFixedScheduleStop'),
+  releaseFixedScheduleStop: invoke('releaseFixedScheduleStop'),
+  bindFixedScheduleStop: invoke('bindFixedScheduleStop'),
+  acknowledgeFixedScheduleStop: invoke('acknowledgeFixedScheduleStop'),
   beginScheduledStop: invoke('beginScheduledStop'),
   acknowledgeScheduledStopPersistence: invoke('acknowledgeScheduledStopPersistence'),
   claimScheduleResume: invoke('claimScheduleResume'),
@@ -104,7 +77,8 @@ module.exports = {
   restoreUserSchedulesFromDeletion: invoke('restoreUserSchedulesFromDeletion'),
   initializeScheduleEngine: invoke('initializeScheduleEngine'),
   initializeScheduleErasureSweep: invoke('initializeScheduleErasureSweep'),
-  recordExpiredScheduleApproval,
+  recordExpiredScheduleApproval: (streamId, job) =>
+    require('@librechat/api').recordExpiredScheduleApproval(streamId, job, getService),
   isUserDeleting: async (userId) => {
     const methods = require('~/models');
     return !(await methods.isAgentTriggerPrincipalActive(userId));

@@ -61,16 +61,29 @@ describe('createHardenedOAuthFetch', () => {
     );
   });
 
-  it('preserves admin-trusted allowedDomains bypass behavior', async () => {
+  it('applies connect-time protection to an allowlisted OAuth host', async () => {
     mockIsOAuthUrlAllowed.mockReturnValueOnce(true);
 
     await createHardenedOAuthFetch({
       allowedDomains: ['https://auth.example.com'],
     })('https://auth.example.com/token', { method: 'GET' });
 
-    expect(mockCreateSSRFSafeUndiciConnect).not.toHaveBeenCalled();
-    expect(mockFetch.mock.calls[0][1]).not.toHaveProperty('dispatcher');
+    expect(mockCreateSSRFSafeUndiciConnect).toHaveBeenCalledWith(undefined, '443');
+    expect(mockFetch.mock.calls[0][1]).toHaveProperty('dispatcher');
     expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ redirect: 'error' }));
+  });
+
+  it.each([
+    ['http', '80'],
+    ['https', '443'],
+  ])('keeps the explicitly written %s default port %s for domain policy', async (scheme, port) => {
+    const allowedDomains = [`${scheme}://127.0.0.1:${port}`];
+    const allowedAddresses = [`127.0.0.1:${port}`];
+    const url = `${allowedDomains[0]}/token`;
+    mockIsOAuthUrlAllowed.mockReturnValueOnce(true);
+    await createHardenedOAuthFetch({ allowedDomains, allowedAddresses })(url);
+    expect(mockIsOAuthUrlAllowed).toHaveBeenCalledWith(url, allowedDomains);
+    expect(mockCreateSSRFSafeUndiciConnect).toHaveBeenCalledWith(allowedAddresses, port);
   });
 
   it('rejects an IPv6 literal before the Undici lookup can be bypassed', async () => {

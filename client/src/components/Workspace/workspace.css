@@ -1,0 +1,49 @@
+/* Builders retain their existing controls within a readable page width. */
+[data-workspace] [data-workspace-editor] {
+  width: 100%;
+  max-width: 75rem;
+  margin-inline: auto;
+}
+
+/* A section that lays out its own panes opts out of the centered column by putting
+   data-workspace-wide on its root. The bar keeps lining up with that section's content:
+   --workspace-gutter is its side padding, --workspace-bar-max caps it to the content
+   width, and --workspace-aside reserves the end of the bar above a side pane. */
+[data-workspace]:has([data-workspace-wide]) > header {
+  container: workspace-bar / inline-size;
+  padding-inline-end: var(--workspace-aside, 0rem);
+}
+
+[data-workspace]:has([data-workspace-wide]) [data-workspace-bar] {
+  max-width: var(--workspace-bar-max, none);
+  padding-inline: var(--workspace-gutter, 1rem);
+  padding-inline-start: var(--workspace-bar-start, var(--workspace-gutter, 1rem));
+}
+
+[data-workspace]:has([data-workspace-wide]) [data-workspace-column] {
+  max-width: none;
+  padding: 0;
+}
+
+/* Actions in the bar share one height: a small button's. A section's icon action is drawn
+   for its side panel, where it is smaller, so the bar gives every icon-only action the
+   square of that height and they line up with the labeled buttons beside them. An icon-only
+   button is the one named by aria-label: a visible label is a bare text node CSS cannot see,
+   so "svg is the only element" alone would also catch a labeled button such as New chat. */
+[data-workspace-actions] button[aria-label]:has(> svg:only-child) {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+/* An empty or no-match list fills the page area and sits in its middle, the same in every
+   section, instead of hugging the toolbar. 16rem is the top banner, the bar, the section's
+   own controls and the column's padding. */
+[data-workspace] [data-empty-state] {
+  min-height: calc(100dvh - 16rem);
+}
+
+/* A page that lays out its own bounded panes, such as a project's instructions, files and
+   chats, keeps each pane's empty state inside its pane. */
+[data-workspace] [data-workspace-panes] [data-empty-state] {
+  min-height: 0;
+}

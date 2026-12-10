@@ -1,7 +1,7 @@
-import { renderHook, act } from '@testing-library/react';
 import { useQueryClient } from '@tanstack/react-query';
+import { renderHook, act } from '@testing-library/react';
+import { QueryKeys, Time } from 'librechat-data-provider';
 import { useHealthCheck } from '../connection';
-import { QueryKeys, Time, dataService } from 'librechat-data-provider';
 
 // Mock dependencies
 jest.mock('@tanstack/react-query');
@@ -83,24 +83,6 @@ describe('useHealthCheck', () => {
           staleTime: 0,
         },
       );
-    });
-
-    it('should set up 10-minute interval', async () => {
-      renderHook(() => useHealthCheck(true));
-
-      await act(async () => {
-        jest.advanceTimersByTime(500); // Initial delay
-      });
-
-      // Clear the initial call
-      mockQueryClient.fetchQuery.mockClear();
-
-      // Advance by 10 minutes
-      await act(async () => {
-        jest.advanceTimersByTime(Time.TEN_MINUTES);
-      });
-
-      expect(mockQueryClient.fetchQuery).toHaveBeenCalledTimes(1);
     });
 
     it('should run health check continuously every 10 minutes', async () => {

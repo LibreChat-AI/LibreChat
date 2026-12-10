@@ -1,0 +1,142 @@
+import mongoose from 'mongoose';
+import { createDiscordWebhookPause } from '@librechat/data-schemas';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createDiscordWebhookClient } from './webhook';
+
+describe.each(['standalone', 'replica set'])('Discord private webhook limits on %s', (topology) => {
+  const db = new mongoose.Mongoose();
+  let server: MongoMemoryServer | MongoMemoryReplSet;
+  const rate = jest.fn();
+  const request = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
+  let clock = Date.now();
+  const worker = () =>
+    createDiscordWebhookClient({
+      fetch: request,
+      rate,
+      pause: createDiscordWebhookPause(db),
+      now: () => clock,
+    });
+  const call = (token: string, ttl = 60000) => ({
+    applicationId: '123',
+    token,
+    expiresAt: new Date(clock + ttl),
+    attempts: 0,
+    timeoutMs: 2000,
+  });
+  beforeAll(async () => {
+    server =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    await db.connect(server.getUri(), { autoIndex: false });
+  }, 60000);
+  beforeEach(() => {
+    request.mockReset();
+    rate.mockClear();
+    clock += 900001;
+  });
+  afterAll(async () => {
+    await db.disconnect();
+    await server?.stop();
+  });
+
+  it('deletes the original before sending a private access-change notice', async () => {
+    request
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(await worker()({ ...call('changed'), revokePublic: true })).toEqual({ state: 'ok' });
+    expect(request.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['https://discord.com/api/v10/webhooks/123/changed/messages/@original', 'DELETE'],
+      ['https://discord.com/api/v10/webhooks/123/changed', 'POST'],
+    ]);
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+      flags: 64,
+      content: 'This answer could not be delivered because access changed.',
+      allowed_mentions: { parse: [] },
+    });
+  });
+  it('skips the followup after an unconfirmed deletion or token expiry', async () => {
+    request.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    expect(await worker()({ ...call('lost'), revokePublic: true })).toEqual({ state: 'discard' });
+    expect(await worker()({ ...call('expired', 0), revokePublic: true })).toEqual({
+      state: 'discard',
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it('edits the original with a text attachment and suppresses mentions', async () => {
+    request.mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(
+      await worker()({ ...call('long'), reply: { content: 'Preview', attachment: 'Full text' } }),
+    ).toEqual({ state: 'ok' });
+    const form = request.mock.calls[0][1]?.body;
+    expect(form).toBeInstanceOf(FormData);
+    if (!(form instanceof FormData)) throw new Error('Expected multipart body');
+    expect(JSON.parse(String(form.get('payload_json'))).allowed_mentions.parse).toEqual([]);
+    const file = form.get('files[0]');
+    expect(file).toBeInstanceOf(Blob);
+    if (!(file instanceof Blob)) throw new Error('Expected answer attachment');
+    expect(await file.text()).toBe('Full text');
+  });
+  it('backs off one token on a shared 429 and sends other private replies without mentions', async () => {
+    const run = worker();
+    request.mockResolvedValueOnce(
+      Response.json(
+        { retry_after: 2 },
+        { status: 429, headers: { 'Retry-After': '1.5', 'X-RateLimit-Scope': 'shared' } },
+      ),
+    );
+    expect(await run(call('private-one'))).toEqual({ state: 'retry', at: new Date(clock + 2000) });
+    request.mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(await run({ ...call('private-two'), reply: { content: 'Linked' } })).toEqual({
+      state: 'ok',
+    });
+    expect(request.mock.calls[1][1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body)).allowed_mentions.parse).toEqual([]);
+    expect(rate.mock.calls).toEqual([['GET @original', 'shared']]);
+  });
+  it('uses the same global deadline in separate workers and drops replies too close to expiry', async () => {
+    const one = worker();
+    const two = worker();
+    request.mockResolvedValueOnce(
+      Response.json({ global: true }, { status: 429, headers: { 'Retry-After': '4' } }),
+    );
+    expect(await one(call('first', 3000))).toEqual({ state: 'discard' });
+    expect(await two(call('second'))).toEqual({ state: 'retry', at: new Date(clock + 4000) });
+    expect(request).toHaveBeenCalledTimes(1);
+    clock += 4001;
+    request.mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(await two(call('second'))).toEqual({ state: 'ok' });
+    expect(rate.mock.calls).toEqual([['GET @original', 'global']]);
+  });
+  it('shares an outbound-IP pause on an HTML rate-limit response', async () => {
+    request.mockResolvedValueOnce(
+      new Response('Limited', {
+        status: 429,
+        headers: { 'Content-Type': 'text/html', 'Retry-After': '4' },
+      }),
+    );
+    const first = await worker()(call('one'));
+    expect(first).toEqual({ state: 'retry', at: new Date(clock + 4000) });
+    expect(await worker()(call('two'))).toEqual(first);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(rate.mock.calls).toEqual([['GET @original', 'global']]);
+  });
+  it.each([401, 403, 404])('stops immediately on %s', async (status) => {
+    request.mockResolvedValueOnce(new Response(null, { status }));
+    expect(await worker()(call('private'))).toEqual({ state: 'discard' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it('retries a transient provider failure within the same token lifetime', async () => {
+    const run = worker();
+    const input = call('private');
+    request
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ id: '55' }));
+    expect(await run(input)).toMatchObject({ state: 'retry' });
+    clock += 1000;
+    expect(await run(input)).toEqual({ state: 'ok' });
+    clock = input.expiresAt.getTime();
+    expect(await run(input)).toEqual({ state: 'discard' });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});

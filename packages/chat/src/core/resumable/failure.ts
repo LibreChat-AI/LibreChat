@@ -10,6 +10,7 @@ import {
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
 import { MAX_RETRIES, getReconnectDelay, getRecoverySteerId } from './start';
 import { settleAfterRetryCeiling } from './ceiling';
+import { restoreReleasedSource } from './steers';
 import { recoverMissingStream } from './missing';
 
 /**
@@ -64,7 +65,11 @@ async function handleServedError(
   host.logger.log('ResumableSSE', 'Error type check:', { isKnownError, errorString });
 
   // Display the error to user via errorHandler
-  host.events.showError(errorString, sub.submission);
+  if (typeof data === 'object' && data.conversation?.conversationId === recoveryConvoId) {
+    host.events.showError(errorString, sub.submission, data.conversation);
+  } else {
+    host.events.showError(errorString, sub.submission);
+  }
 
   host.pane.setIsSubmitting(false);
   host.pane.setShowStopButton(false);
@@ -83,19 +88,13 @@ async function handleServedError(
       if (!sub.isCurrent()) {
         return;
       }
-      const releasedSource = terminalStatus.unrecoveredSteers?.find(
-        (steer) => steer.steerId === recoverySteerId,
+      restoreReleasedSource(
+        host.steers,
+        recoveryConvoId,
+        recoverySteerId,
+        terminalStatus,
+        generationProtocolVersion,
       );
-      if (
-        terminalStatus.active === false &&
-        supportsGenerationProtocolV2(terminalStatus) &&
-        releasedSource != null
-      ) {
-        host.steers.convertToQueued(recoveryConvoId, [releasedSource], {
-          generationProtocolVersion,
-          allowPreviouslyConvertedIds: [recoverySteerId],
-        });
-      }
     } catch (error) {
       if (!sub.isCurrent()) {
         return;
