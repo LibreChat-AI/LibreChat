@@ -1,7 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
-const { feedbackSchema, isRetiredEndpoint } = require('librechat-data-provider');
+const { feedbackSchema } = require('librechat-data-provider');
 const {
   historyOwnership,
   handleArtifactEdit,
@@ -14,8 +14,7 @@ const {
   handleMessageEdit,
   GenerationJobManager,
   countTokens,
-  sendFeedbackScore,
-  traceIdForMessage,
+  exportBrowserFeedback,
   mergeQuotedTextForCount,
   requireFeedbackEnabled,
   createConversationWriteGuard,
@@ -571,35 +570,13 @@ router.put(
         { context: 'updateFeedback' },
       );
 
-      // Best-effort: Historical provider messages do not have AgentRun traces.
-      if (!isRetiredEndpoint(updatedMessage.endpoint)) {
-        sendFeedbackScore({
-          traceId: traceIdForMessage(updatedMessage.langfuseRunId ?? messageId),
-          sampled: updatedMessage.langfuseSampled,
-          destinationIds: updatedMessage.langfuseDestinationIds,
-          feedback: updatedMessage.feedback,
-          appConfig: req.config,
-          isTemporary: updatedMessage.isTemporary,
-          metadata: {
-            messageId: updatedMessage.messageId ?? messageId,
-            parentMessageId: updatedMessage.parentMessageId,
-            conversationId: updatedMessage.conversationId ?? conversationId,
-            sessionId: updatedMessage.conversationId ?? conversationId,
-            userId: req?.user?.id,
-            tenantId: req?.user?.tenantId,
-            endpoint: updatedMessage.endpoint,
-            sender: updatedMessage.sender,
-            isCreatedByUser: updatedMessage.isCreatedByUser,
-            tokenCount: updatedMessage.tokenCount,
-          },
-        }).catch((err) => logger.error('[langfuse] feedback score failed:', err));
-      }
-
-      await applyForcedRetention(retentionStore, {
+      const retentionDeadline = await applyForcedRetention(retentionStore, {
         ctx: { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig },
         conversationId: updatedMessage.conversationId,
         messageId,
       });
+
+      void exportBrowserFeedback(req, updatedMessage, getAppConfig, retentionDeadline);
 
       res.json({
         messageId,
