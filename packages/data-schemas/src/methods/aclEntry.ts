@@ -301,6 +301,8 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceType: ResourceType,
     resourceIds: readonly string[],
     ownerId: string,
+    /** Count only grants that carry all of these bits, such as `PermissionBits.EDIT`. */
+    requiredBits?: number,
   ) => Promise<string[]>;
   aggregateAclEntries: (pipeline: PipelineStage[]) => Promise<unknown[]>;
   findResourcePermissionEntries: (
@@ -922,6 +924,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceType: ResourceType,
     resourceIds: readonly string[],
     ownerId: string,
+    requiredBits?: number,
   ): Promise<string[]> {
     const ids = resourceIds
       .filter((id) => OBJECT_ID_HEX.test(id))
@@ -937,6 +940,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
         { principalType: { $ne: PrincipalType.USER } },
         { principalId: { $ne: new Types.ObjectId(ownerId) } },
       ],
+      ...(requiredBits != null && { permBits: { $in: permissionBitSupersets(requiredBits) } }),
       ...activeGrantFilter(),
     });
     return shared.map((id) => String(id));

@@ -2814,6 +2814,8 @@ class AgentClient extends BaseClient {
       }
     }
     this.memoryPayload = memoryPayload;
+    /** Read by the skill learning gate: formatting drops what these rows read from outside. */
+    this.branchRows = orderedMessages;
     messages = orderedMessages;
     promptTokens = promptTokenTotal;
 
@@ -4505,6 +4507,7 @@ class AgentClient extends BaseClient {
         messageId: this.responseMessageId,
         branch: {
           messages: payload,
+          rows: this.branchRows,
           files: this.message_file_map,
           compacted: this.previous_summary != null,
         },
@@ -5862,6 +5865,7 @@ class AgentClient extends BaseClient {
             require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
           conversationId: this.conversationId,
           messageId: this.responseMessageId,
+          reviewed: reviewedToolApprovals,
         }),
         toolApprovalAllows: resolveRunToolApprovalAllows(
           agentsEConfig?.toolApproval,
