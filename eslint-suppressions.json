@@ -152,11 +152,6 @@
       "count": 2
     }
   },
-  "client/src/components/Chat/approval/Review.tsx": {
-    "shadcn/no-restyle": {
-      "count": 5
-    }
-  },
   "client/src/components/Conversations/ChatFilterMenu.tsx": {
     "design/disabled-recipe": {
       "count": 3

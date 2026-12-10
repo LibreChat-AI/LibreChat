@@ -5,12 +5,6 @@ import { useSearchParams } from 'react-router-dom';
 import { buildApprovalPreviews } from '@librechat/chat';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ApprovalProvider,
-  PausedQuestion,
-  ResumeSubmitContext,
-  ToolApproval,
-} from '@librechat/chat/components';
-import {
   Constants,
   dataService,
   MutationKeys,
@@ -18,6 +12,13 @@ import {
   PermissionTypes,
   QueryKeys,
 } from 'librechat-data-provider';
+import {
+  ApprovalCard,
+  ApprovalProvider,
+  PausedQuestion,
+  ResumeSubmitContext,
+  ToolApproval,
+} from '@librechat/chat/components';
 import {
   Alert,
   Button,
@@ -331,25 +332,32 @@ function Controls({ pause }: { pause: TFixedSchedulePause }) {
     return <Alert variant="error">{localize('com_ui_approval_unavailable')}</Alert>;
   }
   const previews = buildApprovalPreviews(requests);
-  return requests.map((request, index) => {
-    const config = configs.get(request.tool_call_id);
-    if (!config) return null;
-    const preview = previews[index];
-    return (
-      <section key={request.tool_call_id} className="space-y-2">
-        <h2 className="text-sm font-medium break-words">{preview.toolName}</h2>
-        <pre className="bg-surface-secondary max-h-52 overflow-auto rounded-lg p-3 text-xs break-words whitespace-pre-wrap">
-          {preview.body || localize('com_ui_no_arguments')}
-        </pre>
-        {preview.truncated && (
-          <p className="text-text-secondary text-xs">{localize('com_ui_preview_truncated')}</p>
-        )}
-        <ToolApproval
-          toolCallId={request.tool_call_id}
-          args={request.arguments}
-          approval={{ ...config, actionId, description: preview.description }}
-        />
-      </section>
-    );
-  });
+  const batch = requests.length > 1;
+  return (
+    <div className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
+      {requests.map((request, index) => {
+        const config = configs.get(request.tool_call_id);
+        if (!config) return null;
+        const preview = previews[index];
+        return (
+          <ApprovalCard
+            key={request.tool_call_id}
+            actionId={actionId}
+            toolCallId={request.tool_call_id}
+            toolName={request.name}
+            preview={preview}
+            localize={localize}
+            index={batch ? index : undefined}
+          >
+            <ToolApproval
+              framed
+              toolCallId={request.tool_call_id}
+              args={request.arguments}
+              approval={{ ...config, actionId, description: preview.description }}
+            />
+          </ApprovalCard>
+        );
+      })}
+    </div>
+  );
 }
