@@ -300,6 +300,7 @@ export {
   backfillSearchTokens,
   warnOnMissingSearchTokens,
   backfillAgentFavoriteCounts,
+  migrateAgentMCPGrants,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
 export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
