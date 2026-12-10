@@ -164,6 +164,11 @@ describe('Discord keyring', () => {
     const rotated = createDiscordKeyring({ current: () => second, previous: () => first });
     expect(rotated.verify('component', 'data', mac)).toBe(true);
     expect(rotated.mac('component', 'data').equals(mac)).toBe(false);
+    expect(rotated.macs('component', 'data').map((value) => value.equals(mac))).toEqual([
+      false,
+      true,
+    ]);
+    expect(before.macs('component', 'data')).toHaveLength(1);
     const dropped = createDiscordKeyring({ current: () => second });
     expect(dropped.verify('component', 'data', mac)).toBe(false);
     const [route] = before.routes();

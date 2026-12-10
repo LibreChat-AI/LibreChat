@@ -173,10 +173,10 @@ jobs:
               - '.github/workflows/static-checks.yml'
               - '!**.md'
 
-      - name: Set up Node.js 24.22.3
+      - name: Set up Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       # Same key and path list as the E2E workflows, so one installed tree per
@@ -198,7 +198,7 @@ jobs:
             packages/api/node_modules
             packages/channel-gateway/node_modules
             api/node_modules
-          key: node-modules-e2e-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         id: install_dependencies
@@ -862,11 +862,11 @@ jobs:
               - 'scripts/eslint/**'
               - '.github/workflows/static-checks.yml'
 
-      - name: Set up Node.js 24.22.3
+      - name: Set up Node.js 24.24.0
         if: steps.paths.outputs.eslint_config == 'true'
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       - name: Install dependencies

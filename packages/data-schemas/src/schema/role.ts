@@ -14,6 +14,7 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
     [PermissionTypes.MEMORIES]: {
@@ -27,6 +28,7 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
     [PermissionTypes.MULTI_CONVO]: {
@@ -59,6 +61,7 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
       [Permissions.CONFIGURE_OBO]: { type: Boolean },
     },
@@ -66,12 +69,14 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
     [PermissionTypes.SKILLS]: {
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
     [PermissionTypes.SHARED_LINKS]: {

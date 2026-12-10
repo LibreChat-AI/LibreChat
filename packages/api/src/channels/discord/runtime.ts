@@ -15,8 +15,8 @@ import type {
   createDiscordGuildStorage,
   DiscordInstallStorage,
 } from '@librechat/data-schemas';
+import type { Request as HttpRequest, Response as HttpResponse, RequestHandler } from 'express';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
-import type { RequestHandler } from 'express';
 import type { DiscordProviderClient, DiscordMetadataCache } from './client';
 import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -92,6 +92,8 @@ export function createDiscordManagementRuntime(
     browserSessions: DiscordBrowserSessionStorage;
     readSettings: () => Promise<DiscordHttpConfig | undefined>;
     sessionSecret: string;
+    /** Finishes account-link proofs that return through the shared OAuth callback. */
+    link?: (req: HttpRequest, res: HttpResponse) => Promise<boolean>;
     publicBaseUrl?: string;
     clientBaseUrl?: string;
     fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -125,6 +127,8 @@ export function createDiscordManagementRuntime(
         ].includes(method);
         if (!config.enabled && !cleanup) {
           if (method === 'callback') {
+            // An account-link callback reports the outage on its own result page.
+            if (await deps.link?.(req, res)) return;
             res.redirect(
               getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_not_configured'),
             );

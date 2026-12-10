@@ -53,6 +53,7 @@ jest.mock('@librechat/api', () => ({
   getHttpsProxyAgent: jest.fn(() => undefined),
   isAccessTokenJwt: jest.requireActual('@librechat/api').isAccessTokenJwt,
   getOpenIDBearerAudiences: jest.requireActual('@librechat/api').getOpenIDBearerAudiences,
+  selectOpenIDSessionTokens: jest.requireActual('@librechat/api').selectOpenIDSessionTokens,
   math: jest.fn((val, fallback) => fallback),
 }));
 jest.mock('~/models', () => ({
@@ -364,13 +365,13 @@ describe('openIdJwtStrategy – token source handling', () => {
 
     expect(user.federatedTokens).toEqual({
       access_token: 'cookie-access',
-      id_token: 'cookie-id',
+      id_token: undefined,
       refresh_token: 'cookie-refresh',
       expires_at: undefined,
     });
   });
 
-  it('should fall back to cookie for idToken only when session lacks it', async () => {
+  it('should ignore cookie idToken when session lacks it', async () => {
     const req = {
       headers: {
         authorization: 'Bearer raw-bearer-token',
@@ -389,7 +390,7 @@ describe('openIdJwtStrategy – token source handling', () => {
 
     expect(user.federatedTokens).toEqual({
       access_token: 'session-access',
-      id_token: 'cookie-id',
+      id_token: undefined,
       refresh_token: 'session-refresh',
       expires_at: undefined,
     });
@@ -412,7 +413,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     const { user } = await invokeVerify(req, payload);
 
     expect(user.federatedTokens.access_token).toBeUndefined();
-    expect(user.federatedTokens.id_token).toBe('cookie-id');
+    expect(user.federatedTokens.id_token).toBeUndefined();
     expect(user.federatedTokens.refresh_token).toBe('cookie-refresh');
     expect(user.federatedTokens.expires_at).toBeUndefined();
   });
@@ -558,7 +559,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     expect(user.federatedTokens.refresh_token).toBe('cookie-refresh');
   });
 
-  it('should keep id_token and access_token as distinct values from cookies', async () => {
+  it('should never reuse id_token from cookies', async () => {
     const req = {
       headers: {
         authorization: 'Bearer raw-bearer-token',
@@ -570,8 +571,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     const { user } = await invokeVerify(req, payload);
 
     expect(user.federatedTokens.access_token).toBe('the-access-token');
-    expect(user.federatedTokens.id_token).toBe('the-id-token');
-    expect(user.federatedTokens.access_token).not.toBe(user.federatedTokens.id_token);
+    expect(user.federatedTokens.id_token).toBeUndefined();
   });
 });
 

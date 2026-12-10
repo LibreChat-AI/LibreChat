@@ -23,22 +23,32 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
+import { createDiscordCommandService, discordConsentReference } from './commands';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { createDiscordAskSender } from './commandAuthority';
 import { normalizeDiscordInteraction } from './normalize';
-import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
 import { createDiscordPersonalLinks } from './personal';
-import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordAgentAccess } from './execution';
+import { createDiscordComponents } from './component';
 import { manifestVersion } from './manifest';
+import copy from './locales/en.json';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
   return jest.requireActual('@librechat/data-schemas');
+});
+
+const components = createDiscordComponents(createDiscordDeploymentKeys(process.env));
+const policy = (mode: 'oauth' | 'modal_pin') => async () => ({
+  ticketLifetimeMs: 60000,
+  linkLifetimeMs: 600000,
+  mode,
+  pinAttempts: 5,
 });
 
 describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (topology) => {
@@ -56,6 +66,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     .toString('hex');
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
+  let mode: 'oauth' | 'modal_pin' = 'oauth';
   let delayReads = false;
   let delayMs = 200;
   const askPhase = new AsyncLocalStorage<'sender'>();
@@ -173,7 +184,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       channels: { normalize: normalizeDiscordInteraction },
       sender,
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
-      readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
+      readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
       serviceToken: () => discord,
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),
@@ -212,6 +223,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ...key,
         agentId: 'private-agent',
         actorId: userId,
+        channelName: 'private-channel',
         operationId: randomUUID(),
         installationRevision: guild.revision,
         applicationRevision: revision,
@@ -237,42 +249,58 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (!issued) throw new Error('expected pending consent');
       let view = true;
       const browser = createDiscordBrowserConsent({
-        security: createDiscordApplicationLookup(db),
-        admission: createDiscordAdmissionLookup(db),
-        bindings,
         consent,
+        pin: components.pin,
         readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
-        canUse: async () => view,
-        credentialKey: () => 'ab'.repeat(32),
+        scope: createDiscordConsentScope({
+          security: createDiscordApplicationLookup(db),
+          admission: createDiscordAdmissionLookup(db),
+          bindings,
+          guilds: createDiscordGuildStorage(db),
+          canUse: async () => view,
+        }),
       });
       const account = { userId, name: 'Owner' };
       const denied = { ok: false, error: { code: 'invalid_ticket' } };
-      expect(await tenantStorage.run({ tenantId: 'other' }, () => browser(account, token))).toEqual(
-        denied,
-      );
+      expect(
+        await tenantStorage.run({ tenantId: 'other' }, () => browser.preview(account, token)),
+      ).toEqual(denied);
       view = false;
-      expect(await browser(account, token, issued.revision)).toEqual(denied);
+      expect(await browser.preview(account, token)).toEqual(denied);
+      expect(await browser.accept(account, token, issued.revision)).toEqual(denied);
       view = true;
-      expect(await browser({ userId, name: 'private@example.test' }, token)).toMatchObject({
+      const preview = await browser.preview({ userId, name: 'private@example.test' }, token);
+      expect(preview).toEqual({
         ok: true,
-        value: { accountLabel: 'Verification code ' + ticketHash.slice(0, 8).toUpperCase() },
+        value: {
+          provider: 'discord',
+          state: 'pending',
+          revision: issued.revision,
+          expiresAtMs: issued.expiresAt.getTime(),
+          accountLabel: 'Verification code ' + ticketHash.slice(0, 8).toUpperCase(),
+          scopeType: 'channel',
+          authMode: 'oauth',
+          workspaceName: 'Guild',
+          channelName: 'private-channel',
+        },
       });
-      const accepted = await browser(account, token, issued.revision);
+      const accepted = await browser.accept(account, token, issued.revision);
       expect(accepted).toMatchObject({
         ok: true,
-        value: { state: 'accepted', accountLabel: 'Owner' },
+        value: { ticketHash, applicationId, view: { state: 'accepted', accountLabel: 'Owner' } },
       });
-      expect(JSON.stringify(accepted)).not.toContain(userId);
-      expect(JSON.stringify(accepted)).not.toContain('private-agent');
-      expect(await browser({ userId: String(new mongoose.Types.ObjectId()) }, token)).toEqual(
-        denied,
-      );
+      if (!accepted.ok) throw new Error('expected accepted consent');
+      expect(JSON.stringify(accepted.value.view)).not.toContain(userId);
+      expect(JSON.stringify(accepted.value.view)).not.toContain('private-agent');
+      expect(
+        await browser.preview({ userId: String(new mongoose.Types.ObjectId()) }, token),
+      ).toEqual(denied);
       await bindings.remove({
         ...key,
         expectedRevision: assigned.revision,
         operationId: randomUUID(),
       });
-      expect(await browser(account, token)).toEqual(denied);
+      expect(await browser.preview(account, token)).toEqual(denied);
     }));
 
   it('lists only visible destination names and makes /status unlinked after revision-fenced self-revoke', () =>
@@ -322,15 +350,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         },
       );
       if (!issued) throw new Error('expected issued consent');
-      const referenceHash = createHash('sha256').update('confirmation').digest('hex');
       const accepted = await consent.accept(
-        {
-          ticketHash: issued.ticketHash,
-          revision: issued.revision,
-          userId,
-          label: 'Owner',
-          confirmationHash: referenceHash,
-        },
+        { ticketHash: issued.ticketHash, revision: issued.revision, userId, label: 'Owner' },
         async () => true,
       );
       if (!accepted) throw new Error('expected accepted consent');
@@ -344,16 +365,24 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         attempts: 0,
         stage: 'processing' as const,
       };
-      await consent.confirm(destination, fence, {
-        referenceHash,
-        revision: accepted.revision,
-        expiresAt: fence.expiresAt,
-      });
+      const proved = await consent.prove(
+        {
+          ticketHash: accepted.ticketHash,
+          revision: accepted.revision,
+          userId,
+          actorId,
+          expiresAt: fence.expiresAt,
+          leaseUntil: fence.leaseUntil,
+        },
+        async () => destination,
+      );
+      expect(proved.ok).toBe(true);
       const status = createDiscordCommandService({
         consent,
         current: async () => ({ destination, agentId: 'agent' }),
         canUse: async () => true,
-        settings: async () => ({ ticketLifetimeMs: 60000, linkLifetimeMs: 60000 }),
+        settings: policy('oauth'),
+        components,
         key: Buffer.alloc(32),
         webBase: 'https://chat.example',
       });
@@ -475,6 +504,415 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         "This channel is connected. Your LibreChat account isn't linked.",
       );
     }));
+
+  describe('/link with the browser identity proof', () => {
+    const userId = String(actor);
+    const channelId = '653';
+    const actorId = '762';
+    let next = 970;
+    const setup = async () => {
+      const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+      if (!guild) throw new Error('test guild unavailable');
+      const bindings = createDiscordBindingStorage(db);
+      const consent = createDiscordConsentStorage(db);
+      const slot = {
+        applicationId,
+        guildId: '456',
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+      };
+      let bindingRevision = await bindings.revision(slot);
+      if (!bindingRevision) {
+        const bound = await bindings.assign({
+          ...slot,
+          agentId: 'agent',
+          actorId: userId,
+          operationId: randomUUID(),
+          applicationRevision: revision,
+          installationRevision: guild.revision,
+        });
+        if (!bound.ok) throw new Error(bound.code);
+        bindingRevision = bound.revision;
+      }
+      const destination = {
+        applicationId,
+        guildId: '456',
+        channelId,
+        actorId,
+        installationId: guild.installationId,
+        bindingRevision,
+        registrationGeneration,
+        applicationOwner: userId,
+        installationOwner: userId,
+      };
+      const key = Buffer.alloc(32, 7);
+      const knobs = { mode: 'oauth' as 'oauth' | 'modal_pin', allowed: true, skewMs: 0 };
+      const service = createDiscordCommandService({
+        consent,
+        // The victim's row for every event, so only the signed reference stops another member.
+        current: async () => ({ destination, agentId: 'agent' }),
+        canUse: async () => knobs.allowed,
+        settings: async () => policy(knobs.mode)(),
+        components,
+        key,
+        webBase: 'https://chat.example',
+        now: () => Date.now() + knobs.skewMs,
+      });
+      const run = (
+        command: 'link' | 'confirm' | 'status',
+        extra: {
+          actorHandle?: string;
+          reference?: string;
+          pin?: string;
+          actorId?: string;
+          eventId?: string;
+        } = {},
+      ) => {
+        const eventId = extra.eventId ?? String(++next);
+        const fence = {
+          applicationId,
+          eventId,
+          leaseId: randomUUID(),
+          leaseUntil: new Date(Date.now() + 60000),
+          expiresAt: new Date(Date.now() + 60000),
+          encryptedPayload: 'fixture',
+          attempts: 0,
+          stage: 'processing' as const,
+        };
+        return service(
+          {
+            ...destination,
+            ...extra,
+            command,
+            token: 'fixture',
+            applicationRevision: revision,
+            installationRevision: guild.revision,
+            eventId,
+          },
+          fence,
+        );
+      };
+      const ticket = (reply: Awaited<ReturnType<typeof run>>) => {
+        const button = reply.components?.[0]?.components?.[0];
+        const url = new URL(button?.url ?? 'invalid:');
+        return url.hash.slice('#discord.'.length);
+      };
+      const row = () =>
+        db.models.DiscordConsent.findOne({ channelId }).lean<{
+          state: string;
+          revision: string;
+          userId?: string;
+          actorHandle?: string;
+        }>();
+      return { consent, destination, key, knobs, run, ticket, row };
+    };
+
+    it('replies with one link button and replaces an accepted ticket whose proof never finished', () =>
+      tenantStorage.run({ tenantId }, async () => {
+        const { consent, destination, run, ticket, row } = await setup();
+        const first = await run('link', { actorHandle: 'sam_01' });
+        expect(first).toEqual({
+          content: copy.start,
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 5, label: 'Link with LibreChat', url: expect.any(String) },
+              ],
+            },
+          ],
+        });
+        expect(JSON.stringify(first)).not.toMatch(/Confirm|run \/link here/);
+        const token = ticket(first);
+        expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect((await row())?.actorHandle).toBe('sam_01');
+        const issued = await row();
+        if (!issued) throw new Error('missing ticket');
+        const accepted = await consent.accept(
+          {
+            ticketHash: createHash('sha256').update(token).digest('hex'),
+            revision: issued.revision,
+            userId,
+            label: 'Owner',
+          },
+          async () => true,
+        );
+        if (!accepted) throw new Error('expected accepted consent');
+        const second = await run('link');
+        const replaced = await row();
+        expect(ticket(second)).not.toBe(token);
+        expect(replaced).toMatchObject({ state: 'pending' });
+        expect(replaced?.userId).toBeUndefined();
+        expect(replaced?.actorHandle).toBeUndefined();
+        const proof = {
+          ticketHash: accepted.ticketHash,
+          revision: accepted.revision,
+          userId,
+          actorId,
+          expiresAt: new Date(Date.now() + 60000),
+          leaseUntil: new Date(Date.now() + 60000),
+        };
+        expect(await consent.prove(proof, async () => destination)).toEqual({
+          ok: false,
+          code: 'invalid',
+        });
+        expect((await row())?.state).toBe('pending');
+      }));
+
+    it.each(['Sam', 'sam smith', 's'.repeat(33), undefined])(
+      'stores no Discord handle for %p',
+      (actorHandle) =>
+        tenantStorage.run({ tenantId }, async () => {
+          const { run, row } = await setup();
+          await run('link', { actorHandle });
+          expect((await row())?.actorHandle).toBeUndefined();
+        }),
+    );
+
+    it('red team: the removed Confirm account button never activates an accepted ticket', () =>
+      tenantStorage.run({ tenantId }, async () => {
+        const { consent, key, run, ticket, row } = await setup();
+        const token = ticket(await run('link'));
+        const ticketHash = createHash('sha256').update(token).digest('hex');
+        const issued = await row();
+        if (!issued) throw new Error('missing ticket');
+        // The phase 1 component: a 43-character custom_id the old reply carried.
+        const reference = discordConsentReference(key, 'button', ticketHash);
+        expect(reference).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        const accepted = await consent.accept(
+          {
+            ticketHash,
+            revision: issued.revision,
+            userId,
+            label: 'Owner',
+            confirmationHash: createHash('sha256').update(reference).digest('hex'),
+          },
+          async () => true,
+        );
+        if (!accepted) throw new Error('expected accepted consent');
+        expect(await run('confirm', { reference })).toEqual({ content: copy.expired });
+        expect(await row()).toMatchObject({ state: 'accepted', revision: accepted.revision });
+      }));
+
+    describe('in modal_pin mode', () => {
+      const member = { applicationId, guildId: '456', channelId, actorId };
+      type Setup = Awaited<ReturnType<typeof setup>>;
+      type Reply = Awaited<ReturnType<Setup['run']>>;
+      const buttons = (reply: Reply) => reply.components?.[0]?.components ?? [];
+      /** What pressing "2. Enter code" opens: the modal id the submit carries back. */
+      const reference = (reply: Reply) => {
+        const opened = components.open(buttons(reply).slice(-1)[0]?.custom_id, member, Date.now());
+        if (opened.type !== 9) throw new Error('expected the code modal');
+        return opened.data.custom_id;
+      };
+      /** Runs `/link`, accepts it as the browser user and returns the code that browser sees. */
+      const approve = async (s: Setup) => {
+        const reply = await s.run('link', { actorHandle: 'sam_01' });
+        const token = s.ticket(reply);
+        const issued = await s.row();
+        if (!issued) throw new Error('missing ticket');
+        const accepted = await s.consent.accept(
+          {
+            ticketHash: createHash('sha256').update(token).digest('hex'),
+            revision: issued.revision,
+            userId,
+            label: 'Owner',
+          },
+          async () => true,
+        );
+        if (!accepted?.acceptedFrom) throw new Error('expected accepted consent');
+        const pin = components.pin(accepted.ticketHash, accepted.acceptedFrom, userId);
+        return { reply, token, accepted, pin, reference: reference(reply) };
+      };
+      const attempts = () =>
+        db.models.DiscordConsent.findOne({ channelId })
+          .lean<{ pinEvents?: string[] }>()
+          .then((value) => value?.pinEvents?.length);
+      const modal = async () => {
+        const s = await setup();
+        s.knobs.mode = 'modal_pin';
+        return s;
+      };
+      beforeEach(() => db.models.DiscordConsent.deleteMany({ channelId }));
+
+      it('replies with both steps and, once accepted, only the code step for the same ticket', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { reply, token, accepted } = await approve(s);
+          expect(reply).toEqual({
+            content: copy.startPin,
+            components: [
+              {
+                type: 1,
+                components: [
+                  { type: 2, style: 5, label: copy.openStep, url: expect.any(String) },
+                  {
+                    type: 2,
+                    style: 1,
+                    label: copy.codeStep,
+                    custom_id: expect.stringMatching(/^lc1:pin:/),
+                  },
+                ],
+              },
+            ],
+          });
+          expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+          const again = await s.run('link');
+          expect(again).toEqual({
+            content: copy.enterCode,
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 2,
+                    style: 1,
+                    label: copy.codeStep,
+                    custom_id: expect.stringMatching(/^lc1:pin:/),
+                  },
+                ],
+              },
+            ],
+          });
+          expect(await s.row()).toMatchObject({
+            state: 'accepted',
+            revision: accepted.revision,
+            ticketHash: accepted.ticketHash,
+          });
+        }));
+
+      it('activates when the member who ran /link types the code the browser showed', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          expect(await s.run('confirm', { reference, pin: ' ' + pin.toLowerCase() })).toEqual({
+            content: copy.linked,
+          });
+          expect(await s.row()).toMatchObject({ state: 'active', userId });
+          expect((await s.run('status')).content).toBe(copy.linked);
+        }));
+
+      it('reports the link again when the activating interaction is retried, and only that one', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          const eventId = '9000000000000000001';
+          expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
+            content: copy.linked,
+          });
+          // The worker lost its reply after activating: the same interaction runs again, after
+          // the code button and its ticket expired.
+          s.knobs.skewMs = 120000;
+          expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
+            content: copy.linked,
+          });
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          s.knobs.skewMs = 0;
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          expect(await s.row()).toMatchObject({ state: 'active', confirmedBy: eventId });
+        }));
+
+      it('red team: the code typed by another member with the victim modal id never links', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference, accepted } = await approve(s);
+          expect(await s.run('confirm', { reference, pin, actorId: '123456789012345699' })).toEqual(
+            { content: copy.expired },
+          );
+          expect(await s.row()).toMatchObject({ state: 'accepted', revision: accepted.revision });
+          expect(await attempts()).toBe(0);
+        }));
+
+      it('red team: a wrong code is counted once per interaction, even when replayed', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          const wrong = pin.slice(0, 5) + (pin[5] === 'A' ? 'B' : 'A');
+          const eventId = String(++next);
+          expect(await s.run('confirm', { reference, pin: wrong, eventId })).toEqual({
+            content: copy.pinWrong,
+          });
+          expect(await s.run('confirm', { reference, pin: wrong, eventId })).toEqual({
+            content: copy.pinWrong,
+          });
+          expect(await attempts()).toBe(1);
+          expect((await s.row())?.state).toBe('accepted');
+        }));
+
+      it('red team: a wrong final attempt ends the ticket at once, so the right code fails after', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          const wrong = pin.slice(0, 5) + (pin[5] === 'A' ? 'B' : 'A');
+          for (let index = 0; index < 4; index++)
+            expect(await s.run('confirm', { reference, pin: wrong })).toEqual({
+              content: copy.pinWrong,
+            });
+          // The fifth of five attempts is the last one: it says so instead of inviting a retry.
+          expect(await s.run('confirm', { reference, pin: wrong })).toEqual({
+            content: copy.pinExhausted,
+          });
+          expect((await s.row())?.state).toBe('revoked');
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          expect((await s.row())?.state).toBe('revoked');
+        }));
+
+      it('red team: the code of a previous ticket fails on the next one', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const first = await approve(s);
+          await db.models.DiscordConsent.updateOne(
+            { channelId },
+            { $set: { expiresAt: new Date(Date.now() - 1000) } },
+          );
+          const second = await approve(s);
+          expect(second.token).not.toBe(first.token);
+          expect(second.pin).not.toBe(first.pin);
+          expect(await s.run('confirm', { reference: second.reference, pin: first.pin })).toEqual({
+            content: copy.pinWrong,
+          });
+          expect((await s.row())?.state).toBe('accepted');
+          expect(await s.run('confirm', { reference: second.reference, pin: second.pin })).toEqual({
+            content: copy.linked,
+          });
+        }));
+
+      it('red team: a code submitted after the mode returns to oauth answers expired', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          s.knobs.mode = 'oauth';
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          expect((await s.row())?.state).toBe('accepted');
+          expect(await attempts()).toBe(0);
+        }));
+
+      it('red team: the browser user who lost access to the agent is not linked', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          s.knobs.allowed = false;
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          expect((await s.row())?.state).toBe('accepted');
+        }));
+
+      it('red team: a code before any browser accepted, or with a button id, answers expired', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const reply = await s.run('link');
+          const pin = components.pin('f'.repeat(64), randomUUID(), userId);
+          expect(await s.run('confirm', { reference: reference(reply), pin })).toEqual({
+            content: copy.expired,
+          });
+          const accepted = await approve(s);
+          const button = buttons(accepted.reply).slice(-1)[0]?.custom_id;
+          expect(await s.run('confirm', { reference: button, pin: accepted.pin })).toEqual({
+            content: copy.expired,
+          });
+          expect((await s.row())?.state).toBe('accepted');
+        }));
+    });
+  });
 
   it('authenticates the dedicated provider before signed ping or command admission', async () => {
     expect(acceptsChannelServiceToken('Bearer ' + discord, slack)).toBe(false);
@@ -765,22 +1203,32 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     });
   });
 
-  it('admits a Confirm button click whose data.id is the integer component id Discord sends', async () => {
+  it('opens the code modal only while the deployment links in modal_pin mode', async () => {
+    const id = createDiscordComponents(createDiscordDeploymentKeys(process.env)).sign(
+      'pin',
+      { applicationId, guildId: '456', channelId: '678', actorId: '765' },
+      Date.now() + 60000,
+    );
+    const click = () => ({
+      ...event(3, Date.now() + 2000),
+      data: { component_type: 2, id: 2, custom_id: id },
+    });
+    expect((await submit(envelope(click())).expect(200)).body).toMatchObject({ type: 4 });
+    mode = 'modal_pin';
+    try {
+      expect((await submit(envelope(click())).expect(200)).body).toMatchObject({ type: 9 });
+    } finally {
+      mode = 'oauth';
+    }
+  });
+
+  it('answers a button click whose data.id is the integer component id Discord sends', async () => {
     const click = {
       ...event(3, Date.now() + 2000),
       data: { component_type: 2, id: 2, custom_id: 'c'.repeat(43) },
     };
-    await submit(envelope(click)).expect(200, { type: 5, data: { flags: 64 } });
-    const row = await db.models.DiscordInbox.collection.findOne({ eventId: click.id });
-    if (!row) throw new Error('missing admission');
-    const opened = await createDiscordDeploymentKeys(process.env).open(
-      'inbox',
-      row.encryptedPayload,
-      discordInboxScope(row.tenantId ?? undefined, row.applicationId, row.eventId),
-    );
-    expect(JSON.parse(opened)).toMatchObject({
-      command: 'confirm',
-      reference: click.data.custom_id,
-    });
+    const reply = await submit(envelope(click)).expect(200);
+    expect(reply.body).toMatchObject({ type: 4, data: { flags: 64 } });
+    expect(await db.models.DiscordInbox.collection.findOne({ eventId: click.id })).toBeNull();
   });
 });

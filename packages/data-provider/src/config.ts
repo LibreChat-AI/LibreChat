@@ -223,6 +223,8 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
+  'server.readiness.checks.redis': 'startup',
+  'server.readiness.checks.oidc': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
@@ -1425,6 +1427,15 @@ export const discordChannelConfigSchema = z
         readsPerMinute: z.number().int().min(0).max(600).default(0),
         writesPerMinute: z.number().int().min(0).max(600).default(0),
         metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
+      })
+      .strict()
+      .prefault({}),
+    /** How `/link` proves that the Discord member and the browser user are the same person. */
+    linking: z
+      .object({
+        mode: z.enum(['oauth', 'modal_pin']).default('oauth'),
+        proofLifetimeMs: z.number().int().min(60_000).max(3_600_000).default(300_000),
+        pinAttempts: z.number().int().min(1).max(10).default(5),
       })
       .strict()
       .prefault({}),
@@ -4041,6 +4052,7 @@ const mcpServersSchema = z
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),
+    shareGroups: z.boolean().optional(),
     public: z.boolean().optional(),
     configureObo: z.boolean().optional(),
     trustCheckbox: z
@@ -4303,6 +4315,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4327,6 +4340,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4414,6 +4428,7 @@ export const interfaceSchema = z
         use: z.boolean().optional(),
         create: z.boolean().optional(),
         share: z.boolean().optional(),
+        shareGroups: z.boolean().optional(),
         public: z.boolean().optional(),
       })
       .optional(),
@@ -4431,6 +4446,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
           defaultActiveOnShare: z.boolean().optional(),
         }),
@@ -5857,6 +5873,24 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
+export const serverReadinessChecksSchema = z
+  .object({
+    redis: z.boolean().default(true),
+    oidc: z.boolean().default(false),
+  })
+  .strict();
+
+const serverConfigSchema = z
+  .object({
+    readiness: z
+      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
+      .strict()
+      .default({ checks: { redis: true, oidc: false } }),
+  })
+  .strict()
+  .default({ readiness: { checks: { redis: true, oidc: false } } });
+
+export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
   .object({
     maxBytes: z
@@ -5941,6 +5975,7 @@ export const configSchema = z.object({
     .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
+  server: serverConfigSchema,
   telemetry: telemetrySchema.optional(),
   clientLimits: clientLimitsSchema.optional(),
   twoFactor: z

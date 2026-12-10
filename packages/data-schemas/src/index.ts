@@ -20,6 +20,7 @@ export {
   captureGenerationWrites,
   bindGenerationWrites,
   getGenerationWrites,
+  bindGenerationClaim,
 } from './methods/generationFence';
 export type { GenerationFenceStorage, GenerationTarget } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';
@@ -58,6 +59,7 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {

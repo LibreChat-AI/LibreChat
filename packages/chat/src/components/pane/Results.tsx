@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import type { ToolContentQuery } from '../../react/host';
 import type { ChatRootProps } from './Root';
-import { ToolContentQueryContext } from '../../react/parts/disclosure';
+import { ToolContentQueryContext, ToolContentScopeContext } from '../../react/parts/disclosure';
 import { backendId } from './backend';
 
 export function Results({
@@ -35,8 +35,8 @@ export function Results({
     return usePart;
   }, [backend, scope, sessionKey]);
   return (
-    <ToolContentQueryContext.Provider key={JSON.stringify([id, sessionKey])} value={query}>
-      {children}
-    </ToolContentQueryContext.Provider>
+    <ToolContentScopeContext.Provider value={JSON.stringify([id, sessionKey])}>
+      <ToolContentQueryContext.Provider value={query}>{children}</ToolContentQueryContext.Provider>
+    </ToolContentScopeContext.Provider>
   );
 }
