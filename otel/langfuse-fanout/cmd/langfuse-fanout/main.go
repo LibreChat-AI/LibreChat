@@ -53,6 +53,7 @@ type config struct {
 	metricsSecret        string
 	traceDestinationKeys map[string]bool
 	centralMediaExport   bool
+	issueUploadV2        bool
 	central              destination
 	tenants              map[string]string
 	redis                redisConfig
@@ -200,6 +201,7 @@ func loadConfig() (config, error) {
 		metricsSecret:        firstNonEmptyEnv("LANGFUSE_FANOUT_METRICS_SECRET", "METRICS_SECRET"),
 		traceDestinationKeys: traceDestinationKeys,
 		centralMediaExport:   !isTrueEnv("LANGFUSE_FANOUT_CENTRAL_MEDIA_EXPORT_DISABLED"),
+		issueUploadV2:        isTrueEnv("LANGFUSE_FANOUT_MEDIA_UPLOAD_V2_ENABLED"),
 		central: destination{
 			name:          centralName,
 			baseURL:       centralBaseURL,
@@ -395,12 +397,14 @@ func (g *gateway) handleMediaCreate(w http.ResponseWriter, r *http.Request, rout
 
 	result := mediaUploadResponse{MediaID: mediaID}
 	if len(uploadPlan.Destinations) > 0 {
-		id, err := randomID()
+		uploadID, err := randomID()
 		if err != nil {
 			g.writeGatewayError(w, r, route, "upload_plan_create", http.StatusInternalServerError, "failed to create media upload id", err)
 			return
 		}
-		uploadID := uploadIDVersion + id
+		if g.cfg.issueUploadV2 {
+			uploadID = uploadIDVersion + uploadID
+		}
 		if err := g.cfg.uploadStore.Put(r.Context(), uploadID, uploadPlan); err != nil {
 			g.recordUploadPlanStoreError("put")
 			g.writeGatewayError(w, r, route, "upload_plan_put", http.StatusBadGateway, "failed to store media upload plan", err)
@@ -513,6 +517,47 @@ func (g *gateway) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (g *gateway) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	uploadID := strings.TrimPrefix(r.URL.Path, mediaUploadProxyPath)
+	if strings.HasPrefix(uploadID, uploadIDVersion) {
+		g.handleClaimedUpload(w, r, uploadID)
+		return
+	}
+	g.handleLegacyUpload(w, r, uploadID)
+}
+
+func (g *gateway) handleLegacyUpload(w http.ResponseWriter, r *http.Request, uploadID string) {
+	route := route{path: r.URL.Path}
+	store := g.cfg.uploadStore
+	plan, ok, err := store.Take(r.Context(), uploadID)
+	if err != nil {
+		g.recordUploadPlanStoreError("take")
+		g.writeGatewayError(w, r, route, "upload_plan_take", http.StatusBadGateway, "failed to load media upload plan", err)
+		return
+	}
+	if !ok {
+		g.writeUploadPlanMiss(w, r, route)
+		return
+	}
+	status := g.transferUpload(r.Context(), w, r, plan, time.Time{}, func(status int, message string, err error, attrs ...any) {
+		if time.Now().Before(plan.ExpiresAt) {
+			if restoreErr := store.Put(r.Context(), uploadID, plan); restoreErr != nil {
+				g.recordUploadPlanStoreError("restore")
+				attrs = append(attrs, "restore_error", safeErrorMessage(restoreErr))
+			}
+		}
+		g.writeGatewayError(w, r, route, "media_upload", status, message, err, attrs...)
+	})
+	if status != 0 {
+		g.recordUploadPlanCompleted(plan)
+		w.WriteHeader(status)
+	}
+}
+
+func (g *gateway) writeUploadPlanMiss(w http.ResponseWriter, r *http.Request, route route) {
+	g.recordUploadPlanMiss()
+	g.writeGatewayError(w, r, route, "media_upload", http.StatusNotFound, "unknown or expired upload", nil)
+}
+
+func (g *gateway) handleClaimedUpload(w http.ResponseWriter, r *http.Request, uploadID string) {
 	route := route{path: r.URL.Path}
 	store := g.cfg.uploadStore
 	claim, err := store.Claim(r.Context(), uploadID, uploadLease(g.cfg.client.Timeout))
@@ -527,8 +572,7 @@ func (g *gateway) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claim.token == "" {
-		g.recordUploadPlanMiss()
-		g.writeGatewayError(w, r, route, "media_upload", http.StatusNotFound, "unknown or expired upload", nil)
+		g.writeUploadPlanMiss(w, r, route)
 		return
 	}
 
@@ -551,28 +595,53 @@ func (g *gateway) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithDeadline(r.Context(), claim.deadline)
 	defer cancel()
-	if ctx.Err() != nil {
-		g.writeGatewayError(w, r, route, "media_upload", http.StatusServiceUnavailable, "upload claim expired", nil)
+	status := g.transferUpload(ctx, w, r, claim.plan, claim.deadline, func(status int, message string, err error, attrs ...any) {
+		g.writeGatewayError(w, r, route, "media_upload", status, message, err, attrs...)
+	})
+	if status == 0 {
 		return
+	}
+	acknowledging = true
+	acked, err := finish(true)
+	if err != nil {
+		g.recordUploadPlanStoreError("ack")
+		g.writeGatewayError(w, r, route, "upload_plan_ack", http.StatusBadGateway, "failed to complete media upload plan", err)
+		return
+	}
+	if !acked {
+		g.writeGatewayError(w, r, route, "upload_plan_ack", http.StatusServiceUnavailable, "upload claim expired", nil)
+		return
+	}
+	g.recordUploadPlanCompleted(claim.plan)
+	w.WriteHeader(status)
+}
+
+func (g *gateway) transferUpload(ctx context.Context, w http.ResponseWriter, r *http.Request, plan uploadPlan, deadline time.Time, fail func(int, string, error, ...any)) int {
+	if !deadline.IsZero() && ctx.Err() != nil {
+		fail(http.StatusServiceUnavailable, "upload claim expired", nil)
+		return 0
 	}
 	controller := http.NewResponseController(w)
-	deadlineErr := controller.SetReadDeadline(claim.deadline)
-	if deadlineErr != nil && !errors.Is(deadlineErr, http.ErrNotSupported) {
-		g.writeGatewayError(w, r, route, "media_upload", http.StatusBadRequest, "failed to read upload body", deadlineErr)
-		return
+	readDeadlineSet := false
+	if !deadline.IsZero() {
+		err := controller.SetReadDeadline(deadline)
+		if err != nil && !errors.Is(err, http.ErrNotSupported) {
+			fail(http.StatusBadRequest, "failed to read upload body", err)
+			return 0
+		}
+		readDeadlineSet = err == nil
 	}
-	plan := claim.plan
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUploadBytes(plan.ContentLength)))
-	if err == nil && deadlineErr == nil {
+	if err == nil && readDeadlineSet {
 		_ = controller.SetReadDeadline(time.Time{})
 	}
-	if ctx.Err() != nil {
-		g.writeGatewayError(w, r, route, "media_upload", http.StatusServiceUnavailable, "upload claim expired", nil)
-		return
+	if !deadline.IsZero() && ctx.Err() != nil {
+		fail(http.StatusServiceUnavailable, "upload claim expired", nil)
+		return 0
 	}
 	if err != nil {
-		g.writeGatewayError(w, r, route, "media_upload", http.StatusBadRequest, "failed to read upload body", err)
-		return
+		fail(http.StatusBadRequest, "failed to read upload body", err)
+		return 0
 	}
 
 	type uploadResult struct {
@@ -594,26 +663,14 @@ func (g *gateway) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	for _, result := range results {
 		if result.err != nil {
-			g.writeGatewayError(w, r, route, "media_upload", http.StatusBadGateway, fmt.Sprintf("%s upload failed", result.destination), result.err, "upstream_destination", result.destination)
-			return
+			fail(http.StatusBadGateway, fmt.Sprintf("%s upload failed", result.destination), result.err, "upstream_destination", result.destination)
+			return 0
 		}
 		if result.status > status {
 			status = result.status
 		}
 	}
-	acknowledging = true
-	acked, err := finish(true)
-	if err != nil {
-		g.recordUploadPlanStoreError("ack")
-		g.writeGatewayError(w, r, route, "upload_plan_ack", http.StatusBadGateway, "failed to complete media upload plan", err)
-		return
-	}
-	if !acked {
-		g.writeGatewayError(w, r, route, "upload_plan_ack", http.StatusServiceUnavailable, "upload claim expired", nil)
-		return
-	}
-	g.recordUploadPlanCompleted(plan)
-	w.WriteHeader(status)
+	return status
 }
 
 func (g *gateway) mediaDestinations(route route, tenantAuth string) []destination {

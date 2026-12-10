@@ -38,6 +38,7 @@ type uploadClaim struct {
 
 type uploadPlanStore interface {
 	Put(ctx context.Context, uploadID string, plan uploadPlan) error
+	Take(ctx context.Context, uploadID string) (uploadPlan, bool, error)
 	Claim(ctx context.Context, uploadID string, lease time.Duration) (uploadClaim, error)
 	Finish(ctx context.Context, uploadID, token string, ack bool) (bool, error)
 	Ping(ctx context.Context) error
@@ -83,21 +84,43 @@ func newRedisUploadPlanStore(cfg redisConfig) (*redisUploadPlanStore, error) {
 }
 
 func (s *redisUploadPlanStore) Put(ctx context.Context, uploadID string, plan uploadPlan) error {
-	if !strings.HasPrefix(uploadID, uploadIDVersion) || !validUploadID(uploadID) {
+	if !validUploadID(uploadID) {
 		return errors.New("invalid upload id")
 	}
-	if !time.Now().Before(plan.ExpiresAt) {
+	ttl := time.Until(plan.ExpiresAt)
+	if ttl <= 0 {
 		return errors.New("upload plan already expired")
 	}
 	body, err := json.Marshal(plan)
 	if err != nil {
 		return err
 	}
+	if !strings.HasPrefix(uploadID, uploadIDVersion) {
+		return s.client.Set(ctx, s.key(uploadID), body, ttl).Err()
+	}
 	return s.client.Do(ctx, "SET", s.key(uploadID), body, "PXAT", plan.ExpiresAt.UnixMilli()).Err()
 }
 
+func (s *redisUploadPlanStore) Take(ctx context.Context, uploadID string) (uploadPlan, bool, error) {
+	if !validHexUploadID(uploadID) {
+		return uploadPlan{}, false, nil
+	}
+	body, err := redisTakeScript.Run(ctx, s.client, []string{s.key(uploadID)}).Text()
+	if errors.Is(err, redis.Nil) {
+		return uploadPlan{}, false, nil
+	}
+	if err != nil {
+		return uploadPlan{}, false, err
+	}
+	var plan uploadPlan
+	if err := json.Unmarshal([]byte(body), &plan); err != nil {
+		return uploadPlan{}, false, err
+	}
+	return plan, true, nil
+}
+
 func (s *redisUploadPlanStore) Claim(ctx context.Context, uploadID string, lease time.Duration) (uploadClaim, error) {
-	if !validUploadID(uploadID) {
+	if !strings.HasPrefix(uploadID, uploadIDVersion) || !validUploadID(uploadID) {
 		return uploadClaim{}, nil
 	}
 	token, err := randomID()
@@ -105,12 +128,8 @@ func (s *redisUploadPlanStore) Claim(ctx context.Context, uploadID string, lease
 		return uploadClaim{}, err
 	}
 	key := s.key(uploadID)
-	keys := []string{key, key + ":claim"}
-	if !strings.HasPrefix(uploadID, uploadIDVersion) {
-		keys = append(keys, s.prefix+":media-upload:"+uploadID)
-	}
 	started := time.Now()
-	result, err := redisClaimScript.Run(ctx, s.client, keys, token, max(1, lease.Milliseconds())).Slice()
+	result, err := redisClaimScript.Run(ctx, s.client, []string{key, key + ":claim"}, token, max(1, lease.Milliseconds())).Slice()
 	if err != nil {
 		return uploadClaim{}, err
 	}
@@ -144,6 +163,9 @@ func (s *redisUploadPlanStore) Claim(ctx context.Context, uploadID string, lease
 }
 
 func (s *redisUploadPlanStore) Finish(ctx context.Context, uploadID, token string, ack bool) (bool, error) {
+	if !strings.HasPrefix(uploadID, uploadIDVersion) || !validUploadID(uploadID) {
+		return false, nil
+	}
 	key := s.key(uploadID)
 	mode := "release"
 	if ack {
@@ -162,19 +184,22 @@ func (s *redisUploadPlanStore) Close() error {
 }
 
 func (s *redisUploadPlanStore) key(uploadID string) string {
-	return s.prefix + ":media-upload:v2:" + uploadID
+	if strings.HasPrefix(uploadID, uploadIDVersion) {
+		return s.prefix + ":media-upload:v2:" + uploadID
+	}
+	return s.prefix + ":media-upload:" + uploadID
 }
 
-// Moving an unconsumed legacy plan and claiming it is atomic with the old replica's take.
-// No v2 plan is ever written back to the legacy namespace.
+var redisTakeScript = redis.NewScript(`
+local value = redis.call("GET", KEYS[1])
+if value then
+  redis.call("DEL", KEYS[1])
+end
+return value
+`)
+
 var redisClaimScript = redis.NewScript(`
 local ttl = redis.call("PTTL", KEYS[1])
-if ttl == -2 and KEYS[3] then
-  ttl = redis.call("PTTL", KEYS[3])
-  if ttl > 0 then
-    redis.call("RENAME", KEYS[3], KEYS[1])
-  end
-end
 if ttl <= 0 then
   return {0}
 end
@@ -210,7 +235,10 @@ func normalizeRedisKeyPrefix(value string) string {
 }
 
 func validUploadID(value string) bool {
-	value = strings.TrimPrefix(value, uploadIDVersion)
+	return validHexUploadID(strings.TrimPrefix(value, uploadIDVersion))
+}
+
+func validHexUploadID(value string) bool {
 	if value == "" || len(value) > 128 {
 		return false
 	}

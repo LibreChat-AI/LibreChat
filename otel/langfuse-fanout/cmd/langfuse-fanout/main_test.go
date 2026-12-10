@@ -632,11 +632,11 @@ func TestUploadPlanStoreErrorsUseGenericResponses(t *testing.T) {
 		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to store media upload plan")
 	})
 
-	t.Run("claim", func(t *testing.T) {
+	t.Run("take", func(t *testing.T) {
 		t.Parallel()
 
 		store := newFakeUploadPlanStore()
-		store.claimErr = sensitiveErr
+		store.takeErr = sensitiveErr
 		gw := newTestGatewayWithStore("http://central.invalid", nil, store)
 
 		req := httptest.NewRequest(http.MethodPut, mediaUploadProxyPath+"abcdef1234", strings.NewReader("hello"))
@@ -747,7 +747,7 @@ func TestMediaUploadIsOneTime(t *testing.T) {
 	}
 }
 
-func TestMediaUploadOversizeReleasesPlanForRetry(t *testing.T) {
+func TestMediaUploadOversizeRestoresPlanForRetry(t *testing.T) {
 	t.Parallel()
 
 	var uploads int
@@ -809,7 +809,7 @@ func TestUploadContentTypeRejectsUnsupportedTypes(t *testing.T) {
 	}
 }
 
-func TestMediaUploadUnsupportedContentTypeReleasesPlanForRetry(t *testing.T) {
+func TestMediaUploadUnsupportedContentTypeRestoresPlanForRetry(t *testing.T) {
 	t.Parallel()
 
 	var uploads int
@@ -1441,10 +1441,10 @@ type fakeUploadPlanStore struct {
 	plans  map[string]uploadPlan
 	claims map[string]uploadClaim
 
-	putErr   error
-	claimErr error
-	ackErr   error
-	pingErr  error
+	putErr  error
+	takeErr error
+	ackErr  error
+	pingErr error
 }
 
 func newFakeUploadPlanStore() *fakeUploadPlanStore {
@@ -1461,12 +1461,23 @@ func (s *fakeUploadPlanStore) Put(_ context.Context, uploadID string, plan uploa
 	return nil
 }
 
-func (s *fakeUploadPlanStore) Claim(_ context.Context, uploadID string, lease time.Duration) (uploadClaim, error) {
-	if !validUploadID(uploadID) {
-		return uploadClaim{}, nil
+func (s *fakeUploadPlanStore) Take(_ context.Context, uploadID string) (uploadPlan, bool, error) {
+	if !validHexUploadID(uploadID) {
+		return uploadPlan{}, false, nil
 	}
-	if s.claimErr != nil {
-		return uploadClaim{}, s.claimErr
+	if s.takeErr != nil {
+		return uploadPlan{}, false, s.takeErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plan, ok := s.plans[uploadID]
+	delete(s.plans, uploadID)
+	return plan, ok, nil
+}
+
+func (s *fakeUploadPlanStore) Claim(_ context.Context, uploadID string, lease time.Duration) (uploadClaim, error) {
+	if !strings.HasPrefix(uploadID, uploadIDVersion) || !validUploadID(uploadID) {
+		return uploadClaim{}, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

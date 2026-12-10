@@ -91,10 +91,10 @@ func TestRuntimeUploadRecovery(t *testing.T) {
 		"LANGFUSE_FANOUT_CENTRAL_BASE_URL="+central.URL,
 		"LANGFUSE_FANOUT_TENANT_DESTINATIONS=eu="+tenant.URL,
 		"LANGFUSE_FANOUT_TRACE_DESTINATION_KEYS=eu",
+		"LANGFUSE_FANOUT_MEDIA_UPLOAD_V2_ENABLED=true",
 	))
 	b := startRuntimeGateway(t, ctx, binary, client, append(env,
 		"LANGFUSE_FANOUT_CENTRAL_BASE_URL="+central.URL,
-		"LANGFUSE_FANOUT_CENTRAL_MEDIA_EXPORT_DISABLED=true",
 	))
 	call := func(method, url, body, contentType string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
@@ -107,24 +107,73 @@ func TestRuntimeUploadRecovery(t *testing.T) {
 		}
 		return client.Do(req)
 	}
-	resp, err := call(http.MethodPost, a.base+tenantPrefix+"eu"+mediaPath, `{"contentLength":21}`, "application/json")
+	create := func(url string) string {
+		t.Helper()
+		resp, err := call(http.MethodPost, url, `{"contentLength":21}`, "application/json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created mediaUploadResponse
+		decodeErr := json.NewDecoder(resp.Body).Decode(&created)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated || decodeErr != nil || created.UploadURL == nil {
+			t.Fatalf("create status = %d, decode error = %v, has URL = %t", resp.StatusCode, decodeErr, created.UploadURL != nil)
+		}
+		return *created.UploadURL
+	}
+	legacy := create(b.base + mediaPath)
+	legacyPath := newUploadURLPath(t, legacy)
+	legacyID := strings.TrimPrefix(legacyPath, mediaUploadProxyPath)
+	if !validHexUploadID(legacyID) {
+		t.Fatal("default gateway did not issue a legacy hex upload ID")
+	}
+	legacyKey := store.prefix + ":media-upload:" + legacyID
+	before, err := store.client.Get(ctx, legacyKey).Result()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var created mediaUploadResponse
-	decodeErr := json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated || decodeErr != nil || created.UploadURL == nil {
-		t.Fatalf("create status = %d, decode error = %v, has URL = %t", resp.StatusCode, decodeErr, created.UploadURL != nil)
+	// An issuance-enabled replica must restore a failed legacy upload where an old replica can take it.
+	failed, err := call(http.MethodPut, a.base+legacyPath, content, "unsupported/type")
+	if err != nil {
+		t.Fatal(err)
 	}
-	path := newUploadURLPath(t, *created.UploadURL)
+	failed.Body.Close()
+	if failed.StatusCode != http.StatusBadGateway {
+		t.Fatalf("legacy upload with unsupported content type returned %d", failed.StatusCode)
+	}
+	var legacyPlan uploadPlan
+	if err := json.Unmarshal([]byte(before), &legacyPlan); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy SET uses a relative TTL, so allow for the Redis round trip.
+	if expiry := redisExpiry(t, store, legacyKey); expiry <= 0 || expiry > legacyPlan.ExpiresAt.Add(time.Second).UnixMilli() {
+		t.Fatalf("legacy restore extended the upload deadline: %d", expiry)
+	}
+	after, err := store.client.GetDel(ctx, legacyKey).Result()
+	if err != nil || after != before {
+		t.Fatalf("old replica could not destructively take the restored legacy plan: %v", err)
+	}
+	missing, err := call(http.MethodPut, a.base+legacyPath, content, "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("legacy upload remained after destructive take: HTTP %d", missing.StatusCode)
+	}
+
+	uploadURL := create(a.base + tenantPrefix + "eu" + mediaPath)
+	path := newUploadURLPath(t, uploadURL)
 	id := strings.TrimPrefix(path, mediaUploadProxyPath)
+	if !strings.HasPrefix(id, uploadIDVersion) {
+		t.Fatal("enabled gateway did not issue a v2 upload ID")
+	}
 	key := store.key(id)
 	expires := redisExpiry(t, store, key)
 
 	lost := make(chan error, 1)
 	go func() {
-		resp, err := call(http.MethodPut, *created.UploadURL, content, "image/png")
+		resp, err := call(http.MethodPut, uploadURL, content, "image/png")
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -189,26 +238,16 @@ func TestRuntimeUploadClaimFencing(t *testing.T) {
 	t.Cleanup(func() { _ = peer.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	for _, id := range []string{uploadIDVersion + "abcd", "abcd"} {
-		t.Run(id, func(t *testing.T) {
+	for _, test := range []string{"acknowledged", "expired"} {
+		t.Run(test, func(t *testing.T) {
+			id := uploadIDVersion + "abcd"
 			plan := uploadPlan{
 				ExpiresAt:     time.Now().Add(3 * time.Second).Truncate(time.Millisecond).UTC(),
 				ContentLength: 123,
 				Destinations:  []uploadDestination{{Name: "central", UploadURL: "https://storage.invalid/ordinary?synthetic=signature"}},
 			}
-			legacy := store.prefix + ":media-upload:" + id
-			if strings.HasPrefix(id, uploadIDVersion) {
-				if err := store.Put(ctx, id, plan); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				body, err := json.Marshal(plan)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := store.client.Do(ctx, "SET", legacy, body, "PXAT", plan.ExpiresAt.UnixMilli()).Err(); err != nil {
-					t.Fatal(err)
-				}
+			if err := store.Put(ctx, id, plan); err != nil {
+				t.Fatal(err)
 			}
 			claim := func(s *redisUploadPlanStore, lease time.Duration) uploadClaim {
 				t.Helper()
@@ -225,7 +264,7 @@ func TestRuntimeUploadClaimFencing(t *testing.T) {
 			if contender := claim(peer, time.Second); contender.token != "" || contender.retryAfter <= 0 {
 				t.Fatal("contender acquired an active claim")
 			}
-			if _, err := store.client.GetDel(ctx, legacy).Result(); !errors.Is(err, redis.Nil) {
+			if _, err := store.client.GetDel(ctx, store.prefix+":media-upload:"+id).Result(); !errors.Is(err, redis.Nil) {
 				t.Fatalf("legacy take should not see the claimed plan, got %v", err)
 			}
 			key := store.key(id)
@@ -245,7 +284,7 @@ func TestRuntimeUploadClaimFencing(t *testing.T) {
 			if got := redisExpiry(t, store, key); got != plan.ExpiresAt.UnixMilli() {
 				t.Fatalf("stored expiry = %d, want %d", got, plan.ExpiresAt.UnixMilli())
 			}
-			if strings.HasPrefix(id, uploadIDVersion) {
+			if test == "acknowledged" {
 				if ack, err := peer.Finish(ctx, id, second.token, true); err != nil || !ack {
 					t.Fatalf("current acknowledgement = %t, %v", ack, err)
 				}
