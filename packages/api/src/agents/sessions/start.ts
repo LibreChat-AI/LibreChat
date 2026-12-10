@@ -114,7 +114,7 @@ async function target(
   if (name) return { name, ceiling: config.endpoints?.agents?.sessionRunBudget };
 }
 
-/** Recheck the owner and named agent in the existing worker immediately before loopback admission. */
+/** Recheck the owner, named agent and pinned ceiling before loopback admission. */
 export function createSessionStartAuthorization(
   deps: Access,
 ): (envelope: AgentTriggerEnvelope) => Promise<void> {
@@ -127,7 +127,11 @@ export function createSessionStartAuthorization(
     const { userId: id, tenantId } = envelope.principal;
     const metadata = envelope.mode === 'fire' && envelope.run?.metadata;
     const parsed = z
-      .object({ title: sessionStartTitle, agent_name: z.string().min(1) })
+      .object({
+        title: sessionStartTitle,
+        agent_name: z.string().min(1),
+        sessionCeiling: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
       .safeParse(metadata);
     if (
       tenantId &&
@@ -139,7 +143,12 @@ export function createSessionStartAuthorization(
       const current = await tenantStorage.run({ userId: id, tenantId }, () =>
         target(deps, { id, tenantId }, envelope.target.agentId),
       );
-      if (current?.name === parsed.data.agent_name) return;
+      const pinned = parsed.data.sessionCeiling;
+      if (
+        current?.name === parsed.data.agent_name &&
+        (current.ceiling == null || (pinned != null && pinned <= current.ceiling))
+      )
+        return;
     }
     throw new AgentTriggerExecutionError('The approved agent is no longer available.', {
       mode: envelope.mode,

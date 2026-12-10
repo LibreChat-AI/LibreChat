@@ -68,11 +68,12 @@ integration('session messages across two Redis replicas', () => {
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
   };
+  let startConfig = appConfig;
   const startDeps = {
     db,
     read: db.getSessionStartState,
     jobs: ingress,
-    getConfig: async () => appConfig,
+    getConfig: async () => startConfig,
     enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
   };
   const started: Array<{ id: string; title: string; text: string }> = [];
@@ -239,11 +240,10 @@ integration('session messages across two Redis replicas', () => {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
       config: {},
-      endpoints: { agents: { sessionSend: true } },
+      endpoints: { agents: { sessionSend: true, sessionRunBudget: ceiling } },
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
-    if (ceiling != null) appConfig.endpoints = { agents: { sessionRunBudget: ceiling } };
     let currentConfig = appConfig;
     const send = createSessionSend(
       {
@@ -440,6 +440,58 @@ integration('session messages across two Redis replicas', () => {
       expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
       expect(await owner.steering.peek(id, job.createdAt)).toEqual([]);
     }));
+  it.each([
+    [undefined, 30_000, false],
+    [40_000, 30_000, false],
+    [30_000, 30_000, true],
+    [20_000, 30_000, true],
+    [20_000, undefined, true],
+    [0, undefined, false],
+  ])('checks a pinned start ceiling of %s against current policy %s', (pinned, current, allowed) =>
+    within(async () => {
+      const id = randomUUID();
+      const envelope = createAgentTriggerEnvelope({
+        mode: 'fire',
+        requestId: id,
+        deliveryId: id,
+        receivedAt: Date.now(),
+        principal: { id: user.id, tenantId },
+        event: {
+          id,
+          type: SESSION_START_EVENT,
+          occurredAt: Date.now(),
+          source: { type: 'internal', id: SESSION_START_SOURCE },
+        },
+        target: { agentId },
+        input: 'Approved first message',
+        run: {
+          conversationId: id,
+          metadata: {
+            title: 'Approved chat',
+            agent_name: 'Session agent',
+            ...(pinned != null && { sessionCeiling: pinned }),
+          },
+        },
+      });
+      startConfig = { ...appConfig, endpoints: { agents: { sessionRunBudget: current } } };
+      try {
+        if (allowed) {
+          await expect(
+            createSessionStartAuthorization(startDeps)(envelope),
+          ).resolves.toBeUndefined();
+        } else {
+          await expect(service.dispatch(envelope)).rejects.toMatchObject({
+            code: 'SESSION_START_STALE',
+            retryable: false,
+          });
+          expect(started.some((entry) => entry.id === id)).toBe(false);
+        }
+      } finally {
+        startConfig = appConfig;
+      }
+    }),
+  );
+
   it('refuses an approved start when the worker reloads an explicit tool deny', () =>
     within(async () => {
       const id = randomUUID();
