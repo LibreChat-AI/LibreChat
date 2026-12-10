@@ -211,13 +211,14 @@ export function edit(state, input) {
     list = [{ old_text: input.old_text, new_text: input.new_text, replace_all: input.replace_all }];
   }
   if (!list.length) return { err: 'edit_file requires old_text/new_text or edits[].' };
+  /** A missing new_text is a malformed call, not a deletion. */
+  if (list.some((e) => typeof e.old_text !== 'string' || typeof e.new_text !== 'string')) {
+    return { err: 'Each edit needs a string old_text and a string new_text.' };
+  }
   let cur;
   let strategies;
   try {
-    ({ content: cur, strategies } = applyTextEdits(
-      state.text,
-      list.map((e) => ({ ...e, old_text: e.old_text ?? '', new_text: e.new_text ?? '' })),
-    ));
+    ({ content: cur, strategies } = applyTextEdits(state.text, list));
   } catch (error) {
     return { err: error.message };
   }

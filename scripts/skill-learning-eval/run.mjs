@@ -56,18 +56,14 @@ try {
     for (const sc of scenarios) {
       for (let run = 0; run < runs; run++) {
         console.log(`${model} ${sc.id} run ${run + 1}/${runs}`);
-        logs.push(await series(key, usage, model, sc, run));
+        const log = await series(key, usage, model, sc, run);
+        logs.push(log);
+        /** Judged right away, so a budget stop leaves every finished series scored. */
+        if (!log.incomplete) {
+          log.judge = await judge(key, usage, models[0], log, sc);
+        }
       }
     }
-  }
-  for (const log of logs.filter((l) => !l.incomplete)) {
-    log.judge = await judge(
-      key,
-      usage,
-      models[0],
-      log,
-      scenarios.find((s) => s.id === log.scenario),
-    );
   }
 } catch (error) {
   stopped = error.message;

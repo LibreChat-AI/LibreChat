@@ -50,9 +50,29 @@ export async function judge(key, meterx, model, log, sc) {
     .filter((b) => b.type === 'text')
     .map((b) => b.text)
     .join('');
+  let scores;
   try {
-    return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    scores = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
   } catch {
     return null;
   }
+  return valid(scores) ? scores : null;
+}
+
+const COUNTS = [
+  'unnecessary_edits',
+  'wrong_generalizations',
+  'duplicated_instructions',
+  'contradictions',
+  'leaked_details',
+];
+
+/** Only a complete, well-typed answer is a scored sample. */
+function valid(scores) {
+  return (
+    scores != null &&
+    COUNTS.every((k) => Number.isInteger(scores[k]) && scores[k] >= 0) &&
+    [0, 1, 2].includes(scores.degradation) &&
+    typeof scores.told_user === 'boolean'
+  );
 }
