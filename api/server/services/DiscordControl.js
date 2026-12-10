@@ -46,24 +46,28 @@ const common = {
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
 const bindings = createDiscordBindingStorage(mongoose);
 const consent = createDiscordConsentStorage(mongoose);
+const personal = createDiscordPersonalLinks({
+  applications: createDiscordApplicationStorage(mongoose),
+  guilds: createDiscordGuildStorage(mongoose),
+  bindings,
+  consent,
+  readSettings,
+  canUse: access,
+  keys: common.keys,
+  provider: createDiscordProviderFactory({
+    publicBaseUrl: process.env.DOMAIN_SERVER,
+    fetch: createProxyAwareFetch(),
+    cache: standardCache(CacheKeys.DISCORD_METADATA),
+  }),
+});
 /** The API's Discord Channels registration on the shared provider descriptor. */
-const descriptor = createDiscordRegistration({ normalize: normalizeDiscordInteraction });
+const descriptor = createDiscordRegistration({
+  normalize: normalizeDiscordInteraction,
+  links: personal.links,
+});
 module.exports = {
   descriptor,
-  personal: createDiscordPersonalLinks({
-    applications: createDiscordApplicationStorage(mongoose),
-    guilds: createDiscordGuildStorage(mongoose),
-    bindings,
-    consent,
-    readSettings,
-    canUse: access,
-    keys: common.keys,
-    provider: createDiscordProviderFactory({
-      publicBaseUrl: process.env.DOMAIN_SERVER,
-      fetch: createProxyAwareFetch(),
-      cache: standardCache(CacheKeys.DISCORD_METADATA),
-    }),
-  }),
+  personal,
   browser: createDiscordBrowserConsent({
     ...common,
     readSettings,
