@@ -3798,6 +3798,29 @@ async function writeSkillMd({
       return errorResult(tc, `Changes to skill "${skillName}" need review. Retry the edit.`);
     }
   }
+  /**
+   * An automatic edit changes the instructions only. The stored description and settings are
+   * written back as they are, since the YAML in the body can be stale (the skill page saves
+   * settings without rewriting it) and the body would otherwise re-derive them. A queued
+   * suggestion keeps what the edited YAML says, for the author to review.
+   */
+  const stored = {
+    description: skill.description ?? parsedContent.description,
+    alwaysApply: skill.alwaysApply === true,
+  };
+  /**
+   * A skill stored without frontmatter keeps that shape, applied or queued: the generated block
+   * would carry a description derived from the new body, which an unreviewed edit must not set
+   * and a suggestion must not slip in beside the change it proposes.
+   */
+  if (
+    (reviewed?.automatic || reviewed?.suggest) &&
+    splitSkillFrontmatter(skill.body) == null &&
+    splitSkillFrontmatter(raw) == null
+  ) {
+    content = raw;
+    parsedContent = stored;
+  }
   if (reviewed?.automatic && revisions) {
     const split = (text: string) => {
       const parts = splitSkillFrontmatter(text);
@@ -3805,25 +3828,6 @@ async function writeSkillMd({
         ? { block: null, body: text }
         : { block: parts.block, body: parts.body };
     };
-    /**
-     * A skill stored without frontmatter keeps that shape: the generated block would carry a
-     * description derived from the new body, which an automatic edit must not change.
-     */
-    /**
-     * An automatic edit changes the instructions only. The stored description and settings are
-     * written back as they are, since the YAML in the body can be stale (the skill page saves
-     * settings without rewriting it) and the body would otherwise re-derive them. A queued
-     * suggestion keeps what the edited YAML says, for the author to review.
-     */
-    const stored = {
-      description: skill.description ?? parsedContent.description,
-      alwaysApply: skill.alwaysApply === true,
-    };
-    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
-    if (plain) {
-      content = raw;
-      parsedContent = stored;
-    }
     const allowed = await checkAutomaticWrite({
       req,
       toolCallId: tc.id,

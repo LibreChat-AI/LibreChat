@@ -3961,6 +3961,30 @@ describe('createToolExecuteHandler', () => {
           verdict: 'automatic',
         });
 
+        if (shape === 'stored without frontmatter') {
+          /* A queued edit keeps the plain shape and the stored description too. */
+          await gate!.track(
+            { toolName: 'web_search', toolInput: {} } as never,
+            new AbortController().signal as never,
+          );
+          expect(await review('call_plain_queued')).toEqual({});
+          const [plainQueued] = await edit(
+            'call_plain_queued',
+            'Prefer bullet lists.',
+            'Prefer short lists.',
+          );
+          expect(plainQueued.status).toBe('success');
+          expect(suggestions).toHaveLength(1);
+          expect(suggestions[0]).toMatchObject({
+            held: 'tainted',
+            proposed: {
+              description: 'Use for notes',
+              body: expect.stringContaining('Prefer short'),
+            },
+          });
+          expect(String((suggestions[0].proposed as { body: string }).body)).not.toContain('---');
+          expect(suggestions[0].proposed).not.toHaveProperty('frontmatter');
+        }
         if (shape !== 'with frontmatter') {
           return;
         }
