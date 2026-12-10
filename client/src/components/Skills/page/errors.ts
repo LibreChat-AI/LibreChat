@@ -1,4 +1,5 @@
 import {
+  SKILL_NAME_CONFLICT,
   SKILL_NAME_MAX_LENGTH,
   SKILL_BODY_MAX_LENGTH,
   SKILL_DESCRIPTION_MAX_LENGTH,
@@ -57,6 +58,18 @@ export function skillError(error: unknown, creating: boolean, localize: Localize
     result.message = localize('com_ui_skill_validation_error');
   }
   return result;
+}
+
+/** What to tell someone whose restore failed: the skill moved on since the page loaded, another
+ *  skill took the name the version had, or nothing more specific than that it did not work. */
+export function restoreError(error: unknown, localize: Localize): string {
+  const response = (error as { response?: { status?: number; data?: { code?: string } } })
+    ?.response;
+  if (response?.status === 409) {
+    const taken = response.data?.code === SKILL_NAME_CONFLICT;
+    return localize(taken ? 'com_ui_skill_revision_name_taken' : 'com_ui_skill_revision_stale');
+  }
+  return localize('com_ui_skill_revision_restore_error');
 }
 
 function issueMessage(field: string, code: string, localize: Localize): string | null {
