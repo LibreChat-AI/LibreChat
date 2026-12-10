@@ -43,7 +43,8 @@ jobs:
           fi
           version=$(jq -er 'select(type == "string")' "$metadata")
           mkdir "$RUNNER_TEMP/previous-chat"
-          npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat"
+          # Pack the registry baseline outside the checkout without changing its npm policy.
+          (cd "$RUNNER_TEMP/previous-chat" && npm pack "@librechat/chat@$version" --ignore-scripts)
       - uses: actions/setup-node@v5
         with:
           node-version: 22.23.4
