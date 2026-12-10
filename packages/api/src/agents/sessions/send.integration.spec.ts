@@ -218,6 +218,7 @@ integration('session messages across two Redis replicas', () => {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
       config: {},
+      endpoints: { agents: { sessionSend: true } },
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
