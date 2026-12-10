@@ -10,11 +10,14 @@ const mockLocalize = jest.fn((key: string) => key);
 const mockRefetchPermissions = jest.fn();
 const mockUseResourcePermissionState = jest.fn();
 const mockUseAuthContext = jest.fn(() => ({ user: { role: 'ADMIN' } }));
-const mockUsePeoplePickerPermissions = jest.fn(() => ({
-  hasPeoplePickerAccess: true,
-  peoplePickerTypeFilter: '' as string | null,
-}));
-const mockUseCanSharePublic = jest.fn(() => true);
+const allScopes = () => ({
+  scoped: true,
+  types: ['user', 'group', 'role'],
+  everyone: true,
+  filter: null,
+  canGrant: () => true,
+});
+const mockUseShareScopes = jest.fn(allScopes);
 
 const config = {
   defaultViewerRoleId: 'viewer',
@@ -46,8 +49,7 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => mockUseAuthContext(),
   useLocalize: () => mockLocalize,
   useResourcePermissionState: () => mockUseResourcePermissionState(),
-  usePeoplePickerPermissions: () => mockUsePeoplePickerPermissions(),
-  useCanSharePublic: () => mockUseCanSharePublic(),
+  useShareScopes: () => mockUseShareScopes(),
   useCopyToClipboard: () => jest.fn(),
 }));
 
@@ -88,11 +90,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     mockUseResourcePermissionState.mockReset();
     mockRefetchPermissions.mockReset();
     mockUseAuthContext.mockReturnValue({ user: { role: 'ADMIN' } });
-    mockUsePeoplePickerPermissions.mockReturnValue({
-      hasPeoplePickerAccess: true,
-      peoplePickerTypeFilter: '',
-    });
-    mockUseCanSharePublic.mockReturnValue(true);
+    mockUseShareScopes.mockImplementation(allScopes);
   });
 
   it('renders a compact alert button (not the share trigger, not raw text) when permissions fail to load', () => {
@@ -170,11 +168,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
 
   it('lets an admin manage agent principals without people picker or public sharing permissions', () => {
     mockUseResourcePermissionState.mockReturnValue(baseState());
-    mockUsePeoplePickerPermissions.mockReturnValue({
-      hasPeoplePickerAccess: false,
-      peoplePickerTypeFilter: null,
-    });
-    mockUseCanSharePublic.mockReturnValue(false);
+    mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], everyone: false });
 
     renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
@@ -184,6 +178,19 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
       screen.getByRole('heading', { level: 3, name: 'com_ui_user_group_permissions' }),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
+  });
+
+  it('explains that people sharing is off and offers only the everyone toggle', () => {
+    mockUseAuthContext.mockReturnValue({ user: { role: 'USER' } });
+    mockUseResourcePermissionState.mockReturnValue(baseState());
+    mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], filter: [] as never });
+
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_share_people_disabled');
+    expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
+    expect(screen.queryByTestId('unified-people-search')).not.toBeInTheDocument();
   });
 
   it('discards the draft through the shared close path', () => {
