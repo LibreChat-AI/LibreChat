@@ -199,6 +199,7 @@ function Recovery({
       followedReplacement = true;
       void followReplacement();
     }
+    let turnAgent: string | undefined;
     const follow = new Chat({
       id,
       state,
@@ -232,10 +233,11 @@ function Recovery({
       },
       prepareRequest({ chatId, input }) {
         if (!target.current || !input) throw new Error('No agent selected');
+        turnAgent = target.current;
         return {
           payload: {
             endpoint: EModelEndpoint.agents,
-            agent_id: target.current,
+            agent_id: turnAgent,
             conversationId: chatId === Constants.NEW_CONVO ? null : chatId,
             parentMessageId: input.metadata?.parentMessageId ?? Constants.NO_PARENT,
             text: input.parts.map((part) => part.text).join(''),
@@ -244,7 +246,10 @@ function Recovery({
           },
         };
       },
-      resumeSelection: () => ({ endpoint: EModelEndpoint.agents, agent_id: target.current }),
+      resumeSelection: () => ({
+        endpoint: EModelEndpoint.agents,
+        agent_id: follow.pendingAction?.resumeAgentId ?? turnAgent,
+      }),
       applyEvent: applier.applyEvent,
       onEvent(event) {
         if (event.type === 'final') {
@@ -309,7 +314,7 @@ function Recovery({
       refreshing={refreshing}
       failed={failed}
       retry={retry}
-      approvals={backend.resume != null && agentId != null}
+      approvals={backend.resume != null}
       send={backend.sendMessages ? send : undefined}
       stop={stop}
     >

@@ -10,7 +10,7 @@ import {
   parseImageDimensions,
   getCachedImageDimensions,
 } from '../../core/dimensions';
-import { useMediaBase } from '../../react/parts/media';
+import { useMediaBase, useProtectedImage } from '../../react/parts/media';
 import { toAbsoluteFilePath } from '../../core/media';
 import DialogImage from './DialogImage';
 
@@ -57,7 +57,9 @@ const Image = ({
    *  share routes) are resolved against the API base so they load under a
    *  subpath deployment. */
   const base = useMediaBase();
-  const absoluteImageUrl = useMemo(() => toAbsoluteFilePath(imagePath, base), [imagePath, base]);
+  const resolved = useMemo(() => toAbsoluteFilePath(imagePath, base), [imagePath, base]);
+  const image = useProtectedImage(resolved);
+  const absoluteImageUrl = image.url ?? '';
 
   const downloadImage = useCallback(async () => {
     if (!absoluteImageUrl) {
@@ -106,7 +108,7 @@ const Image = ({
     ? ({ '--chat-image-ratio': dims.height / dims.width } as CSSProperties)
     : undefined;
   const isPainted = loadedSrc === absoluteImageUrl || isImagePainted(absoluteImageUrl);
-  const hasError = absoluteImageUrl.length > 0 && failedSrc === absoluteImageUrl;
+  const hasError = image.failed || (absoluteImageUrl.length > 0 && failedSrc === absoluteImageUrl);
   const showSkeleton = hasDimensions && !isPainted && !hasError;
 
   const handleLoad = useCallback(
@@ -190,7 +192,7 @@ const Image = ({
         {showSkeleton && <Skeleton className="absolute inset-0" aria-hidden="true" />}
         <img
           alt={altText}
-          src={absoluteImageUrl}
+          src={image.url}
           onLoad={handleLoad}
           onError={handleError}
           className={cn(

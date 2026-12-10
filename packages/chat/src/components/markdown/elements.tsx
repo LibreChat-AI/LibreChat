@@ -15,7 +15,12 @@ import {
   toAbsoluteFilePath,
   findAttachmentByPath,
 } from '../../core/media';
-import { ConversationFilesContext, useMediaBase, useMediaContext } from '../../react/parts/media';
+import {
+  ConversationFilesContext,
+  useMediaBase,
+  useMediaContext,
+  useProtectedImage,
+} from '../../react/parts/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
@@ -358,19 +363,21 @@ export const img: React.ElementType = memo(function MarkdownImage({
    *  broken-image glyph; an unmatched source keeps its original behavior. */
   const { attachmentsByName } = useMediaContext();
 
-  const { fixedSrc, attachment } = useMemo(() => {
+  const { resolved, attachment } = useMemo(() => {
     if (!src) {
-      return { fixedSrc: src, attachment: undefined };
+      return { resolved: src, attachment: undefined };
     }
     const inlineAttachment = resolveInlineMedia(src, attachmentsByName);
     const resolvedPath = inlineAttachment?.filepath ?? src;
     const matchedAttachment =
       inlineAttachment ?? findAttachmentByPath(src, attachmentsByName, baseURL);
     return {
-      fixedSrc: toAbsoluteFilePath(resolvedPath, baseURL),
+      resolved: toAbsoluteFilePath(resolvedPath, baseURL),
       attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
     };
   }, [src, baseURL, attachmentsByName]);
+  const image = useProtectedImage(resolved);
+  const fixedSrc = image.url;
 
   const dims = useMemo(() => {
     const explicit = parseImageDimensions(width, height);
@@ -411,7 +418,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
     }
   }, [fixedSrc]);
 
-  const hasError = Boolean(fixedSrc && failedSrc === fixedSrc);
+  const hasError = image.failed || Boolean(fixedSrc && failedSrc === fixedSrc);
   if (hasError) {
     const altLabel = alt?.trim();
     const unavailableText = localize('com_ui_image_unavailable');

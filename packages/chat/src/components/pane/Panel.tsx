@@ -7,8 +7,12 @@ import type { ReactElement } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { ContentPartsSlots } from '../contentTypes';
 import type { ChatRootProps } from './Root';
+import {
+  ConversationFilesProvider,
+  MediaBaseContext,
+  ProtectedImageContext,
+} from '../../react/parts/media';
 import { createChatBackend } from '../../core/transport/backend';
-import { MediaBaseContext } from '../../react/parts/media';
 import { ChatComposer } from '../composer/ChatComposer';
 import { useFilesHost } from '../../react/files';
 import { ContentParts } from '../ContentParts';
@@ -54,14 +58,16 @@ export function ChatPanel({
   return (
     <ChatRoot key={key} backend={backend} theme={theme} sessionKey={sessionKey}>
       <MediaBaseContext.Provider value={baseUrl.replace(/\/+$/, '')}>
-        <Downloads backend={backend}>
-          <Panel
-            backend={backend}
-            sessionKey={sessionKey}
-            slots={slots}
-            enterToSend={enterToSend}
-          />
-        </Downloads>
+        <ProtectedImageContext.Provider value={backend.downloadCodeOutput ?? null}>
+          <Downloads backend={backend}>
+            <Panel
+              backend={backend}
+              sessionKey={sessionKey}
+              slots={slots}
+              enterToSend={enterToSend}
+            />
+          </Downloads>
+        </ProtectedImageContext.Provider>
       </MediaBaseContext.Provider>
     </ChatRoot>
   );
@@ -200,7 +206,7 @@ function Rows({
 }): ReactElement {
   const rows = branch(messages);
   return (
-    <>
+    <ConversationFilesProvider messages={messages}>
       {rows.map((message, index) => (
         <Fragment key={message.messageId}>
           <StoredFiles files={message.files} />
@@ -218,7 +224,7 @@ function Rows({
           />
         </Fragment>
       ))}
-    </>
+    </ConversationFilesProvider>
   );
 }
 

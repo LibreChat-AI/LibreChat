@@ -861,6 +861,9 @@ for (const pause of ['ask', 'approval']) {
       await page.getByRole('button', { name: /Staging/ }).click();
     } else {
       await page.getByRole('button', { name: 'Approuver', exact: true }).click();
+      await page
+        .getByRole('combobox', { name: 'Sélectionner un agent' })
+        .selectOption('fixture-agent');
       const submit = page.getByRole('button', { name: 'Soumettre', exact: true });
       await submit.click();
       await expect(
@@ -881,7 +884,7 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
   page,
 }) => {
   const backend = 'https://backend.example/deployment';
-  const image = `${backend}/images/chart.png`;
+  const image = `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}`;
   await page.route(`${backend}/**`, (route) => {
     const path = new URL(route.request().url()).pathname;
     const headers = {
@@ -889,7 +892,8 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
       'access-control-allow-headers': 'authorization,x-tenant,x-librechat-generation-protocol',
     };
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-    if (path.endsWith('/images/chart.png')) {
+    if (path === image) {
+      expect(route.request().headers().authorization).toBe('Bearer fixture-token');
       return route.fulfill({
         headers,
         contentType: 'image/svg+xml',
@@ -913,7 +917,7 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
             conversationId: 'media-chat',
             messageId: 'media-reply',
             isCreatedByUser: false,
-            content: [{ type: 'text', text: '![Backend chart](/deployment/images/chart.png)' }],
+            content: [{ type: 'text', text: `![Backend chart](${image})` }],
           },
         ],
       });
@@ -926,5 +930,5 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
   await page.goto('/?theme=panel&crossOrigin');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await page.getByRole('button', { name: 'Media chat' }).click();
-  await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', image);
+  await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', /^blob:/);
 });
