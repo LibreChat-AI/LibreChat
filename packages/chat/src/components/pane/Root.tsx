@@ -11,8 +11,8 @@ import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librecha
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
-import { backendId } from './backend';
 import { FilePreviews } from './FilePreviews';
+import { backendId } from './backend';
 import { Results } from './Results';
 import { locales } from './locales';
 
