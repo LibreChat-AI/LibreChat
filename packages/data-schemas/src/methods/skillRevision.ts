@@ -81,8 +81,22 @@ export interface SkillRevisionMethods {
     suggestionId: string;
   }) => Promise<SkillSuggestionRecord | null>;
   /**
-   * Turns an approved suggestion into the committed record of the version its write produced,
-   * credited to the approver. `false` when the suggestion is gone or the version already has a
+   * Takes a suggestion for one approval: it leaves the queue (`applying`) so a second approval or
+   * a dismissal cannot take it too. `null` when it is gone or another approval holds it.
+   */
+  claimSkillSuggestion: (params: {
+    skillId: string;
+    suggestionId: string;
+  }) => Promise<SkillSuggestionRecord | null>;
+  /** Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. */
+  releaseSkillSuggestion: (params: {
+    skillId: string;
+    suggestionId: string;
+    discard: boolean;
+  }) => Promise<void>;
+  /**
+   * Turns a claimed suggestion into the committed record of the version its write produced,
+   * credited to the approver. `false` when the claim is gone or the version already has a
    * committed row.
    */
   commitSkillSuggestion: (params: {
@@ -265,20 +279,7 @@ export function createSkillRevisionMethods(
     return (rows as unknown as RevisionRow[]).map(toSuggestionSummary);
   }
 
-  async function getSkillSuggestion(params: {
-    skillId: string;
-    suggestionId: string;
-  }): Promise<SkillSuggestionRecord | null> {
-    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
-      return null;
-    }
-    const row = (await model()
-      .findOne({
-        _id: new ObjectId(params.suggestionId),
-        skillId: new ObjectId(params.skillId),
-        status: 'suggested',
-      })
-      .lean()) as RevisionRow | null;
+  function toSuggestionRecord(row: RevisionRow | null): SkillSuggestionRecord | null {
     if (!row?.proposed) return null;
     return {
       ...toSuggestionSummary(row),
@@ -287,6 +288,64 @@ export function createSkillRevisionMethods(
       preImage: row.preImage,
       proposed: row.proposed,
     };
+  }
+
+  async function getSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+  }): Promise<SkillSuggestionRecord | null> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return null;
+    }
+    const row = await model()
+      .findOne({
+        _id: new ObjectId(params.suggestionId),
+        skillId: new ObjectId(params.skillId),
+        status: 'suggested',
+      })
+      .lean();
+    return toSuggestionRecord(row as RevisionRow | null);
+  }
+
+  async function claimSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+  }): Promise<SkillSuggestionRecord | null> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return null;
+    }
+    const row = await model()
+      .findOneAndUpdate(
+        {
+          _id: new ObjectId(params.suggestionId),
+          skillId: new ObjectId(params.skillId),
+          status: 'suggested',
+        },
+        { $set: { status: 'applying' } },
+        { returnDocument: 'after' },
+      )
+      .lean();
+    return toSuggestionRecord(row as RevisionRow | null);
+  }
+
+  async function releaseSkillSuggestion(params: {
+    skillId: string;
+    suggestionId: string;
+    discard: boolean;
+  }): Promise<void> {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+      return;
+    }
+    const filter = {
+      _id: new ObjectId(params.suggestionId),
+      skillId: new ObjectId(params.skillId),
+      status: 'applying' as const,
+    };
+    if (params.discard) {
+      await model().deleteOne(filter);
+      return;
+    }
+    await model().updateOne(filter, { $set: { status: 'suggested' } });
   }
 
   async function commitSkillSuggestion(params: {
@@ -303,7 +362,7 @@ export function createSkillRevisionMethods(
         {
           _id: new ObjectId(params.suggestionId),
           skillId: new ObjectId(params.skillId),
-          status: 'suggested',
+          status: 'applying',
         },
         {
           $set: {
@@ -476,6 +535,8 @@ export function createSkillRevisionMethods(
     createSkillSuggestion,
     listSkillSuggestions,
     getSkillSuggestion,
+    claimSkillSuggestion,
+    releaseSkillSuggestion,
     commitSkillSuggestion,
     deleteSkillSuggestion,
     createPendingSkillRevision,

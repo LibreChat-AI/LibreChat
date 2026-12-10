@@ -29,7 +29,7 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     toVersion: { type: Number },
     status: {
       type: String,
-      enum: ['pending', 'committed', 'suggested'],
+      enum: ['pending', 'committed', 'suggested', 'applying'],
       default: 'pending',
       required: true,
     },

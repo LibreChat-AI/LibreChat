@@ -425,6 +425,19 @@ describe('skill revision endpoints', () => {
     });
   });
 
+  it('applies a suggestion once when two approvals race, keeping its revision', async () => {
+    const skill = await createSkill('raced');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id);
+    const approve = () => request(app).post(`/skills/${id}/suggestions/${suggestionId}/approve`);
+
+    const statuses = (await Promise.all([approve(), approve()])).map((r) => r.status).sort();
+
+    expect(statuses).toEqual([200, 404]);
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([{ fromVersion: 1, toVersion: 2 }]);
+  });
+
   it('discards a suggestion the skill outgrew instead of applying it', async () => {
     const skill = await createSkill('outgrown');
     const id = skill._id.toString();

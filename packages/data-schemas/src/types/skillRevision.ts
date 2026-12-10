@@ -10,7 +10,8 @@ import type { Document, Types } from 'mongoose';
  * `suggested` rows are an edit held for the author: the skill was not written, and `proposed`
  * holds what approving would write.
  */
-export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested';
+/** `applying` is a suggestion one approval has claimed; no other approval or dismissal can take it. */
+export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested' | 'applying';
 
 /** The skill fields a revision preserves: what restoring it writes back. */
 export interface ISkillRevisionPreImage {

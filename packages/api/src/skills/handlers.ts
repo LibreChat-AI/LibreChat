@@ -93,6 +93,8 @@ export interface SkillsHandlersDeps
       | 'deleteSkillRevision'
       | 'listSkillSuggestions'
       | 'getSkillSuggestion'
+      | 'claimSkillSuggestion'
+      | 'releaseSkillSuggestion'
       | 'commitSkillSuggestion'
       | 'deleteSkillSuggestion'
     > {
@@ -461,6 +463,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
     deleteSkillRevision,
     listSkillSuggestions,
     getSkillSuggestion,
+    claimSkillSuggestion,
+    releaseSkillSuggestion,
     commitSkillSuggestion,
     deleteSkillSuggestion,
     trimSkillRevisions,
@@ -974,77 +978,98 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if ((skill.source ?? 'inline') !== 'inline') {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
-      const suggestion = await getSkillSuggestion({ skillId: id, suggestionId });
+      /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
+      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
-      const { proposed, fromVersion } = suggestion;
-      if (
-        blockFilteredSkillContent(req, res, {
+      let settled = false;
+      const release = async (discard: boolean) => {
+        settled = true;
+        await releaseSkillSuggestion({ skillId: id, suggestionId, discard });
+      };
+      let result: UpdateSkillResult;
+      try {
+        const { proposed, fromVersion } = suggestion;
+        const blocked = blockFilteredSkillContent(req, res, {
           name: proposed.name,
           description: proposed.description,
           body: proposed.body,
           frontmatter: serializeFrontmatter(proposed.frontmatter),
-        })
-      ) {
-        return res;
-      }
-      const stale = async () => {
-        await deleteSkillSuggestion({ skillId: id, suggestionId });
-        const response: TSkillSuggestionStaleResponse = {
-          error: 'The skill changed since this suggestion was made',
-          code: SKILL_SUGGESTION_STALE,
-        };
-        return res.status(409).json(response);
-      };
-      if (skill.version !== fromVersion) {
-        return await stale();
-      }
-      const update: UpdateSkillInput = {
-        description: proposed.description,
-        body: proposed.body,
-        ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
-        ...(proposed.alwaysApply !== undefined ? { alwaysApply: proposed.alwaysApply } : {}),
-      };
-      let result: UpdateSkillResult;
-      try {
-        result = await updateSkill({ id, expectedVersion: fromVersion, update });
-      } catch (error) {
-        if (isValidationError(error)) {
-          return res.status(400).json({ error: 'Validation failed', issues: error.issues });
+        });
+        if (blocked) {
+          await release(false);
+          return res;
         }
-        if (isDuplicateKeyError(error)) {
-          const conflict: TSkillNameConflictResponse = {
-            error: 'A skill with this name already exists',
-            code: SKILL_NAME_CONFLICT,
+        const stale = async () => {
+          await release(true);
+          const response: TSkillSuggestionStaleResponse = {
+            error: 'The skill changed since this suggestion was made',
+            code: SKILL_SUGGESTION_STALE,
           };
-          return res.status(409).json(conflict);
+          return res.status(409).json(response);
+        };
+        if (skill.version !== fromVersion) {
+          return await stale();
         }
-        throw error;
-      }
-      if (result.status === 'conflict') {
-        return await stale();
-      }
-      if (result.status === 'updated') {
-        const { revisions } = resolveSkillLearningConfig(
-          req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
-        );
+        const update: UpdateSkillInput = {
+          description: proposed.description,
+          body: proposed.body,
+          ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
+          ...(proposed.alwaysApply !== undefined ? { alwaysApply: proposed.alwaysApply } : {}),
+        };
         try {
-          const committed = await commitSkillSuggestion({
-            skillId: id,
-            suggestionId,
-            toVersion: result.skill.version,
-            userId,
-          });
-          if (!committed) {
-            await deleteSkillSuggestion({ skillId: id, suggestionId });
-          } else {
-            await trimSkillRevisions({ skillId: id, keep: revisions.maxPerSkill });
-          }
+          result = await updateSkill({ id, expectedVersion: fromVersion, update });
         } catch (error) {
-          logger.warn(
-            '[POST /skills/:id/suggestions/:suggestionId/approve] Failed to record the edit',
-            getSafeErrorMetadata(error),
+          if (isValidationError(error)) {
+            await release(false);
+            return res.status(400).json({ error: 'Validation failed', issues: error.issues });
+          }
+          if (isDuplicateKeyError(error)) {
+            await release(false);
+            const conflict: TSkillNameConflictResponse = {
+              error: 'A skill with this name already exists',
+              code: SKILL_NAME_CONFLICT,
+            };
+            return res.status(409).json(conflict);
+          }
+          throw error;
+        }
+        if (result.status === 'conflict') {
+          return await stale();
+        }
+        if (result.status === 'not_found') {
+          await release(true);
+        }
+        if (result.status === 'updated') {
+          const { revisions } = resolveSkillLearningConfig(
+            req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
+          );
+          settled = true;
+          try {
+            const committed = await commitSkillSuggestion({
+              skillId: id,
+              suggestionId,
+              toVersion: result.skill.version,
+              userId,
+            });
+            if (!committed) {
+              await releaseSkillSuggestion({ skillId: id, suggestionId, discard: true });
+            } else {
+              await trimSkillRevisions({ skillId: id, keep: revisions.maxPerSkill });
+            }
+          } catch (error) {
+            logger.warn(
+              '[POST /skills/:id/suggestions/:suggestionId/approve] Failed to record the edit',
+              getSafeErrorMetadata(error),
+            );
+          }
+        }
+      } finally {
+        /** An unexpected failure before the write leaves the suggestion in the queue. */
+        if (!settled) {
+          await releaseSkillSuggestion({ skillId: id, suggestionId, discard: false }).catch(
+            () => undefined,
           );
         }
       }
