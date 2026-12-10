@@ -90,3 +90,36 @@ test('the edge fades of a panel cover only its padding at rest, and it never scr
   await page.mouse.wheel(200, 0);
   await expect.poll(() => scroller.evaluate((node) => node.scrollLeft)).toBe(0);
 });
+
+test('a workspace list starts at the page bar and its first card begins just below the top fade @scenario:workspace-list-starts-at-the-bar', async ({
+  page,
+}) => {
+  await longBookmarks(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('sidebarPresentation', JSON.stringify('workspace'));
+  });
+  await page.goto('/workspace/bookmarks', { timeout: 15_000 });
+  const first = page.getByText('note_0', { exact: true });
+  await expect(first).toBeVisible({ timeout: 10_000 });
+
+  const geometry = await first.evaluate((node) => {
+    const scroller = node.closest('.overflow-y-auto') as HTMLElement;
+    const fade = [...scroller.parentElement!.children].find(
+      (child) => child !== scroller && child.getAttribute('aria-hidden') === 'true',
+    );
+    // The listitem is display: contents; measure its card.
+    const card = node.closest('[role="listitem"]')?.firstElementChild;
+    return {
+      bar: document.querySelector('[data-workspace-bar]')!.getBoundingClientRect().bottom,
+      scroller: scroller.getBoundingClientRect().top,
+      fade: fade!.getBoundingClientRect().bottom,
+      card: card!.getBoundingClientRect().top,
+    };
+  });
+
+  /** The page column adds no room above a list, so its inset is the only space under the bar. */
+  expect(geometry.scroller - geometry.bar).toBeLessThanOrEqual(1);
+  /** At rest the first card starts below the top fade, by the few pixels the inset keeps beyond it. */
+  expect(geometry.card - geometry.fade).toBeGreaterThanOrEqual(0);
+  expect(geometry.card - geometry.fade).toBeLessThanOrEqual(8);
+});

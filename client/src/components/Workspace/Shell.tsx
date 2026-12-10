@@ -6,6 +6,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import WorkspaceToggle from './Toggle';
 import { useLocalize } from '~/hooks';
 import WorkspaceHost from './Host';
+import { cn } from '~/utils';
 import './workspace.css';
 
 /** The chrome every full-page section shares: the bar with the section's search and
@@ -15,6 +16,7 @@ export default function WorkspaceShell({
   section,
   title,
   bar = true,
+  inset = false,
   children,
 }: {
   section?: string;
@@ -22,6 +24,9 @@ export default function WorkspaceShell({
   title: string | null;
   /** `false` for a section with nothing for the bar. */
   bar?: boolean;
+  /** `true` for a page that does not open with a list, such as one project: it sits below the
+   *  bar by itself, where a list gets that room from its own inset. */
+  inset?: boolean;
   children: ReactNode;
 }) {
   const mobile = useDrawerViewport();
@@ -68,9 +73,14 @@ export default function WorkspaceShell({
                   </div>
                 </header>
               )}
+              {/* A list starts at the bar: its scroller's inset leaves room for the top fade, so the
+                column adds nothing above it. */}
               <div
                 data-workspace-column=""
-                className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col px-4 pt-5 pb-4 md:px-6 2xl:max-w-7xl"
+                className={cn(
+                  'mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col px-4 pb-4 md:px-6 2xl:max-w-7xl',
+                  inset && 'pt-5',
+                )}
               >
                 <Suspense
                   fallback={
