@@ -1,6 +1,6 @@
 const cookies = require('cookie');
 const jwksRsa = require('jwks-rsa');
-const { logger, getTenantId, runAsSystem } = require('@librechat/data-schemas');
+const { logger, getTenantId } = require('@librechat/data-schemas');
 const { CacheKeys, ErrorTypes, SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
 const {
@@ -15,7 +15,8 @@ const {
   buildAuthUserDocCacheKey,
   getAuthUserDocCacheMode,
   getCurrentCachedAuthUserDoc,
-  isAuthUserAdmissible,
+  isAuthUserDeletionFenced,
+  withAuthUserDeletionFence,
   getValidOpenIdReuseUserId,
   invalidateCachedAuthUserDoc,
   setCachedAuthUserDoc,
@@ -25,8 +26,10 @@ const {
   getOpenIDBearerAudiences,
   math,
 } = require('@librechat/api');
-const { updateUser, findUser, isAgentTriggerPrincipalActive } = require('~/models');
+const { updateUser, findUser } = require('~/models');
 const getLogStores = require('~/cache/getLogStores');
+
+const findUserWithDeletionFence = withAuthUserDeletionFence(findUser);
 
 function decodeJwtExpiry(token) {
   try {
@@ -167,7 +170,7 @@ const openIdJwtLogin = (openIdConfig) => {
           ? { result: { user: cachedUser, error: null, migration: false } }
           : await timeAuthUserLookup(() =>
               findOpenIDUser({
-                findUser,
+                findUser: findUserWithDeletionFence,
                 ...getOpenIdEmailEvidence(payload, 'openIdJwtLogin'),
                 openidId: payload?.sub,
                 openidIssuer,
@@ -192,11 +195,7 @@ const openIdJwtLogin = (openIdConfig) => {
             (message) => logger.warn(message),
             async () => {
               user.id = user._id.toString();
-              const admissible = await isAuthUserAdmissible(user.id, {
-                fenceChecked: Boolean(servedCachedUser),
-                isPrincipalActive: (id) => runAsSystem(() => isAgentTriggerPrincipalActive(id)),
-              });
-              if (!admissible) {
+              if (isAuthUserDeletionFenced(user)) {
                 done(null, false, {
                   message: 'Account deletion is in progress',
                   code: 'ACCOUNT_DELETION_IN_PROGRESS',
