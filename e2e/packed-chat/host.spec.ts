@@ -776,6 +776,9 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
       .filter({ visible: true })
       .first(),
   ).toBeVisible();
+  const live = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download live CSV' }).click();
+  expect((await live).suggestedFilename()).toBe('live.csv');
   const finish = await page.request.post('/deployment/api/fixture/finish', {
     headers: {
       Authorization: 'Bearer fixture-token',

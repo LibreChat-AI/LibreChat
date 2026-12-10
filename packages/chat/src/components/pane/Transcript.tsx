@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { Button, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import type { TAttachment, TMessage } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatState } from '../../core/chat';
+import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
@@ -102,6 +103,9 @@ function Recovery({
   }, [agentId]);
   const accepted = useRef(false);
   const [chat, setChat] = useState<Chat>();
+  const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
+    () => new Map(),
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
@@ -170,7 +174,18 @@ function Recovery({
         messages = next;
       },
     };
-    const applier = createEventApplier();
+    const applier = createEventApplier({
+      onAttachment({ data, submission }) {
+        if (disposed) return;
+        const id = data.messageId ?? submission.initialResponse.messageId;
+        if (!id) return;
+        setAttachments((current) => {
+          const next = new Map(current);
+          next.set(id, mergeAttachments(current.get(id), [data]));
+          return next;
+        });
+      },
+    });
     let refreshedWithoutStream = false;
     let mayBeUnsaved = false;
     let receivedTerminal = false;
@@ -290,6 +305,7 @@ function Recovery({
   return chat ? (
     <Live
       chat={chat}
+      attachments={attachments}
       refreshing={refreshing}
       failed={failed}
       retry={retry}
@@ -306,6 +322,7 @@ function Recovery({
 
 function Live({
   chat,
+  attachments,
   refreshing,
   failed,
   retry,
@@ -315,6 +332,7 @@ function Live({
   children,
 }: {
   chat: Chat;
+  attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: boolean;
   failed: boolean;
   retry: () => void;
@@ -335,7 +353,16 @@ function Live({
     chat.connection !== 'idle' ||
     chat.status === 'submitted' ||
     chat.pendingAction != null;
-  const content = children({ messages: chat.messages, recovering, send, stop });
+  const messages =
+    attachments.size === 0
+      ? chat.messages
+      : chat.messages.map((message) => {
+          const live = attachments.get(message.messageId);
+          return live
+            ? { ...message, attachments: mergeAttachments(message.attachments, live) }
+            : message;
+        });
+  const content = children({ messages, recovering, send, stop });
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}

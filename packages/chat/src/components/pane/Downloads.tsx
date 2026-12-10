@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalize } from '@librechat/client';
+import { codeOutputDownload } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { MessagePartsFileLinkProps } from '../../react/host';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { FilesHost } from '../../react/files';
 import { getDownloadFilename, isHttpDownloadTarget, triggerDownload } from '../../core/download';
+import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
 import { FilesHostProvider, useFilesHost } from '../../react/files';
+import { useMediaBase } from '../../react/parts/media';
 
 export function Downloads({
   backend,
@@ -14,6 +18,7 @@ export function Downloads({
   children: ReactNode;
 }): ReactNode {
   const parent = useFilesHost();
+  const parts = useMessagePartsHost();
   const localize = useLocalize();
   const [failed, setFailed] = useState(false);
   const lifetime = useRef<AbortController>();
@@ -55,14 +60,41 @@ export function Downloads({
     }),
     [backend, parent],
   );
+  const renderers = useMemo(
+    () => ({
+      ...parts,
+      renderFileLink: (props: MessagePartsFileLinkProps) =>
+        parts.renderFileLink?.(props) ?? <FileLink {...props} />,
+    }),
+    [parts],
+  );
   return (
     <FilesHostProvider host={host}>
-      {children}
+      <MessagePartsHostProvider host={renderers}>{children}</MessagePartsHostProvider>
       {failed && (
         <p role="alert" className="text-text-primary">
           {localize('com_ui_download_error')}
         </p>
       )}
     </FilesHostProvider>
+  );
+}
+
+function FileLink({
+  href,
+  filename,
+  file_id,
+  user,
+  source,
+  children,
+}: MessagePartsFileLinkProps): ReactNode {
+  const { useAttachmentDownload } = useFilesHost();
+  const download = useAttachmentDownload({ href, filename, fileId: file_id, user, source });
+  const base = useMediaBase();
+  const target = isHttpDownloadTarget(href) ? href : codeOutputDownload(href, base);
+  return (
+    <a href={target ?? '#'} onClick={download} rel="noopener noreferrer">
+      {children}
+    </a>
   );
 }

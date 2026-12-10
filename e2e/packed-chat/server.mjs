@@ -213,6 +213,30 @@ async function handle(req, res, next) {
         usage: null,
       },
     });
+    if (holdTool) {
+      send(res, {
+        event: 'attachment',
+        data: {
+          type: 'file',
+          filename: 'live.csv',
+          filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}?execution_profile=stateful`,
+          toolCallId: tool.id,
+          messageId: runId,
+          conversationId: parityId,
+        },
+      });
+      send(res, {
+        event: 'on_message_delta',
+        data: {
+          id: 'text-step',
+          delta: {
+            content: [
+              { type: 'text', text: '\n\n[Download live CSV](sandbox:/mnt/data/live.csv)' },
+            ],
+          },
+        },
+      });
+    }
     if (!holdTool) {
       send(res, {
         event: 'on_run_step_completed',
