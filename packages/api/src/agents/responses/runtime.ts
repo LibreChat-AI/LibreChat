@@ -44,6 +44,7 @@ import { storedToolContinuationReference } from './continuation';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
+import { resolveSkillLearningRun } from '~/skills/learning';
 import { resolveResponseContinuation } from './persistence';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
@@ -109,6 +110,7 @@ export interface ResponseExecutionRuntime {
       | 'sessionStartSource'
       | 'toolApprovalStorage'
       | 'toolApprovalAllows'
+      | 'skillLearning'
     >
   >;
   seedAggregator: (aggregator: ResponseAggregator | null) => void;
@@ -171,6 +173,8 @@ export function createResponseExecutionRuntime(
     addConvoToolApprovalAllows?: Parameters<
       typeof recordToolApprovalAllows
     >[0]['addConvoToolApprovalAllows'];
+    /** Skill learning lookups, loaded only when an interactive run builds the gate. */
+    skillLearningDeps?: Parameters<typeof resolveSkillLearningRun>[0]['deps'];
   },
 ): ResponseExecutionRuntime {
   const admission = getBackgroundResponseWorkerAdmission(req);
@@ -548,7 +552,18 @@ export function createResponseExecutionRuntime(
               ),
             }
           : {};
-      if (!admission?.resume) return { hitlCapable, ...policy() };
+      /** An interactive run can pause on a skill review; any other run leaves the handler to
+       *  refuse writes to skills that need one. */
+      const skillLearning =
+        hitlCapable && agents && continuation.skillLearningDeps
+          ? resolveSkillLearningRun({
+              req: request,
+              agents,
+              deps: continuation.skillLearningDeps,
+              conversationId: admission?.record.conversationId,
+            })
+          : undefined;
+      if (!admission?.resume) return { hitlCapable, skillLearning, ...policy() };
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
       );
@@ -643,6 +658,7 @@ export function createResponseExecutionRuntime(
       }
       return {
         hitlCapable,
+        skillLearning,
         ...policy(),
         sessionStartSource: 'resume',
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),

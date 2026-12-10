@@ -71,6 +71,7 @@ import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { OverflowSignalCallback, ContextPressure } from './overflow';
+import type { LearningAgent, SkillLearningRun } from '~/skills/learning';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -92,6 +93,7 @@ import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
+import type { ServerRequest } from '~/types';
 import type * as t from '~/types';
 import {
   assertAttachedCodeEnvironmentApprovalSupported,
@@ -156,6 +158,11 @@ import {
   protectCalculatorHandler,
 } from '~/protection/calculator';
 import {
+  isHITLEnabled,
+  resolveToolApprovalPolicy,
+  exemptAskUserQuestionFromApproval,
+} from '~/agents/hitl/policy';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -164,7 +171,6 @@ import {
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
-import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
@@ -195,6 +201,7 @@ import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
+import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -2199,6 +2206,21 @@ export function agentRequestsAskUserQuestion(agent: {
 }
 
 /**
+ * Whether an event actor's run may stop for a person: endpoint tool approval, an agent that can
+ * ask the user a question, or a skill learning review.
+ */
+export function canEventActorPause(
+  req: ServerRequest | undefined,
+  agents: ReadonlyArray<Parameters<typeof agentRequestsAskUserQuestion>[0] & LearningAgent>,
+): boolean {
+  return (
+    isHITLEnabled(req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval) ||
+    agents.some(agentRequestsAskUserQuestion) ||
+    canSkillLearningPause(req, agents)
+  );
+}
+
+/**
  * Whether the admin tool filter (`includedTools` allowlist, else `filteredTools`
  * exclude list — same precedence as `loadAndFormatTools`) disables
  * `ask_user_question`. Enforced at RUN BUILD, not just in the tools-dialog listing:
@@ -2693,6 +2715,7 @@ export async function createRun({
   approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
+  skillLearning,
   toolApprovalStorage,
   reviewedToolApprovals,
   grantExecution,
@@ -2880,6 +2903,8 @@ export async function createRun({
    * Reuse them here so a context-aware factory is evaluated exactly once for the run.
    */
   resolvedToolApprovalHooks?: readonly ResolvedToolApprovalHook[];
+  /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
+  skillLearning?: SkillLearningRun;
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
@@ -3680,6 +3705,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
+    skillLearning: skillLearning?.layer,
     asks: builderApproval.asks,
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
@@ -3740,6 +3766,8 @@ export async function createRun({
           appConfig,
         })),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
+      /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
+      ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
   );

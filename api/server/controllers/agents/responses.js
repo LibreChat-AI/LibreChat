@@ -437,6 +437,8 @@ const executeResponse = async (envelope, { req, res }) => {
     pluginHookSource: getPluginHookSource(),
     toolApprovalStorage: db,
     addConvoToolApprovalAllows: db.addConvoToolApprovalAllows,
+    skillLearningDeps: () =>
+      require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
   });
   const responseId = responseRuntime.responseId;
   const executionContext = createRemoteExecutionContext({
