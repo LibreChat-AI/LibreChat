@@ -3848,6 +3848,50 @@ describe('createToolExecuteHandler', () => {
       ]);
     });
 
+    it('ends a review skill prime with the learning footer, but not one a subagent loads', async () => {
+      const author = new Types.ObjectId();
+      const skill = {
+        _id: new Types.ObjectId(),
+        name: 'notes',
+        description: 'Use for notes',
+        body: '# Notes\n',
+        version: 1,
+        fileCount: 0,
+        author,
+        source: 'inline' as const,
+        learning: 'review' as const,
+      };
+      const learningReq = {
+        user: { id: author.toString(), _id: author, role: 'USER' },
+        body: {},
+        config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+      } as unknown as ServerRequest;
+      const handler = makeAuthoringHandler(
+        { getSkillByName: jest.fn(async () => skill) },
+        { req: learningReq, activeSkillNames: new Set(['notes']) },
+      );
+      const prime = (executionContext?: unknown) =>
+        new Promise<ToolExecuteResult[]>((resolve, reject) => {
+          handler.handle('on_tool_execute', {
+            toolCalls: [
+              { id: 'call_skill', name: Constants.SKILL_TOOL, args: { skillName: 'notes' } },
+            ],
+            executionContext,
+            resolve,
+            reject,
+          } as unknown as ToolExecuteBatchRequest);
+        }).then(([result]) => JSON.stringify(result.injectedMessages));
+
+      expect(await prime()).toContain('`edit_file` to `skills/notes/SKILL.md`');
+      const child = {
+        rootRunId: 'run',
+        hookSessionId: 'hook',
+        depth: 1,
+        ancestry: [{ subagentRunId: 'child' }],
+      };
+      expect(await prime(child)).not.toContain('can be improved');
+    });
+
     it('retries dependent cleanup when create_file cannot grant ownership', async () => {
       const createSkill = jest.fn(async () => ({
         skill: { _id: SKILL_ID, name: 'permission-failure', body: '# Test', version: 1 },

@@ -2024,6 +2024,7 @@ const initializeClientWithProvider = async ({
           skillNames,
           signal,
           accessibleSkillIds,
+          skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,
           executionProfiles: codeExecutionProfiles,
           ...getSkillToolDeps(),
         })

@@ -490,6 +490,7 @@
   "com_ui_review_create_file_generic": "Create file",
   "com_ui_review_edit_file": "Edit {{0}}",
   "com_ui_review_edit_file_generic": "Edit file",
+  "com_ui_review_improve_skill": "Improve skill {{0}}",
   "com_ui_proposed_command": "Proposed command",
   "com_ui_proposed_contents": "Proposed contents",
   "com_ui_proposed_replacements": "Proposed replacements",

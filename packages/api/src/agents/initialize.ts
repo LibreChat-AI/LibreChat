@@ -175,6 +175,7 @@ import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
+import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
@@ -3208,6 +3209,13 @@ export async function initializeAgent(
     skillCodeFileLocation === 'sandbox' || primes == null
       ? primes
       : primes.map((prime) => ({ ...prime, codeFileLocation: skillCodeFileLocation }));
+  /** Only the primary agent's primes reach the model, so only those can carry the learning footer. */
+  const guided = (prime: ResolvedSkillPrime): boolean =>
+    shouldGuideSkill({ req: params.req, skill: prime, authoring: skillAuthoringAvailable });
+  const guidePrimes = <T extends ResolvedSkillPrime>(primes: T[] | undefined): T[] | undefined =>
+    isInitialAgent && primes?.some(guided)
+      ? primes.map((prime) => (guided(prime) ? { ...prime, guidance: true } : prime))
+      : primes;
 
   const initializedAgent: InitializedAgent = {
     ...agent,
@@ -3246,8 +3254,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    manualSkillPrimes: tagPrimeLocation(manualSkillPrimes),
-    alwaysApplySkillPrimes: tagPrimeLocation(alwaysApplySkillPrimes),
+    manualSkillPrimes: guidePrimes(tagPrimeLocation(manualSkillPrimes)),
+    alwaysApplySkillPrimes: guidePrimes(tagPrimeLocation(alwaysApplySkillPrimes)),
     attachments: compatibilityAttachments,
     requestAttachments,
     currentRequestAttachments,
