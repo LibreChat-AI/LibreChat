@@ -1,4 +1,5 @@
 import { Constants } from 'librechat-data-provider';
+import type { AgentMCPGrant } from '@librechat/data-schemas';
 
 /** The collaborators that decide which tools a user may attach to an agent. */
 export interface AgentToolFilterDeps {
@@ -10,6 +11,7 @@ export interface AgentToolFilterDeps {
     availableTools: Record<string, unknown>;
     configServers?: Record<string, unknown>;
     resolvedServerNames: Set<string>;
+    resolvedServerGrants?: Map<string, AgentMCPGrant>;
   }) => Promise<string[]>;
 }
 
@@ -22,11 +24,18 @@ export async function filterAttachableTools(
   tools: string[],
   deps: AgentToolFilterDeps,
   resolvedServerNames: Set<string> = new Set(),
+  resolvedServerGrants?: Map<string, AgentMCPGrant>,
 ): Promise<string[]> {
   const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const [availableTools, configServers] = await Promise.all([
     deps.getCachedTools().then((cached) => cached ?? {}),
     hasMCPTools ? deps.resolveConfigServers() : Promise.resolve(undefined),
   ]);
-  return deps.filterAuthorizedTools({ tools, availableTools, configServers, resolvedServerNames });
+  return deps.filterAuthorizedTools({
+    tools,
+    availableTools,
+    configServers,
+    resolvedServerNames,
+    resolvedServerGrants,
+  });
 }

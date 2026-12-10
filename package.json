@@ -154,6 +154,8 @@
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",
     "migrate:agent-favorite-counts": "node config/migrate-agent-favorite-counts.js",
     "migrate:agent-favorite-counts:dry-run": "node config/migrate-agent-favorite-counts.js --dry-run",
+    "migrate:agent-mcp-grants": "node config/migrate-agent-mcp-grants.js",
+    "migrate:agent-mcp-grants:dry-run": "node config/migrate-agent-mcp-grants.js --dry-run",
     "flush-cache": "node config/flush-cache.js",
     "migrate:agent-permissions:dry-run": "node config/migrate-agent-permissions.js --dry-run",
     "migrate:agent-permissions": "node config/migrate-agent-permissions.js",

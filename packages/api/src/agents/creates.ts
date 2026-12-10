@@ -21,7 +21,7 @@ import type {
   AgentToolResources,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AppConfig, IRole, IUser, AgentMCPGrant } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -155,6 +155,7 @@ export type CreatedAgent = Omit<
     _id: string;
     tenantId?: string;
     mcpServerNames?: string[];
+    mcpServerGrants?: AgentMCPGrant[];
     versions?: object[];
     createdAt?: Date;
     updatedAt?: Date;
@@ -399,7 +400,13 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   /** Resolved during authorization, so persistence indexes the real server rather
    *  than a suffix guess. */
   const resolvedServerNames = new Set<string>();
-  const authorizedTools = await filterAttachableTools(tools, deps, resolvedServerNames);
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
+  const authorizedTools = await filterAttachableTools(
+    tools,
+    deps,
+    resolvedServerNames,
+    resolvedServerGrants,
+  );
   const persisted: Record<string, unknown> = {
     ...agentRecord,
     author: user.id,
@@ -407,6 +414,7 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   };
   if (hasMCPTools) {
     persisted.mcpServerNames = Array.from(resolvedServerNames);
+    persisted.mcpServerGrants = Array.from(resolvedServerGrants.values());
   }
 
   const agent = await deps.createAgent(persisted);

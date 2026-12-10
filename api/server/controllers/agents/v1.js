@@ -51,6 +51,8 @@ const {
   instructionsContentForScan,
   authorizeAgentRestore,
   applySdkAgentBindingWrite,
+  recordAgentMCPGrant,
+  retainAgentMCPGrants,
   getSdkAgentWriteErrorStatus,
 } = require('@librechat/api');
 const {
@@ -461,6 +463,7 @@ const filterAuthorizedTools = async ({
   existingTools,
   configServers,
   resolvedServerNames,
+  resolvedServerGrants,
   admitMCPTool,
 }) => {
   const filteredTools = [];
@@ -569,6 +572,7 @@ const filterAuthorizedTools = async ({
     }
 
     resolvedServerNames?.add(serverName);
+    recordAgentMCPGrant(resolvedServerGrants, serverName, mcpServerConfigs[serverName]);
     filteredTools.push(tool);
   }
 
@@ -582,6 +586,7 @@ const filterAuthorizedTools = async ({
   pendingAdmissions.forEach(({ position, tool, serverName }, i) => {
     if (admissionResults[i]) {
       resolvedServerNames?.add(serverName);
+      recordAgentMCPGrant(resolvedServerGrants, serverName, mcpServerConfigs[serverName]);
       return;
     }
     logger.warn(
@@ -1015,6 +1020,7 @@ const duplicateAgentHandler = async (req, res) => {
       /** The duplicate carries the source agent's `mcpServerNames`; replace it with what
        *  this user is actually authorized for, or the copy would grant the source's servers. */
       const resolvedServerNames = new Set();
+      const resolvedServerGrants = new Map();
       newAgentData.tools = await filterAuthorizedTools({
         tools: newAgentData.tools,
         userId,
@@ -1025,6 +1031,7 @@ const duplicateAgentHandler = async (req, res) => {
         existingTools: newAgentData.tools,
         configServers,
         resolvedServerNames,
+        resolvedServerGrants,
       });
       /** When the registry is unavailable, `filterAuthorizedTools` grandfathers the
        *  source's tools without resolving them, so carry forward the source names those
@@ -1043,6 +1050,11 @@ const duplicateAgentHandler = async (req, res) => {
         }
       }
       newAgentData.mcpServerNames = Array.from(resolvedServerNames);
+      newAgentData.mcpServerGrants = retainAgentMCPGrants(
+        resolvedServerNames,
+        resolvedServerGrants,
+        agent.mcpServerGrants ?? [],
+      );
     }
 
     if (newAgentData.tool_resources) {
