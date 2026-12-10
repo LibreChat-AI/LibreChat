@@ -5,7 +5,7 @@
 //     -> packages/api/src/agents/tools.ts (SKILL_EDIT_FILE_DESCRIPTION and its siblings)
 //   edit_file success text ("Updated skills/<name>/SKILL.md (<n> chars)." plus diff) and the
 //     frontmatter name check -> packages/api/src/agents/handlers.ts (skill edit handler)
-import { applyTextEdits } from './matching.mjs';
+import { applyTextEdits, limits, normalizeEditArgs } from './production.mjs';
 
 export const PREFIX = 'skills/';
 // USD per million tokens. UPDATE when prices change: in, out, cache read, cache write.
@@ -202,34 +202,17 @@ function diff(path, a, b) {
   return out.join('\n');
 }
 
-/** Edit on the in-memory SKILL.md (exact, then whitespace-tolerant matching like production), with production-style result and errors. */
+/** Edit on the in-memory SKILL.md through production's argument parsing and matcher, with production-style result and errors. */
 export function edit(state, input) {
   const path = `${PREFIX}${state.name}/SKILL.md`;
   if (input.path !== path) return { err: `File not found: "${input.path}"` };
-  /** Models sometimes send the batch, or its entries, as JSON strings; production parses both. */
-  const parse = (v) => {
-    if (typeof v !== 'string') return v;
-    try {
-      return JSON.parse(v);
-    } catch {
-      return v;
-    }
-  };
-  let list = parse(input.edits) ?? [];
-  if (!Array.isArray(list)) return { err: 'edits must be an array.' };
-  list = list.map(parse);
-  if (!list.length && input.old_text != null) {
-    list = [{ old_text: input.old_text, new_text: input.new_text, replace_all: input.replace_all }];
-  }
-  if (!list.length) return { err: 'edit_file requires old_text/new_text or edits[].' };
-  /** A missing new_text is a malformed call, not a deletion. */
-  if (list.some((e) => typeof e?.old_text !== 'string' || typeof e?.new_text !== 'string')) {
-    return { err: 'Each edit needs a string old_text and a string new_text.' };
-  }
+  /** Production's own argument parsing: stringified batches, string booleans, missing fields. */
+  const list = normalizeEditArgs(input);
+  if (typeof list === 'string') return { err: list };
   let cur;
   let strategies;
   try {
-    ({ content: cur, strategies } = applyTextEdits(state.text, list));
+    ({ content: cur, strategies } = applyTextEdits(state.text, list, limits));
   } catch (error) {
     return { err: error.message };
   }
