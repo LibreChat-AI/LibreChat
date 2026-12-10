@@ -100,6 +100,10 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
   authorizeEphemeralRun: ephemeralRunAccess.authorize,
+  getSessionRunBudget: () =>
+    require('~/server/services/Config/app')
+      .getAppConfig({ baseOnly: true, failClosed: true })
+      .then((config) => config.endpoints?.agents?.sessionRunBudget),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),

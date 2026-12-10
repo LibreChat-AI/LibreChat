@@ -95,6 +95,10 @@ function parseBody(value: string): unknown {
   }
 }
 
+export function acceptsSessionCeiling(pinned?: number, current?: number): boolean {
+  return current == null || (pinned != null && pinned <= current);
+}
+
 export function sessionRunBudgetPolicy(
   req:
     | {
@@ -110,6 +114,7 @@ export function sessionRunBudgetPolicy(
   const pinned = trusted && raw !== undefined ? delivery.safeParse(raw) : undefined;
   if (pinned?.success === false) throw unavailable();
   const required = pinned?.success === true;
+  if (required && !acceptsSessionCeiling(pinned.data.ceiling, units)) throw unavailable();
   if (
     trusted &&
     !required &&

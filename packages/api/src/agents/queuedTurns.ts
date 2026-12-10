@@ -33,6 +33,7 @@ import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { acceptsSessionCeiling } from './sessions/budget';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
@@ -103,6 +104,7 @@ export interface AgentQueuedTurnResolverDeps {
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
   authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   now?: () => number;
   claimBy?: string;
 }
@@ -166,6 +168,7 @@ export interface AgentQueuedTurnLifecycleDeps {
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
   retireDelivery?: (
@@ -604,6 +607,7 @@ function createAgentQueuedTurnResolver({
   getGenerationJob,
   completeSteerHandoff,
   authorizeEphemeralRun,
+  getSessionRunBudget,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
@@ -688,7 +692,10 @@ function createAgentQueuedTurnResolver({
       return { status: 'settled' };
     }
     let messages: IMessage[];
+    const checkCeiling = claim.sessionTarget != null && claim.admissionStartedAt == null;
+    let ceiling: number | undefined;
     try {
+      if (checkCeiling) ceiling = await getSessionRunBudget?.();
       messages = await methods.getMessages(
         { user: userId, conversationId: envelope.target.conversationId },
         MESSAGE_SELECT,
@@ -719,6 +726,16 @@ function createAgentQueuedTurnResolver({
           deferWithoutAttempt: true,
         },
       );
+    }
+    if (checkCeiling && !acceptsSessionCeiling(claim.sessionTarget?.ceiling, ceiling)) {
+      await deadClaim(
+        methods,
+        envelope,
+        claim,
+        'SESSION_RUN_BUDGET_UNAVAILABLE',
+        'The approved session spend ceiling no longer meets the current policy.',
+      );
+      return { status: 'settled' };
     }
     const parentMessage = latestAssistantDescendant(messages, claim.parentMessageId);
     if (
@@ -1370,6 +1387,7 @@ export function createAgentQueuedTurnLifecycle({
   getGenerationJob,
   completeSteerHandoff,
   authorizeEphemeralRun,
+  getSessionRunBudget,
   getGenerationAdmissionEvidence,
   enqueue,
   retireDelivery,
@@ -1392,6 +1410,7 @@ export function createAgentQueuedTurnLifecycle({
       getGenerationJob,
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
+      ...(getSessionRunBudget != null && { getSessionRunBudget }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),
     }),

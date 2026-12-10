@@ -117,6 +117,10 @@ it('pins trusted deliveries across generation attempts and ignores browser budge
   const first = sessionRunBudgetPolicy(req, ceiling, owner);
   expect(first).toMatchObject({ ceiling, required: true });
   expect(sessionRunBudgetPolicy(req, undefined, { ...owner, createdAt: 2 })).toEqual(first);
+  expect(sessionRunBudgetPolicy(req, ceiling + 1, { ...owner, createdAt: 2 })).toEqual(first);
+  expect(() => sessionRunBudgetPolicy(req, ceiling - 1, owner)).toThrow(
+    'Spend protection is unavailable',
+  );
   expect(sessionRunBudgetPolicy({ body }, undefined, owner)).toBeUndefined();
   expect(
     isSessionSpendProtected({ sessionBudgetExecutionId: 'old', providerExecutionId: 'new' }),
