@@ -78,6 +78,7 @@ export function monitorProviderLease({
   lost,
   unreachable,
   signal,
+  completed,
 }: {
   ttlMs: number;
   startedAt: number;
@@ -86,6 +87,7 @@ export function monitorProviderLease({
   /** Called once per outage, when a renewal first fails after a success. */
   unreachable?: (error: unknown) => void;
   signal: AbortSignal;
+  completed?: () => boolean;
 }): WorkspaceDispatchLease & { stop: () => void; beginDrain: () => (marked: boolean) => void } {
   const interval = Math.max(1, Math.floor(ttlMs / 3));
   let stopped = false;
@@ -95,14 +97,15 @@ export function monitorProviderLease({
   // A stalled heartbeat never extends the proof, even when its timer is late.
   let confirmedUntil = startedAt + ttlMs;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
-  const ownsLease = () => !signal.aborted && performance.now() < confirmedUntil;
-  const canDispatch = () => !stopped && ownsLease();
+  const ownsLease = () =>
+    (!signal.aborted || completed?.() === true) && performance.now() < confirmedUntil;
+  const canDispatch = () => !stopped && !signal.aborted && ownsLease();
   const stop = () => {
     stopped = true;
     clearTimeout(heartbeat);
   };
   const beginDrain = () => {
-    if (!canDispatch()) {
+    if (stopped || !ownsLease()) {
       stop();
       return () => undefined;
     }
@@ -145,7 +148,8 @@ export function monitorProviderLease({
     stop,
     beginDrain,
     canDispatch,
-    canDispatchDetached: () => (drain == null ? canDispatch() : drain.confirmed || ownsLease()),
+    canDispatchDetached: () =>
+      drain == null ? !stopped && ownsLease() : drain.confirmed || ownsLease(),
   };
 }
 

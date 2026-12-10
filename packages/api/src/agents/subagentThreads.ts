@@ -298,6 +298,7 @@ interface TaskThreadLease {
   shared?: {
     token: string;
     lost: boolean;
+    released?: true;
     /** Epoch ms this lease is durable until, advanced only by a confirmed renewal. */
     expiresAt: number;
     heartbeat?: ReturnType<typeof setInterval>;
@@ -1997,6 +1998,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   this.activeThreads.get(lockKey) === lease &&
                   lease.shared != null &&
                   !lease.shared.lost &&
+                  !lease.shared.released &&
                   Date.now() < lease.shared.expiresAt &&
                   parent?.canDispatchDetached() !== false,
                 () =>
@@ -3436,7 +3438,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
       return;
     }
     const heartbeat = () => {
-      if (shared.lost || shared.heartbeatInFlight != null) {
+      if (shared.lost || shared.released || shared.heartbeatInFlight != null) {
         return;
       }
       const renewal = (async () => {
@@ -3446,13 +3448,16 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
         } catch (error) {
           logger.warn('[subagentThreads] Failed to verify the child-thread owner', error);
         }
+        if (shared.released) return;
         if (!ownerActive) {
           const task = this.get(scopeId, lease.taskId);
           if (task?.status === 'running') {
             super.control(scopeId, lease.taskId, { action: 'cancel' });
           }
         }
-        if (!(await this.renewSharedLeaseFence(scope, threadId, lease))) {
+        const renewed = await this.renewSharedLeaseFence(scope, threadId, lease);
+        if (shared.released) return;
+        if (!renewed) {
           const task = this.get(scopeId, lease.taskId);
           if (task?.status === 'running') {
             super.control(scopeId, lease.taskId, { action: 'cancel' });
@@ -3544,7 +3549,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     if (shared == null) {
       return;
     }
-    shared.lost = true;
+    shared.released = true;
     if (shared.heartbeat != null) {
       clearInterval(shared.heartbeat);
     }

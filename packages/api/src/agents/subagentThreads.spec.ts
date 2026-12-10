@@ -311,7 +311,18 @@ describe('SubagentThreadTaskStore', () => {
       const userId = randomUUID();
       const parentConversationId = randomUUID();
       await saveParent(userId, parentConversationId);
-      const store = new SubagentThreadTaskStore(methods);
+      const checking = Promise.withResolvers<void>();
+      const owner = Promise.withResolvers<boolean>();
+      const stopped = Promise.withResolvers<void>();
+      const interval = jest.spyOn(global, 'setInterval');
+      const clear = global.clearInterval;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      jest.spyOn(global, 'clearInterval').mockImplementation((timer) => {
+        clear(timer);
+        if (heartbeat != null && timer === heartbeat) stopped.resolve();
+      });
+      const isOwnerActive = jest.fn(async () => true);
+      const store = new SubagentThreadTaskStore(methods, { isOwnerActive, leaseHeartbeatMs: 5000 });
       const { scopeId } = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
       const parent = new AbortController();
       let ownsParent = true;
@@ -393,7 +404,21 @@ describe('SubagentThreadTaskStore', () => {
               await store.controlTask(scopeId, task.taskId, { action: 'cancel' }, randomUUID());
               expect(runtime.signal.aborted).toBe(true);
             } else if (event === 'release') {
+              const index = interval.mock.calls.findIndex(([, delay]) => delay === 5000);
+              expect(index).toBeGreaterThanOrEqual(0);
+              heartbeat = interval.mock.results[index]?.value;
+              isOwnerActive.mockImplementationOnce(() => {
+                checking.resolve();
+                return owner.promise;
+              });
+              interval.mock.calls[index][0]();
+              await checking.promise;
               finish.resolve();
+              await stopped.promise;
+              await expect(submit()).rejects.toMatchObject({
+                reason: 'generation_lease_unavailable',
+              });
+              owner.resolve(true);
               await released.promise;
               expect(runtime.signal.aborted).toBe(false);
             } else {
@@ -408,8 +433,12 @@ describe('SubagentThreadTaskStore', () => {
           finish.resolve();
           await released.promise;
           await waitForSettled(store, scopeId, started);
+          if (event === 'release') {
+            expect(store.get(scopeId, task.taskId)?.status).toBe('completed');
+          }
         });
       } finally {
+        owner.resolve(true);
         finish.resolve();
         lease.stop();
       }

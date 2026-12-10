@@ -1040,6 +1040,7 @@ class GenerationJobManagerClass {
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
   /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
   private finalizingRuntimes = new WeakSet<RuntimeJobState>();
+  private readonly completedProviderSignals = new WeakSet<AbortSignal>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -5060,6 +5061,11 @@ class GenerationJobManagerClass {
           recordGenerationStreamAttachment(this.storeLabel, 'never_attached');
         }
         this.releaseAbortSubscription(runtime);
+        const { signal } = runtime.abortController;
+        if (status === 'complete' && !signal.aborted) {
+          // Successful cleanup aborts the runtime before its provider records the drain.
+          this.completedProviderSignals.add(signal);
+        }
         runtime.abortController.abort();
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));
@@ -9453,6 +9459,7 @@ class GenerationJobManagerClass {
             ...lease,
             startedAt: sentAt,
             signal: controller.signal,
+            completed: () => this.completedProviderSignals.has(controller.signal),
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
             unreachable: (error) =>
               logger.warn(

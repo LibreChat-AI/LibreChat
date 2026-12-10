@@ -11,9 +11,12 @@ import {
   withGenerationWrites,
   createGenerationFenceStorage,
 } from '@librechat/data-schemas';
+import {
+  getWorkspaceDispatchLease,
+  withDetachedWorkspaceDispatch,
+} from '../internal/providerLease';
 import { startRedis, sleep, waitUntil } from '~/cache/__tests__/outage.helper';
 import { RedisEventTransport } from '../implementations/RedisEventTransport';
-import { getWorkspaceDispatchLease } from '../internal/providerLease';
 import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
 import { executeWorkspaceTool } from '~/code/workspace';
@@ -490,7 +493,7 @@ test('a Redis outage longer than the lease keeps a live owner running when no su
   });
 });
 
-test('a confirmed provider drain ends direct dispatch but allows an admitted child to continue', async () => {
+test('a child can dispatch after successful terminal cleanup and provider drain', async () => {
   const stream = randomUUID();
   const { manager } = await replica();
   await withGenerationWrites(async () => {
@@ -501,9 +504,42 @@ test('a confirmed provider drain ends direct dispatch but allows an admitted chi
     ).toBe(true);
     const dispatch = getWorkspaceDispatchLease();
     expect(dispatch?.canDispatch()).toBe(true);
+    expect(
+      await manager.completeJob(stream, undefined, job.createdAt, {
+        expectedProviderExecutionId: provider,
+      }),
+    ).toBe(true);
+    expect(job.abortController.signal.aborted).toBe(true);
+    expect(dispatch?.canDispatch()).toBe(false);
     expect(await manager.markProviderExecutionDrained(stream, job.createdAt, provider)).toBe(true);
     expect(dispatch?.canDispatch()).toBe(false);
-    expect(dispatch?.canDispatchDetached()).toBe(true);
+    await expect(
+      withDetachedWorkspaceDispatch(
+        () => dispatch?.canDispatchDetached() === true,
+        () =>
+          executeWorkspaceTool({
+            baseURL: 'https://code.example.test',
+            authHeaders: {},
+            request: {
+              protocolVersion: 1,
+              operation: 'read_file',
+              workspaceId: 'primary',
+              path: 'note.txt',
+            },
+            fetchImpl: async () =>
+              Response.json({
+                protocolVersion: 1,
+                operation: 'read_file',
+                workspaceId: 'primary',
+                path: 'note.txt',
+                content: 'ready',
+                startLine: 1,
+                endLine: 1,
+                truncated: false,
+              }),
+          }),
+      ),
+    ).resolves.toMatchObject({ content: 'ready' });
   });
 });
 
