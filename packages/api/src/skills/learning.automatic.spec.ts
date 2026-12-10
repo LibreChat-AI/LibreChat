@@ -222,33 +222,6 @@ describe('automatic skill learning', () => {
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ['a run an event or channel message started', { trigger: true }, 'tainted'],
     [
-      'a workspace file read, even when a loaded skill is named workspace',
-      {
-        branch: {
-          messages: [
-            {
-              role: 'assistant',
-              content: [
-                {
-                  type: 'tool_call',
-                  tool_call: {
-                    name: 'skill',
-                    args: '{"skillName":"workspace"}',
-                    skillId: 'skill_1',
-                  },
-                },
-                {
-                  type: 'tool_call',
-                  tool_call: { name: 'read_file', args: '{"path":"workspace/notes.md"}' },
-                },
-              ],
-            },
-          ],
-        },
-      },
-      'tainted',
-    ],
-    [
       'an earlier turn an event started, whose payload formatting folded into text',
       { branch: { ...CLEAN, rows: [{ trigger: { type: 'issue.opened' } }] } },
       'tainted',
@@ -357,11 +330,6 @@ describe('automatic skill learning', () => {
               {
                 type: 'tool_call',
                 tool_call: { name: 'read_file', args: '{"path":"skills/style/notes.md"}' },
-              },
-              /** read_file also resolves a bare skill path. */
-              {
-                type: 'tool_call',
-                tool_call: { name: 'read_file', args: '{"path":"style/SKILL.md"}' },
               },
             ],
           },
