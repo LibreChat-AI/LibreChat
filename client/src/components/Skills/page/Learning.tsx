@@ -8,6 +8,7 @@ import { useAuthContext, useGetAgentsConfig, useLocalize } from '~/hooks';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import { useUpdateSkillMutation } from '~/data-provider';
 import { skillError } from './errors';
+import Held from './Held';
 
 const LABELS: Record<SkillLearningMode, TranslationKeys> = {
   off: 'com_ui_off',
@@ -15,15 +16,12 @@ const LABELS: Record<SkillLearningMode, TranslationKeys> = {
   automatic: 'com_ui_skill_learning_auto',
 };
 
-/** The modes the server enforces today; `automatic` is offered once its server side ships. */
-const AVAILABLE: ReadonlySet<SkillLearningMode> = new Set(['off', 'review']);
-
 const isMode = (value: string): value is SkillLearningMode =>
   (skillLearningModes as readonly string[]).includes(value);
 
 /** How the agent's edits to this skill are handled. Only the skill's author sees it, and only
  *  while the admin has turned learning on. It saves the moment it changes, so it is not part of
- *  the form, and a mode above the admin's ceiling or not built yet is listed but cannot be chosen. */
+ *  the form, and a mode above the admin's ceiling is listed but cannot be chosen. */
 export default function Learning({ skill, portal }: { skill: TSkill; portal: boolean }) {
   const localize = useLocalize();
   const id = useId();
@@ -49,19 +47,14 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
   }
 
   const mode = skill.learning ?? 'off';
-  const ceiling = skillLearningModes.indexOf(config.maxMode ?? 'automatic');
+  const ceiling = skillLearningModes.indexOf(config.maxMode ?? 'review');
   const options = skillLearningModes.map((value) => {
     const limited = skillLearningModes.indexOf(value) > ceiling;
-    const blocked = limited || !AVAILABLE.has(value);
     const label = localize(LABELS[value]);
     return {
       value,
-      label: blocked
-        ? localize(limited ? 'com_ui_skill_learning_limited' : 'com_ui_skill_learning_soon', {
-            0: label,
-          })
-        : label,
-      disabled: blocked,
+      label: limited ? localize('com_ui_skill_learning_limited', { 0: label }) : label,
+      disabled: limited,
     };
   });
 
@@ -77,24 +70,27 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
   };
 
   return (
-    <RowHead
-      id={id}
-      label={localize('com_ui_skill_learning')}
-      info={localize('com_ui_skill_learning_info')}
-    >
-      <div className="w-44 shrink-0 sm:w-52">
-        <Dropdown
-          value={mode}
-          options={options}
-          onChange={choose}
-          aria-labelledby={id}
-          testId="skill-learning"
-          variant="field"
-          portal={portal}
-          minWidth="16rem"
-          disabled={update.isLoading}
-        />
-      </div>
-    </RowHead>
+    <div>
+      <RowHead
+        id={id}
+        label={localize('com_ui_skill_learning')}
+        info={localize('com_ui_skill_learning_info')}
+      >
+        <div className="w-44 shrink-0 sm:w-52">
+          <Dropdown
+            value={mode}
+            options={options}
+            onChange={choose}
+            aria-labelledby={id}
+            testId="skill-learning"
+            variant="field"
+            portal={portal}
+            minWidth="16rem"
+            disabled={update.isLoading}
+          />
+        </div>
+      </RowHead>
+      {mode === 'automatic' && <Held skillId={skill._id} />}
+    </div>
   );
 }

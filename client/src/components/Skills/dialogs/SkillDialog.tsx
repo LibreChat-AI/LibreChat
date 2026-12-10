@@ -10,6 +10,7 @@ import SkillState from '~/components/Skills/display/SkillState';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
 import Settings from '~/components/Skills/page/Settings';
+import Learned from '~/components/Skills/page/Learned';
 import Details from '~/components/Skills/page/Details';
 import History from '~/components/Skills/page/History';
 import Fields from '~/components/Skills/page/Fields';
@@ -214,6 +215,7 @@ function SkillDialogForm({
                 resourceDbId={skill._id}
                 resourceName={skill.name}
                 resourceType={ResourceType.SKILL}
+                notice={<Learned skill={skill} />}
                 buttonClassName="h-theme-button"
               />
             )}

@@ -111,14 +111,11 @@ describe('Learning', () => {
     await flushDropdownEffects();
   });
 
-  it.each([
-    ['is not built yet', 'automatic', 'com_ui_skill_learning_soon'],
-    ['is above the ceiling the admin set', 'review', 'com_ui_skill_learning_limited'],
-  ])('lists Apply automatically but cannot be chosen when it %s', async (_why, max, hint) => {
-    mockLearning = { enabled: true, maxMode: max };
+  it('lists Apply automatically but cannot be chosen when it is above the ceiling the admin set', async () => {
+    mockLearning = { enabled: true, maxMode: 'review' };
     mount();
     await clickDropdown(screen.getByTestId('skill-learning'));
-    const option = screen.getByRole('option', { name: new RegExp(hint) });
+    const option = screen.getByRole('option', { name: /com_ui_skill_learning_limited/ });
     expect(option).toHaveAttribute('aria-disabled', 'true');
     await clickDropdown(option);
     expect(mockUpdateSkill).not.toHaveBeenCalled();
