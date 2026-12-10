@@ -271,6 +271,19 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(list.map((row) => row.id)).toEqual([ids[2], ids[1], ids[0]]);
     });
 
+    it('keeps the cap when suggestions race for the last slot', async () => {
+      const skillId = newSkillId();
+      await suggest(skillId, { maxPerSkill: 3 });
+      await suggest(skillId, { maxPerSkill: 3 });
+
+      const raced = await Promise.all(
+        Array.from({ length: 4 }, () => store(skillId, { maxPerSkill: 3 })),
+      );
+
+      expect(raced.filter((result) => 'id' in result)).toHaveLength(1);
+      expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(3);
+    });
+
     it('counts an abandoned claim toward the cap and keeps a live one', async () => {
       const skillId = newSkillId();
       const [a, b, c] = [await suggest(skillId), await suggest(skillId), await suggest(skillId)];

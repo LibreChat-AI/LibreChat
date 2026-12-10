@@ -295,6 +295,21 @@ export function createSkillRevisionMethods(
       held: input.held,
       expiresAt: input.expiresAt,
     });
+    /**
+     * Concurrent suggestions can all pass the count above. The open rows are ordered oldest
+     * first, and a row past the cap in that order is the newer one of a race: it removes itself,
+     * so the cap holds and no queued suggestion is ever dropped for a newer one.
+     */
+    const kept = await model()
+      .find({ skillId, ...openSuggestion() })
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(Math.max(1, input.maxPerSkill))
+      .select('_id')
+      .lean();
+    if (!kept.some((open) => open._id.equals(row._id))) {
+      await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
+      return { full: true };
+    }
     return { id: String(row._id) };
   }
 
