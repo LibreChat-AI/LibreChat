@@ -2982,6 +2982,30 @@ describe('Chat pause lifecycle and its decision markers', () => {
     return stream;
   };
   const answerFails = (h: Harness, error: Error) => h.transport.resume.mockRejectedValueOnce(error);
+  it('keeps the pending approval and its messages unchanged when a batch is refused', async () => {
+    const h = createHarness();
+    h.chat.restorePendingAction(approval, 500);
+    const messages = h.chat.messages;
+    const decisions: Agents.ToolApprovalResolution[] = [
+      { tool_call_id: 'tool-1', decision: 'approve' },
+      { tool_call_id: 'tool-2', decision: 'reject' },
+    ];
+    const unavailable = Object.assign(new Error('Unavailable'), { response: { status: 503 } });
+    answerFails(h, unavailable);
+
+    await expect(h.chat.submitToolApprovals(approval.actionId, decisions)).rejects.toBe(
+      unavailable,
+    );
+    expect(h.chat.pendingAction).toBe(approval);
+    expect(h.chat.messages).toBe(messages);
+
+    await h.chat.submitToolApprovals(approval.actionId, decisions);
+    expect(h.transport.resume).toHaveBeenCalledTimes(2);
+    expect(h.transport.resume).toHaveBeenLastCalledWith(expect.objectContaining({ decisions }));
+    expect(h.chat.pendingAction).toBeUndefined();
+    h.chat.dispose();
+  });
+
   const answerSecond = async (h: Harness) => {
     await h.chat.addToolApprovalResponse({ id: 'tool-2', approved: true }).catch(() => undefined);
     await flush();

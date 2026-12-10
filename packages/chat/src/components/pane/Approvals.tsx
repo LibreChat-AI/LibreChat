@@ -24,31 +24,9 @@ export function Approvals({ chat, children }: { chat: Chat; children: ReactNode 
         return pending ? { conversationId: pending.conversationId ?? chat.conversationId } : null;
       },
       submitToolApproval({ actionId, decisions }, callbacks) {
-        async function submit() {
-          const pending = chat.pendingAction;
-          if (pending?.actionId !== actionId || pending.payload.type !== 'tool_approval') {
-            throw new Error('Tool approval is no longer pending');
-          }
-          const ids = new Set(
-            pending.payload.action_requests.map((request) => request.tool_call_id),
-          );
-          if (
-            decisions.length !== ids.size ||
-            decisions.some(({ tool_call_id }) => !ids.delete(tool_call_id))
-          ) {
-            throw new Error('Tool approval decisions do not match the pending action');
-          }
-          for (const { tool_call_id, decision, ...fields } of decisions) {
-            if (chat.pendingAction?.actionId !== actionId) throw new Error('Tool approval changed');
-            await chat.addToolApprovalResponse({
-              id: tool_call_id,
-              approved: decision === 'approve',
-              decision,
-              ...fields,
-            });
-          }
-        }
-        void submit().then(callbacks.onSuccess, callbacks.onError);
+        void chat
+          .submitToolApprovals(actionId, decisions)
+          .then(callbacks.onSuccess, callbacks.onError);
       },
       submitAskAnswer({ actionId, answer, answers }, callbacks) {
         const pending = chat.pendingAction;

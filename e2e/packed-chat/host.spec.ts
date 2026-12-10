@@ -835,6 +835,15 @@ test('recovers a new panel conversation when its first stream cannot open', asyn
 
 for (const pause of ['ask', 'approval']) {
   test(`resumes the packed panel after ${pause}`, async ({ page }) => {
+    if (pause === 'approval') {
+      await page.route(
+        '**/deployment/api/agents/chat/resume',
+        (route) => route.fulfill({ status: 503 }),
+        {
+          times: 1,
+        },
+      );
+    }
     await page.goto(`/?theme=panel&pause=${pause}`);
     await page.getByRole('button', { name: 'Mount chat' }).click();
     await page.getByRole('button', { name: 'Charger davantage' }).click();
@@ -849,7 +858,15 @@ for (const pause of ['ask', 'approval']) {
       await page.getByRole('button', { name: /Staging/ }).click();
     } else {
       await page.getByRole('button', { name: 'Approuver', exact: true }).click();
-      await page.getByRole('button', { name: 'Soumettre', exact: true }).click();
+      const submit = page.getByRole('button', { name: 'Soumettre', exact: true });
+      await submit.click();
+      await expect(
+        page.getByText(
+          'Une erreur s’est produite lors de l’envoi de votre décision. Veuillez réessayer.',
+        ),
+      ).toBeVisible();
+      await expect(page.getByTestId('composer-send-button')).toBeDisabled();
+      await submit.click();
     }
     await expect(page.getByText('Reloaded final reply')).toBeVisible();
     await field.fill('Follow up');

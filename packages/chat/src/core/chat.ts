@@ -1812,6 +1812,27 @@ export class Chat {
     await this.resume(action, { decisions });
   }
 
+  /** Submits a complete approval batch without resolving its cards before acknowledgement. */
+  async submitToolApprovals(
+    actionId: string,
+    decisions: Agents.ToolApprovalResolution[],
+  ): Promise<void> {
+    const action = this.action;
+    if (action?.actionId !== actionId || action.payload.type !== 'tool_approval') {
+      throw new Error('Tool approval is no longer pending');
+    }
+    this.assertNotResuming(action);
+    const ids = new Set(action.payload.action_requests.map((request) => request.tool_call_id));
+    if (
+      decisions.length !== ids.size ||
+      decisions.some(({ tool_call_id }) => !ids.delete(tool_call_id))
+    ) {
+      throw new Error('Tool approval decisions do not match the pending action');
+    }
+    await this.resume(action, { decisions });
+    await this.setMessages((messages) => markApproval(messages, actionId, decisions) ?? messages);
+  }
+
   /**
    * Answers an `ask_user_question` pause, which resumes the generation. AI SDK: `addToolOutput`.
    * `toolCallId` is the asking tool call, or the pause's action id when the server named no call.
