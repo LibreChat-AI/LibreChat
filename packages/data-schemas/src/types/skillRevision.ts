@@ -1,0 +1,67 @@
+import type { SkillLearningMode, SkillRevisionActor } from 'librechat-data-provider';
+import type { Document, Types } from 'mongoose';
+
+/** `pending` rows are an attempt in flight: listings ignore them and the TTL removes strays. */
+export type SkillRevisionStatus = 'pending' | 'committed';
+
+/** The skill fields a revision preserves: what restoring it writes back. */
+export interface ISkillRevisionPreImage {
+  name: string;
+  description: string;
+  body: string;
+  frontmatter?: Record<string, unknown>;
+  alwaysApply?: boolean;
+}
+
+/**
+ * One recorded edit to a skill. The row keeps the skill as it stood before the edit (`preImage`,
+ * at `fromVersion`); `toVersion` is the version the edit produced and is set when the row commits.
+ */
+export interface ISkillRevision {
+  skillId: Types.ObjectId;
+  /** Names one write attempt; unique per skill. */
+  attemptId: string;
+  fromVersion: number;
+  toVersion?: number;
+  status: SkillRevisionStatus;
+  tenantId?: string;
+  /** The skill's author, kept so the row stays attributable after the skill changes hands. */
+  author: Types.ObjectId;
+  preImage: ISkillRevisionPreImage;
+  actor: SkillRevisionActor;
+  /** Who caused or approved the write. Unset when that account is erased. */
+  userId?: Types.ObjectId;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  /** The skill's learning mode when the write happened. */
+  mode: SkillLearningMode;
+  reason?: string;
+  /** The TTL index removes the row once this passes. */
+  expiresAt: Date;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export interface ISkillRevisionDocument extends ISkillRevision, Document {}
+
+/** A committed revision without its content, as a listing returns it. */
+export interface SkillRevisionSummary {
+  id: string;
+  skillId: string;
+  fromVersion: number;
+  toVersion: number;
+  actor: SkillRevisionActor;
+  mode: SkillLearningMode;
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  reason?: string;
+  createdAt: Date;
+}
+
+/** A committed revision with the content it preserves. */
+export interface SkillRevisionRecord extends SkillRevisionSummary {
+  preImage: ISkillRevisionPreImage;
+}

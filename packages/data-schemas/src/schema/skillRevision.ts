@@ -1,0 +1,62 @@
+import { Schema } from 'mongoose';
+import { skillLearningModes, skillRevisionActors } from 'librechat-data-provider';
+import type { ISkillRevisionDocument } from '~/types/skillRevision';
+
+/** The longest `reason` a row keeps. */
+export const SKILL_REVISION_REASON_MAX_LENGTH = 500;
+
+const preImageSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    description: { type: String, required: true },
+    body: { type: String, default: '' },
+    frontmatter: { type: Schema.Types.Mixed },
+    alwaysApply: { type: Boolean },
+  },
+  { _id: false, minimize: false },
+);
+
+const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRevisionDocument>(
+  {
+    skillId: { type: Schema.Types.ObjectId, ref: 'Skill', required: true },
+    attemptId: { type: String, required: true },
+    fromVersion: { type: Number, required: true, min: 1 },
+    /** Set when the row commits, to the version the write produced. */
+    toVersion: { type: Number },
+    status: { type: String, enum: ['pending', 'committed'], default: 'pending', required: true },
+    tenantId: { type: String },
+    author: { type: Schema.Types.ObjectId, required: true },
+    preImage: { type: preImageSchema, required: true },
+    actor: { type: String, enum: skillRevisionActors, required: true },
+    userId: { type: Schema.Types.ObjectId },
+    conversationId: { type: String },
+    messageId: { type: String },
+    agentId: { type: String },
+    mode: { type: String, enum: skillLearningModes, required: true },
+    reason: { type: String, maxlength: SKILL_REVISION_REASON_MAX_LENGTH },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true, minimize: false },
+);
+
+/** One row per write attempt. */
+skillRevisionSchema.index({ skillId: 1, attemptId: 1 }, { unique: true });
+/**
+ * One write produces each version of a skill, so at most one committed row describes it. Pending
+ * rows are left out: racing writers all start from the same version, and only the one that wins
+ * the compare-and-swap gets a `toVersion`.
+ */
+skillRevisionSchema.index(
+  { skillId: 1, toVersion: -1 },
+  { unique: true, partialFilterExpression: { status: 'committed' } },
+);
+/** Listings and trims read one skill's committed rows. */
+skillRevisionSchema.index({ skillId: 1, status: 1, createdAt: -1 });
+skillRevisionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+/** Erasing a user finds their rows without scanning the collection. */
+skillRevisionSchema.index(
+  { userId: 1 },
+  { partialFilterExpression: { userId: { $exists: true } } },
+);
+
+export default skillRevisionSchema;

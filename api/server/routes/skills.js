@@ -211,6 +211,13 @@ router.get(
   handlers.listFiles,
 );
 
+// Revisions belong to the skill's author: the handlers answer anyone else as for a missing skill,
+// so no access middleware stands in front of them (`canManageSkills` must not grant them).
+router.get('/:id/revisions', handlers.listRevisions);
+router.get('/:id/revisions/:revisionId', handlers.getRevision);
+router.post('/:id/revisions/:revisionId/restore', checkSkillCreate, handlers.restoreRevision);
+router.delete('/:id/revisions/:revisionId', checkSkillCreate, handlers.deleteRevision);
+
 // Legacy upload and revision-checked editing. Older servers have no POST wildcard route.
 router.post(
   ['/:id/files', '/:id/files/*relativePath'],

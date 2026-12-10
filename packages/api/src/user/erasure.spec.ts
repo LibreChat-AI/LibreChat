@@ -201,6 +201,24 @@ describe('eraseUserData', () => {
     const user = userId.toString();
     const { skillId } = await seedUser(userId);
     const other = await seedUser(otherId);
+    const revision = (
+      skill: mongoose.Types.ObjectId,
+      toVersion: number,
+      by: mongoose.Types.ObjectId,
+    ) => ({
+      skillId: skill,
+      attemptId: randomUUID(),
+      author: skill.equals(skillId) ? userId : otherId,
+      userId: by,
+      status: 'committed',
+      fromVersion: toVersion - 1,
+      toVersion,
+    });
+    await model('SkillRevision').insertMany([
+      revision(skillId, 2, userId),
+      revision(other.skillId, 2, userId),
+      revision(other.skillId, 3, otherId),
+    ]);
     for (const owner of [userId, otherId]) {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
       await model('AgentApiKey').insertOne({ userId: owner, keyHash: owner.toString() });
@@ -246,6 +264,10 @@ describe('eraseUserData', () => {
     expect(await count('SharedLink', { user })).toBe(0);
     expect(await count('AclEntry', { principalId: userId })).toBe(0);
     await finishSkillCleanup(skillId);
+    expect(await count('SkillRevision', { skillId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId, userId })).toBe(0);
+    expect(await count('SkillRevision', { skillId: other.skillId })).toBe(2);
+    expect(await count('SkillRevision', { userId: otherId })).toBe(1);
     expect(await count('Transaction', { user: userId })).toBe(0);
     expect(await count('ToolFavorite', { user: userId })).toBe(0);
     expect(await count('ChatProject', { user })).toBe(0);

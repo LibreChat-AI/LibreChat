@@ -44,6 +44,13 @@ export type SkillLearningMode = (typeof skillLearningModes)[number];
 /** `code` on the 403 a caller other than the skill's author gets for sending `learning`. */
 export const SKILL_LEARNING_AUTHOR_ONLY = 'SKILL_LEARNING_AUTHOR_ONLY';
 
+/** `code` on the 409 a revision restore gets when the restored name belongs to another skill. */
+export const SKILL_NAME_CONFLICT = 'SKILL_NAME_CONFLICT';
+
+/** What caused a skill edit that a revision can undo: an agent write or a restore. */
+export const skillRevisionActors = ['agent', 'restore'] as const;
+export type SkillRevisionActor = (typeof skillRevisionActors)[number];
+
 /**
  * Category inferred from a skill file's top-level directory prefix.
  * `script` for `scripts/...`, `reference` for `references/...`, `asset` for `assets/...`,
@@ -348,6 +355,62 @@ export type TUpdateSkillResponse = TSkill;
 export type TSkillConflictResponse = {
   error: 'skill_version_conflict';
   current: TSkill;
+};
+
+/** Response from a 409 on restore when the restored name belongs to another of the author's skills. */
+export type TSkillNameConflictResponse = {
+  error: string;
+  code: typeof SKILL_NAME_CONFLICT;
+};
+
+/**
+ * One recorded edit to a skill, newest first in a listing. Each revision keeps the skill as it
+ * stood before the edit (`fromVersion`), so restoring one writes that content back.
+ */
+export type TSkillRevisionSummary = {
+  _id: string;
+  skillId: string;
+  /** Version of the skill this revision preserves. */
+  fromVersion: number;
+  /** Version the edit produced. */
+  toVersion: number;
+  actor: SkillRevisionActor;
+  /** The skill's learning mode when the edit was made. */
+  mode: SkillLearningMode;
+  /** Who caused or approved the edit. Absent once that account is erased. */
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  /** The agent's stated reason, when it gave one. */
+  reason?: string;
+  createdAt: string;
+};
+
+/** The skill fields a revision preserves. */
+export type TSkillRevisionPreImage = {
+  name: string;
+  description: string;
+  body: string;
+  frontmatter?: SkillFrontmatter;
+  alwaysApply?: boolean;
+};
+
+/** A revision with the content it preserves; the listing leaves this out. */
+export type TSkillRevision = TSkillRevisionSummary & {
+  preImage: TSkillRevisionPreImage;
+};
+
+/** Response from GET `/api/skills/:id/revisions`. */
+export type TSkillRevisionsResponse = {
+  revisions: TSkillRevisionSummary[];
+};
+
+/** Variables for restoring a revision: the version the caller last saw guards the write. */
+export type TRestoreSkillRevisionVariables = {
+  skillId: string;
+  revisionId: string;
+  expectedVersion: number;
 };
 
 /** Query params for GET `/api/skills` (list). */

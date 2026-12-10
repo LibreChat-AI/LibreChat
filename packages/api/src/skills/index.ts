@@ -17,3 +17,4 @@ export * from './deletion';
 export * from './deletionService';
 export * from './recoveryCli';
 export * from './reservation';
+export * from './revisions';

@@ -22,6 +22,7 @@ import type { ISkillUploadIntentDocument } from '~/types/skillDeletion';
 import type { IAgent } from '~/types/agent';
 import { createSkillLifecycleMethods } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createSkillRevisionMethods } from './skillRevision';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
 import { escapeRegExp } from '~/utils/string';
@@ -51,6 +52,7 @@ export type DeleteSkillCleanupStep =
   | 'agent_allowlists'
   | 'skill_files'
   | 'permissions'
+  | 'skill_revisions'
   | 'upload_intents';
 
 export type DeleteSkillResult = {
@@ -1834,6 +1836,12 @@ export function createSkillMethods(
     } catch {
       failedCleanupSteps.push('permissions');
       logger.error(`[finalizeSkillDeletion] Error removing permissions for ${id}`);
+    }
+    try {
+      await createSkillRevisionMethods(mongoose).deleteSkillRevisionsBySkill(id);
+    } catch {
+      failedCleanupSteps.push('skill_revisions');
+      logger.error(`[finalizeSkillDeletion] Error removing revisions for ${id}`);
     }
     if (failedCleanupSteps.length > 0) {
       return {

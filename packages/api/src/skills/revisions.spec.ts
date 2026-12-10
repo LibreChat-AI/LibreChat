@@ -1,0 +1,384 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { SKILL_NAME_CONFLICT } from 'librechat-data-provider';
+import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
+import type { AllMethods, ISkill, IUser, UpdateSkillInput } from '@librechat/data-schemas';
+import type { FiltersConfig } from 'librechat-data-provider';
+import type { SkillRevisionContext } from './revisions';
+import type { SkillsHandlersDeps } from './handlers';
+import type { ServerRequest } from '~/types';
+import { createSkillsHandlers } from './handlers';
+import { withSkillRevision } from './revisions';
+
+const tenantId = 'revisions-test';
+const author = new Types.ObjectId();
+const editor = new Types.ObjectId();
+const revisions = { retentionDays: 30, maxPerSkill: 20 };
+const agentContext: SkillRevisionContext = {
+  actor: 'agent',
+  userId: editor.toString(),
+  mode: 'review',
+  conversationId: 'convo-1',
+  reason: 'The user prefers short answers.',
+};
+
+let server: MongoMemoryServer;
+let db: AllMethods;
+let originalStrict: string | undefined;
+const inTenant = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId }, fn);
+
+beforeAll(async () => {
+  originalStrict = process.env.TENANT_ISOLATION_STRICT;
+  process.env.TENANT_ISOLATION_STRICT = 'true';
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  db = createMethods(mongoose, { removeAllPermissions: async () => undefined });
+  await Promise.all([mongoose.models.Skill.init(), mongoose.models.SkillRevision.init()]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+  if (originalStrict == null) delete process.env.TENANT_ISOLATION_STRICT;
+  else process.env.TENANT_ISOLATION_STRICT = originalStrict;
+});
+
+/** Raw collections: strict tenant isolation refuses model queries made outside a tenant. */
+const collection = (name: string) => mongoose.connection.collection(name);
+
+afterEach(async () => {
+  await Promise.all(
+    ['skills', 'skillrevisions', 'skilldeletions'].map((name) => collection(name).deleteMany({})),
+  );
+});
+
+async function createSkill(name: string) {
+  const { skill } = await inTenant(() =>
+    db.createSkill({
+      name,
+      description: 'A skill used to test revisions.',
+      body: 'Original body',
+      author,
+      authorName: 'Author',
+      tenantId,
+    }),
+  );
+  return skill;
+}
+
+async function loadSkill(id: string) {
+  const skill = await inTenant(async () => db.getSkillById(id));
+  if (skill == null) throw new Error(`Skill ${id} is missing`);
+  return skill;
+}
+
+/** The plain-string view of a skill that `withSkillRevision` takes. */
+function held(skill: ISkill & { _id: Types.ObjectId }) {
+  return {
+    _id: skill._id.toString(),
+    author: skill.author.toString(),
+    tenantId: skill.tenantId,
+    version: skill.version,
+    name: skill.name,
+    description: skill.description,
+    body: skill.body,
+    frontmatter: skill.frontmatter,
+    alwaysApply: skill.alwaysApply,
+  };
+}
+
+/** An agent edit that applied: the skill at the version `write` expects is recorded around it. */
+async function agentEdit(id: string, update: UpdateSkillInput) {
+  const skill = await loadSkill(id);
+  return inTenant(() =>
+    withSkillRevision(db, { skill: held(skill), context: agentContext, revisions }, () =>
+      db.updateSkill({ id, expectedVersion: skill.version, update }),
+    ),
+  );
+}
+
+type Row = {
+  _id: Types.ObjectId;
+  status: string;
+  toVersion?: number;
+  userId?: Types.ObjectId;
+  preImage: { body: string };
+};
+const rows = (filter: Record<string, unknown> = {}) =>
+  collection('skillrevisions').find(filter).toArray() as unknown as Promise<Row[]>;
+
+describe('withSkillRevision', () => {
+  it('records the pre-image of an applied write under the version the write produced', async () => {
+    const skill = await createSkill('recorded');
+
+    const result = await agentEdit(skill._id.toString(), { body: 'Edited body' });
+
+    expect(result.status).toBe('updated');
+    expect(await rows()).toMatchObject([
+      {
+        status: 'committed',
+        fromVersion: 1,
+        toVersion: 2,
+        actor: 'agent',
+        mode: 'review',
+        conversationId: 'convo-1',
+        reason: 'The user prefers short answers.',
+        preImage: { name: 'recorded', body: 'Original body' },
+      },
+    ]);
+  });
+
+  it('removes the pending row when the write conflicts or throws', async () => {
+    const skill = await createSkill('conflicted');
+    const id = skill._id.toString();
+    const params = { skill: held(skill), context: agentContext, revisions };
+
+    const conflict = await inTenant(() =>
+      withSkillRevision(db, params, () =>
+        db.updateSkill({ id, expectedVersion: 7, update: { body: 'Never lands' } }),
+      ),
+    );
+    const failure = inTenant(() =>
+      withSkillRevision(db, params, async () => {
+        throw new Error('storage failed');
+      }),
+    );
+
+    expect(conflict.status).toBe('conflict');
+    await expect(failure).rejects.toThrow('storage failed');
+    expect(await rows()).toEqual([]);
+  });
+
+  it('attributes one committed row to the writer that wins the compare-and-swap', async () => {
+    const skill = await createSkill('contended');
+    const id = skill._id.toString();
+    const write = (userId: string, body: string) =>
+      inTenant(() =>
+        withSkillRevision(
+          db,
+          { skill: held(skill), context: { ...agentContext, userId }, revisions },
+          () => db.updateSkill({ id, expectedVersion: 1, update: { body } }),
+        ),
+      );
+    const writers = [editor.toString(), author.toString()];
+
+    const results = await Promise.all(writers.map((userId) => write(userId, `Body by ${userId}`)));
+
+    const winner = writers[results.findIndex((result) => result.status === 'updated')];
+    expect(results.map((result) => result.status).sort()).toEqual(['conflict', 'updated']);
+    const stored = await rows();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ status: 'committed', toVersion: 2 });
+    expect(stored[0].userId?.toString()).toBe(winner);
+  });
+
+  it('keeps the newest revisions of a skill and drops the rest', async () => {
+    const skill = await createSkill('trimmed');
+    const id = skill._id.toString();
+    const trim = { retentionDays: 30, maxPerSkill: 2 };
+
+    for (const body of ['One', 'Two', 'Three']) {
+      const current = await loadSkill(id);
+      await inTenant(() =>
+        withSkillRevision(
+          db,
+          { skill: held(current), context: agentContext, revisions: trim },
+          () => db.updateSkill({ id, expectedVersion: current.version, update: { body } }),
+        ),
+      );
+    }
+
+    const kept = await rows({ status: 'committed' });
+    expect(kept.map((row) => row.toVersion).sort()).toEqual([3, 4]);
+    expect(kept.map((row) => row.preImage.body).sort()).toEqual(['One', 'Two']);
+  });
+
+  it('does not run a write it could not record, and does not fail a write it could not commit', async () => {
+    const skill = await createSkill('unrecorded');
+    const id = skill._id.toString();
+    const params = { skill: held(skill), context: agentContext, revisions };
+    const write = jest.fn(() =>
+      db.updateSkill({ id, expectedVersion: 1, update: { body: 'New' } }),
+    );
+
+    await expect(
+      withSkillRevision(
+        { ...db, createPendingSkillRevision: jest.fn().mockRejectedValue(new Error('db down')) },
+        params,
+        write,
+      ),
+    ).rejects.toThrow('db down');
+    expect(write).not.toHaveBeenCalled();
+
+    const result = await inTenant(() =>
+      withSkillRevision(
+        {
+          ...db,
+          commitSkillRevision: jest.fn().mockRejectedValue(new Error('db down')),
+          trimSkillRevisions: jest.fn().mockRejectedValue(new Error('db down')),
+        },
+        params,
+        write,
+      ),
+    );
+    expect(result.status).toBe('updated');
+    expect((await loadSkill(id)).body).toBe('New');
+  });
+});
+
+describe('skill revision endpoints', () => {
+  let app: express.Express;
+  let caller: Types.ObjectId;
+  let filters: FiltersConfig | undefined;
+
+  beforeAll(() => {
+    const handlers = createSkillsHandlers({
+      ...db,
+      hasPublicPermission: async () => false,
+      isValidObjectIdString: (id: unknown) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id),
+    } as unknown as SkillsHandlersDeps);
+    app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.user = { id: caller.toString(), _id: caller, role: 'USER', tenantId } as IUser;
+      (req as ServerRequest).config = {
+        filters,
+        endpoints: { agents: { skills: { learning: { revisions } } } },
+      } as ServerRequest['config'];
+      tenantStorage.run({ tenantId }, next);
+    });
+    const route =
+      (handler: (req: ServerRequest, res: express.Response) => Promise<unknown>) =>
+      async (req: express.Request, res: express.Response) => {
+        await handler(req as unknown as ServerRequest, res);
+      };
+    app.get('/skills/:id/revisions', route(handlers.listRevisions));
+    app.get('/skills/:id/revisions/:revisionId', route(handlers.getRevision));
+    app.post('/skills/:id/revisions/:revisionId/restore', route(handlers.restoreRevision));
+    app.delete('/skills/:id/revisions/:revisionId', route(handlers.deleteRevision));
+  });
+
+  beforeEach(() => {
+    caller = author;
+    filters = undefined;
+  });
+
+  /** A skill an agent has edited once: version 3, with one revision holding version 2. */
+  async function editedSkill(name: string) {
+    const skill = await createSkill(name);
+    const id = skill._id.toString();
+    await inTenant(() =>
+      db.updateSkill({ id, expectedVersion: 1, update: { learning: 'review' } }),
+    );
+    await agentEdit(id, { body: 'Edited by the agent' });
+    const [revision] = await rows();
+    return { id, revisionId: revision._id.toString() };
+  }
+
+  it('restores the pre-image, keeps the learning mode, and records the restore as a revision', async () => {
+    const { id, revisionId } = await editedSkill('restorable');
+
+    const restored = await request(app)
+      .post(`/skills/${id}/revisions/${revisionId}/restore`)
+      .send({ expectedVersion: 3 })
+      .expect(200);
+
+    expect(restored.body).toMatchObject({ body: 'Original body', version: 4, learning: 'review' });
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([
+      { actor: 'restore', fromVersion: 3, toVersion: 4, userId: author.toString() },
+      { actor: 'agent', fromVersion: 2, toVersion: 3, userId: editor.toString() },
+    ]);
+    const undone = await request(app)
+      .get(`/skills/${id}/revisions/${list.body.revisions[0]._id}`)
+      .expect(200);
+    expect(undone.body.preImage.body).toBe('Edited by the agent');
+  });
+
+  it('answers a stale version with the current skill and records nothing', async () => {
+    const { id, revisionId } = await editedSkill('stale');
+
+    const response = await request(app)
+      .post(`/skills/${id}/revisions/${revisionId}/restore`)
+      .send({ expectedVersion: 2 })
+      .expect(409);
+
+    expect(response.body).toMatchObject({
+      error: 'skill_version_conflict',
+      current: { version: 3, body: 'Edited by the agent' },
+    });
+    expect(await rows()).toHaveLength(1);
+    await request(app).post(`/skills/${id}/revisions/${revisionId}/restore`).send({}).expect(400);
+  });
+
+  it('refuses a restore that would take the name of another skill, with a stable code', async () => {
+    const renamed = await createSkill('alpha');
+    const id = renamed._id.toString();
+    await agentEdit(id, { name: 'beta' });
+    await createSkill('alpha');
+    const [revision] = await rows();
+    const revisionId = revision._id.toString();
+
+    const response = await request(app)
+      .post(`/skills/${id}/revisions/${revisionId}/restore`)
+      .send({ expectedVersion: 2 })
+      .expect(409);
+
+    expect(response.body).toMatchObject({ code: SKILL_NAME_CONFLICT });
+    expect((await loadSkill(id)).name).toBe('beta');
+    expect(await rows({ status: 'pending' })).toEqual([]);
+  });
+
+  it('refuses to restore content the filters now block, without writing', async () => {
+    const { id, revisionId } = await editedSkill('filtered');
+    filters = {
+      skills: {
+        pii: {
+          fields: ['instructions'],
+          starterPatterns: [],
+          customPatterns: [{ id: 'original', label: 'original text', regex: 'Original body' }],
+        },
+      },
+    };
+
+    await request(app)
+      .post(`/skills/${id}/revisions/${revisionId}/restore`)
+      .send({ expectedVersion: 3 })
+      .expect(400);
+
+    expect((await loadSkill(id)).body).toBe('Edited by the agent');
+  });
+
+  it('answers anyone but the author as it answers for a missing skill', async () => {
+    const { id, revisionId } = await editedSkill('private');
+    caller = editor;
+
+    for (const response of [
+      await request(app).get(`/skills/${id}/revisions`),
+      await request(app).get(`/skills/${id}/revisions/${revisionId}`),
+      await request(app)
+        .post(`/skills/${id}/revisions/${revisionId}/restore`)
+        .send({ expectedVersion: 3 }),
+      await request(app).delete(`/skills/${id}/revisions/${revisionId}`),
+    ]) {
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'Skill not found' });
+    }
+
+    expect(await rows()).toHaveLength(1);
+    expect((await loadSkill(id)).version).toBe(3);
+  });
+
+  it('deletes a revision for the author, once', async () => {
+    const { id, revisionId } = await editedSkill('purged');
+
+    await request(app).delete(`/skills/${id}/revisions/${revisionId}`).expect(204);
+    await request(app).delete(`/skills/${id}/revisions/${revisionId}`).expect(404);
+
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body).toEqual({ revisions: [] });
+  });
+});
