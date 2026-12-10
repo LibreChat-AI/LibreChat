@@ -166,7 +166,9 @@ function Recovery({
       onEvent(event) {
         if (event.type === 'final') {
           receivedTerminal = true;
-          mayBeUnsaved = event.data.earlyAbort === true;
+          mayBeUnsaved =
+            event.data.earlyAbort === true ||
+            (event.data.reconcile === true && event.data.reconcileReason !== 'generation_replaced');
         } else if (event.type === 'error' && event.status == null) {
           receivedTerminal = true;
           mayBeUnsaved = true;
