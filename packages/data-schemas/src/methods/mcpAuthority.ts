@@ -1345,16 +1345,19 @@ export function createMCPAuthorityMethods(
       'Selected MCP OAuth grants',
     );
 
-    const userSlots = principalClauses(slots);
+    const userSlots = principalClauses([...slots, { principalType: PrincipalType.PUBLIC }]);
     const matchesSlot = (
       entry: AclProjection,
       candidates: ReturnType<typeof principalClauses>,
     ): boolean =>
-      candidates.some(
-        (slot) =>
-          slot.principalType === entry.principalType &&
-          (slot.principalId == null || String(slot.principalId) === String(entry.principalId)),
-      );
+      candidates.some((slot) => {
+        if (slot.principalType !== entry.principalType) return false;
+        if (slot.principalId == null) return true;
+        if (typeof slot.principalId === 'object' && '$in' in slot.principalId) {
+          return slot.principalId.$in.some((id) => String(id) === String(entry.principalId));
+        }
+        return String(slot.principalId) === String(entry.principalId);
+      });
     const serverIds = servers.map((server) => server._id);
     const agentIds = agents.map((agent) => agent._id);
     let aclEntries: AclProjection[] = [];
