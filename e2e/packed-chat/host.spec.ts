@@ -734,12 +734,24 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
     expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
     return route.fulfill({ contentType: 'text/csv', body: 'name\nfixture\n' });
   });
+  await page.route('**/deployment/api/files/code/download/**', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    expect(new URL(route.request().url()).searchParams.get('execution_profile')).toBe('stateful');
+    return route.fulfill({ contentType: 'text/csv', body: 'name\nfixture\n' });
+  });
+  await page.route('**/deployment/images/chart.png', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>',
+    }),
+  );
   await page.goto('/?theme=panel');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
   await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
+  await expect(page.locator('img[src$="/deployment/images/chart.png"]')).toBeVisible();
   await expect(page.getByRole('button', { name: /notes\.txt/ })).toBeVisible();
   await page
     .getByRole('combobox', { name: 'Sélectionner un agent' })
@@ -769,6 +781,9 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: /result\.csv/ }).click();
   expect((await download).suggestedFilename()).toBe('result.csv');
+  const fallback = page.waitForEvent('download');
+  await page.getByRole('button', { name: /fallback\.csv/ }).click();
+  expect((await fallback).suggestedFilename()).toBe('fallback.csv');
 });
 
 test('recovers a new panel conversation when its first stream cannot open', async ({ page }) => {

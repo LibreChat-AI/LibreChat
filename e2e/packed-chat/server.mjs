@@ -17,7 +17,15 @@ const initial = {
   parentMessageId: '00000000-0000-0000-0000-000000000000',
   isCreatedByUser: false,
   content: [{ type: 'text', text: 'Stored reply' }],
-  files: [{ file_id: 'fixture-document', filename: 'notes.txt', type: 'text/plain' }],
+  files: [
+    { file_id: 'fixture-document', filename: 'notes.txt', type: 'text/plain' },
+    {
+      file_id: 'fixture-image',
+      filename: 'chart.png',
+      type: 'image/png',
+      filepath: '/images/chart.png',
+    },
+  ],
 };
 let parityRows = [initial];
 let finishParity;
@@ -222,6 +230,14 @@ async function handle(req, res, next) {
           { type: 'text', text: 'Reloaded final reply' },
         ],
         attachments: [
+          {
+            type: 'file',
+            filename: 'fallback.csv',
+            filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}?execution_profile=stateful`,
+            toolCallId: 'fixture-card',
+            messageId: 'parity-reply',
+            conversationId: parityId,
+          },
           {
             type: 'file',
             file_id: 'fixture-csv',
