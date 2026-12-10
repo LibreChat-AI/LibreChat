@@ -522,7 +522,7 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
       return false;
     }
     return idle;
-  });
+  }, 'schedule');
 
   async function sweep(): Promise<void> {
     await pass();
@@ -542,7 +542,7 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
     scan: pass,
     onError: withDetachedTelemetry((error: unknown) => {
       logger.error('[schedules] erasure sweep failed:', error);
-    }),
+    }, 'schedule'),
   });
   void loop.start();
 

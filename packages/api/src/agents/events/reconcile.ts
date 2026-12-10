@@ -32,7 +32,7 @@ export function createSubscriptionReconciler(
   let running: Promise<unknown> | undefined;
   let stopped = false;
 
-  const pass = withDetachedTelemetry(() => runAsSystem(() => host.reconcile()));
+  const pass = withDetachedTelemetry(() => runAsSystem(() => host.reconcile()), 'subscription');
 
   const next = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) return;
@@ -50,11 +50,11 @@ export function createSubscriptionReconciler(
             running = undefined;
             void next();
           });
-      }),
+      }, 'subscription'),
       wait,
     );
     timer.unref?.();
-  });
+  }, 'subscription');
 
   return {
     pass,
