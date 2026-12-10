@@ -31,6 +31,8 @@ function usePendingToolApproval(conversationId: string) {
     : null;
 }
 
+const MAX_PROGRESS_DOTS = 10;
+
 export type PendingToolApprovalPanelProps = {
   conversationId: string;
   /** The composer toggle that reopens the panel; collapsing returns focus to it. */
@@ -116,6 +118,9 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   const status = getStatus(pendingAction.actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
   const batch = reviews.length > 1;
+  /** One dot per call while they fit beside the count; a longer batch is said by the count alone,
+   *  so the footer never pushes Continue out of the panel. */
+  const dots = batch && reviews.length <= MAX_PROGRESS_DOTS;
 
   return (
     <div
@@ -213,7 +218,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
         )}
         <div className="flex shrink-0 items-center justify-between gap-3 ps-3.25">
           <div className="flex min-w-0 items-center gap-2">
-            {batch && (
+            {dots && (
               <span className="flex shrink-0 items-center gap-1" aria-hidden="true">
                 {reviews.map(({ request }) => (
                   <span
