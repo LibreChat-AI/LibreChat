@@ -26,7 +26,7 @@ describe('Held', () => {
   it('lists the reason of each held edit, with a fallback for a code it does not know', () => {
     mount([revision('1', 'tainted'), revision('2'), revision('3', 'newer_code')]);
     expect(screen.getByText('com_ui_skill_held_tainted')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_skill_held_other')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_skill_held_fallback')).toBeInTheDocument();
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
   });
 

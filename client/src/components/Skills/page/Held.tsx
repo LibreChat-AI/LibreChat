@@ -35,7 +35,7 @@ export default function Held({ skillId }: { skillId: string }) {
       <ul className="text-text-secondary list-disc ps-5 text-xs">
         {held.map((revision) => (
           <li key={revision._id}>
-            {localize((revision.held && REASONS[revision.held]) || 'com_ui_skill_held_other')}
+            {localize((revision.held && REASONS[revision.held]) || 'com_ui_skill_held_fallback')}
           </li>
         ))}
       </ul>
