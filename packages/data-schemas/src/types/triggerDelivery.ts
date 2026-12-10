@@ -28,6 +28,7 @@ export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 = 'agent_queued_turn
 /** v4 workers run a model-only chat's turn from its frozen ephemeral run. */
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 = 'agent_queued_turn_v4';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1 = 'session_message_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 = 'session_start_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 = 'responses_background_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 = 'subscription_manual_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 = 'fixed_schedule_v1';

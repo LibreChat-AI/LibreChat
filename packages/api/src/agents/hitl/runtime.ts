@@ -7,8 +7,8 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from './hooks';
 import type { MCPToolAlias } from '~/tools/classification';
+import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { isHITLEnabled, mapToolApprovalPolicy } from './policy';
-import { SEND_MESSAGE } from '../sessions/contract';
 import { buildToolApprovalHooks } from './hooks';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
@@ -111,7 +111,10 @@ export function buildHITLRunWiring(
   if (sessionReview) {
     registry.register('PreToolUse', {
       hooks: [
-        (input, signal) => (input.toolName === SEND_MESSAGE ? sessionReview(input, signal) : {}),
+        (input, signal) =>
+          input.toolName === SEND_MESSAGE || input.toolName === START_SESSION
+            ? sessionReview(input, signal)
+            : {},
       ],
     });
   }

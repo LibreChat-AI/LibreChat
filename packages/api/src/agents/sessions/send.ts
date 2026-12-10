@@ -119,18 +119,21 @@ function sameTarget(current: Intent | undefined, intent: Intent): boolean {
   return current != null && JSON.stringify(current) === JSON.stringify(intent);
 }
 
-function policyAllows(
+export function sessionWritePolicyAllows(
   config: ServerRequest['config'],
+  name: string = SEND_MESSAGE,
 ): config is NonNullable<ServerRequest['config']> {
   return (
     config != null &&
-    config.endpoints?.agents?.sessionSend !== false &&
+    (name === SEND_MESSAGE
+      ? config.endpoints?.agents?.sessionSend
+      : config.endpoints?.agents?.sessionStart) !== false &&
     (config.endpoints?.agents?.capabilities ?? defaultAgentCapabilities).includes(
       AgentCapabilities.tools,
     ) &&
     (config.includedTools?.length
-      ? config.includedTools.includes(SEND_MESSAGE)
-      : !config.filteredTools?.includes(SEND_MESSAGE)) &&
+      ? config.includedTools.includes(name)
+      : !config.filteredTools?.includes(name)) &&
     config.endpoints?.agents?.toolApproval?.enabled !== false &&
     config.config?.outputProtection == null &&
     config.messageFilter?.pii == null &&
@@ -155,6 +158,7 @@ export function createSessionSend(
   if (
     !source.selected ||
     source.triggered ||
+    req.resolvedConversation?.sessionStarted === true ||
     createdAt == null ||
     !user?.id ||
     !tenantId ||
@@ -164,7 +168,7 @@ export function createSessionSend(
     req._isAgentTrigger ||
     req._isScheduledFire ||
     isTemporaryTurn(req) ||
-    !policyAllows(config) ||
+    !sessionWritePolicyAllows(config) ||
     deps.moderationEnabled
   )
     return;
@@ -199,7 +203,7 @@ export function createSessionSend(
       idOnTheSource: current.idOnTheSource ?? null,
     };
     if (
-      !policyAllows(
+      !sessionWritePolicyAllows(
         await deps.getConfig({
           id,
           tenantId,

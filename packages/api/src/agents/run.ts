@@ -2688,6 +2688,7 @@ export async function createRun({
   watch,
   sessionReads,
   sessionSend,
+  sessionStart,
   sessionSendApproval,
   steering,
   activityLabel,
@@ -2821,6 +2822,7 @@ export async function createRun({
   watch?: { agentId: string; tools: GenericTool[] };
   sessionReads?: SessionTools;
   sessionSend?: SessionSend;
+  sessionStart?: SessionSend;
   sessionSendApproval?: Parameters<SessionSend['forRun']>[0];
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
@@ -3095,7 +3097,7 @@ export async function createRun({
     return pressure;
   };
   const root = agents[0];
-  const send =
+  const sessionTools =
     hitlCapable &&
     approvalCard &&
     !summarizeOnly &&
@@ -3104,13 +3106,19 @@ export async function createRun({
     grantExecution == null &&
     !eventActorCheckpointing &&
     registration == null &&
-    sessionSend?.agentId === root.id &&
-    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false &&
-    !root.toolRegistry?.has(SEND_MESSAGE) &&
-    !root.toolDefinitions?.some(({ name }) => name === SEND_MESSAGE) &&
-    !root.tools?.some((item) => item?.name === SEND_MESSAGE)
-      ? sessionSend?.forRun(sessionSendApproval)
-      : undefined;
+    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false
+      ? [sessionSend, sessionStart].flatMap((entry) => {
+          if (!entry || entry.agentId !== root.id) return [];
+          const name = entry.name ?? SEND_MESSAGE;
+          if (
+            root.toolRegistry?.has(name) ||
+            root.toolDefinitions?.some((def) => def.name === name) ||
+            root.tools?.some((tool) => tool?.name === name)
+          )
+            return [];
+          return [{ entry, ...entry.forRun(sessionSendApproval) }];
+        })
+      : [];
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -3517,16 +3525,8 @@ export async function createRun({
     ) {
       graphTools = [...(graphTools ?? []), ...sessionReads.tools];
     }
-    if (
-      send != null &&
-      !isSubagent &&
-      agent === agents[0] &&
-      sessionSend?.agentId === agent.id &&
-      !toolRegistry?.has(SEND_MESSAGE) &&
-      !toolDefinitions.some(({ name }) => name === SEND_MESSAGE) &&
-      !tools?.some((item) => item?.name === SEND_MESSAGE)
-    ) {
-      graphTools = [...(graphTools ?? []), send.tool];
+    if (!isSubagent && agent === root && sessionTools.length > 0) {
+      graphTools = [...(graphTools ?? []), ...sessionTools.map(({ tool }) => tool)];
     }
     if (graphTools) {
       /**
@@ -3714,7 +3714,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
-    asks: sessionSendApprovalAsks(builderApproval.asks, send && sessionSend),
+    asks: sessionSendApprovalAsks(builderApproval.asks, ...sessionTools.map(({ entry }) => entry)),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3776,7 +3776,14 @@ export async function createRun({
       ...(attachedHook ? [{ hook: attachedHook }] : []),
     ],
     nativeEditFileAgentIds,
-    send?.hook,
+    sessionTools.length > 0
+      ? (input, signal) => {
+          const found = sessionTools.find(
+            ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
+          );
+          return found?.hook(input, signal) ?? {};
+        }
+      : undefined,
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   approvalWiring?.hooks.register('PostToolBatch', {

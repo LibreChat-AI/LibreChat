@@ -8,6 +8,7 @@ const {
   getToolkitKey,
   getGitHubCompareCatalogTools,
   getSessionSendCatalogTools,
+  getSessionStartCatalogTools,
   isToolModuleFile,
   oaiToolkit,
   geminiToolkit,
@@ -112,6 +113,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
     ImageVisionTool,
     ...getGitHubCompareCatalogTools(adminIncluded, adminFilter),
     ...getSessionSendCatalogTools(adminIncluded, adminFilter),
+    ...getSessionStartCatalogTools(adminIncluded, adminFilter),
   );
 
   return tools.reduce((map, tool) => {
