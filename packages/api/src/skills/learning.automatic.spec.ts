@@ -189,6 +189,29 @@ describe('automatic skill learning', () => {
       },
       'tainted',
     ],
+    [
+      'a steer in an earlier turn that brought a file',
+      {
+        branch: {
+          messages: [{ role: 'user', content: [{ type: 'steer', text: 'see', files: [{}] }] }],
+        },
+      },
+      'tainted',
+    ],
+    [
+      'an earlier answer built on provider-native search',
+      {
+        branch: {
+          messages: [
+            {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Per the docs', citations: [{ url: 'x' }] }],
+            },
+          ],
+        },
+      },
+      'tainted',
+    ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
   ])('asks instead for %s', async (_label, options, reason) => {

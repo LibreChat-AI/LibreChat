@@ -429,15 +429,19 @@ function isTrustedTool(
   return matchesToolApprovalPatterns(state.config.trustedTools, toolName);
 }
 
-const UNTRUSTED_PART_TYPES = new Set([
-  'image_url',
-  'image',
-  'image_file',
-  'file',
-  'input_file',
-  'document',
-  'video_url',
-  'audio_url',
+/**
+ * Content parts a branch may hold without having read anything from outside it. Anything else
+ * (images, files, media, summaries, provider parts) taints: the scan is an allowlist.
+ */
+const TRUSTED_PART_TYPES = new Set([
+  'text',
+  'think',
+  'text_delta',
+  'tool_call',
+  'activity_label',
+  'agent_update',
+  'error',
+  'steer',
 ]);
 
 /**
@@ -465,15 +469,23 @@ function scanBranch(
       const part = raw as {
         type?: string;
         tool_call?: { name?: string; args?: unknown; skillId?: string };
+        files?: unknown;
+        media?: unknown;
+        citations?: unknown;
+        annotations?: unknown;
       } | null;
       if (part == null || typeof part !== 'object') {
         continue;
       }
-      if (part.type != null && UNTRUSTED_PART_TYPES.has(part.type)) {
+      if (part.type == null || !TRUSTED_PART_TYPES.has(part.type)) {
+        return part.type === 'summary' ? 'unknown' : 'files';
+      }
+      /** A steer can carry files, and provider-native search leaves citations on the text. */
+      if (hasItems(part.files) || hasItems(part.media)) {
         return 'files';
       }
-      if (part.type === 'summary') {
-        return 'unknown';
+      if (hasItems(part.citations) || hasItems(part.annotations)) {
+        return 'web_search';
       }
       const call = part.tool_call;
       if (call?.name == null) {
