@@ -7,6 +7,8 @@ const {
   createSchedulesHandlers,
   createFixedPauseHandler,
   createFixedStopHandlers,
+  createFixedStreamHandler,
+  protectChatReplayTelemetry,
   GenerationJobManager,
   rejectClusteredScheduleWrites,
 } = require('@librechat/api');
@@ -24,7 +26,7 @@ const methods = require('~/models');
 const { getRoleByName } = methods;
 
 const router = express.Router();
-router.use(requireJwtAuth, rejectClusteredScheduleWrites);
+router.use(protectChatReplayTelemetry, requireJwtAuth, rejectClusteredScheduleWrites);
 router.use(configMiddleware);
 
 const checkSchedulesAccess = generateCheckAccess({
@@ -119,6 +121,20 @@ router.get(
     canAccess: canAccessFixedPause,
     registry: methods,
     jobs: GenerationJobManager,
+  }),
+);
+router.get(
+  '/runs/:runId/stream',
+  checkSchedulesAccess,
+  createFixedStreamHandler({
+    getKey: () => process.env.CREDS_KEY,
+    registry: methods,
+    jobs: GenerationJobManager,
+    canAccess: canAccessFixedPause,
+    reattach: { find: methods.findFixedScheduleOccurrence, canAccess: canAccessFixedPause },
+    loadKeepalive: require('~/server/middleware').loadStreamKeepaliveMs,
+    getProtocol: require('~/server/controllers/agents/protocol')
+      .negotiateExistingGenerationProtocol,
   }),
 );
 const fixedStop = createFixedStopHandlers({

@@ -213,6 +213,7 @@ export async function loadFixedStopTarget(
   agentId: string;
   configRevision?: number;
   automatic: boolean;
+  generationProtocolVersion?: 1 | 2;
   expiresAt?: number;
 } | null> {
   const found = await readFixedOccurrenceJob(ref, registry, store, ref.anchorMessageId, 'drain');
@@ -251,6 +252,7 @@ export async function loadFixedStopTarget(
       providerExecutionId: provider,
       ...(pause && { actionId: pause.actionId }),
     },
+    generationProtocolVersion: job.generationProtocolVersion,
     agentId: job.agent_id,
     configRevision: job.scheduleConfigRevision,
     automatic: job.scheduleManual !== true,

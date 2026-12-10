@@ -31,9 +31,9 @@ import {
 import type { ResumeSubmitTransport } from '@librechat/chat/components';
 import type { TFixedSchedulePause } from 'librechat-data-provider';
 import type { FixedStreamState } from './stream';
+import { FixedPauseError, fixedPauseStatus, followFixedPause, followFixedRun } from './stream';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import { FixedPauseError, fixedPauseStatus, followFixedPause } from './stream';
 import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useDeadline from '~/components/Responses/useDeadline';
 import { getMessageTimestamp } from '~/utils';
@@ -135,6 +135,57 @@ export default function FixedRunReview({
   );
 }
 
+function LiveRun({
+  run,
+  conversationId,
+  token,
+  refresh,
+}: {
+  run: string;
+  conversationId: string;
+  token: string;
+  refresh: () => void;
+}) {
+  const localize = useLocalize();
+  const [attempt, setAttempt] = useState(0);
+  const [output, setOutput] = useState('');
+  const [state, setState] = useState<FixedStreamState>();
+  const client = useQueryClient();
+  useEffect(() => {
+    const controller = new AbortController();
+    followFixedRun({ run, conversationId, token, controller, onText: setOutput, onEnd: setState });
+    return () => controller.abort();
+  }, [run, conversationId, token, attempt]);
+  useEffect(() => {
+    if (state !== 'complete' && state !== 'reconcile') return;
+    void client.invalidateQueries([QueryKeys.scheduleRuns]);
+    void client.invalidateQueries([QueryKeys.messages, conversationId]);
+  }, [client, conversationId, state]);
+  return (
+    <div className="min-w-0 space-y-3">
+      <p role="status">{localize(state ? NOTES[state] : 'com_ui_fixed_run_following')}</p>
+      {output && (
+        <p dir="auto" className="break-words whitespace-pre-wrap">
+          {output}
+        </p>
+      )}
+      {(state === 'interrupted' || state === 'reconcile') && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            refresh();
+            setState(undefined);
+            setAttempt((value) => value + 1);
+          }}
+        >
+          {localize('com_ui_fixed_run_check')}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function Review({
   run,
   principal,
@@ -167,9 +218,20 @@ function Review({
     refetchOnReconnect: false,
     retry: false,
   });
+  if (running && !query.data)
+    return (
+      <LiveRun
+        run={run}
+        conversationId={conversationId}
+        token={token}
+        refresh={() => {
+          refreshStop();
+          void query.refetch();
+        }}
+      />
+    );
   if (query.isFetching) return <p role="status">{localize('com_ui_fixed_run_loading')}</p>;
   if (query.isError || !query.data) {
-    if (running && unavailable(query.error)) return null;
     return (
       <div className="space-y-2">
         <Alert variant="error">

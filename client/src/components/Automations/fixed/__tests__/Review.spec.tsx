@@ -2,8 +2,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { followFixedPause, followFixedRun } from '../stream';
 import { abortStream } from '~/data-provider/SSE/mutations';
-import { followFixedPause } from '../stream';
 import { FIXED_RUN_PARAM } from '../route';
 import FixedRunReview from '../Review';
 
@@ -30,7 +30,11 @@ jest.mock('~/data-provider/Endpoints', () => ({
 }));
 jest.mock('~/data-provider/SSE/mutations', () => ({ abortStream: jest.fn() }));
 jest.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
-jest.mock('../stream', () => ({ ...jest.requireActual('../stream'), followFixedPause: jest.fn() }));
+jest.mock('../stream', () => ({
+  ...jest.requireActual('../stream'),
+  followFixedPause: jest.fn(),
+  followFixedRun: jest.fn(),
+}));
 jest.mock('@librechat/chat/components', () => {
   const React = jest.requireActual('react');
   const context = React.createContext(null);
@@ -171,3 +175,48 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+it('reattaches a running occurrence on reload and reconnects without submitting approval', async () => {
+  const conversationId = 'target-conversation';
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  jest.mocked(dataService.getFixedSchedulePause).mockRejectedValue({ response: { status: 404 } });
+  jest.mocked(dataService.getFixedScheduleStop).mockResolvedValue({
+    conversationId,
+    paused: false,
+    stopRef: 'stop-only',
+    expiresAt: Date.now() + 60_000,
+  });
+  const follow = jest.mocked(followFixedRun);
+  follow.mockClear();
+  jest.mocked(followFixedPause).mockClear();
+  const view = render(
+    <QueryClientProvider client={query}>
+      <MemoryRouter initialEntries={[`/?${FIXED_RUN_PARAM}=exact-run`]}>
+        <FixedRunReview conversationId={conversationId} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+    const first = follow.mock.calls[0][0];
+    expect(first).toMatchObject({ run: 'exact-run', conversationId });
+    act(() => {
+      first.onText('Recovered output');
+      first.onEnd('interrupted');
+    });
+    expect(screen.getByText('Recovered output')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_fixed_run_check' }));
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(2));
+    expect(first.controller.signal.aborted).toBe(true);
+    const second = follow.mock.calls[1][0];
+    act(() => {
+      second.onText('Final private reply');
+      second.onEnd('complete');
+    });
+    expect(screen.getByText('Final private reply')).toBeInTheDocument();
+    expect(followFixedPause).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    query.clear();
+  }
+});
