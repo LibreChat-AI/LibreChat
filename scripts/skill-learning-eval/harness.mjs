@@ -206,13 +206,24 @@ function diff(path, a, b) {
 export function edit(state, input) {
   const path = `${PREFIX}${state.name}/SKILL.md`;
   if (input.path !== path) return { err: `File not found: "${input.path}"` };
-  let list = input.edits ?? [];
+  /** Models sometimes send the batch, or its entries, as JSON strings; production parses both. */
+  const parse = (v) => {
+    if (typeof v !== 'string') return v;
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  };
+  let list = parse(input.edits) ?? [];
+  if (!Array.isArray(list)) return { err: 'edits must be an array.' };
+  list = list.map(parse);
   if (!list.length && input.old_text != null) {
     list = [{ old_text: input.old_text, new_text: input.new_text, replace_all: input.replace_all }];
   }
   if (!list.length) return { err: 'edit_file requires old_text/new_text or edits[].' };
   /** A missing new_text is a malformed call, not a deletion. */
-  if (list.some((e) => typeof e.old_text !== 'string' || typeof e.new_text !== 'string')) {
+  if (list.some((e) => typeof e?.old_text !== 'string' || typeof e?.new_text !== 'string')) {
     return { err: 'Each edit needs a string old_text and a string new_text.' };
   }
   let cur;
@@ -316,9 +327,12 @@ export function opening(sc, text, turn) {
 }
 
 /** Runs one series of conversations; each conversation starts from the skill as edited so far. */
-export async function series(key, meterx, model, sc, run) {
+/** Plays one series. Its log goes into `logs` first, so a budget stop or a failed call keeps
+ *  what the series did so far (`done` stays false). */
+export async function series(key, meterx, model, sc, run, logs) {
   const state = { name: sc.name, text: sc.body };
-  const log = { model, scenario: sc.id, run, initial: sc.body, edits: [], convs: [] };
+  const log = { model, scenario: sc.id, run, initial: sc.body, edits: [], convs: [], done: false };
+  logs.push(log);
   for (const [ci, conv] of sc.convs.entries()) {
     if (log.incomplete) break;
     const msgs = opening(sc, state.text, conv[0]);
@@ -398,6 +412,7 @@ export async function series(key, meterx, model, sc, run) {
   }
   log.final = state.text;
   log.incomplete ??= false;
+  log.done = true;
   log.stats = {
     edits: log.edits.length,
     failed: log.edits.filter((e) => !e.ok).length,

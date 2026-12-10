@@ -56,8 +56,7 @@ try {
     for (const sc of scenarios) {
       for (let run = 0; run < runs; run++) {
         console.log(`${model} ${sc.id} run ${run + 1}/${runs}`);
-        const log = await series(key, usage, model, sc, run);
-        logs.push(log);
+        const log = await series(key, usage, model, sc, run, logs);
         /** Judged right away, so a budget stop leaves every finished series scored. */
         if (!log.incomplete) {
           log.judge = await judge(key, usage, models[0], log, sc);
@@ -68,6 +67,10 @@ try {
 } catch (error) {
   stopped = error.message;
   console.error(`Stopped: ${stopped}`);
+  /** The series that was running is kept, as incomplete. */
+  for (const log of logs.filter((l) => !l.done)) {
+    log.incomplete ||= { stopped: true };
+  }
 }
 
 const cell = (rows, f) =>
