@@ -29,6 +29,7 @@ const {
   getOpenIdProxyDispatcher,
   getOpenIdRoleSyncOptions,
   preserveAdminOAuthState,
+  getOpenIDAuthorizationAudience,
   getOpenIdRolesForOpenIdSync,
   getLibreChatRolesForOpenIdSync,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
@@ -117,12 +118,6 @@ This violates RFC 7235 and may cause issues with strict OAuth clients. Removing 
 /** @typedef {Configuration | null}  */
 let openidConfig = null;
 
-const getOpenIdAuthorizationAudience = () =>
-  (process.env.OPENID_AUDIENCE ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .find(Boolean);
-
 /**
  * Custom OpenID Strategy
  *
@@ -143,7 +138,7 @@ class CustomOpenIDStrategy extends OpenIDStrategy {
       params.set('state', options.state);
     }
 
-    const authorizationAudience = getOpenIdAuthorizationAudience();
+    const authorizationAudience = getOpenIDAuthorizationAudience(process.env.OPENID_AUDIENCE);
     if (authorizationAudience) {
       params.set('audience', authorizationAudience);
       logger.debug(

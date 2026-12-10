@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import type { IUser } from '@librechat/data-schemas';
 import {
   getOpenIDBearerAudiences,
+  getOpenIDAuthorizationAudience,
   getOpenIDAppAccessToken,
   selectReusableOpenIDBearer,
   OpenIDReauthRequiredError,
@@ -875,6 +876,20 @@ describe('OpenID Token Utilities', () => {
       expect(isAccessTokenJwt(undefined, { aud: 'api://resource-app' }, audiences)).toBe(false);
       expect(isAccessTokenJwt('a.b.c', undefined, audiences)).toBe(false);
       expect(isAccessTokenJwt('not-a-jwt', { aud: 'client-id' }, audiences)).toBe(false);
+    });
+  });
+
+  describe('getOpenIDAuthorizationAudience', () => {
+    it('asks for the only configured audience', () => {
+      expect(getOpenIDAuthorizationAudience('librechat')).toBe('librechat');
+    });
+
+    it('asks for the first non-empty entry of a comma-separated list, trimmed', () => {
+      expect(getOpenIDAuthorizationAudience(' , librechat , api://librechat ')).toBe('librechat');
+    });
+
+    it.each([undefined, '', ' ', ' , ,'])('asks for no audience when given %p', (audience) => {
+      expect(getOpenIDAuthorizationAudience(audience)).toBeUndefined();
     });
   });
 
