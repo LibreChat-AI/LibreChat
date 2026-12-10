@@ -87,7 +87,8 @@ interface RawProviderUsage {
     cache_write_tokens_details?: { ttl_12h_tokens?: unknown } | null;
   } | null;
   /** OpenAI Chat Completions and compatible endpoints */
-  prompt_tokens_details?: { cache_write_tokens?: unknown } | null;
+  prompt_tokens_details?: { cache_write_tokens?: unknown; cached_tokens?: unknown } | null;
+  total_tokens?: unknown;
   /** DeepSeek, and hosts that relay only its own count of prompt tokens served from the cache */
   prompt_cache_hit_tokens?: unknown;
   /** Bedrock Converse */
@@ -132,7 +133,10 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * `prompt_tokens_details.cache_write_tokens` the same way, so when the SDK
  * reported no writes the aggregate is read back from the raw usage. DeepSeek hosts
  * that send only `prompt_cache_hit_tokens` lose their reads the same way, and
- * the miss share is what remains of `input_tokens`.
+ * the miss share is what remains of `input_tokens`. xAI streams raw usage on its
+ * finish chunk, which the SDK merges into `usage_metadata` a second time: reads are
+ * recovered from `prompt_tokens_details.cached_tokens` when absent, and the doubled
+ * `total_tokens` is reset to the provider's own total.
  */
 export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata | undefined {
   const usage = output?.usage_metadata;
@@ -149,14 +153,22 @@ export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata 
   const raw = Number(metadata?.usage?.prompt_tokens_details?.cache_write_tokens);
   const recovered = reported === 0 && raw > 0 ? raw : 0;
   const hits = metadata?.usage?.prompt_cache_hit_tokens;
+  const cached = metadata?.usage?.prompt_tokens_details?.cached_tokens;
+  const rawReads = isCount(hits) ? hits : cached;
   const reads =
-    usage.input_token_details?.cache_read == null && isCount(hits) ? Number(hits) : undefined;
-  if (!(oneHour > 0) && !(twelveHour > 0) && recovered === 0 && reads === undefined) {
+    usage.input_token_details?.cache_read == null && isCount(rawReads)
+      ? Number(rawReads)
+      : undefined;
+  const rawTotal = metadata?.usage?.total_tokens;
+  const sum = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+  const doubled = isCount(rawTotal) && rawTotal === sum && Number(usage.total_tokens) > sum;
+  if (!(oneHour > 0) && !(twelveHour > 0) && recovered === 0 && reads === undefined && !doubled) {
     return usage;
   }
   const writes = reported + recovered;
   return {
     ...usage,
+    ...(doubled && { total_tokens: sum }),
     input_token_details: {
       ...usage.input_token_details,
       ...(reads !== undefined && { cache_read: reads }),
