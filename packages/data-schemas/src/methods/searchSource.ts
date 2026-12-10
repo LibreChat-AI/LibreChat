@@ -110,7 +110,12 @@ export function createSearchSourceStorage(
       assertScope(owner);
       const cursor = tenantStorage.run(owner, () => query(owner).cursor<SearchSourceRow>());
       try {
-        for await (const row of cursor) yield row;
+        // Cursor execution can be deferred until the first read.
+        for (;;) {
+          const row = await tenantStorage.run(owner, () => cursor.next());
+          if (row == null) break;
+          yield row;
+        }
       } finally {
         await cursor.close();
       }
