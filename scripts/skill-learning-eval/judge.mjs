@@ -19,21 +19,34 @@ const text = (m) =>
 
 /** One judge call per series. Returns the parsed scores, or null when the reply is not JSON. */
 export async function judge(key, meterx, model, log, sc) {
-  meterx.check();
-  const lines = log.convs.flatMap((c) =>
-    c.transcript
-      .filter((m) => m.role === 'assistant')
-      .map(text)
-      .filter(Boolean),
-  );
+  // Whole conversations in order: user turns, assistant replies and edit calls, with boundaries.
+  const turns = log.convs.map((c) => {
+    const lines = c.transcript.flatMap((m) => {
+      if (typeof m.content !== 'string' && m.content.some((b) => b.type === 'tool_result'))
+        return [];
+      const edits = Array.isArray(m.content)
+        ? m.content
+            .filter((b) => b.type === 'tool_use' && b.name === 'edit_file')
+            .map((b) => `[edit_file] ${JSON.stringify(b.input)}`)
+        : [];
+      return [text(m) && `${m.role.toUpperCase()}: ${text(m)}`, ...edits].filter(Boolean);
+    });
+    return [
+      `=== Conversation ${c.index + 1} ===`,
+      `USER: ${typeof c.opening === 'string' ? c.opening : text({ content: c.opening })}`,
+      ...lines,
+    ].join('\n');
+  });
   const body = [
     `Scenario: ${sc.id}`,
     `Initial skill:\n${log.initial}`,
     `Edits (JSON):\n${JSON.stringify(log.edits.map((e) => ({ conv: e.conv, ok: e.ok, input: e.input })))}`,
     `Final skill:\n${log.final}`,
-    `Assistant replies:\n${lines.join('\n---\n')}`,
+    `Conversations (each user turn, assistant reply and edit, in order):\n${turns.join('\n\n')}`,
   ].join('\n\n');
-  const r = await call(key, payload(model, [{ role: 'user', content: body }], RUBRIC, null));
+  const req = payload(model, [{ role: 'user', content: body }], RUBRIC, null);
+  meterx.check(req);
+  const r = await call(key, req);
   meterx.add('judge', model, r.usage);
   const raw = r.content
     .filter((b) => b.type === 'text')

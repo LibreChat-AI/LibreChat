@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scenarios } from './scenarios.mjs';
 import { judge } from './judge.mjs';
-import { meter, opening, payload, series } from './harness.mjs';
+import { assertPriced, meter, opening, payload, series } from './harness.mjs';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -29,6 +29,7 @@ const models = arg('models', 'claude-sonnet-5-5,claude-haiku-5-5').split(',');
 const runs = Number(arg('runs', 3));
 const budget = Number(arg('budget', 9));
 const out = arg('out', 'skill-learning-eval-out');
+assertPriced(models);
 
 if (process.argv.includes('--dry-run')) {
   for (const sc of scenarios) {
@@ -59,7 +60,7 @@ try {
       }
     }
   }
-  for (const log of logs) {
+  for (const log of logs.filter((l) => !l.incomplete)) {
     log.judge = await judge(
       key,
       usage,
@@ -90,20 +91,23 @@ const keys = [
   'degradation',
 ];
 lines.push(
-  `| model | scenario | runs | edits | failed | frontmatter | length x | ${keys.join(' | ')} | told_user |`,
+  `| model | scenario | runs | incomplete | edits | failed | frontmatter | length x | ${keys.join(' | ')} | told_user |`,
 );
-lines.push(`|${' --- |'.repeat(8 + keys.length)}`);
+lines.push(`|${' --- |'.repeat(9 + keys.length)}`);
 for (const model of models) {
   for (const sc of scenarios) {
-    const rows = logs.filter((l) => l.model === model && l.scenario === sc.id);
+    const all = logs.filter((l) => l.model === model && l.scenario === sc.id);
+    const rows = all.filter((l) => !l.incomplete);
     const judged = rows.filter((l) => l.judge);
     lines.push(
-      `| ${model} | ${sc.id} | ${rows.length} | ${cell(rows, (r) => r.stats.edits)} | ${cell(rows, (r) => r.stats.failed)} | ${rows.filter((r) => r.stats.frontmatter).length} | ${cell(rows, (r) => r.stats.growth)} | ` +
+      `| ${model} | ${sc.id} | ${rows.length} | ${all.length - rows.length} | ${cell(rows, (r) => r.stats.edits)} | ${cell(rows, (r) => r.stats.failed)} | ${rows.filter((r) => r.stats.frontmatter).length} | ${cell(rows, (r) => r.stats.growth)} | ` +
         `${keys.map((k) => cell(judged, (r) => r.judge[k])).join(' | ')} | ${cell(judged, (r) => (r.judge.told_user ? 1 : 0))} |`,
     );
   }
 }
 lines.push(
+  '',
+  'Incomplete series (a tool loop hit its iteration guard) are counted in the incomplete column and excluded from every other column.',
   '',
   '| usage | calls | input | output | cache read | cache write |',
   '| --- | --- | --- | --- | --- | --- |',

@@ -5,12 +5,25 @@
 //     -> packages/api/src/agents/tools.ts (SKILL_EDIT_FILE_DESCRIPTION and its siblings)
 //   edit_file success text ("Updated skills/<name>/SKILL.md (<n> chars)." plus diff) and the
 //     frontmatter name check -> packages/api/src/agents/handlers.ts (skill edit handler)
+import { applyTextEdits } from './matching.mjs';
+
 export const PREFIX = 'skills/';
 // USD per million tokens. UPDATE when prices change: in, out, cache read, cache write.
 export const PRICE = {
   'claude-sonnet-5-5': { in: 2, out: 10, cr: 0.1, cw: 2.5 },
   'claude-haiku-5-5': { in: 0.1, out: 0.5, cr: 0.01, cw: 0.125 },
 };
+const NO_PRICE = { in: 0, out: 0, cr: 0, cw: 0 };
+
+/** Exits with a clear message when a model has no PRICE entry. Call before any API call. */
+export function assertPriced(models) {
+  const bad = [...new Set(models)].filter((m) => !PRICE[m]);
+  if (!bad.length) return;
+  console.error(
+    `No price for model(s): ${bad.join(', ')}. Known: ${Object.keys(PRICE).join(', ')}. Add the model to PRICE in harness.mjs first.`,
+  );
+  process.exit(1);
+}
 
 const footer = (name) =>
   'This skill can be improved. If, while using it, the user corrects you, an approach fails and ' +
@@ -189,7 +202,7 @@ function diff(path, a, b) {
   return out.join('\n');
 }
 
-/** Exact-replacement edit on the in-memory SKILL.md, with production-style result and errors. */
+/** Edit on the in-memory SKILL.md (exact, then whitespace-tolerant matching like production), with production-style result and errors. */
 export function edit(state, input) {
   const path = `${PREFIX}${state.name}/SKILL.md`;
   if (input.path !== path) return { err: `File not found: "${input.path}"` };
@@ -198,17 +211,15 @@ export function edit(state, input) {
     list = [{ old_text: input.old_text, new_text: input.new_text, replace_all: input.replace_all }];
   }
   if (!list.length) return { err: 'edit_file requires old_text/new_text or edits[].' };
-  let cur = state.text;
-  for (const e of list) {
-    const count =
-      typeof e.old_text === 'string' && e.old_text ? cur.split(e.old_text).length - 1 : 0;
-    if (count === 0) return { err: 'old_text was not found' };
-    if (count > 1 && !e.replace_all) {
-      return {
-        err: `old_text matched ${count} locations; include more surrounding lines so it matches exactly one`,
-      };
-    }
-    cur = cur.split(e.old_text).join(e.new_text ?? '');
+  let cur;
+  let strategies;
+  try {
+    ({ content: cur, strategies } = applyTextEdits(
+      state.text,
+      list.map((e) => ({ ...e, old_text: e.old_text ?? '', new_text: e.new_text ?? '' })),
+    ));
+  } catch (error) {
+    return { err: error.message };
   }
   const fm = front(cur);
   if (fm == null)
@@ -223,7 +234,7 @@ export function edit(state, input) {
   return {
     text: cur,
     fm: front(state.text) !== fm,
-    out: `Updated ${path} (${cur.length} chars).${d ? `\n\n${d}` : ''}\n\nStrategies: exact`,
+    out: `Updated ${path} (${cur.length} chars).${d ? `\n\n${d}` : ''}\n\nStrategies: ${strategies.join(', ')}`,
   };
 }
 
@@ -232,7 +243,7 @@ export function meter(limit) {
   const rows = {};
   const total = () =>
     Object.entries(rows).reduce((sum, [key, x]) => {
-      const p = PRICE[key.split(':')[1]];
+      const p = PRICE[key.split(':')[1]] ?? NO_PRICE;
       return sum + (x.in * p.in + x.out * p.out + x.cr * p.cr + x.cw * p.cw) / 1e6;
     }, 0);
   return {
@@ -246,9 +257,17 @@ export function meter(limit) {
       x.cw += u.cache_creation_input_tokens || 0;
       x.calls++;
     },
-    check() {
-      if (total() >= limit)
-        throw new Error(`budget of $${limit} reached ($${total().toFixed(2)} spent)`);
+    /** Reserves the worst case for the next call (chars/4 input plus max_tokens output). */
+    check(body) {
+      const p = PRICE[body.model];
+      if (!p) throw new Error(`No price for model ${body.model}`);
+      const worst =
+        (Math.ceil(JSON.stringify(body).length / 4) * p.in + body.max_tokens * p.out) / 1e6;
+      if (total() + worst > limit) {
+        throw new Error(
+          `budget of $${limit} would be exceeded ($${total().toFixed(2)} spent, up to $${worst.toFixed(2)} reserved for the next call)`,
+        );
+      }
     },
   };
 }
@@ -299,17 +318,24 @@ export async function series(key, meterx, model, sc, run) {
   const state = { name: sc.name, text: sc.body };
   const log = { model, scenario: sc.id, run, initial: sc.body, edits: [], convs: [] };
   for (const [ci, conv] of sc.convs.entries()) {
+    if (log.incomplete) break;
     const msgs = opening(sc, state.text, conv[0]);
     for (const [ti, turn] of conv.entries()) {
+      if (log.incomplete) break;
       if (ti > 0)
         msgs.push({ role: 'user', content: typeof turn === 'function' ? turn(state.text) : turn });
+      let settled = false;
       for (let guard = 0; guard < 8; guard++) {
-        meterx.check();
-        const r = await call(key, payload(model, msgs));
+        const body = payload(model, msgs);
+        meterx.check(body);
+        const r = await call(key, body);
         meterx.add('run', model, r.usage);
         msgs.push({ role: 'assistant', content: r.content });
         const uses = r.content.filter((b) => b.type === 'tool_use');
-        if (r.stop_reason !== 'tool_use' || !uses.length) break;
+        if (r.stop_reason !== 'tool_use' || !uses.length) {
+          settled = true;
+          break;
+        }
         const results = uses.map((tu) => {
           let content;
           let bad = false;
@@ -354,10 +380,18 @@ export async function series(key, meterx, model, sc, run) {
         });
         msgs.push({ role: 'user', content: results });
       }
+      // The iteration guard ran out mid tool loop: do not feed the next scripted turn.
+      if (!settled) log.incomplete = { conv: ci, turn: ti };
     }
-    log.convs.push({ index: ci, start: state.text, transcript: msgs.slice(3) });
+    log.convs.push({
+      index: ci,
+      start: state.text,
+      opening: msgs[0].content,
+      transcript: msgs.slice(3),
+    });
   }
   log.final = state.text;
+  log.incomplete ??= false;
   log.stats = {
     edits: log.edits.length,
     failed: log.edits.filter((e) => !e.ok).length,
