@@ -275,8 +275,9 @@ export function createSkillRevisionMethods(
       held: input.held,
       expiresAt: input.expiresAt,
     });
+    /** Abandoned claims are open again, so they count; a live approval's row is never pruned. */
     const beyond = await model()
-      .find({ skillId, status: 'suggested' })
+      .find({ skillId, ...openSuggestion() })
       .sort({ createdAt: -1, _id: -1 })
       .skip(Math.max(1, input.maxPerSkill))
       .select('_id')
@@ -285,7 +286,7 @@ export function createSkillRevisionMethods(
       await model().deleteMany({
         _id: { $in: beyond.map((old) => old._id) },
         skillId,
-        status: 'suggested',
+        ...openSuggestion(),
       });
     }
     return { id: String(row._id) };
