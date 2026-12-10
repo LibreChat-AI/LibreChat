@@ -982,3 +982,154 @@ describe('metadata cache', () => {
     expect(calls('/applications/@me')).toBe(2);
   });
 });
+
+describe('identity proof', () => {
+  const userId = '123456789012345690';
+  const verifier = 'v'.repeat(43);
+  const identity = () => ({
+    applicationId,
+    clientSecret,
+    code: 'one-time-code',
+    verifier,
+    issuer: 'https://discord.com',
+  });
+  beforeEach(() => {
+    payloads['/oauth2/token'] = {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      scope: 'identify',
+      refresh_token: 'private-unused-refresh-token',
+      expires_in: 604800,
+    };
+    payloads['/oauth2/@me'] = {
+      application: { id: applicationId },
+      scopes: ['identify'],
+      user: { id: userId, username: 'member' },
+    };
+  });
+
+  it('builds an identify-only PKCE authorization URL on the install redirect URI', () => {
+    const result = client.identityURL({
+      applicationId,
+      state: 's'.repeat(43),
+      challenge: 'c'.repeat(43),
+    });
+    if (!result.ok) throw new Error(result.error.code);
+    const url = new URL(result.value);
+    expect(url.origin + url.pathname).toBe('https://discord.com/oauth2/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: applicationId,
+      response_type: 'code',
+      redirect_uri: configuration.redirectUri,
+      scope: 'identify',
+      state: 's'.repeat(43),
+      code_challenge: 'c'.repeat(43),
+      code_challenge_method: 'S256',
+    });
+    expect(url.searchParams.has('permissions')).toBe(false);
+    expect(url.searchParams.has('guild_id')).toBe(false);
+    for (const input of [
+      { applicationId: 'app', state: 's'.repeat(43), challenge: 'c'.repeat(43) },
+      { applicationId, state: 'short', challenge: 'c'.repeat(43) },
+      { applicationId, state: 's'.repeat(43), challenge: 'c'.repeat(42) + '=' },
+    ])
+      expect(client.identityURL(input)).toEqual({ ok: false, error: { code: 'invalid_input' } });
+  });
+
+  it('exchanges the code with the PKCE verifier and client secret and returns only the user id', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await client.exchangeIdentity(identity());
+      expect(result).toEqual({ ok: true, value: { userId } });
+      expect(JSON.stringify(result)).not.toContain(accessToken);
+      const [tokenUrl, tokenInit] = fetchProvider.mock.calls[0];
+      expect(tokenUrl).toBe('https://discord.com/api/v10/oauth2/token');
+      expect(Object.fromEntries(new URLSearchParams(String(tokenInit.body)))).toEqual({
+        grant_type: 'authorization_code',
+        code: 'one-time-code',
+        client_id: applicationId,
+        client_secret: clientSecret,
+        redirect_uri: configuration.redirectUri,
+        code_verifier: verifier,
+      });
+      expect(fetchProvider.mock.calls[1]).toEqual([
+        'https://discord.com/api/v10/oauth2/@me',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${accessToken}` } }),
+      ]);
+      expect(fetchProvider).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify([...log.mock.calls, ...error.mock.calls]);
+      expect(logged).not.toContain(accessToken);
+      expect(logged).not.toContain(clientSecret);
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('refuses a wrong issuer, malformed input and an unsafe client secret without calling Discord', async () => {
+    for (const input of [
+      { ...identity(), issuer: 'https://attacker.example' },
+      { ...identity(), issuer: '' },
+      { ...identity(), code: '' },
+      { ...identity(), code: 'c'.repeat(2049) },
+      { ...identity(), verifier: 'short' },
+      { ...identity(), applicationId: 'app' },
+      { ...identity(), clientSecret: 'has space' },
+    ])
+      expect((await client.exchangeIdentity(input)).ok).toBe(false);
+    expect(await client.exchangeIdentity({ ...identity(), issuer: 'https://evil' })).toEqual({
+      ok: false,
+      error: { code: 'invalid_grant' },
+    });
+    expect(fetchProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a grant without identify', { '/oauth2/token': { scope: 'guilds' } }, 'invalid_grant'],
+    [
+      'an authorization for another application',
+      { '/oauth2/@me': { application: { id: '999999999999999999' } } },
+      'invalid_grant',
+    ],
+    [
+      'an authorization without identify',
+      { '/oauth2/@me': { scopes: ['guilds'] } },
+      'invalid_grant',
+    ],
+    ['a non-bearer token', { '/oauth2/token': { token_type: 'mac' } }, 'malformed_response'],
+    [
+      'a token without access_token',
+      { '/oauth2/token': { access_token: '' } },
+      'malformed_response',
+    ],
+    ['an identity without user', { '/oauth2/@me': { user: undefined } }, 'malformed_response'],
+    ['a malformed user id', { '/oauth2/@me': { user: { id: 'me' } } }, 'malformed_response'],
+  ])('rejects %s', async (_name, patch, code) => {
+    for (const [path, value] of Object.entries(patch))
+      payloads[path] = { ...(payloads[path] as object), ...value };
+    const result = await client.exchangeIdentity(identity());
+    expect(result).toEqual({ ok: false, error: { code } });
+    expect(JSON.stringify(result)).not.toContain(accessToken);
+  });
+
+  it('rejects malformed bodies and a refused code without exposing diagnostics', async () => {
+    overrides.set('/oauth2/token', () => new Response(`private ${clientSecret}`));
+    expect(await client.exchangeIdentity(identity())).toEqual({
+      ok: false,
+      error: { code: 'malformed_response' },
+    });
+    overrides.set('/oauth2/token', () =>
+      json({ error: 'invalid_grant', error_description: `private ${clientSecret}` }, 400),
+    );
+    expect(await client.exchangeIdentity(identity())).toEqual({
+      ok: false,
+      error: { code: 'provider_refused' },
+    });
+    overrides.delete('/oauth2/token');
+    overrides.set('/oauth2/@me', () => json({ detail: accessToken }, 401));
+    const refused = await client.exchangeIdentity(identity());
+    expect(refused).toEqual({ ok: false, error: { code: 'provider_refused' } });
+    expect(JSON.stringify(refused)).not.toContain(accessToken);
+  });
+});

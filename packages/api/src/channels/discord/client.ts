@@ -57,6 +57,16 @@ const grantSchema = z.object({
   scope: z.string().max(8192),
   guild: guildSchema,
 });
+const identityGrantSchema = z.object({
+  access_token: z.string().min(1).max(4096),
+  token_type: z.literal('Bearer'),
+  scope: z.string().max(8192),
+});
+const identitySchema = z.object({
+  application: z.object({ id: channelSnowflakeSchema }),
+  scopes: z.array(z.string()).max(100),
+  user: z.object({ id: channelSnowflakeSchema }),
+});
 const authorizationSchema = z.object({
   application: z.object({ id: channelSnowflakeSchema }),
   scopes: z.array(z.string()).max(100),
@@ -191,6 +201,20 @@ export interface DiscordProviderClient {
   exchangeGuild(
     input: ExchangeDiscordGuild,
   ): Promise<DiscordProviderResult<VerifiedDiscordGuildInstallation>>;
+  /** Authorization URL that only identifies the Discord account, bound to a PKCE challenge. */
+  identityURL(input: {
+    applicationId: string;
+    state: string;
+    challenge: string;
+  }): DiscordProviderResult<string>;
+  /** Names the Discord account behind a code. The access token never leaves this exchange. */
+  exchangeIdentity(input: {
+    applicationId: string;
+    clientSecret: string;
+    code: string;
+    verifier: string;
+    issuer: string;
+  }): Promise<DiscordProviderResult<{ userId: string }>>;
 }
 
 class ProviderFailure extends Error {
@@ -216,6 +240,7 @@ function credential(value: string): void {
   if (typeof value !== 'string' || value.length > 4096 || !/^[!-~]+$/.test(value))
     failure('invalid_input');
 }
+const secret = /^[A-Za-z0-9_-]{43}$/;
 function snowflake(value: string): void {
   if (!channelSnowflakeSchema.safeParse(value).success) failure('invalid_input');
 }
@@ -579,6 +604,68 @@ export function createDiscordProviderClient(deps: {
           ...(input.guildId ? { guild_id: input.guildId, disable_guild_select: 'true' } : {}),
         }).toString();
         return { ok: true, value: url.toString() };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    identityURL(input) {
+      try {
+        snowflake(input.applicationId);
+        if (!secret.test(input.state) || !secret.test(input.challenge)) failure('invalid_input');
+        // No prompt override: a member who never granted identify must be able to consent.
+        const url = new URL('https://discord.com/oauth2/authorize');
+        url.search = new URLSearchParams({
+          client_id: input.applicationId,
+          response_type: 'code',
+          redirect_uri: redirectUri,
+          scope: 'identify',
+          state: input.state,
+          code_challenge: input.challenge,
+          code_challenge_method: 'S256',
+        }).toString();
+        return { ok: true, value: url.toString() };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async exchangeIdentity(input) {
+      try {
+        if (input.issuer !== 'https://discord.com') failure('invalid_grant');
+        if (!input.code || input.code.length > 2048) failure('invalid_input');
+        if (!secret.test(input.verifier)) failure('invalid_input');
+        snowflake(input.applicationId);
+        credential(input.clientSecret);
+        const grant = parse(
+          identityGrantSchema,
+          await request('/oauth2/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              grant_type: 'authorization_code',
+              code: input.code,
+              client_id: input.applicationId,
+              client_secret: input.clientSecret,
+              redirect_uri: redirectUri,
+              code_verifier: input.verifier,
+            }),
+          }),
+        );
+        credential(grant.access_token);
+        if (!grant.scope.split(/\s+/).includes('identify')) failure('invalid_grant');
+        const identity = parse(
+          identitySchema,
+          await request('/oauth2/@me', {
+            headers: { Authorization: `Bearer ${grant.access_token}` },
+          }),
+        );
+        // The token must have been issued to this application for this proof, not replayed
+        // from another client the same person authorized.
+        if (
+          identity.application.id !== input.applicationId ||
+          !identity.scopes.includes('identify')
+        )
+          failure('invalid_grant');
+        return { ok: true, value: { userId: identity.user.id } };
       } catch (error) {
         return resultError(error);
       }
