@@ -46,9 +46,10 @@ export function createSearchSourceStorage(
       },
       {
         $lookup: {
-          from: mongoose.model('Conversation').collection.name,
+          from: 'conversations',
           localField: 'conversationId',
           foreignField: 'conversationId',
+          // Lookup stages do not run Conversation middleware, so scope this join explicitly.
           pipeline: [
             {
               $match: {
