@@ -10,6 +10,7 @@ import {
   isCodeEnvironmentMode,
   isCodeWorkspaceSelections,
 } from 'librechat-data-provider';
+import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
@@ -117,7 +118,10 @@ function accumulateResponseUsage(
  */
 export function validateResponseRequest(
   body: unknown,
-  options: { deferStoredToolOutputs?: boolean } = {},
+  options: {
+    deferStoredToolOutputs?: boolean;
+    toolSchemaLimits?: Partial<ResponsesToolSchemaLimits>;
+  } = {},
 ): RequestValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
@@ -192,7 +196,7 @@ export function validateResponseRequest(
     return { valid: false, error: 'previous_response_id must be a string' };
   }
 
-  const clientToolsError = validateClientTools(request.tools);
+  const clientToolsError = validateClientTools(request.tools, options.toolSchemaLimits);
   if (clientToolsError !== undefined) {
     return { valid: false, error: clientToolsError };
   }
