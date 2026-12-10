@@ -187,6 +187,11 @@ export interface SkillLearningRun {
   hook: (canAsk: boolean) => HookCallback<'PreToolUse'>;
   /** `PostToolUse`/`PostToolUseFailure` hook that marks the turn on any untrusted tool. */
   track: HookCallback<'PostToolUse'> & HookCallback<'PostToolUseFailure'>;
+  /**
+   * `PostToolBatch` hook that gives back the slots of the batch's calls that did not write: one
+   * another hook denied or the user rejected never reaches `track`.
+   */
+  batch: HookCallback<'PostToolBatch'>;
   /** Admission-only description of the hook, so pause admission knows these tools can ask. */
   admission: ResolvedToolApprovalHook[];
 }
@@ -405,11 +410,20 @@ export function resolveSkillLearningRun({
     }
     return {};
   }) as SkillLearningRun['track'];
+  const batch: SkillLearningRun['batch'] = async (input) => {
+    for (const entry of input.entries) {
+      if (!current.applied.has(entry.toolUseId)) {
+        release(current, entry.toolUseId);
+      }
+    }
+    return {};
+  };
   return {
     state,
     layer: true,
     hook: (canAsk) => wrapHook(decide, canAsk),
     track,
+    batch,
     admission: [
       {
         hook: admissionHook,
@@ -999,6 +1013,13 @@ export function authorizeSkillWrite({
     entry.name === name &&
     (entry.ids == null || id == null || created || entry.ids.has(id));
   if (!matches) {
+    /** No gate on this route (an API such as Chat Completions): a retry can never be reviewed. */
+    if (!state) {
+      return {
+        ok: false,
+        error: `Changes to skill "${name}" need review, which this conversation cannot ask for. Do not retry; tell the user to change the skill from its page.`,
+      };
+    }
     return {
       ok: false,
       error: `Changes to skill "${name}" need review, and this call was not reviewed. Retry the edit so it can be reviewed.`,

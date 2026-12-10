@@ -334,6 +334,27 @@ describe('automatic skill learning', () => {
     expect(await hook(edit('call_2'), signal)).toEqual({});
   });
 
+  it('frees the slot of a cleared edit that another hook denied, once its batch ends', async () => {
+    const { hook, run, signal } = setup({ learning: { maxAutomaticEditsPerTurn: 1 } });
+    expect(await hook(edit('call_1'), signal)).toEqual({});
+    expect((await hook(edit('call_2'), signal)).decision).toBeUndefined();
+    expect(run.state.ledger.get('call_2')).toMatchObject({ reason: 'turn_cap' });
+    /** call_1 was denied elsewhere, so no PostToolUse ever reached the gate. */
+    await run.batch(
+      { entries: [{ toolName: 'edit_file', toolUseId: 'call_1', status: 'error' }] } as never,
+      signal as never,
+    );
+    expect(await hook(edit('call_3'), signal)).toEqual({});
+    expect(run.state.ledger.get('call_3')?.verdict).toBe('automatic');
+  });
+
+  it('tells the model not to retry where no review can be asked for', () => {
+    const req = makeReq();
+    const gate = authorizeSkillWrite({ req, toolCallId: 'call_1', name: 'style', skill: SKILL });
+    expect(gate).toMatchObject({ ok: false });
+    expect((gate as { error: string }).error).toContain('Do not retry');
+  });
+
   it('applies at most the per-turn cap from one parallel batch', async () => {
     const { hook, run, signal } = setup();
     const outputs = await Promise.all(

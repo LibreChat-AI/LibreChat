@@ -67,13 +67,19 @@ export type CreateSkillSuggestionInput = {
   /** Why the edit was queued instead of applied. */
   held: SkillLearningHoldReason;
   expiresAt: Date;
-  /** Suggestions a skill keeps; the oldest beyond it are dropped. */
+  /** Open suggestions a skill holds; beyond it new ones are refused. */
   maxPerSkill: number;
 };
 
 export interface SkillRevisionMethods {
-  /** Stores an edit held for the author. The skill is not written. */
-  createSkillSuggestion: (input: CreateSkillSuggestionInput) => Promise<{ id: string }>;
+  /**
+   * Stores an edit held for the author. The skill is not written. A skill whose queue already
+   * holds `maxPerSkill` open suggestions takes no more (`full`): suggestions the author has not
+   * seen are never dropped for newer ones.
+   */
+  createSkillSuggestion: (
+    input: CreateSkillSuggestionInput,
+  ) => Promise<{ id: string } | { full: true }>;
   /** A skill's suggestions without their content, newest first. */
   listSkillSuggestions: (params: { skillId: string }) => Promise<SkillSuggestionSummary[]>;
   getSkillSuggestion: (params: {
@@ -150,10 +156,17 @@ export interface SkillRevisionMethods {
   deleteSkillRevision: (params: { skillId: string; revisionId: string }) => Promise<boolean>;
   /**
    * Agent edits a skill took without review since `since`, the automatic edits the daily cap
-   * counts. A pending row counts too: it is written before the skill update, so a concurrent edit
-   * that already sees the new skill version also sees the row, and the cap holds exactly.
+   * counts. A pending row from `version` or the one before counts too: it is written before the
+   * skill update, so a concurrent edit that already sees the version that write produced also
+   * sees the row, and the cap holds exactly. Older pending rows belong to writes that lost or
+   * died, and stop counting.
    */
-  countAutomaticSkillRevisions: (params: { skillId: string; since: Date }) => Promise<number>;
+  countAutomaticSkillRevisions: (params: {
+    skillId: string;
+    since: Date;
+    /** The skill's current version. */
+    version: number;
+  }) => Promise<number>;
   /** Removes every row of a skill, whatever its status. Part of deleting the skill. */
   deleteSkillRevisionsBySkill: (skillId: string) => Promise<number>;
   /**
@@ -254,8 +267,15 @@ export function createSkillRevisionMethods(
     return { id: String(row._id), attemptId };
   }
 
-  async function createSkillSuggestion(input: CreateSkillSuggestionInput) {
+  async function createSkillSuggestion(
+    input: CreateSkillSuggestionInput,
+  ): Promise<{ id: string } | { full: true }> {
     const skillId = new ObjectId(input.skillId);
+    /** Abandoned claims are open again, so they count; a live approval's row does not. */
+    const open = await model().countDocuments({ skillId, ...openSuggestion() });
+    if (open >= Math.max(1, input.maxPerSkill)) {
+      return { full: true };
+    }
     const row = await model().create({
       skillId,
       attemptId: randomUUID(),
@@ -275,20 +295,6 @@ export function createSkillRevisionMethods(
       held: input.held,
       expiresAt: input.expiresAt,
     });
-    /** Abandoned claims are open again, so they count; a live approval's row is never pruned. */
-    const beyond = await model()
-      .find({ skillId, ...openSuggestion() })
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(Math.max(1, input.maxPerSkill))
-      .select('_id')
-      .lean();
-    if (beyond.length > 0) {
-      await model().deleteMany({
-        _id: { $in: beyond.map((old) => old._id) },
-        skillId,
-        ...openSuggestion(),
-      });
-    }
     return { id: String(row._id) };
   }
 
@@ -537,13 +543,17 @@ export function createSkillRevisionMethods(
   async function countAutomaticSkillRevisions(params: {
     skillId: string;
     since: Date;
+    version: number;
   }): Promise<number> {
     if (!isValidObjectIdString(params.skillId)) {
       return 0;
     }
     return model().countDocuments({
       skillId: new ObjectId(params.skillId),
-      status: { $in: ['pending', 'committed'] },
+      $or: [
+        { status: 'committed' },
+        { status: 'pending', fromVersion: { $gte: params.version - 1 } },
+      ],
       createdAt: { $gte: params.since },
       actor: 'agent',
       verdict: 'automatic',

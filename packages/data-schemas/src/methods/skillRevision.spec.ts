@@ -111,13 +111,15 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
 
     expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(1);
     const since = new Date(Date.now() - 86_400_000);
-    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 6 })).toBe(3);
 
     /** An edit still in flight is counted, so a concurrent one past the new version is held. */
     await methods.createPendingSkillRevision(
       pending(skillId, { fromVersion: 6, mode: 'automatic', verdict: 'automatic' }),
     );
-    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(4);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 6 })).toBe(4);
+    /** Once the skill moved two versions past it, a row still pending lost or died: it is free. */
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 8 })).toBe(3);
   });
 
   it('commits one row per version and leaves a settled row alone', async () => {
@@ -209,7 +211,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
   });
 
   describe('suggestions', () => {
-    const suggest = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
+    const store = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
       methods.createSkillSuggestion({
         skillId,
         author,
@@ -223,6 +225,14 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         maxPerSkill: 20,
         ...overrides,
       });
+    const suggest = async (
+      skillId: string,
+      overrides: Partial<CreateSkillSuggestionInput> = {},
+    ) => {
+      const stored = await store(skillId, overrides);
+      if (!('id' in stored)) throw new Error('The suggestion queue is full');
+      return stored;
+    };
 
     it('lists suggestions newest first and keeps them out of every committed-row read', async () => {
       const skillId = newSkillId();
@@ -240,23 +250,25 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       ]);
       expect(await methods.getSkillRevision({ skillId, revisionId: first.id })).toBeNull();
       expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(0);
-      expect(await methods.countAutomaticSkillRevisions({ skillId, since: new Date(0) })).toBe(0);
+      expect(
+        await methods.countAutomaticSkillRevisions({ skillId, since: new Date(0), version: 1 }),
+      ).toBe(0);
       expect(await methods.getSkillSuggestion({ skillId, suggestionId: first.id })).toMatchObject({
         proposed: { body: 'Better body' },
         preImage: { body: 'Original body' },
       });
     });
 
-    it('drops the oldest suggestions beyond the cap', async () => {
+    it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 3; i++) {
         ids.push((await suggest(skillId, { maxPerSkill: 3 })).id);
       }
 
+      expect(await store(skillId, { maxPerSkill: 3 })).toEqual({ full: true });
       const list = await methods.listSkillSuggestions({ skillId });
-
-      expect(list.map((row) => row.id)).toEqual([ids[3], ids[2], ids[1]]);
+      expect(list.map((row) => row.id)).toEqual([ids[2], ids[1], ids[0]]);
     });
 
     it('counts an abandoned claim toward the cap and keeps a live one', async () => {
@@ -268,11 +280,11 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
       );
       await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
-
-      const d = await suggest(skillId, { maxPerSkill: 2 });
+      /** The abandoned claim and the queued one fill a cap of two; the live claim does not count. */
+      expect(await store(skillId, { maxPerSkill: 2 })).toEqual({ full: true });
 
       const list = await methods.listSkillSuggestions({ skillId });
-      expect(list.map((row) => row.id)).toEqual([d.id, c.id]);
+      expect(list.map((row) => row.id)).toEqual([c.id, a.id]);
       expect(await count({ _id: new Types.ObjectId(b.id), status: 'applying' })).toBe(1);
     });
 

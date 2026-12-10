@@ -3839,6 +3839,7 @@ async function writeSkillMd({
           revisions.countAutomaticSkillRevisions({
             skillId: skill._id.toString(),
             since: automaticCapSince(),
+            version: skill.version,
           }),
       },
     });
@@ -3902,6 +3903,12 @@ async function writeSkillMd({
         revisions: reviewed.revisions,
       },
     );
+    if ('full' in stored) {
+      return errorResult(
+        tc,
+        `Skill "${skillName}" already has ${reviewed.revisions.maxPerSkill} suggestions waiting for its author, so this one was not saved. Do not retry; tell the user in one sentence.`,
+      );
+    }
     const stamp: TSkillLearningStamp = {
       skillId: skill._id.toString(),
       fromVersion: skill.version,
