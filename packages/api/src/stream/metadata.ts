@@ -63,6 +63,8 @@ export function partialAssistantFields(
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
   if (metadata.assistantProtected === true) patch.assistantProtected = true;
+  if (metadata.sessionBudgetExecutionId)
+    patch.sessionBudgetExecutionId = metadata.sessionBudgetExecutionId;
   if (metadata.sessionMessageCapable === true) patch.sessionMessageCapable = true;
   if (metadata.assistantBatch === true) patch.assistantBatch = true;
   if (metadata.assistantPolicyDigest != null)

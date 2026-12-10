@@ -1342,7 +1342,7 @@ const STEER_ENQUEUE_RECEIPT_LUA =
   'redis.call("HSET", KEYS[3], ARGV[5], existing) end ' +
   'return existing end ' +
   'local item = cjson.decode(ARGV[1]) ' +
-  'if item.sessionExecutionId and (redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" or redis.call("HGET", KEYS[1], "sessionMessageCapable") ~= "1" or redis.call("HGET", KEYS[1], "providerExecutionId") ~= item.sessionExecutionId) then return -1 end ' +
+  'if item.sessionExecutionId and (redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" or redis.call("HGET", KEYS[1], "sessionMessageCapable") ~= "1" or redis.call("HGET", KEYS[1], "sessionBudgetExecutionId") ~= item.sessionExecutionId or redis.call("HGET", KEYS[1], "providerExecutionId") ~= item.sessionExecutionId) then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "generationProtocolVersion") ~= "2" then ' +
   'if ARGV[4] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[4] then return -1 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return -1 end ' +
@@ -6318,6 +6318,7 @@ export class RedisJobStore implements IJobStoreV2 {
        *  Redis read reports the owner quote-incapable, so admission would drop
        *  all steer quotes (and their echo) in EVERY Redis deployment. */
       steerQuotesExecutionId: data.steerQuotesExecutionId || undefined,
+      sessionBudgetExecutionId: data.sessionBudgetExecutionId || undefined,
       ...(data.sessionMessageCapable === '1' && { sessionMessageCapable: true }),
       ...(data.sessionMessage === '1' && { sessionMessage: true }),
       providerAbortReady:
