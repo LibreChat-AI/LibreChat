@@ -183,8 +183,12 @@ export function hasOpenIDRoleAudience(
     return false;
   }
   const aud = claims && typeof claims === 'object' && 'aud' in claims ? claims.aud : undefined;
-  return (typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : []).some(
-    (value) => typeof value === 'string' && audiences.includes(value),
+  if (typeof aud === 'string') {
+    return audiences.includes(aud);
+  }
+  return (
+    Array.isArray(aud) &&
+    aud.some((value) => typeof value === 'string' && audiences.includes(value))
   );
 }
 
