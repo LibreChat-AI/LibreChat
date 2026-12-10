@@ -969,7 +969,7 @@ describe('Agent queued-turn delivery scheduling', () => {
         '[agentQueuedTurns] Delivery recovery pass failed',
         expect.any(Error),
       );
-      expect(scopes).toEqual([{}]);
+      expect(scopes).toEqual([{ operationalLogs: 'queue' }]);
       expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
       warn.mockRestore();

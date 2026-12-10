@@ -778,7 +778,7 @@ export function createAgentTriggerDeliveryEngine(
         }
       });
     return activeClaim;
-  });
+  }, 'trigger');
 
   const runTick = async (): Promise<number> => {
     const batch = await claimAvailable();

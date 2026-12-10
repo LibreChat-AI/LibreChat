@@ -255,7 +255,12 @@ export {
 } from './types/admin';
 export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
-export { getProtectedTelemetryScope, withProtectedTelemetryScope } from './config/protectedLogs';
+export {
+  DETACHED_LOG,
+  getProtectedTelemetryScope,
+  withProtectedTelemetryScope,
+} from './config/protectedLogs';
+export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
 export { jsonTruncateFormat, redactMessage } from './config/parsers';

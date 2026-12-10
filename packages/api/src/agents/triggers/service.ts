@@ -691,7 +691,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       });
     purgeRecoveryPromise = current;
     return current;
-  });
+  }, 'trigger');
 
   const startPurgeRecovery = (): void => {
     void purgeRecoveryLoop?.start();
@@ -731,6 +731,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
           logger.warn('[agent-triggers] failed to expedite waiting completion deliveries:', error),
         );
     },
+    'trigger',
   );
 
   let unsubscribeGenerationSettled: (() => void) | undefined;
@@ -791,7 +792,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
           scan: recoverPurges,
           onError: withDetachedTelemetry((error: unknown) => {
             logger.error('[agent-triggers] durable delivery maintenance failed:', error);
-          }),
+          }, 'trigger'),
         });
         await methods.ensureAgentTriggerDeliveryIndexes();
         if (stopping || isShutdownInProgress()) {

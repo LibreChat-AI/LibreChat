@@ -7065,7 +7065,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (completionPreregistered) {
                       throw new Error(`Background task ${task.id} has no durable shutdown result`);
                     }
-                  }),
+                  }, 'tool'),
                 });
                 if (
                   detachedReservation?.status === 'reserved' &&
@@ -7393,7 +7393,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   }
                   onResultAdmissionStart?.(tc.id);
                   return reportResult(
-                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc)),
+                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
                   );
                 }
 
