@@ -120,6 +120,8 @@ export interface SkillLearningDeps {
   canEditSkill: (params: { req: ServerRequest; skillId: string }) => Promise<boolean>;
   /** The same rows by id, for skills earlier turns of the branch loaded. */
   getSkillsByIds?: (ids: string[]) => Promise<SkillLearningTarget[]>;
+  /** Which of the caller's skills anyone else can reach, in one read (the catalog check). */
+  findSharedSkillIds?: (skillIds: string[], ownerId: string) => Promise<string[]>;
   /** Access entries of a skill, to tell whether anyone besides its author can reach it. */
   findSkillAccess?: (
     skillId: string,
@@ -608,10 +610,24 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
         }
         noteSkillUsed(req, row);
       }
+      const own: string[] = [];
       for (const id of catalog) {
         const row = byId.get(id);
-        const synced = row?.source != null && row.source !== 'inline';
-        if (row && row.source !== 'deployment' && (synced || row.author?.toString() !== userId)) {
+        if (!row || row.source === 'deployment') {
+          continue;
+        }
+        const synced = row.source != null && row.source !== 'inline';
+        if (synced || row.author?.toString() !== userId) {
+          return 'skill';
+        }
+        own.push(id);
+      }
+      /** A collaborator with access to one of the caller's own skills can write its description. */
+      if (own.length > 0) {
+        const shared = deps.findSharedSkillIds
+          ? await deps.findSharedSkillIds(own, userId ?? '')
+          : own;
+        if (shared.length > 0) {
           return 'skill';
         }
       }

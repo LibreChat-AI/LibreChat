@@ -175,6 +175,20 @@ describe('automatic skill learning', () => {
       },
       'tainted',
     ],
+    [
+      "a shared skill of the caller's in the catalog",
+      {
+        agent: { ...AGENT, accessibleSkillIds: ['skill_1', '0123456789abcdef01234569'] },
+        deps: {
+          ...makeDeps(),
+          getSkillsByIds: async () => [
+            { _id: '0123456789abcdef01234569', author: USER, source: 'inline' },
+          ],
+          findSharedSkillIds: async (ids: string[]) => ids,
+        },
+      },
+      'tainted',
+    ],
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ["a collaborator's write", { deps: makeDeps({ ...SKILL, author: 'user_2' }) }, 'collaborator'],
   ])('asks instead for %s', async (_label, options, reason) => {

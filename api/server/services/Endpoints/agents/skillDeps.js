@@ -381,6 +381,8 @@ const skillLearningDeps = {
   findSkillsByName: db.listSkillLearningTargets,
   getSkillsByIds: db.getSkillLearningTargets,
   findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
+  findSharedSkillIds: (skillIds, ownerId) =>
+    db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId),
   canEditSkill,
 };
 
