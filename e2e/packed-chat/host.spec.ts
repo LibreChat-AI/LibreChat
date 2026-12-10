@@ -955,3 +955,55 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
   await page.getByRole('button', { name: 'Media chat' }).click();
   await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', /^blob:/);
 });
+
+test('opens and retries an authenticated file preview without a host renderer', async ({
+  page,
+}) => {
+  await page.route(
+    (url) => url.pathname === '/deployment/api/messages/fixture-parity',
+    (route) => {
+      expect(new URL(route.request().url()).searchParams.get('toolPreviews')).toBe('1');
+      return route.fulfill({
+        json: [
+          {
+            conversationId: 'fixture-parity',
+            messageId: 'attachment-message',
+            isCreatedByUser: true,
+            files: [{ file_id: 'report/2026', filename: 'report.txt', type: 'text/plain' }],
+          },
+        ],
+      });
+    },
+  );
+  let reads = 0;
+  await page.route('**/deployment/api/files/report%2F2026/preview', (route) => {
+    const headers = route.request().headers();
+    expect(headers.authorization).toBe('Bearer fixture-token');
+    expect(headers['x-tenant']).toBe('fixture-tenant');
+    if (++reads === 1) return route.fulfill({ status: 503 });
+    return route.fulfill({
+      json: { file_id: 'report/2026', status: 'ready', text: '<b>Extracted report</b>' },
+    });
+  });
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  const file = page.getByRole('button', { name: /report\.txt/ });
+  await expect(file).toBeVisible();
+  expect(reads).toBe(0);
+  const draft = page.getByRole('textbox', { name: 'Saisie du message' });
+  await draft.fill('Keep this draft');
+  await page.getByRole('button', { name: 'Replace preview backend' }).click();
+  await expect(draft).toHaveValue('Keep this draft');
+  await file.click();
+  const dialog = page.getByRole('dialog', { name: 'report.txt' });
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Réessayer' }).click();
+  await expect(dialog.getByText('<b>Extracted report</b>', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(file).toBeFocused();
+  expect(reads).toBe(2);
+});
