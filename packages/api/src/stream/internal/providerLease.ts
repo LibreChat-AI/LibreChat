@@ -1,3 +1,19 @@
+import { getGenerationWrites } from '@librechat/data-schemas';
+
+const workspaceDispatchLeases = new WeakMap<object, () => boolean>();
+
+/** Associate the dispatch guard with this exact async generation scope. */
+export function bindWorkspaceDispatchLease(canDispatch: () => boolean): void {
+  const scope = getGenerationWrites();
+  if (scope == null) throw new Error('Generation write context is unavailable');
+  workspaceDispatchLeases.set(scope, canDispatch);
+}
+
+export function canDispatchWorkspaceRequest(): boolean {
+  const scope = getGenerationWrites();
+  return scope == null || workspaceDispatchLeases.get(scope)?.() !== false;
+}
+
 /** The lease uses Redis time; its final deadline includes the self-abort grace. */
 export const PROVIDER_LEASE_CLOCK_LUA: string = `
 local clock = redis.call('TIME')
@@ -50,10 +66,13 @@ export function monitorProviderLease({
   lost: () => void;
   /** Called once per outage, when a renewal first fails after a success. */
   unreachable?: (error: unknown) => void;
-}): () => void {
+}): { stop: () => void; canDispatch: () => boolean } {
   const interval = Math.max(1, Math.floor(ttlMs / 3));
   let stopped = false;
   let reachable = true;
+  // Start the local proof at send time, before Redis can establish its deadline.
+  // A stalled heartbeat never extends the proof, even when its timer is late.
+  let confirmedUntil = startedAt + ttlMs;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     stopped = true;
@@ -64,6 +83,7 @@ export function monitorProviderLease({
     heartbeat.unref();
   };
   const beat = () => {
+    const sentAt = performance.now();
     void renew().then(
       (ok) => {
         if (stopped) return;
@@ -72,6 +92,7 @@ export function monitorProviderLease({
           return lost();
         }
         reachable = true;
+        confirmedUntil = sentAt + ttlMs;
         schedule(interval);
       },
       (error: unknown) => {
@@ -83,7 +104,7 @@ export function monitorProviderLease({
     );
   };
   schedule(Math.min(interval, startedAt + ttlMs - performance.now()));
-  return stop;
+  return { stop, canDispatch: () => !stopped && performance.now() < confirmedUntil };
 }
 
 /** Reserve space for resumed segments without changing the public generation id. */
