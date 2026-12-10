@@ -65,4 +65,20 @@ describe('SkillLearning', () => {
     expect(screen.getByText('Skill updated after review')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
   });
+
+  it('says an edit was queued, offers the skill and no Undo', () => {
+    renderStamp({
+      skillId: 'skill1',
+      fromVersion: 2,
+      mode: 'automatic',
+      verdict: 'suggested',
+      held: 'tainted',
+    });
+    expect(screen.getByText('Change suggested for review')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open skill' }));
+
+    expect(open).toHaveBeenCalledWith('skill1');
+  });
 });

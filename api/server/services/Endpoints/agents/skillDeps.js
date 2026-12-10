@@ -339,6 +339,7 @@ const skillToolDeps = {
     discardSkillRevision: db.discardSkillRevision,
     trimSkillRevisions: db.trimSkillRevisions,
     countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
+    createSkillSuggestion: db.createSkillSuggestion,
   },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,

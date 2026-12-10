@@ -4,7 +4,7 @@ import type {
   SkillRevisionActor,
   SkillLearningHoldReason,
 } from 'librechat-data-provider';
-import type { SkillRevisionMethods } from '@librechat/data-schemas';
+import type { SkillRevisionMethods, ISkillRevisionPreImage } from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -18,6 +18,9 @@ export type SkillRevisionDeps = Pick<
   | 'trimSkillRevisions'
   | 'countAutomaticSkillRevisions'
 >;
+
+/** The storage step that queues an edit for the author instead of writing it. */
+export type SkillSuggestionDeps = Pick<SkillRevisionMethods, 'createSkillSuggestion'>;
 
 /** Who is writing, and from where: stored on the revision so the owner can trace an edit. */
 export interface SkillRevisionContext {
@@ -162,4 +165,55 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     });
   }
   return outcome;
+}
+
+/**
+ * Queues an edit for the skill's author without writing the skill. The row keeps the skill as it
+ * stands (`fromVersion`, `skill`) and what approving would write (`proposed`); approving later is
+ * a compare-and-swap against `fromVersion`, so a suggestion the skill outgrew is discarded
+ * instead of applied. Keeps at most `maxPerSkill` suggestions per skill, dropping the oldest.
+ */
+export async function storeSkillSuggestion(
+  deps: SkillSuggestionDeps,
+  params: {
+    skill: {
+      _id: string;
+      author: string;
+      tenantId?: string;
+      version: number;
+      name: string;
+      description: string;
+      body: string;
+      frontmatter?: Record<string, unknown>;
+      alwaysApply?: boolean;
+    };
+    proposed: ISkillRevisionPreImage;
+    context: SkillRevisionContext & { held: SkillLearningHoldReason };
+    revisions: { retentionDays: number; maxPerSkill: number };
+  },
+): Promise<{ id: string }> {
+  const { skill, proposed, context, revisions } = params;
+  return deps.createSkillSuggestion({
+    skillId: skill._id,
+    author: skill.author,
+    tenantId: skill.tenantId,
+    fromVersion: skill.version,
+    preImage: {
+      name: skill.name,
+      description: skill.description,
+      body: skill.body,
+      frontmatter: skill.frontmatter,
+      alwaysApply: skill.alwaysApply,
+    },
+    proposed,
+    userId: context.userId,
+    mode: context.mode,
+    conversationId: context.conversationId,
+    messageId: context.messageId,
+    agentId: context.agentId,
+    reason: context.reason,
+    held: context.held,
+    expiresAt: new Date(Date.now() + revisions.retentionDays * DAY_MS),
+    maxPerSkill: revisions.maxPerSkill,
+  });
 }

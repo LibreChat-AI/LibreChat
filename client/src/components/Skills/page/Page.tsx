@@ -20,6 +20,7 @@ import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
 import { useGetSkillQuery } from '~/data-provider';
+import Suggestions from './Suggestions';
 import useSkillForm from './form';
 import Settings from './Settings';
 import Details from './Details';
@@ -245,7 +246,10 @@ function SkillForm({
               {skill != null && <Details skill={skill} />}
               {/* Revisions keep earlier copies of the skill, which only its author may read. */}
               {skill != null && permissions.isOwner && !readOnly && (
-                <History skill={skill} hour12={hour12} />
+                <>
+                  <Suggestions skill={skill} hour12={hour12} />
+                  <History skill={skill} hour12={hour12} />
+                </>
               )}
             </div>
           </div>

@@ -5,7 +5,7 @@ import { useLocalize } from '~/hooks';
 
 const SHOWN = 3;
 
-const REASONS: Record<SkillLearningHoldReason, TranslationKeys> = {
+export const REASONS: Record<SkillLearningHoldReason, TranslationKeys> = {
   collaborator: 'com_ui_skill_held_collaborator',
   unused: 'com_ui_skill_held_unused',
   file: 'com_ui_skill_held_file',
