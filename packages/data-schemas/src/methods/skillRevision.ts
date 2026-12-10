@@ -87,6 +87,11 @@ export interface SkillRevisionMethods {
   claimSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
+    /**
+     * Retention of the revision the approval would record, set with the claim, so a row that
+     * recovery commits before the approval's own commit keeps it too.
+     */
+    expiresAt?: Date;
   }) => Promise<(SkillSuggestionRecord & { claim: Date }) | null>;
   /**
    * Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. Only
@@ -344,6 +349,7 @@ export function createSkillRevisionMethods(
   async function claimSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
+    expiresAt?: Date;
   }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return null;
@@ -356,7 +362,13 @@ export function createSkillRevisionMethods(
           skillId: new ObjectId(params.skillId),
           ...openSuggestion(claim.getTime()),
         },
-        { $set: { status: 'applying', claimedAt: claim } },
+        {
+          $set: {
+            status: 'applying',
+            claimedAt: claim,
+            ...(params.expiresAt != null && { expiresAt: params.expiresAt }),
+          },
+        },
         { returnDocument: 'after' },
       )
       .lean();

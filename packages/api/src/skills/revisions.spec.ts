@@ -373,7 +373,8 @@ describe('skill revision endpoints', () => {
         skill: current,
         proposed: { name: 'approved', description: skill.description, body: 'Suggested' },
         context: { ...agentContext, userId: author.toString(), held: 'tainted' },
-        revisions,
+        /** Queued a day before it would expire. */
+        revisions: { ...revisions, retentionDays: 1 },
       }),
     );
     const failing = createSkillsHandlers({
@@ -407,6 +408,9 @@ describe('skill revision endpoints', () => {
     ]);
     const suggestions = await request(app).get(`/skills/${id}/suggestions`).expect(200);
     expect(suggestions.body.suggestions).toHaveLength(0);
+    /** The recovered approval keeps a revision's retention, not the suggestion's. */
+    const approved = await collection('skillrevisions').findOne({ toVersion: 3 });
+    expect(approved?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 20 * 86_400_000);
   });
 
   it('answers a stale version with the current skill and records nothing', async () => {

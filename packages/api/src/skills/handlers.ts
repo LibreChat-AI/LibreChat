@@ -987,8 +987,13 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       }
       /** The approval replaces the skill's attempt id, so the previous one is recovered first. */
       await recoverSkillRevision(deps, skill, true);
+      const { revisions } = resolveSkillLearningConfig(
+        req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
+      );
+      /** The approved edit is kept as long as any other: retention counts from now. */
+      const expiresAt = new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000);
       /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
-      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
+      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId, expiresAt });
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
@@ -1054,9 +1059,6 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           await release(true);
         }
         if (result.status === 'updated') {
-          const { revisions } = resolveSkillLearningConfig(
-            req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
-          );
           settled = true;
           try {
             const committed = await commitSkillSuggestion({
@@ -1065,8 +1067,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
               claim,
               toVersion: result.skill.version,
               userId,
-              /** The approved edit is kept as long as any other: retention counts from now. */
-              expiresAt: new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000),
+              expiresAt,
             });
             if (!committed) {
               await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: true });
