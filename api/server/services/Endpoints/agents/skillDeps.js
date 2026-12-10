@@ -333,6 +333,12 @@ const skillToolDeps = {
   canCreateSkill,
   canEditSkill,
   grantSkillOwner,
+  skillRevisions: {
+    createPendingSkillRevision: db.createPendingSkillRevision,
+    commitSkillRevision: db.commitSkillRevision,
+    discardSkillRevision: db.discardSkillRevision,
+    trimSkillRevisions: db.trimSkillRevisions,
+  },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
@@ -370,8 +376,15 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
+const skillLearningDeps = { findSkillsByName: db.listSkillLearningTargets, canEditSkill };
+
+function getSkillLearningDeps() {
+  return skillLearningDeps;
+}
+
 module.exports = {
   getSkillToolDeps,
+  getSkillLearningDeps,
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,

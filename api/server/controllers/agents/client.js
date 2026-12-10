@@ -71,6 +71,7 @@ const {
   hasDurableAgentInterruptCheckpoint,
   isHITLEnabled,
   resolveToolApprovalPolicy,
+  resolveSkillLearningRun,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
   collectAttachedCodeEnvironmentAgentIds,
@@ -4494,10 +4495,18 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         agentsEConfig?.toolApproval?.enabled !== false,
       );
+      const skillLearning = resolveSkillLearningRun({
+        req: this.options.req,
+        agents: topLevelAgents,
+        deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
+        conversationId: this.conversationId,
+        messageId: this.responseMessageId,
+      });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        skillLearning: skillLearning?.layer,
         asks: sessionSendApprovalAsks(
           resolveAgentBuilderRunApproval({
             config: agentsEConfig,
@@ -4525,6 +4534,7 @@ class AgentClient extends BaseClient {
           collectAttachedCodeRoutePolicies(topLevelAgents),
         ),
         ...approvalHooks(runGrant),
+        ...(skillLearning?.admission ?? []),
       ];
       const askUserQuestionAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
       const runCanPause = canAgentGraphPause({
@@ -4987,6 +4997,7 @@ class AgentClient extends BaseClient {
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
+          skillLearning,
           toolApprovalAllows: resolveRunToolApprovalAllows(
             agentsEConfig?.toolApproval,
             this.options.req?.resolvedConversation,
@@ -5837,6 +5848,14 @@ class AgentClient extends BaseClient {
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
+        skillLearning: resolveSkillLearningRun({
+          req: this.options.req,
+          agents: graphAgents,
+          deps: () =>
+            require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
+          conversationId: this.conversationId,
+          messageId: this.responseMessageId,
+        }),
         toolApprovalAllows: resolveRunToolApprovalAllows(
           agentsEConfig?.toolApproval,
           this.options.req?.resolvedConversation,
