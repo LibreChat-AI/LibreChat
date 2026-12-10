@@ -2913,6 +2913,7 @@ export async function createRun({
   RunConfig,
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
+  if (sessionSpend) hitlCapable = false;
   agents = agents.map((agent) => ({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),

@@ -7,6 +7,7 @@ import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { OAIClientOptions, ServerRequest } from '~/types';
 import { readSessionStartTitle } from './origin';
+import { isEnabled } from '~/utils/common';
 
 const model = 'gpt-4o-mini-2024-07-18';
 const context = 128_000;
@@ -296,14 +297,14 @@ export function sessionBudgetPublisher(
   }
 }
 
-export function rejectSessionBudgetModeration(enabled: () => boolean): RequestHandler {
+export function rejectSessionBudgetModeration(env: NodeJS.ProcessEnv): RequestHandler {
   return (req, res, next) => {
     const request = req as ServerRequest & { _isAgentTrigger?: boolean };
     if (
       request._isAgentTrigger &&
       request.body &&
       'sessionRunBudget' in request.body &&
-      enabled()
+      isEnabled(env.OPENAI_MODERATION)
     ) {
       res.status(409).json({ code: 'SESSION_RUN_BUDGET_UNAVAILABLE' });
       return;

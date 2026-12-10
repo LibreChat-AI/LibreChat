@@ -1,6 +1,6 @@
 import { initializeModel, Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import type { OAIClientOptions } from '~/types';
+import type { OpenAIClientOptions } from '@librechat/agents';
 import {
   applySessionSpend,
   createSessionSpend,
@@ -125,7 +125,7 @@ it('pins trusted deliveries across generation attempts and ignores browser budge
 
 it('uses the guarded fetch in the real SDK, including when the graph requests a stream', async () => {
   const { spend, ledger, transport } = fixture();
-  const options: Partial<OAIClientOptions> = { model, apiKey: 'test-key', maxTokens: 100 };
+  const options: OpenAIClientOptions = { model, apiKey: 'test-key', maxTokens: 100 };
   applySessionSpend(options, spend());
   const client = initializeModel({ provider: Providers.OPENAI, clientOptions: options });
   const chunks = [];
