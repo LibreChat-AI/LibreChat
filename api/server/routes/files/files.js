@@ -22,6 +22,7 @@ const {
   sendUploadPolicyError,
   resolveUploadErrorMessage,
   rejectRetiredUpload,
+  toUpdatableAgent,
   verifyAgentUploadPermission,
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
@@ -117,12 +118,12 @@ router.get('/agent/:agent_id', async (req, res) => {
       return res.status(400).json({ error: 'Agent ID is required' });
     }
 
-    const agent = await db.getAgent({ id: agent_id });
+    const agent = await db.getAgent({ id: agent_id }).then(toUpdatableAgent);
     if (!agent) {
       return res.status(200).json([]);
     }
 
-    if (agent.author.toString() !== userId) {
+    if (agent.author !== userId) {
       const hasEditPermission = await checkPermission({
         userId,
         role: req.user.role,
