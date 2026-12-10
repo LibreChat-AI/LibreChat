@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { atom, useAtom } from 'jotai';
 import { Composer, useLocalize } from '@librechat/client';
 import type { ReactElement } from 'react';
@@ -25,6 +25,14 @@ export function ChatComposer({
   const [draft] = useState(() => atom({ text: '', pending: false, failed: false }));
   const [state, set] = useAtom(draft);
   const active = useRef(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number>();
+  useLayoutEffect(() => {
+    const position = caret.current;
+    if (position === undefined) return;
+    caret.current = undefined;
+    field.current?.setSelectionRange(position, position);
+  }, [state.text]);
   const canSubmit = ready && !state.pending && isSubmittableMessage(state.text);
 
   async function send() {
@@ -44,6 +52,7 @@ export function ChatComposer({
   return (
     <>
       <Composer
+        ref={field}
         value={state.text}
         onChange={(text) => set({ ...state, text, failed: false })}
         onSubmit={() => void send()}
@@ -61,9 +70,14 @@ export function ChatComposer({
             yieldedChords,
           });
           if (action === 'newline' && (event.ctrlKey || event.metaKey)) {
-            const field = event.currentTarget;
-            field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
-            set({ ...state, text: field.value, failed: false });
+            const { selectionStart, selectionEnd, value } = event.currentTarget;
+            const text = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
+            if (text === value) {
+              event.currentTarget.setSelectionRange(selectionStart + 1, selectionStart + 1);
+            } else {
+              caret.current = selectionStart + 1;
+              set({ ...state, text, failed: false });
+            }
             return 'block';
           }
           if (action === 'submit' || action === 'newline' || action === 'block') return action;

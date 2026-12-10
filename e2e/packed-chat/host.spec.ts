@@ -291,6 +291,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
     await expect(field).toHaveValue('Send parity\n');
   }
   await field.fill('Send parity');
+  await expect(field).toHaveValue('Send parity');
   await page.route('**/deployment/api/agents/chat/agents', (route) => route.fulfill({ status: 400 }), {
     times: 1,
   });
