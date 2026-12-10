@@ -493,3 +493,37 @@ test('clears an unsaved first turn when retry missed the abort final', async ({ 
   await expect(prompt).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('loads the persisted response after a recovered generation fails', async ({ page }) => {
+  let failed = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    route.fulfill({
+      json: failed
+        ? [
+            {
+              conversationId: 'fixture-parity',
+              messageId: 'failed-reply',
+              content: [{ type: 'text', text: 'Saved failure response' }],
+              isCreatedByUser: false,
+            },
+          ]
+        : [],
+    }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+    route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 3000 } }),
+  );
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) => {
+      failed = true;
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: 'event: error\ndata: {"error":"Fixture generation failed"}\n\n',
+      });
+    },
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Saved failure response')).toBeVisible();
+});

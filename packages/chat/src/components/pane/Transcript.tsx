@@ -131,7 +131,7 @@ function Recovery({
     const applier = createEventApplier();
     let refreshedWithoutStream = false;
     let earlyAbort = false;
-    let receivedFinal = false;
+    let receivedTerminal = false;
     let followedReplacement = false;
     async function followReplacement() {
       if (!(await reconcile()) || disposed) return;
@@ -148,7 +148,7 @@ function Recovery({
         async reconnectToStream(request) {
           applier.reset();
           earlyAbort = false;
-          receivedFinal = false;
+          receivedTerminal = false;
           refreshedWithoutStream = false;
           const stream = await backend.reconnectToStream(request);
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
@@ -163,11 +163,14 @@ function Recovery({
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {
-        if (event.type !== 'final') return;
-        receivedFinal = true;
-        earlyAbort = event.data.earlyAbort === true;
+        if (event.type === 'final') {
+          receivedTerminal = true;
+          earlyAbort = event.data.earlyAbort === true;
+        } else if (event.type === 'error' && event.status == null) {
+          receivedTerminal = true;
+        }
       },
-      onFinish({ isSettled, reconcileReason }) {
+      onFinish({ isSettled, isDisconnect, reconcileReason }) {
         if (reconcileReason === 'generation_replaced') {
           setRetry(() => retryReplacement);
           if (!followedReplacement) {
@@ -181,7 +184,9 @@ function Recovery({
           return;
         }
         setRetry(() => () => void reconcile());
-        if ((isSettled || receivedFinal) && !refreshedWithoutStream) void reconcile();
+        if ((isSettled || (receivedTerminal && !isDisconnect)) && !refreshedWithoutStream) {
+          void reconcile();
+        }
       },
     });
     setChat(follow);
