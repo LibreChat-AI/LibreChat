@@ -20,6 +20,8 @@ export interface DiscordCommand extends DiscordScope {
   attachmentLimit?: number;
   reference?: string;
   commandId?: string;
+  /** Discord username, kept only when it has the documented handle shape. */
+  actorHandle?: string;
 }
 
 export type DiscordNormalized =
@@ -47,6 +49,8 @@ export function createDiscordRegistration(channels: DiscordChannels): DiscordReg
   return { name: 'discord', channels };
 }
 
+export const discordHandle: RegExp = /^[a-z0-9_.]{2,32}$/;
+
 const interaction = z.object({
   application_id: channelSnowflakeSchema,
   type: z.number().int(),
@@ -54,7 +58,9 @@ const interaction = z.object({
   attachment_size_limit: z.number().int().nonnegative().optional(),
   guild_id: channelSnowflakeSchema,
   channel_id: channelSnowflakeSchema,
-  member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
+  member: z.object({
+    user: z.object({ id: channelSnowflakeSchema, username: z.string().max(64).optional() }),
+  }),
   data: z.object({
     id: z.union([channelSnowflakeSchema, z.number().int().nonnegative()]).optional(),
     type: z.number().optional(),
@@ -109,6 +115,9 @@ export function normalizeDiscordInteraction(
       ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
       ...(commandId ? { commandId } : {}),
       ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
+      ...(discordHandle.test(value.member.user.username ?? '') && {
+        actorHandle: value.member.user.username,
+      }),
     },
   };
 }

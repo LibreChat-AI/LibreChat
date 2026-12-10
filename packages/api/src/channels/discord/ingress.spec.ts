@@ -23,18 +23,19 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
+import { createDiscordCommandService, discordConsentReference } from './commands';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { createDiscordAskSender } from './commandAuthority';
 import { normalizeDiscordInteraction } from './normalize';
-import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
 import { createDiscordPersonalLinks } from './personal';
-import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordAgentAccess } from './execution';
 import { manifestVersion } from './manifest';
+import copy from './locales/en.json';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -212,6 +213,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ...key,
         agentId: 'private-agent',
         actorId: userId,
+        channelName: 'private-channel',
         operationId: randomUUID(),
         installationRevision: guild.revision,
         applicationRevision: revision,
@@ -237,42 +239,57 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (!issued) throw new Error('expected pending consent');
       let view = true;
       const browser = createDiscordBrowserConsent({
-        security: createDiscordApplicationLookup(db),
-        admission: createDiscordAdmissionLookup(db),
-        bindings,
         consent,
         readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
-        canUse: async () => view,
-        credentialKey: () => 'ab'.repeat(32),
+        scope: createDiscordConsentScope({
+          security: createDiscordApplicationLookup(db),
+          admission: createDiscordAdmissionLookup(db),
+          bindings,
+          guilds: createDiscordGuildStorage(db),
+          canUse: async () => view,
+        }),
       });
       const account = { userId, name: 'Owner' };
       const denied = { ok: false, error: { code: 'invalid_ticket' } };
-      expect(await tenantStorage.run({ tenantId: 'other' }, () => browser(account, token))).toEqual(
-        denied,
-      );
+      expect(
+        await tenantStorage.run({ tenantId: 'other' }, () => browser.preview(account, token)),
+      ).toEqual(denied);
       view = false;
-      expect(await browser(account, token, issued.revision)).toEqual(denied);
+      expect(await browser.preview(account, token)).toEqual(denied);
+      expect(await browser.accept(account, token, issued.revision)).toEqual(denied);
       view = true;
-      expect(await browser({ userId, name: 'private@example.test' }, token)).toMatchObject({
+      const preview = await browser.preview({ userId, name: 'private@example.test' }, token);
+      expect(preview).toEqual({
         ok: true,
-        value: { accountLabel: 'Verification code ' + ticketHash.slice(0, 8).toUpperCase() },
+        value: {
+          provider: 'discord',
+          state: 'pending',
+          revision: issued.revision,
+          expiresAtMs: issued.expiresAt.getTime(),
+          accountLabel: 'Verification code ' + ticketHash.slice(0, 8).toUpperCase(),
+          scopeType: 'channel',
+          authMode: 'oauth',
+          workspaceName: 'Guild',
+          channelName: 'private-channel',
+        },
       });
-      const accepted = await browser(account, token, issued.revision);
+      const accepted = await browser.accept(account, token, issued.revision);
       expect(accepted).toMatchObject({
         ok: true,
-        value: { state: 'accepted', accountLabel: 'Owner' },
+        value: { ticketHash, applicationId, view: { state: 'accepted', accountLabel: 'Owner' } },
       });
-      expect(JSON.stringify(accepted)).not.toContain(userId);
-      expect(JSON.stringify(accepted)).not.toContain('private-agent');
-      expect(await browser({ userId: String(new mongoose.Types.ObjectId()) }, token)).toEqual(
-        denied,
-      );
+      if (!accepted.ok) throw new Error('expected accepted consent');
+      expect(JSON.stringify(accepted.value.view)).not.toContain(userId);
+      expect(JSON.stringify(accepted.value.view)).not.toContain('private-agent');
+      expect(
+        await browser.preview({ userId: String(new mongoose.Types.ObjectId()) }, token),
+      ).toEqual(denied);
       await bindings.remove({
         ...key,
         expectedRevision: assigned.revision,
         operationId: randomUUID(),
       });
-      expect(await browser(account, token)).toEqual(denied);
+      expect(await browser.preview(account, token)).toEqual(denied);
     }));
 
   it('lists only visible destination names and makes /status unlinked after revision-fenced self-revoke', () =>
@@ -322,15 +339,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         },
       );
       if (!issued) throw new Error('expected issued consent');
-      const referenceHash = createHash('sha256').update('confirmation').digest('hex');
       const accepted = await consent.accept(
-        {
-          ticketHash: issued.ticketHash,
-          revision: issued.revision,
-          userId,
-          label: 'Owner',
-          confirmationHash: referenceHash,
-        },
+        { ticketHash: issued.ticketHash, revision: issued.revision, userId, label: 'Owner' },
         async () => true,
       );
       if (!accepted) throw new Error('expected accepted consent');
@@ -344,16 +354,23 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         attempts: 0,
         stage: 'processing' as const,
       };
-      await consent.confirm(destination, fence, {
-        referenceHash,
-        revision: accepted.revision,
-        expiresAt: fence.expiresAt,
-      });
+      const proved = await consent.prove(
+        {
+          ticketHash: accepted.ticketHash,
+          revision: accepted.revision,
+          userId,
+          actorId,
+          expiresAt: fence.expiresAt,
+          leaseUntil: fence.leaseUntil,
+        },
+        async () => destination,
+      );
+      expect(proved.ok).toBe(true);
       const status = createDiscordCommandService({
         consent,
         current: async () => ({ destination, agentId: 'agent' }),
         canUse: async () => true,
-        settings: async () => ({ ticketLifetimeMs: 60000, linkLifetimeMs: 60000 }),
+        settings: async () => ({ ticketLifetimeMs: 60000 }),
         key: Buffer.alloc(32),
         webBase: 'https://chat.example',
       });
@@ -475,6 +492,186 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         "This channel is connected. Your LibreChat account isn't linked.",
       );
     }));
+
+  describe('/link with the browser identity proof', () => {
+    const userId = String(actor);
+    const channelId = '653';
+    const actorId = '762';
+    let next = 970;
+    const setup = async () => {
+      const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+      if (!guild) throw new Error('test guild unavailable');
+      const bindings = createDiscordBindingStorage(db);
+      const consent = createDiscordConsentStorage(db);
+      const slot = {
+        applicationId,
+        guildId: '456',
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+      };
+      let bindingRevision = await bindings.revision(slot);
+      if (!bindingRevision) {
+        const bound = await bindings.assign({
+          ...slot,
+          agentId: 'agent',
+          actorId: userId,
+          operationId: randomUUID(),
+          applicationRevision: revision,
+          installationRevision: guild.revision,
+        });
+        if (!bound.ok) throw new Error(bound.code);
+        bindingRevision = bound.revision;
+      }
+      const destination = {
+        applicationId,
+        guildId: '456',
+        channelId,
+        actorId,
+        installationId: guild.installationId,
+        bindingRevision,
+        registrationGeneration,
+        applicationOwner: userId,
+        installationOwner: userId,
+      };
+      const key = Buffer.alloc(32, 7);
+      const service = createDiscordCommandService({
+        consent,
+        current: async () => ({ destination, agentId: 'agent' }),
+        canUse: async () => true,
+        settings: async () => ({ ticketLifetimeMs: 60000 }),
+        key,
+        webBase: 'https://chat.example',
+      });
+      const run = (
+        command: 'link' | 'confirm',
+        extra: { actorHandle?: string; reference?: string } = {},
+      ) => {
+        const eventId = String(++next);
+        const fence = {
+          applicationId,
+          eventId,
+          leaseId: randomUUID(),
+          leaseUntil: new Date(Date.now() + 60000),
+          expiresAt: new Date(Date.now() + 60000),
+          encryptedPayload: 'fixture',
+          attempts: 0,
+          stage: 'processing' as const,
+        };
+        return service(
+          {
+            ...destination,
+            ...extra,
+            command,
+            token: 'fixture',
+            applicationRevision: revision,
+            installationRevision: guild.revision,
+            eventId,
+          },
+          fence,
+        );
+      };
+      const ticket = (reply: Awaited<ReturnType<typeof run>>) => {
+        const button = reply.components?.[0]?.components?.[0];
+        const url = new URL(button?.url ?? 'invalid:');
+        return url.hash.slice('#discord.'.length);
+      };
+      const row = () =>
+        db.models.DiscordConsent.findOne({ channelId }).lean<{
+          state: string;
+          revision: string;
+          userId?: string;
+          actorHandle?: string;
+        }>();
+      return { consent, destination, key, run, ticket, row };
+    };
+
+    it('replies with one link button and replaces an accepted ticket whose proof never finished', () =>
+      tenantStorage.run({ tenantId }, async () => {
+        const { consent, destination, run, ticket, row } = await setup();
+        const first = await run('link', { actorHandle: 'sam_01' });
+        expect(first).toEqual({
+          content: copy.start,
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 5, label: 'Link with LibreChat', url: expect.any(String) },
+              ],
+            },
+          ],
+        });
+        expect(JSON.stringify(first)).not.toMatch(/Confirm|run \/link here/);
+        const token = ticket(first);
+        expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect((await row())?.actorHandle).toBe('sam_01');
+        const issued = await row();
+        if (!issued) throw new Error('missing ticket');
+        const accepted = await consent.accept(
+          {
+            ticketHash: createHash('sha256').update(token).digest('hex'),
+            revision: issued.revision,
+            userId,
+            label: 'Owner',
+          },
+          async () => true,
+        );
+        if (!accepted) throw new Error('expected accepted consent');
+        const second = await run('link');
+        const replaced = await row();
+        expect(ticket(second)).not.toBe(token);
+        expect(replaced).toMatchObject({ state: 'pending' });
+        expect(replaced?.userId).toBeUndefined();
+        expect(replaced?.actorHandle).toBeUndefined();
+        const proof = {
+          ticketHash: accepted.ticketHash,
+          revision: accepted.revision,
+          userId,
+          actorId,
+          expiresAt: new Date(Date.now() + 60000),
+          leaseUntil: new Date(Date.now() + 60000),
+        };
+        expect(await consent.prove(proof, async () => destination)).toEqual({
+          ok: false,
+          code: 'invalid',
+        });
+        expect((await row())?.state).toBe('pending');
+      }));
+
+    it.each(['Sam', 'sam smith', 's'.repeat(33), undefined])(
+      'stores no Discord handle for %p',
+      (actorHandle) =>
+        tenantStorage.run({ tenantId }, async () => {
+          const { run, row } = await setup();
+          await run('link', { actorHandle });
+          expect((await row())?.actorHandle).toBeUndefined();
+        }),
+    );
+
+    it('red team: the removed Confirm account button never activates an accepted ticket', () =>
+      tenantStorage.run({ tenantId }, async () => {
+        const { consent, key, run, ticket, row } = await setup();
+        const token = ticket(await run('link'));
+        const ticketHash = createHash('sha256').update(token).digest('hex');
+        const issued = await row();
+        if (!issued) throw new Error('missing ticket');
+        // The phase 1 component: a 43-character custom_id the old reply carried.
+        const reference = discordConsentReference(key, 'button', ticketHash);
+        expect(reference).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        const accepted = await consent.accept(
+          {
+            ticketHash,
+            revision: issued.revision,
+            userId,
+            label: 'Owner',
+            confirmationHash: createHash('sha256').update(reference).digest('hex'),
+          },
+          async () => true,
+        );
+        if (!accepted) throw new Error('expected accepted consent');
+        expect(await run('confirm', { reference })).toEqual({ content: copy.expired });
+        expect(await row()).toMatchObject({ state: 'accepted', revision: accepted.revision });
+      }));
+  });
 
   it('authenticates the dedicated provider before signed ping or command admission', async () => {
     expect(acceptsChannelServiceToken('Bearer ' + discord, slack)).toBe(false);
@@ -765,7 +962,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     });
   });
 
-  it('admits a Confirm button click whose data.id is the integer component id Discord sends', async () => {
+  it('answers a button click whose data.id is the integer component id Discord sends', async () => {
     const click = {
       ...event(3, Date.now() + 2000),
       data: { component_type: 2, id: 2, custom_id: 'c'.repeat(43) },

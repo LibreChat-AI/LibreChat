@@ -11,6 +11,7 @@ import { DiscordKeyError, discordInboxScope } from './keys';
 import { discordSnowflakeTime } from './telemetry';
 import { discordAskReceipt } from './generation';
 import { discordWebOrigin } from './commands';
+import { discordHandle } from './normalize';
 import copy from './locales/en.json';
 
 const ownerSchema = z.object({ userId: z.string().min(1), revision: z.uuid() });
@@ -32,6 +33,7 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   token: z.string().min(1).max(2048),
   command: z.enum(['link', 'status', 'confirm', 'ask']),
   commandId: channelSnowflakeSchema.optional(),
+  actorHandle: z.string().regex(discordHandle).optional(),
   attachmentLimit: z.number().int().nonnegative().optional(),
   ask: z.object({ prompt: z.string().min(1).max(6000), public: z.boolean() }).optional(),
   sender: ownerSchema.optional(),

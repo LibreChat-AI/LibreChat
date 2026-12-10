@@ -1,16 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { buildLoginRedirectUrl, channelConfigSchema, dataService } from 'librechat-data-provider';
+import {
+  apiBaseUrl,
+  dataService,
+  channelConfigSchema,
+  buildLoginRedirectUrl,
+} from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
+import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
+import Link, { resumable } from '~/components/Channels/Link';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
-import Link from '~/components/Channels/Link';
 
 const ticketPattern = /^(?:discord\.)?[A-Za-z0-9_-]{43}$/;
-const storageKey = 'channel_link_pending_ticket';
+const storageKey = linkTicketKey;
 const maxAgeMs = channelConfigSchema.shape.ticketLifetimeMs.removeDefault().maxValue ?? 0;
 interface PendingTicket {
   ticket: string;
@@ -54,13 +60,30 @@ function initialTicket(): PendingTicket | undefined {
 
 function AuthenticatedLink({
   ticket,
+  expiresAtMs,
   onResult,
+  onForeign,
 }: {
   ticket: string;
+  expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
+  /** A different account came back from a sign-in this page started; its ticket is dropped. */
+  onForeign: () => void;
 }) {
   const { user, isAuthenticated, isAuthReady } = useAuthContext();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [checked, setChecked] = useState<string>();
+  const owner = user?.id ? JSON.stringify([user.tenantId ?? '_', user.id]) : undefined;
+  useEffect(() => {
+    if (!isAuthenticated || !user?.id || !owner) return;
+    if (takeLink(user) === 'other') {
+      onForeign();
+      navigate('/c/new', { replace: true });
+      return;
+    }
+    setChecked(owner);
+  }, [isAuthenticated, user, owner, onForeign, navigate]);
   if (!isAuthReady) return <Loading />;
   if (!isAuthenticated)
     return (
@@ -69,14 +92,14 @@ function AuthenticatedLink({
         replace
       />
     );
-  if (!user?.id) return <Loading />;
-  const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
+  if (!user?.id || !owner || checked !== owner) return <Loading />;
   return (
     <OwnedLink
-      key={JSON.stringify([principalKey, ticket])}
-      principalKey={principalKey}
+      key={JSON.stringify([owner, ticket])}
+      principalKey={owner}
       accountLabel={user.email || user.name || user.id}
       ticket={ticket}
+      expiresAtMs={expiresAtMs}
       onResult={onResult}
     />
   );
@@ -98,14 +121,17 @@ function OwnedLink({
   principalKey,
   accountLabel,
   ticket,
+  expiresAtMs,
   onResult,
 }: {
   principalKey: string;
   accountLabel: string;
   ticket: string;
+  expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
   const localize = useLocalize();
+  const { logout, user } = useAuthContext();
   const policy = useOwnerActionPolicy();
   const [agentId, setAgentId] = useState<string>();
   const agent = useGetAgentByIdQuery(agentId, { enabled: Boolean(agentId), retry: false });
@@ -154,6 +180,17 @@ function OwnedLink({
         principalKey={principalKey}
         ticket={ticket}
         onTicketResult={onTicketResult}
+        onReauthenticate={() => {
+          // The ticket's owner is remembered for every provider, so a different account signing
+          // in on this tab never inherits it. An OpenID logout can leave for the IdP and lose the
+          // return path, so OpenID signs in again without a logout.
+          const remembered = user ? rememberLink(user, expiresAtMs) : false;
+          if (user?.provider === 'openid' && remembered) {
+            window.location.assign((config.data?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
+            return;
+          }
+          logout(buildLoginRedirectUrl('/channels/link', '', ''));
+        }}
         enabled={termsReady && !policyError}
       />
     );
@@ -200,11 +237,21 @@ export default function ChannelLinkRoute() {
     );
     return () => window.clearTimeout(timer);
   }, [pending]);
+  const onForeign = useCallback(() => {
+    setPending(undefined);
+    try {
+      window.sessionStorage.removeItem(storageKey);
+    } catch {
+      /* Tab storage may be unavailable. */
+    }
+  }, []);
   const onResult = useCallback(
     (result: ChannelIdentityResult<ChannelConsentView>) => {
       if (!pending) return;
+      // A Discord ticket accepted here stays while its identity proof can still be retried.
       const terminal = result.ok
-        ? result.value.state !== 'pending' || result.value.expiresAtMs <= Date.now()
+        ? (result.value.state !== 'pending' && !resumable(result.value)) ||
+          result.value.expiresAtMs <= Date.now()
         : ['invalid_ticket', 'revoked', 'expired'].includes(result.error.code);
       const expiry = result.ok ? result.value.expiresAtMs : undefined;
       const next =
@@ -231,7 +278,9 @@ export default function ChannelLinkRoute() {
       <AuthenticatedLink
         key={pending?.savedAt ?? 'absent'}
         ticket={pending?.ticket ?? ''}
+        expiresAtMs={pending?.expiresAtMs ?? 0}
         onResult={onResult}
+        onForeign={onForeign}
       />
     </AuthContextProvider>
   );
