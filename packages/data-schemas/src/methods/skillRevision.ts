@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SkillLearningMode, SkillRevisionActor } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { Model, Types, QueryFilter } from 'mongoose';
 import type {
   ISkillRevision,
   SkillRevisionRecord,
@@ -179,7 +179,7 @@ export function createSkillRevisionMethods(
     before?: number;
   }): Promise<SkillRevisionSummary[]> {
     if (!isValidObjectIdString(params.skillId)) return [];
-    const filter: FilterQuery<ISkillRevisionDocument> = {
+    const filter: QueryFilter<ISkillRevisionDocument> = {
       skillId: new ObjectId(params.skillId),
       status: 'committed',
     };
