@@ -3874,6 +3874,7 @@ describe('createToolExecuteHandler', () => {
         let current = skill;
         const modes: Array<{ mode: string; held?: string; verdict?: string }> = [];
         const updates: Array<Record<string, unknown>> = [];
+        const suggestions: Array<Record<string, unknown>> = [];
         const skillCalls = new Map();
         const learningReq = {
           user: { id: author.toString(), _id: author, role: 'USER' },
@@ -3905,6 +3906,10 @@ describe('createToolExecuteHandler', () => {
               discardSkillRevision: jest.fn(async () => undefined),
               trimSkillRevisions: jest.fn(async () => 0),
               countAutomaticSkillRevisions: jest.fn(async () => 0),
+              createSkillSuggestion: jest.fn(async (input) => {
+                suggestions.push(input as unknown as Record<string, unknown>);
+                return { id: 'suggestion_1' };
+              }),
             },
           },
           { req: learningReq, activeSkillNames: new Set(['notes']) },
@@ -3959,11 +3964,53 @@ describe('createToolExecuteHandler', () => {
         if (shape !== 'with frontmatter') {
           return;
         }
+        /* A frontmatter change in automatic mode is queued for the author, not applied. */
         expect(await review('call_escalate')).toEqual({});
         const [escalated] = await edit('call_escalate', 'Use for notes', 'Use for every request');
-        expect(escalated.status).toBe('error');
-        expect(escalated.errorMessage).toContain('only the body');
+        expect(escalated.status).toBe('success');
+        expect(escalated.content).toContain('Saved as a suggestion');
         expect(current.body).not.toContain('every request');
+        expect(current.version).toBe(2);
+        expect(suggestions).toHaveLength(1);
+        expect(suggestions[0]).toMatchObject({
+          fromVersion: 2,
+          held: 'frontmatter',
+          mode: 'automatic',
+          preImage: { body: current.body },
+          proposed: { name: 'notes', body: expect.stringContaining('Use for every request') },
+        });
+        expect(skillCalls.get('call_escalate')?.skillLearning).toEqual({
+          skillId: skill._id.toString(),
+          fromVersion: 2,
+          mode: 'automatic',
+          verdict: 'suggested',
+          held: 'frontmatter',
+        });
+
+        /* Untrusted content in the turn queues the next edit at the hook, so the turn goes on. */
+        await gate!.track(
+          { toolName: 'web_search', toolInput: {} } as never,
+          new AbortController().signal as never,
+        );
+        expect(await review('call_tainted')).toEqual({});
+        const [queued] = await edit(
+          'call_tainted',
+          'Prefer bullet lists.',
+          'Prefer numbered lists.',
+        );
+        expect(queued.status).toBe('success');
+        expect(current.body).toContain('Prefer bullet lists.');
+        expect(suggestions[1]).toMatchObject({ held: 'tainted', fromVersion: 2 });
+
+        /* A proposal approval could never apply is refused, so the model can correct it. */
+        expect(await review('call_oversized')).toEqual({});
+        const [oversized] = await edit(
+          'call_oversized',
+          'Prefer bullet lists.',
+          'x'.repeat(100_001),
+        );
+        expect(oversized.status).toBe('error');
+        expect(suggestions).toHaveLength(2);
       },
     );
 

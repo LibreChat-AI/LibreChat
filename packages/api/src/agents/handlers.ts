@@ -3,6 +3,9 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  validateSkillBody,
+  validateSkillFrontmatter,
+  validateSkillDescription,
   normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
@@ -34,6 +37,7 @@ import type {
   SkillLearningMode,
   TSkillLearningStamp,
   CodeWorkspaceOperation,
+  SkillLearningHoldReason,
 } from 'librechat-data-provider';
 import type {
   BackgroundToolResultClaim,
@@ -58,6 +62,7 @@ import type {
   BackgroundToolWakeupRegistration,
   PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
+import type { SkillRevisionDeps, SkillSuggestionDeps } from '~/skills/revisions';
 import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
@@ -65,7 +70,6 @@ import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
-import type { SkillRevisionDeps } from '~/skills/revisions';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
 import type { WorkspaceEditMatching } from '~/code/edits';
@@ -121,21 +125,22 @@ import {
   isContentTraversalProtected,
 } from '~/protection';
 import {
+  noteSkillUsed,
+  shouldGuideSkill,
+  automaticCapSince,
+  isSuggestedReason,
+  checkAutomaticWrite,
+  authorizeSkillWrite,
+  logSkillLearningApplied,
+  markAutomaticWriteApplied,
+} from '~/skills/learning';
+import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
   WORKSPACE_WRITE_MAX_BYTES,
 } from '~/code/workspace';
-import {
-  noteSkillUsed,
-  shouldGuideSkill,
-  automaticCapSince,
-  checkAutomaticWrite,
-  authorizeSkillWrite,
-  logSkillLearningApplied,
-  markAutomaticWriteApplied,
-} from '~/skills/learning';
 import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
@@ -176,6 +181,7 @@ import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './sk
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
+import { withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -189,7 +195,6 @@ import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
-import { withSkillRevision } from '~/skills/revisions';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
 import { HostEditError } from './files/matching';
@@ -523,7 +528,7 @@ export interface ToolExecuteOptions {
   }>;
   /** Updates a skill body and derived metadata from a tool-authored SKILL.md body. */
   /** Revision store for reviewed agent writes (`withSkillRevision`). */
-  skillRevisions?: SkillRevisionDeps;
+  skillRevisions?: SkillRevisionDeps & Partial<SkillSuggestionDeps>;
   updateSkill?: (params: {
     id: string;
     expectedVersion: number;
@@ -3784,6 +3789,14 @@ async function writeSkillMd({
   if (reviewed && (!revisions || !userId)) {
     return errorResult(tc, 'Skill history is not configured.');
   }
+  /** An edit queued for the author: set by the hook's verdict or by a late refusal below. */
+  let suggested: SkillLearningHoldReason | undefined;
+  if (reviewed?.suggest) {
+    suggested = reviewed.held;
+    if (suggested == null) {
+      return errorResult(tc, `Changes to skill "${skillName}" need review. Retry the edit.`);
+    }
+  }
   if (reviewed?.automatic && revisions) {
     const split = (text: string) => {
       const parts = splitSkillFrontmatter(text);
@@ -3795,19 +3808,21 @@ async function writeSkillMd({
      * A skill stored without frontmatter keeps that shape: the generated block would carry a
      * description derived from the new body, which an automatic edit must not change.
      */
-    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
-    if (plain) {
-      content = raw;
-    }
     /**
      * An automatic edit changes the instructions only. The stored description and settings are
      * written back as they are, since the YAML in the body can be stale (the skill page saves
-     * settings without rewriting it) and the body would otherwise re-derive them.
+     * settings without rewriting it) and the body would otherwise re-derive them. A queued
+     * suggestion keeps what the edited YAML says, for the author to review.
      */
-    parsedContent = {
+    const stored = {
       description: skill.description ?? parsedContent.description,
       alwaysApply: skill.alwaysApply === true,
     };
+    const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
+    if (plain) {
+      content = raw;
+      parsedContent = stored;
+    }
     const allowed = await checkAutomaticWrite({
       req,
       toolCallId: tc.id,
@@ -3823,8 +3838,84 @@ async function writeSkillMd({
       },
     });
     if (!allowed.ok) {
-      return errorResult(tc, allowed.error);
+      if (!isSuggestedReason(allowed.reason)) {
+        return errorResult(tc, allowed.error);
+      }
+      suggested = allowed.reason;
+    } else {
+      parsedContent = stored;
     }
+  }
+  if (reviewed && revisions && userId && suggested != null) {
+    /** The same limits `updateSkill` enforces, so a suggestion can always be approved as is. */
+    const invalid = [
+      ...validateSkillDescription(parsedContent.description),
+      ...validateSkillBody(content),
+      ...validateSkillFrontmatter(parsedContent.frontmatter),
+    ].filter((issue) => issue.severity !== 'warning');
+    if (invalid.length > 0) {
+      return errorResult(
+        tc,
+        `Invalid ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}: ${invalid.map((issue) => issue.message).join(' ')}`,
+      );
+    }
+    if (!revisions.createSkillSuggestion) {
+      return errorResult(tc, 'Skill history is not configured.');
+    }
+    const stored = await storeSkillSuggestion(
+      { createSkillSuggestion: revisions.createSkillSuggestion },
+      {
+        skill: {
+          _id: skill._id.toString(),
+          author: skill.author?.toString() ?? userId,
+          tenantId: skill.tenantId,
+          version: skill.version,
+          name: skill.name,
+          description: skill.description ?? '',
+          body: skill.body,
+          frontmatter: skill.frontmatter,
+          alwaysApply: skill.alwaysApply,
+        },
+        proposed: {
+          name: skill.name,
+          description: parsedContent.description,
+          body: content,
+          ...(parsedContent.frontmatter !== undefined
+            ? { frontmatter: parsedContent.frontmatter }
+            : {}),
+          ...(parsedContent.alwaysApply !== undefined
+            ? { alwaysApply: parsedContent.alwaysApply }
+            : {}),
+        },
+        context: {
+          actor: 'agent',
+          userId,
+          mode: reviewed.mode,
+          held: suggested,
+          ...reviewed.origin,
+        },
+        revisions: reviewed.revisions,
+      },
+    );
+    const stamp: TSkillLearningStamp = {
+      skillId: skill._id.toString(),
+      fromVersion: skill.version,
+      mode: reviewed.mode,
+      verdict: 'suggested',
+      held: suggested,
+    };
+    options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillLearning: stamp });
+    logSkillLearningApplied(stamp, reviewed.origin);
+    return successResult(
+      tc,
+      `Saved as a suggestion for the author of skill "${skillName}" to review; the skill is unchanged. Tell the user in one sentence.`,
+      {
+        path: `${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`,
+        bytes_written: 0,
+        created: false,
+        suggestion_id: stored.id,
+      },
+    );
   }
   let diff = createUnifiedDiff(`${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`, skill.body, content);
   if (

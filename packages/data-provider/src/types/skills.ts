@@ -83,17 +83,34 @@ export type SkillLearningHoldReason = (typeof skillLearningHoldReasons)[number];
  * Server stamp on a model's `create_file`/`edit_file` call that changed a skill under learning,
  * so the chat can label the edit and offer Undo. Public share links leave it out.
  */
-export type TSkillLearningStamp = {
+export type TSkillLearningStamp = TSkillAppliedStamp | TSkillSuggestedStamp;
+
+type TSkillStampBase = {
   skillId: string;
+  /** The version the edit started from. */
   fromVersion: number;
-  toVersion: number;
   /** The skill's effective mode when the edit landed. */
   mode: SkillLearningMode;
+};
+
+/** An edit that changed the skill. */
+export type TSkillAppliedStamp = TSkillStampBase & {
+  toVersion: number;
   /** `automatic`: applied without review. `review`: a person approved it. */
   verdict: 'automatic' | 'review';
   /** Set when an edit in `automatic` mode was held for review first. */
   held?: SkillLearningHoldReason;
 };
+
+/** An edit in `automatic` mode that was queued for the author instead; the skill is unchanged. */
+export type TSkillSuggestedStamp = TSkillStampBase & {
+  verdict: 'suggested';
+  /** Why the edit was queued instead of applied. */
+  held: SkillLearningHoldReason;
+};
+
+/** `code` on the 409 an approval gets when the skill moved on since the suggestion was made. */
+export const SKILL_SUGGESTION_STALE = 'SKILL_SUGGESTION_STALE';
 
 /** What caused a skill edit that a revision can undo: an agent write or a restore. */
 export const skillRevisionActors = ['agent', 'restore'] as const;
@@ -454,6 +471,38 @@ export type TSkillRevision = TSkillRevisionSummary & {
 /** Response from GET `/api/skills/:id/revisions`. */
 export type TSkillRevisionsResponse = {
   revisions: TSkillRevisionSummary[];
+};
+
+/** An edit an agent proposed in `automatic` mode that waits for the author. */
+export type TSkillSuggestion = {
+  _id: string;
+  skillId: string;
+  /** Version of the skill the suggestion was written against. */
+  fromVersion: number;
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  reason?: string;
+  /** Why the edit was queued instead of applied. */
+  held?: SkillLearningHoldReason;
+  createdAt: string;
+};
+
+/** A suggestion with the skill fields it would write. */
+export type TSkillSuggestionRecord = TSkillSuggestion & {
+  proposed: TSkillRevisionPreImage;
+};
+
+/** Response from GET `/api/skills/:id/suggestions`; the content is read per suggestion. */
+export type TSkillSuggestionsResponse = {
+  suggestions: TSkillSuggestion[];
+};
+
+/** Response from a 409 on approve when the skill changed since the suggestion was made. */
+export type TSkillSuggestionStaleResponse = {
+  error: string;
+  code: typeof SKILL_SUGGESTION_STALE;
 };
 
 /** Variables for restoring a revision: the version the caller last saw guards the write. */

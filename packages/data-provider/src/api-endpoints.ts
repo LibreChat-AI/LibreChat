@@ -673,6 +673,14 @@ export const skillRevision = (id: string, revisionId: string) =>
 export const restoreSkillRevision = (id: string, revisionId: string) =>
   `${skillRevision(id, revisionId)}/restore`;
 
+export const skillSuggestions = (id: string) => `${getSkill(id)}/suggestions`;
+
+export const skillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestions(id)}/${encodeURIComponent(suggestionId)}`;
+
+export const approveSkillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestion(id, suggestionId)}/approve`;
+
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;
 export const insightsConversations = () => `${insights()}/conversations`;

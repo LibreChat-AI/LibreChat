@@ -218,6 +218,12 @@ router.get('/:id/revisions/:revisionId', handlers.getRevision);
 router.post('/:id/revisions/:revisionId/restore', checkSkillCreate, handlers.restoreRevision);
 router.delete('/:id/revisions/:revisionId', checkSkillCreate, handlers.deleteRevision);
 
+// Suggestions are edits an agent queued in automatic mode; they are the author's like revisions.
+router.get('/:id/suggestions', handlers.listSuggestions);
+router.get('/:id/suggestions/:suggestionId', handlers.getSuggestion);
+router.post('/:id/suggestions/:suggestionId/approve', checkSkillCreate, handlers.approveSuggestion);
+router.delete('/:id/suggestions/:suggestionId', checkSkillCreate, handlers.dismissSuggestion);
+
 // Legacy upload and revision-checked editing. Older servers have no POST wildcard route.
 router.post(
   ['/:id/files', '/:id/files/*relativePath'],
