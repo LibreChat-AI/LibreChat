@@ -217,7 +217,7 @@ describe('automatic skill learning', () => {
     const { hook, run, signal } = setup(options as Parameters<typeof setup>[0]);
     expect(await hook(edit(), signal)).toEqual({});
     expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'suggest', reason });
-    expect(run.state.slots).toBe(0);
+    expect(run.state.slots.size).toBe(0);
   });
 
   it('still asks for a collaborator, whose edit the author never saw', async () => {
@@ -304,17 +304,20 @@ describe('automatic skill learning', () => {
   });
 
   it('applies alongside an operator deployment skill but not a synced one', async () => {
-    const { req, hook, signal } = setup();
+    const { req, run, hook, signal } = setup();
     noteSkillUsed(req, { id: 'deployment:house-style', name: 'house-style', source: 'deployment' });
     expect(await hook(edit('call_1'), signal)).toEqual({});
+    expect(run.state.ledger.get('call_1')?.verdict).toBe('automatic');
     noteSkillUsed(req, { _id: 'skill_8', name: 'synced', author: USER, source: 'github' });
-    expect((await hook(edit('call_2'), signal)).decision).toBe('ask');
+    await hook(edit('call_2'), signal);
+    expect(run.state.ledger.get('call_2')).toMatchObject({ verdict: 'suggest', reason: 'tainted' });
   });
 
   it('stops applying once a steer brings files into the turn', async () => {
-    const { req, hook, signal } = setup();
+    const { req, run, hook, signal } = setup();
     noteSkillLearningFiles(req, [{ file_id: 'f' }]);
-    expect((await hook(edit(), signal)).decision).toBe('ask');
+    await hook(edit(), signal);
+    expect(run.state.ledger.get('call_1')).toMatchObject({ verdict: 'suggest', reason: 'tainted' });
   });
 
   it('frees the slot of a cleared edit that ended without writing', async () => {
