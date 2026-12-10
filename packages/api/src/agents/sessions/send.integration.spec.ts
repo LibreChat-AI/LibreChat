@@ -426,6 +426,27 @@ integration('session messages across two Redis replicas', () => {
       });
     }));
 
+  it('withholds start_session on an already-started chat after an authorization cache hit', () =>
+    within(async () => {
+      const conversationId = await chat();
+      await mongoose.models.Conversation.collection.updateOne(
+        { conversationId, user: user.id, tenantId },
+        { $set: { sessionStarted: true } },
+      );
+      // A cache hit establishes access without populating resolvedConversation.
+      const req = {
+        user: mongoose.model<IUser>('User').hydrate(user),
+        body: { conversationId },
+        authStrategy: 'jwt',
+        config: appConfig,
+      };
+      const scope = { agentId, conversationId, createdAt: 1, selected: true, triggered: false };
+      await expect(createSessionStart(req, scope, startDeps)).resolves.toBeUndefined();
+      const read = jest.spyOn(db, 'getConvo').mockRejectedValueOnce(new Error('unavailable'));
+      await expect(createSessionStart(req, scope, startDeps)).resolves.toBeUndefined();
+      read.mockRestore();
+    }));
+
   it('starts a new session only after one-time review of the title, agent and first message', () =>
     within(async () => {
       const source = await chat();
@@ -443,7 +464,7 @@ integration('session messages across two Redis replicas', () => {
         selected: true,
         triggered: false,
       };
-      const start = createSessionStart(req, scope, startDeps);
+      const start = await createSessionStart(req, scope, startDeps);
       if (!start) throw new Error('Expected start_session');
       const saver = new MemorySaver();
       const config = { configurable: { thread_id: randomUUID(), run_id: 'start-test' } };
@@ -515,6 +536,8 @@ integration('session messages across two Redis replicas', () => {
           text: input.text,
         },
       ]);
-      expect(createSessionStart(req, { ...scope, triggered: true }, startDeps)).toBeUndefined();
+      await expect(
+        createSessionStart(req, { ...scope, triggered: true }, startDeps),
+      ).resolves.toBeUndefined();
     }));
 });

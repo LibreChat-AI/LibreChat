@@ -2186,7 +2186,7 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
-    sessionStart: createSessionStart(
+    sessionStart: await createSessionStart(
       req,
       {
         agentId: primaryConfig.id,

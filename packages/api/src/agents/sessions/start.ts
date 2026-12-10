@@ -139,11 +139,11 @@ export function createSessionStartAuthorization(
   };
 }
 
-export function createSessionStart(
+export async function createSessionStart(
   req: Parameters<typeof import('./send').createSessionSend>[0],
   source: Parameters<typeof import('./send').createSessionSend>[1],
   deps: Deps,
-): SessionSend | undefined {
+): Promise<SessionSend | undefined> {
   const { user, config } = req;
   const { conversationId, agentId, createdAt } = source;
   const tenantId = user?.tenantId;
@@ -164,6 +164,23 @@ export function createSessionStart(
     deps.moderationEnabled
   )
     return;
+  if (req.resolvedConversation === undefined) {
+    try {
+      const conversation = await deps.db.getConvo(user.id, conversationId, { omitMessages: true });
+      if (
+        conversation?.sessionStarted ||
+        isTemporaryTurn({ ...req, resolvedConversation: conversation })
+      ) {
+        return;
+      }
+    } catch (error) {
+      logger.warn(
+        '[session start] Could not resolve the source conversation',
+        getSafeErrorMetadata(error),
+      );
+      return;
+    }
+  }
   const owner = { id: user.id, tenantId };
   const current = async (): Promise<boolean> => {
     if (getTenantId() !== tenantId || getUserId() !== owner.id) return false;
