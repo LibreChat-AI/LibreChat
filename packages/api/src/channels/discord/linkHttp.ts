@@ -8,6 +8,7 @@ import type { AppConfig, DiscordBrowserSessionStorage } from '@librechat/data-sc
 import type { Request, Response } from 'express';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SafeErrorMetadata } from '~/utils/errors';
+import type { DiscordKeyring } from './keys';
 import {
   setOAuthCsrfCookie,
   validateOAuthCsrf,
@@ -20,6 +21,7 @@ import { DISCORD_CALLBACK_PATH, DISCORD_MANAGEMENT_PATH, readOpenID } from './ht
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
 import { createDiscordManagementSettingsReader } from './runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createDiscordComponents } from './component';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { createDiscordLinkProof } from './proof';
 import { slackPublicURL } from '../workspaces';
@@ -55,6 +57,7 @@ type Actor = { userId: string; name?: string | null };
 export function createDiscordLinkHandlers(deps: {
   browser: ReturnType<typeof createDiscordBrowserConsent>;
   proof: ReturnType<typeof createDiscordLinkProof>;
+  readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   browserSessions: DiscordBrowserSessionStorage;
   sessionSecret: string;
   publicBaseUrl: string;
@@ -109,6 +112,11 @@ export function createDiscordLinkHandlers(deps: {
   return {
     async accept(req, res, actor, token, revision) {
       const tenantId = getTenantId() || undefined;
+      // Modal mode proves the Discord account inside Discord: no browser redirect to bind.
+      if ((await deps.readSettings()).linking.mode === 'modal_pin') {
+        const approved = await deps.browser.accept(actor, token, revision);
+        return approved.ok ? { ok: true, value: approved.value.view } : approved;
+      }
       // The row stays pending when this browser cannot be bound to a session yet.
       const bound = await session(req, actor.userId);
       if (!bound || bound.userId !== actor.userId || bound.tenantId !== tenantId)
@@ -214,7 +222,8 @@ type Proof = Parameters<typeof createDiscordLinkProof>[0];
 /** Composes the browser consent, the identity proof and their HTTP edge from host dependencies. */
 export function createDiscordLinkRuntime(
   deps: Scope &
-    Pick<Proof, 'proofs' | 'applications' | 'keys' | 'provider'> & {
+    Pick<Proof, 'proofs' | 'applications' | 'provider'> & {
+      keys: Pick<DiscordKeyring, 'open' | 'mac' | 'macs' | 'verify'>;
       consent: Parameters<typeof createDiscordBrowserConsent>[0]['consent'] & Proof['consent'];
       readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
       browserSessions: DiscordBrowserSessionStorage;
@@ -228,10 +237,16 @@ export function createDiscordLinkRuntime(
 } {
   const readSettings = createDiscordManagementSettingsReader(deps);
   const scope = createDiscordConsentScope(deps);
-  const browser = createDiscordBrowserConsent({ consent: deps.consent, scope, readSettings });
+  const browser = createDiscordBrowserConsent({
+    consent: deps.consent,
+    scope,
+    readSettings,
+    pin: createDiscordComponents(deps.keys).pin,
+  });
   const publicBaseUrl = deps.publicBaseUrl || 'http://localhost:3080';
   const handlers = createDiscordLinkHandlers({
     browser,
+    readSettings,
     proof: createDiscordLinkProof({
       ...deps,
       scope,

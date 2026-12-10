@@ -16,6 +16,7 @@ import type { DiscordKeyring } from './keys';
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
+import { createDiscordComponents } from './component';
 import { createDiscordDeploymentKeys } from './keys';
 import { createDiscordLinkProof } from './proof';
 import { manifestVersion } from './manifest';
@@ -181,14 +182,20 @@ export async function createLinkFixture(
     guilds,
     canUse: async () => state.canUse,
   });
-  const browser = createDiscordBrowserConsent({ consent, scope, readSettings });
+  const keys = createDiscordDeploymentKeys(process.env);
+  const browser = createDiscordBrowserConsent({
+    consent,
+    scope,
+    readSettings,
+    pin: createDiscordComponents(keys).pin,
+  });
   const deps = {
     consent,
     proofs,
     applications,
     scope,
     readSettings,
-    keys: createDiscordDeploymentKeys(process.env),
+    keys,
     provider: createDiscordProviderFactory({ fetch, publicBaseUrl: 'https://api.example/base' }),
     linkLifetimeMs: async () => 600000,
   };
