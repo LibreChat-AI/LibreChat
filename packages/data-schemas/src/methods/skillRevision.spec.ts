@@ -112,6 +112,12 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(1);
     const since = new Date(Date.now() - 86_400_000);
     expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
+
+    /** An edit still in flight is counted, so a concurrent one past the new version is held. */
+    await methods.createPendingSkillRevision(
+      pending(skillId, { fromVersion: 6, mode: 'automatic', verdict: 'automatic' }),
+    );
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(4);
   });
 
   it('commits one row per version and leaves a settled row alone', async () => {

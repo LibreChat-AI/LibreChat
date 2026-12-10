@@ -149,8 +149,9 @@ export interface SkillRevisionMethods {
   }) => Promise<SkillRevisionRecord | null>;
   deleteSkillRevision: (params: { skillId: string; revisionId: string }) => Promise<boolean>;
   /**
-   * Committed agent edits a skill took without review since `since`, the automatic edits the
-   * daily cap counts.
+   * Agent edits a skill took without review since `since`, the automatic edits the daily cap
+   * counts. A pending row counts too: it is written before the skill update, so a concurrent edit
+   * that already sees the new skill version also sees the row, and the cap holds exactly.
    */
   countAutomaticSkillRevisions: (params: { skillId: string; since: Date }) => Promise<number>;
   /** Removes every row of a skill, whatever its status. Part of deleting the skill. */
@@ -541,7 +542,7 @@ export function createSkillRevisionMethods(
     }
     return model().countDocuments({
       skillId: new ObjectId(params.skillId),
-      status: 'committed',
+      status: { $in: ['pending', 'committed'] },
       createdAt: { $gte: params.since },
       actor: 'agent',
       verdict: 'automatic',
