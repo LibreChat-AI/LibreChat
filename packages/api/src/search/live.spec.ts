@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { configSchema } from 'librechat-data-provider';
+import { configSchema, FileSources } from 'librechat-data-provider';
 import {
   createPostgresDatabase,
   createPostgresSearchOwners,
@@ -211,7 +211,12 @@ postgres('protected search with disposable PostgreSQL', () => {
       storage: source,
       readOwner: async (scope: SearchOwner) =>
         present ? { _id: scope.userId, tenantId: scope.tenantId } : null,
-      readConfig: async () => ({ config: { protectedSearch: config }, ...policy }),
+      readConfig: async () => ({
+        config: { protectedSearch: config },
+        filters: policy.filters,
+        imageOutputType: 'png',
+        fileStrategy: FileSources.local,
+      }),
       warn: jest.fn(),
     };
     const rejected = await startProtectedSearchHost({

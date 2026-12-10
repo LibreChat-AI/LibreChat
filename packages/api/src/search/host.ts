@@ -1,5 +1,5 @@
-import { isForcedTemporaryRetention } from 'librechat-data-provider';
 import { createPostgresSearchOwners, tenantStorage } from '@librechat/data-schemas';
+import { isForcedTemporaryRetention, messageFilterPiiSchema } from 'librechat-data-provider';
 import type { AppConfig, PostgresDatabase, SearchSourceStorage } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfigUserLike, GetAppConfigOptions } from '../app/service';
@@ -95,7 +95,9 @@ export async function startProtectedSearchHost(options: Options): Promise<Search
         isForcedTemporaryRetention(config.interfaceConfig?.retentionMode)
       )
         return;
-      return { filters: config.filters, legacyPii: config.messageFilter?.pii };
+      const legacy = messageFilterPiiSchema.optional().safeParse(config.messageFilter?.pii);
+      if (!legacy.success) return;
+      return { filters: config.filters, legacyPii: legacy.data };
     },
   });
   if (!search) throw new ProtectedSearchUnavailable();
