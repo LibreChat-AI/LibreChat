@@ -95,12 +95,13 @@ describe('createGenerationTransport', () => {
 
   it('attaches to the running generation, replayed from its start and fenced on its epoch', async () => {
     const { transport, getStatus, attachments } = setup();
-    const opening = transport.reconnectToStream({ chatId: 'thread 1' });
+    const { signal } = new AbortController();
+    const opening = transport.reconnectToStream({ chatId: 'thread 1', abortSignal: signal });
     await flush();
     attachments[0].emit({ type: 'open' });
     const stream = await opening;
 
-    expect(getStatus).toHaveBeenCalledWith('thread 1');
+    expect(getStatus).toHaveBeenCalledWith('thread 1', signal);
     const url = new URL(attachments[0].request.url, 'http://localhost');
     expect(url.pathname).toBe('/api/agents/chat/stream/thread%201');
     expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -176,6 +177,34 @@ describe('createGenerationTransport', () => {
 
     await expect(reading).resolves.toEqual([step('a'), { type: 'error', status: 0 }]);
   });
+
+  it.each([undefined, 2000])(
+    'only follows replacements for an unpinned request (%s)',
+    async (epoch) => {
+      const { transport, getStatus, attachments } = setup();
+      getStatus
+        .mockResolvedValueOnce(running)
+        .mockResolvedValueOnce({ ...running, createdAt: 3000 });
+      const opening = transport.reconnectToStream({
+        chatId: 'thread 1',
+        generationCreatedAt: epoch,
+      });
+      await flush();
+      attachments[0].emit({ type: 'error', status: 409, data: { code: 'GENERATION_REPLACED' } });
+      if (epoch != null) {
+        await expect(opening).resolves.toBeNull();
+        expect(getStatus).toHaveBeenCalledTimes(1);
+        return;
+      }
+      await flush();
+      expect(getStatus).toHaveBeenCalledTimes(2);
+      expect(attachments[1].request.url).toContain('generationCreatedAt=3000');
+      attachments[1].emit({ type: 'open' });
+      const stream = await opening;
+      expect(stream?.generationCreatedAt).toBe(3000);
+      stream?.close();
+    },
+  );
 
   it.each([404, 409])(
     'resolves null when the generation is gone (%i) before attaching',

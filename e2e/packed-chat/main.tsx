@@ -13,6 +13,7 @@ import {
   MenuButton,
   ChatHistory,
   ChatRoot,
+  ChatTranscript,
   useLocalize,
   useTheme,
 } from '@librechat/chat/host';
@@ -165,6 +166,28 @@ function App() {
           <LazyImportProvider value={lazy}>
             {scenario === 'session' ? (
               <SessionHistory />
+            ) : scenario === 'transcript' && backend ? (
+              <ChatTranscript
+                backend={backend}
+                sessionKey="fixture-session"
+                conversationId="fixture-parity"
+              >
+                {({ messages }) =>
+                  messages.map((message, index) => (
+                    <ContentParts
+                      key={message.messageId}
+                      messageId={message.messageId}
+                      conversationId={message.conversationId}
+                      content={message.content}
+                      attachments={message.attachments}
+                      isCreatedByUser={message.isCreatedByUser}
+                      showThinking={false}
+                      isLast={index === messages.length - 1}
+                      isSubmitting={false}
+                    />
+                  ))
+                }
+              </ChatTranscript>
             ) : scenario === 'parity' && backend ? (
               <Parity backend={backend} />
             ) : (
