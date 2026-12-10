@@ -420,6 +420,10 @@ interface:
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
+  # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
+  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # follows `share` when left out) and `public` (everyone in the org). A scope needs the
+  # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:
     use: true
     create: true

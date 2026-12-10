@@ -4040,6 +4040,7 @@ const mcpServersSchema = z
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),
+    shareGroups: z.boolean().optional(),
     public: z.boolean().optional(),
     configureObo: z.boolean().optional(),
     trustCheckbox: z
@@ -4302,6 +4303,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4326,6 +4328,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4413,6 +4416,7 @@ export const interfaceSchema = z
         use: z.boolean().optional(),
         create: z.boolean().optional(),
         share: z.boolean().optional(),
+        shareGroups: z.boolean().optional(),
         public: z.boolean().optional(),
       })
       .optional(),
@@ -4430,6 +4434,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
           defaultActiveOnShare: z.boolean().optional(),
         }),
