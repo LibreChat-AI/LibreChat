@@ -88,6 +88,7 @@ export {
   chatResume,
   fixedScheduleStream,
   sharedFileDownload,
+  fileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';

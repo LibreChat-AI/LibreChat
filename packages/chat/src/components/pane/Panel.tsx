@@ -13,6 +13,7 @@ import { ContentParts } from '../ContentParts';
 import { ChatTranscript } from './Transcript';
 import MessageFiles from '../messages/Files';
 import { ChatHistory } from './ChatHistory';
+import { Downloads } from './Downloads';
 import { backendId } from './backend';
 import { ChatRoot } from './Root';
 
@@ -50,7 +51,9 @@ export function ChatPanel({
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
     <ChatRoot key={key} backend={backend} theme={theme}>
-      <Panel backend={backend} sessionKey={sessionKey} slots={slots} enterToSend={enterToSend} />
+      <Downloads backend={backend}>
+        <Panel backend={backend} sessionKey={sessionKey} slots={slots} enterToSend={enterToSend} />
+      </Downloads>
     </ChatRoot>
   );
 }

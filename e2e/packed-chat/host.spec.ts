@@ -663,6 +663,11 @@ test('rechecks status when a replacement leaves no saved conversation', async ({
 });
 
 test('runs the whole packed panel without host-owned chat orchestration', async ({ page }) => {
+  await page.route('**/deployment/api/files/download/fixture-owner/fixture-csv', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
+    return route.fulfill({ contentType: 'text/csv', body: 'name\nfixture\n' });
+  });
   await page.goto('/?theme=panel');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
@@ -678,7 +683,10 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await field.press('Enter');
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
   await expect(
-    page.getByText(/(?:Préparation de|Appel de|Running) lookup_records/).first(),
+    page
+      .getByText(/(?:Préparation de|Appel de|Running) lookup_records/)
+      .filter({ visible: true })
+      .first(),
   ).toBeVisible();
   const finish = await page.request.post('/deployment/api/fixture/finish', {
     headers: {
@@ -692,4 +700,44 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
   await expect(field).toHaveValue('');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: /result\.csv/ }).click();
+  expect((await download).suggestedFilename()).toBe('result.csv');
+});
+
+test('recovers a new panel conversation when its first stream cannot open', async ({ page }) => {
+  const id = 'acknowledged-chat';
+  const base = '**/deployment/api/agents/chat';
+  await page.route(`${base}/agents`, (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ text: 'Start a new chat' });
+    return route.fulfill({
+      json: { conversationId: id, streamId: id, generationCreatedAt: 3000 },
+    });
+  });
+  await page.route(`${base}/stream/${id}?*`, (route) => route.fulfill({ status: 502 }));
+  await page.route(`${base}/status/${id}`, (route) => route.fulfill({ json: { active: false } }));
+  await page.route(`**/deployment/api/messages/${id}`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          conversationId: id,
+          messageId: 'saved-first-reply',
+          isCreatedByUser: false,
+          content: [{ type: 'text', text: 'Saved first reply' }],
+        },
+      ],
+    }),
+  );
+  await page.goto('/?theme=panel');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page
+    .getByRole('combobox', { name: 'Sélectionner un agent' })
+    .selectOption('fixture-second');
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.fill('Start a new chat');
+  await expect(page.getByTestId('composer-send-button')).toBeEnabled();
+  await field.press('Enter');
+  await page.getByRole('button', { name: 'Réessayer' }).click();
+  await expect(page.getByText('Saved first reply')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });

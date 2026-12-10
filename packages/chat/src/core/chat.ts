@@ -1990,9 +1990,8 @@ export class Chat {
         /** Only protocol v2 vouches for a settled start, which completes the turn without a stream. */
         throw new Error('The server answered with a settled start it did not negotiate');
       }
-      if (result.status !== 'stream') {
-        this.learnConversation(result.conversationId);
-      }
+      this.learnConversation(result.conversationId);
+      active.generation.conversationId ??= result.conversationId;
       /**
        * The server took the start, so it owns or superseded a generation whose stream dropped.
        * Until then that generation stays the stop target, in case the start fails.

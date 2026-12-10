@@ -1,5 +1,5 @@
 import { v4 } from 'uuid';
-import { PermissionBits } from 'librechat-data-provider';
+import { PermissionBits, fileDownload } from 'librechat-data-provider';
 import type {
   AgentListResponse,
   ConversationListResponse,
@@ -27,6 +27,7 @@ export type ChatBackend = ChatTransport & {
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
+  downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
   loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
 };
 
@@ -102,6 +103,17 @@ export function createChatBackend({
     listModels(endpoint, signal) {
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
       return request(`${base}/api/models${query}`, undefined, signal);
+    },
+    async downloadFile(owner, id, signal) {
+      const fields = new Headers(headers());
+      fields.set('Accept', 'application/octet-stream');
+      const response = await fetch(fileDownload(owner, id, base), {
+        headers: fields,
+        signal,
+        redirect: 'error',
+      });
+      if (!response.ok) throw new Error('File download failed');
+      return response.blob();
     },
     loadMessages(conversationId, signal) {
       return request(

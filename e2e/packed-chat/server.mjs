@@ -223,6 +223,17 @@ async function handle(req, res, next) {
         ],
         attachments: [
           {
+            type: 'file',
+            file_id: 'fixture-csv',
+            user: 'fixture-owner',
+            filename: 'result.csv',
+            filepath: '/files/result.csv',
+            source: 'local',
+            toolCallId: 'fixture-card',
+            messageId: 'parity-reply',
+            conversationId: parityId,
+          },
+          {
             type: 'ui_resources',
             toolCallId: 'fixture-card',
             messageId: 'parity-reply',

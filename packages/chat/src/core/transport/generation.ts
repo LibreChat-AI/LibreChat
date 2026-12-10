@@ -339,7 +339,11 @@ async function startTurn(
   const stream = await openStream(wire(), baseUrl, { ...target, signal: abortSignal }).catch(
     () => null,
   );
-  return { status: 'stream', stream: stream ?? unopened(target) };
+  return {
+    status: 'stream',
+    stream: stream ?? unopened(target),
+    ...(conversationId != null && { conversationId }),
+  };
 }
 
 /**

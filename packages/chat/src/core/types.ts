@@ -80,7 +80,7 @@ export type ChatStream = AsyncIterable<ChatEvent> & {
  * or reports the conflict.
  */
 export type ChatSendResult =
-  | { status: 'stream'; stream: ChatStream }
+  | { status: 'stream'; stream: ChatStream; conversationId?: string }
   | { status: 'settled'; conversationId: string; generationProtocolVersion?: number }
   | {
       status: 'replaced';
