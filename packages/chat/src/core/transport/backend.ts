@@ -4,6 +4,7 @@ import {
   codeOutputDownload,
   chatResume,
   fileDownload,
+  filePreview,
   messageToolCallPart,
   TOOL_CALL_PREVIEWS_PARAM,
   TOOL_CALL_PREVIEWS_VERSION,
@@ -15,6 +16,7 @@ import type {
   TPayload,
   TModelsConfig,
   TStartupConfig,
+  TFilePreview,
   ToolCallPartParams,
   ToolCallPartResponse,
 } from 'librechat-data-provider';
@@ -36,6 +38,7 @@ export type ChatBackend = ChatTransport & {
   listConversations(cursor?: string, signal?: AbortSignal): Promise<ConversationListResponse>;
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
+  getFilePreview?(fileId: string, signal?: AbortSignal): Promise<TFilePreview>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
   downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
   downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
@@ -127,6 +130,9 @@ export function createChatBackend({
     },
     getStartupConfig(signal) {
       return request(`${base}/api/config`, undefined, signal);
+    },
+    getFilePreview(id, signal) {
+      return request(filePreview(id, base), undefined, signal);
     },
     listModels(endpoint, signal) {
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
