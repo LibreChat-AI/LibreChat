@@ -847,6 +847,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
+      if (isRename && !(await canChangeMembership(req, [trimmedName]))) {
+        return res.status(403).json({ error: 'Cannot grant a capability you do not possess' });
+      }
+
       if (isRename) {
         const [duplicate, targetProfile] = await Promise.all([
           getRoleByName(trimmedName),
