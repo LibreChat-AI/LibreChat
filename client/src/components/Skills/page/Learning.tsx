@@ -16,6 +16,13 @@ const LABELS: Record<SkillLearningMode, TranslationKeys> = {
   automatic: 'com_ui_skill_learning_auto',
 };
 
+/** What the selected mode does, shown under the selector so the three read differently. */
+const SUMMARIES: Record<SkillLearningMode, TranslationKeys> = {
+  off: 'com_ui_skill_learning_off_summary',
+  review: 'com_ui_skill_learning_review_summary',
+  automatic: 'com_ui_skill_learning_auto_summary',
+};
+
 const isMode = (value: string): value is SkillLearningMode =>
   (skillLearningModes as readonly string[]).includes(value);
 
@@ -25,6 +32,7 @@ const isMode = (value: string): value is SkillLearningMode =>
 export default function Learning({ skill, portal }: { skill: TSkill; portal: boolean }) {
   const localize = useLocalize();
   const id = useId();
+  const summaryId = useId();
   const queryClient = useQueryClient();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
@@ -82,6 +90,7 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
             options={options}
             onChange={choose}
             aria-labelledby={id}
+            aria-describedby={summaryId}
             testId="skill-learning"
             variant="field"
             portal={portal}
@@ -90,6 +99,9 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
           />
         </div>
       </RowHead>
+      <p id={summaryId} className="text-text-secondary pb-2 text-xs">
+        {localize(SUMMARIES[mode])}
+      </p>
       {mode === 'automatic' && <Held skillId={skill._id} />}
     </div>
   );
