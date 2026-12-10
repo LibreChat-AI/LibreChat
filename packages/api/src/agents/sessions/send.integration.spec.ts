@@ -17,14 +17,16 @@ import {
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentTriggerService } from '../triggers/service';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { createSessionStart, createSessionStartAuthorization } from './start';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { createAgentTriggerService } from '../triggers/service';
 import { createAgentQueuedTurnLifecycle } from '../queuedTurns';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
+import { SEND_MESSAGE, START_SESSION } from './contract';
 import { buildHITLRunWiring } from '../hitl/runtime';
+import { readSessionStartTitle } from './origin';
 import { createSessionSend } from './send';
-import { SEND_MESSAGE } from './contract';
 
 const approvalPayload = z.object({
   type: z.literal('tool_approval'),
@@ -60,6 +62,18 @@ integration('session messages across two Redis replicas', () => {
   const within = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId, userId: user.id }, fn);
   let mongo: MongoMemoryServer;
   let service: AgentTriggerService;
+  const appConfig: AppConfig = {
+    config: {},
+    fileStrategy: FileSources.local,
+    imageOutputType: 'png',
+  };
+  const startDeps = {
+    db,
+    jobs: ingress,
+    getConfig: async () => appConfig,
+    enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
+  };
+  const started: Array<{ id: string; title: string; text: string }> = [];
   const dispatched: { conversationId: string; text: string; parentMessageId: string }[] = [];
   const queue = createAgentQueuedTurnLifecycle({
     methods: db,
@@ -89,10 +103,23 @@ integration('session messages across two Redis replicas', () => {
           }),
       },
       prepareContinue: queue.prepareContinue,
+      authorizeSource: createSessionStartAuthorization(startDeps),
       mintToken: () => 'fixture-token',
       deliveryOptions: { concurrency: 1, tickMs: 20 },
       fetch: async (_url, options) => {
-        const { conversationId, text, parentMessageId } = JSON.parse(String(options?.body));
+        const body = JSON.parse(String(options?.body));
+        const title = readSessionStartTitle({ _isAgentTrigger: true, body });
+        if (title) {
+          const id = String(body.newConversationId);
+          started.push({ id, title, text: body.text });
+          return Response.json({
+            status: 'started',
+            streamId: id,
+            conversationId: id,
+            generationCreatedAt: Date.now(),
+          });
+        }
+        const { conversationId, text, parentMessageId } = body;
         dispatched.push({ conversationId, text, parentMessageId });
         const job = await within(() => running(owner, conversationId));
         return Response.json({
@@ -359,5 +386,96 @@ integration('session messages across two Redis replicas', () => {
       expect(last((await request.approve()).messages)?.content).toContain('not delivered:');
       expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
       expect(await owner.steering.peek(id, job.createdAt)).toEqual([]);
+    }));
+  it('starts a new session only after one-time review of the title, agent and first message', () =>
+    within(async () => {
+      const source = await chat();
+      const job = await running(ingress, source);
+      const req = {
+        user: mongoose.model<IUser>('User').hydrate(user),
+        body: {},
+        authStrategy: 'jwt',
+        config: appConfig,
+      };
+      const scope = {
+        agentId,
+        conversationId: source,
+        createdAt: job.createdAt,
+        selected: true,
+        triggered: false,
+      };
+      const start = createSessionStart(req, scope, startDeps);
+      if (!start) throw new Error('Expected start_session');
+      const saver = new MemorySaver();
+      const config = { configurable: { thread_id: randomUUID(), run_id: 'start-test' } };
+      const input = { agent_id: agentId, title: 'New project', text: 'First message, exactly.' };
+      const graph = (evidence?: Parameters<typeof start.forRun>[0]) => {
+        const { hook, tool } = start.forRun(evidence);
+        const wiring = buildHITLRunWiring(
+          { enabled: true, mode: 'bypass', ask: [START_SESSION] },
+          {},
+          [],
+          [],
+          undefined,
+          hook,
+        );
+        if (!wiring) throw new Error('Expected approval wiring');
+        return new StateGraph(MessagesAnnotation)
+          .addNode(
+            'tools',
+            new ToolNode<typeof MessagesAnnotation.State>({
+              tools: [tool],
+              executingAgentId: agentId,
+              hookRegistry: wiring.hooks,
+              humanInTheLoop: wiring.humanInTheLoop,
+            }),
+          )
+          .addEdge(START, 'tools')
+          .addEdge('tools', END)
+          .compile({ checkpointer: saver });
+      };
+      const proposed = graph();
+      await proposed.invoke(
+        {
+          messages: [
+            new AIMessage({
+              content: '',
+              tool_calls: [{ id: 'start-call', name: START_SESSION, args: input }],
+            }),
+          ],
+        },
+        config,
+      );
+      const paused = (await proposed.getState(config)).tasks[0]?.interrupts[0];
+      if (!paused?.id) throw new Error('Expected owner approval');
+      const payload = approvalPayload.parse(paused.value);
+      expect(payload.action_requests[0].arguments).toMatchObject({
+        ...input,
+        agent_name: 'Session agent',
+      });
+      expect(payload.action_requests[0].description).toContain('New project');
+      expect(started).toEqual([]);
+      const result = await graph({
+        payload,
+        decisions: [{ tool_call_id: 'start-call', decision: 'approve' }],
+      }).invoke(new Command({ resume: { [paused.id]: { 'start-call': { type: 'approve' } } } }), {
+        configurable: {
+          ...config.configurable,
+          __librechat_tool_approval_review: { interruptId: paused.id, payload },
+        },
+      });
+      const content = last(result.messages)?.content;
+      expect(content).toEqual(expect.stringMatching(/^queued new session: /));
+      const deadline = Date.now() + 5_000;
+      while (started.length === 0 && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(started).toEqual([
+        {
+          id: String(content).slice('queued new session: '.length),
+          title: input.title,
+          text: input.text,
+        },
+      ]);
+      expect(createSessionStart(req, { ...scope, triggered: true }, startDeps)).toBeUndefined();
     }));
 });

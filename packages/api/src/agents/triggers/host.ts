@@ -22,6 +22,7 @@ import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authori
 import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
 import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { SESSION_START_SOURCE } from '../sessions/origin';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 
@@ -778,6 +779,8 @@ async function startRun(
         () =>
           deps.getBaseUrl(
             fixed ||
+              (envelope.event.source.type === 'internal' &&
+                envelope.event.source.id === SESSION_START_SOURCE) ||
               detachedCompletion != null ||
               readyPreparation?.admissionSource != null ||
               (mode === 'fire' &&

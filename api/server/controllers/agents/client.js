@@ -4489,6 +4489,7 @@ class AgentClient extends BaseClient {
             approvalCard: showsApprovalCard(this.options.req),
           }).asks,
           this.options.sessionSend,
+          this.options.sessionStart,
         ),
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
@@ -4516,6 +4517,7 @@ class AgentClient extends BaseClient {
         hostGeneratedToolNames: sessionSendApprovalAsks(
           this.options.subagentTasks == null ? [] : [Constants.CHECK_BACKGROUND_TASK],
           this.options.sessionSend,
+          this.options.sessionStart,
         ),
         resolvedProgrammaticHooks: admissionToolApprovalHooks,
         pluginHookSource: getPluginHookSource(),
@@ -5039,6 +5041,7 @@ class AgentClient extends BaseClient {
           runFiles: this.options.runFiles,
           watch: this.options.watch,
           sessionReads: this.options.sessionReads,
+          sessionStart: this.options.sessionStart,
           sessionSend: this.options.sessionSend,
         }).then((createdRun) => {
           if (!createdRun) {
@@ -5877,6 +5880,7 @@ class AgentClient extends BaseClient {
         runFiles: this.options.runFiles,
         watch: this.options.watch,
         sessionReads: this.options.sessionReads,
+        sessionStart: this.options.sessionStart,
         sessionSend: this.options.sessionSend,
         sessionSendApproval,
       });

@@ -3,6 +3,7 @@ import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-da
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
 import type { PersistedReply } from './announce';
+import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { isAnnounceableReply } from './announce';
 
 type SaveConvo = ConversationMethods['saveConvo'];
@@ -20,6 +21,7 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 export interface TurnConversationRequest {
   user?: { id?: string };
   body?: { isTemporary?: boolean };
+  _isAgentTrigger?: boolean;
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
@@ -254,6 +256,7 @@ async function writeConversation(
         (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
       createdAtOnInsert: inserting ? getCreatedAtOnInsert(req) : undefined,
+      titleOnInsert: inserting ? readSessionStartTitle(req) : undefined,
       ...(appendMessageIds != null ? { appendMessageIds } : {}),
       ...getReplyStamp(write),
     },

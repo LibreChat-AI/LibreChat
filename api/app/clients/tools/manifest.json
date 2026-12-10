@@ -84,6 +84,12 @@
     "authConfig": []
   },
   {
+    "name": "Start Session",
+    "pluginKey": "start_session",
+    "description": "Start a chat with a saved agent after your one-time approval.",
+    "authConfig": []
+  },
+  {
     "name": "Send Message",
     "pluginKey": "send_message",
     "description": "Send text to another of your agent chats after your one-time approval.",

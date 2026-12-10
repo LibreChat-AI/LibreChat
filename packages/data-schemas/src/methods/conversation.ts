@@ -426,6 +426,7 @@ export interface ConversationMethods {
       unsetFields?: Record<string, number>;
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
+      titleOnInsert?: string;
       preserveUpdatedAt?: boolean;
       titleSource?: 'manual' | 'generated';
       /** Same-tenant persisted agent already resolved by the request layer. */
@@ -974,7 +975,9 @@ export function createConversationMethods(
       return await Conversation.findOne(
         { user, conversationId },
         options?.omitMessages ? { messages: 0 } : undefined,
-      ).lean<IConversation>();
+      )
+        .select('+sessionStarted')
+        .lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2621,6 +2624,7 @@ export function createConversationMethods(
       delete update.lastResponseMessageId;
       delete update.initial_agent_id;
       delete update.titleSetByUser;
+      delete update.sessionStarted;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
@@ -2663,6 +2667,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
+      delete unsetFields.sessionStarted;
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
@@ -2858,6 +2863,12 @@ export function createConversationMethods(
           ? metadata.initialAgentId
           : null;
 
+      const titleOnInsert = canUpsert ? metadata?.titleOnInsert : undefined;
+      if (titleOnInsert) {
+        delete update.title;
+        delete unsetFields.title;
+      }
+
       const buildOperation = (setFields: Record<string, unknown>) => {
         const operation: Record<string, unknown> = {
           $set: target ? { ...setFields, conversationId } : setFields,
@@ -2893,6 +2904,11 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(titleOnInsert && {
+            title: titleOnInsert,
+            titleSetByUser: true,
+            sessionStarted: true,
+          }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),

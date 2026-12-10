@@ -4,6 +4,8 @@ const {
   resolveSender,
   createSessionReadTools,
   createSessionSend,
+  createSessionStart,
+  START_SESSION,
   SEND_MESSAGE,
   isEnabled,
   copyToolApprovalAdmissionMetadata,
@@ -2184,6 +2186,25 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionStart: createSessionStart(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(START_SESSION),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        enqueue: (...args) =>
+          require('~/server/services/Agents/triggers').enqueueAgentTrigger(...args),
+      },
+    ),
     sessionSend: createSessionSend(
       req,
       {
