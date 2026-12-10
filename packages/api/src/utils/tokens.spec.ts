@@ -412,6 +412,12 @@ describe('vendor-prefixed model ids', () => {
   });
 });
 
+describe('Grok 4.20 context window', () => {
+  it('resolves dated grok-4.20 models to the 1M window instead of Grok 4', () => {
+    expect(getModelMaxTokens('grok-4.20-0309-non-reasoning', EModelEndpoint.custom)).toBe(1000000);
+  });
+});
+
 describe('Grok 4.7 context window', () => {
   it.each(['grok-4.7', 'x-ai/grok-4.7', 'xai/grok-4.7', 'grok-4-7'])(
     'resolves %s through the custom endpoint without falling back to Grok 4',

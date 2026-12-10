@@ -3563,6 +3563,23 @@ describe('Grok 4.7 pricing', () => {
   });
 });
 
+describe('Grok 4.20 pricing', () => {
+  it.each(['grok-4.20-0309-non-reasoning', 'grok-4.20-0309-reasoning', 'x-ai/grok-4.20'])(
+    'bills %s at xAI rates, with the doubled tier from a 200K prompt',
+    (model) => {
+      const expected = [
+        { inputTokenCount: 199999, prompt: 1.25, completion: 2.5, read: 0.2 },
+        { inputTokenCount: 200000, prompt: 2.5, completion: 5, read: 0.4 },
+      ];
+      for (const { inputTokenCount, prompt, completion, read } of expected) {
+        expect(getMultiplier({ model, tokenType: 'prompt', inputTokenCount })).toBe(prompt);
+        expect(getMultiplier({ model, tokenType: 'completion', inputTokenCount })).toBe(completion);
+        expect(getCacheMultiplier({ model, cacheType: 'read', inputTokenCount })).toBe(read);
+      }
+    },
+  );
+});
+
 describe('Opus 5.5 pricing', () => {
   it.each([
     'claude-opus-5-5',
