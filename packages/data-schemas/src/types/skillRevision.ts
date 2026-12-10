@@ -101,6 +101,8 @@ export interface SkillSuggestionSummary {
 
 /** A suggestion with the skill as it stood and the fields approving it would write. */
 export interface SkillSuggestionRecord extends SkillSuggestionSummary {
+  /** Written with the approval's skill update, so a commit that failed can be recovered. */
+  attemptId: string;
   author: string;
   tenantId?: string;
   preImage: ISkillRevisionPreImage;

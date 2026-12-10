@@ -57,12 +57,12 @@ import type { SkillDeletionProgress } from './deletion';
 import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
+import { withSkillRevision, recoverSkillRevision } from './revisions';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
 import { resolveSkillFilePathParam } from './path';
 import { deleteSkillWithRetry } from './cleanup';
-import { withSkillRevision } from './revisions';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
 
@@ -805,6 +805,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if (authored == null) {
         return res;
       }
+      await recoverSkillRevision(deps, authored.skill);
       const rows = await listSkillRevisions({ skillId: id });
       const response: TSkillRevisionsResponse = {
         revisions: rows.map((row) => serializeRevisionSummary(row, authored.userId)),
@@ -904,11 +905,13 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
               body: skill.body,
               frontmatter: skill.frontmatter,
               alwaysApply: skill.alwaysApply,
+              revisionAttempt: skill.revisionAttempt,
             },
             context: { actor: 'restore', userId, mode: skill.learning ?? 'off' },
             revisions,
           },
-          () => updateSkill({ id, expectedVersion, update }),
+          (revisionAttempt) =>
+            updateSkill({ id, expectedVersion, update: { ...update, revisionAttempt } }),
         );
       } catch (error) {
         if (isValidationError(error)) {
@@ -952,9 +955,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function listSuggestionsHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
+      /** An approval that wrote the skill but never committed leaves the queue here. */
+      await recoverSkillRevision(deps, authored.skill);
       const rows = await listSkillSuggestions({ skillId: id });
       const response: TSkillSuggestionsResponse = { suggestions: rows.map(serializeSuggestion) };
       return res.status(200).json(response);
@@ -1001,8 +1007,15 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if ((skill.source ?? 'inline') !== 'inline') {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
+      /** The approval replaces the skill's attempt id, so the previous one is recovered first. */
+      await recoverSkillRevision(deps, skill, true);
+      const { revisions } = resolveSkillLearningConfig(
+        req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
+      );
+      /** The approved edit is kept as long as any other: retention counts from now. */
+      const expiresAt = new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000);
       /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
-      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
+      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId, expiresAt });
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
@@ -1037,6 +1050,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           return await stale();
         }
         const update: UpdateSkillInput = {
+          /** Stored with the write, so a commit that never runs is recovered later. */
+          revisionAttempt: suggestion.attemptId,
           description: proposed.description,
           body: proposed.body,
           ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
@@ -1066,9 +1081,6 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           await release(true);
         }
         if (result.status === 'updated') {
-          const { revisions } = resolveSkillLearningConfig(
-            req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
-          );
           settled = true;
           try {
             const committed = await commitSkillSuggestion({
@@ -1077,8 +1089,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
               claim,
               toVersion: result.skill.version,
               userId,
-              /** The approved edit is kept as long as any other: retention counts from now. */
-              expiresAt: new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000),
+              expiresAt,
             });
             if (!committed) {
               await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: true });

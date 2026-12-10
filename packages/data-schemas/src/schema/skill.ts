@@ -229,6 +229,10 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
       enum: skillLearningModes,
       default: undefined,
     },
+    /** The revision attempt that wrote the current version; see `ISkill.revisionAttempt`. */
+    revisionAttempt: {
+      type: String,
+    },
     tenantId: {
       type: String,
       index: true,

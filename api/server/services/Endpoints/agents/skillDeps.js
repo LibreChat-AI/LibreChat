@@ -336,6 +336,7 @@ const skillToolDeps = {
   skillRevisions: {
     createPendingSkillRevision: db.createPendingSkillRevision,
     commitSkillRevision: db.commitSkillRevision,
+    recoverSkillRevision: db.recoverSkillRevision,
     discardSkillRevision: db.discardSkillRevision,
     trimSkillRevisions: db.trimSkillRevisions,
     countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
