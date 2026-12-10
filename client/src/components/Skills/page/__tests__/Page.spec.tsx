@@ -34,6 +34,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
+  useClockFormat: () => false,
   useSkillPermissions: () => ({
     isLoading: false,
     canEdit: mockCanEdit,
@@ -72,6 +73,7 @@ jest.mock('../Settings', () => ({
 }));
 jest.mock('../Files', () => ({ __esModule: true, default: () => <div data-testid="files" /> }));
 jest.mock('../Details', () => ({ __esModule: true, default: () => <div data-testid="details" /> }));
+jest.mock('../History', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Menu', () => ({ __esModule: true, default: () => <div data-testid="menu" /> }));
 jest.mock('../File', () => ({ __esModule: true, default: () => <div data-testid="file" /> }));
 jest.mock('../Preview', () => ({ __esModule: true, default: () => null }));
