@@ -143,6 +143,7 @@ export interface SerializableJobData {
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;
   sessionMessage?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
@@ -626,6 +627,7 @@ export type JobMetadataPatch = Partial<
     | 'providerExecutionId'
     | 'providerDrained'
     | 'providerWriteEpoch'
+    | 'sessionBudgetExecutionId'
     | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'

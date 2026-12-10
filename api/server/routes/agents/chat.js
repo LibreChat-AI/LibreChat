@@ -2,6 +2,8 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
+  rejectSessionBudgetModeration,
+  isEnabled,
   getPreinspectedPrivateText,
   reportLocatorTraversalFailure,
   generateCheckAccess,
@@ -71,6 +73,7 @@ router.use(
     getFiles,
   }),
 );
+router.use(rejectSessionBudgetModeration(() => isEnabled(process.env.OPENAI_MODERATION)));
 router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);

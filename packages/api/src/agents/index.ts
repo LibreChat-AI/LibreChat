@@ -166,3 +166,5 @@ export * from './sessions/contract';
 export * from './sessions/send';
 
 export * from './sessions/start';
+
+export * from './sessions/budget';

@@ -6,6 +6,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   logger,
   runAsSystem,
@@ -850,6 +851,8 @@ function createAgentQueuedTurnResolver({
       ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
+      ...(claim.sessionTarget && { sessionRecipient: true as const }),
+      ...(claim.sessionTarget?.ceiling != null && { sessionCeiling: claim.sessionTarget.ceiling }),
       admissionSource: {
         source: AGENT_QUEUED_TURN_SOURCE,
         sourceId: claim.queuedTurnId,
@@ -920,6 +923,12 @@ function deliveryVersion(
   capability: string;
   eventId: (queuedTurnId: string) => string;
 } {
+  if (turn.sessionTarget?.ceiling != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+      eventId: (id) => `${id}:session-budget`,
+    };
+  }
   if (turn.sessionTarget != null) {
     return {
       capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,

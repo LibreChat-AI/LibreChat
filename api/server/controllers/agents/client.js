@@ -95,6 +95,10 @@ const {
   waitsUnattended,
   showsApprovalCard,
   sessionSendApprovalAsks,
+  sessionRunBudgetPolicy,
+  prepareSessionSpend,
+  sessionBudgetPublisher,
+  sessionBudgetFailure,
   resolveAgentBuilderRunApproval,
   resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
@@ -4468,6 +4472,39 @@ class AgentClient extends BaseClient {
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
       const topLevelAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
+      const runGrant = grantExecution(getMCPRequestContext(this.options.req));
+      const streamId = this.options.req?._resumableStreamId;
+      const steering = this.buildSteerWiring(streamId);
+      const sessionSpend = prepareSessionSpend(
+        sessionRunBudgetPolicy(this.options.req, agentsEConfig?.sessionRunBudget, {
+          user: this.options.req?.user?.id,
+          tenant: this.options.req?.user?.tenantId,
+          stream: streamId,
+          createdAt: this.jobCreatedAt,
+          existing: this.options.req?.resolvedConversation != null,
+        }),
+        topLevelAgents,
+        Boolean(
+          this.options.sessionReads ||
+            this.options.sessionSend ||
+            this.options.sessionStart ||
+            this.options.watch ||
+            this.options.subagentTasks ||
+            this.eventActorInvocationId ||
+            this.isCompactionTurn() ||
+            getPluginHookSource()?.hasHooks() ||
+            isEnabled(process.env.OPENAI_MODERATION) ||
+            runGrant,
+        ),
+        db,
+        sessionBudgetPublisher(
+          GenerationJobManager,
+          streamId,
+          this.jobCreatedAt,
+          this.providerExecutionId,
+          Boolean(steering?.terminalHook && this.generationProtocolVersion === 2),
+        ),
+      );
       const attachedCodeEnvironmentAgentIds =
         collectAttachedCodeEnvironmentAgentIds(topLevelAgents);
       const attachedCodeEnvironmentSettings =
@@ -4477,7 +4514,6 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         agentsEConfig?.toolApproval?.enabled !== false,
       );
-      const runGrant = grantExecution(getMCPRequestContext(this.options.req));
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
@@ -4857,13 +4893,12 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (this.processMemory && !isCompactionTurn) {
+        if (!sessionSpend && this.processMemory && !isCompactionTurn) {
           memoryPromise = runAssistantSideEffect(appConfig, () => this.runMemory(memoryMessages));
         }
 
         const { calibrationRatio, fadingTier, fadingTiers } = resolveRunSeeds(this);
 
-        const streamId = this.options.req?._resumableStreamId;
         // HITL: establish an empty checkpoint barrier for THIS immutable generation
         // before exposing its graph. A retried/recovered initialization may have left
         // partial state in the same saver scope; a predecessor uses a different scope,
@@ -4920,11 +4955,13 @@ class AgentClient extends BaseClient {
         }
 
         const { activityLabel, activityPhase, reasoningLabel } =
-          runAssistantSideEffect(appConfig, () => ({
-            activityLabel: this.buildActivityLabelWiring(streamId, abortController.signal),
-            activityPhase: this.buildActivityPhaseWiring(streamId, abortController.signal),
-            reasoningLabel: this.buildReasoningLabelWiring(streamId, abortController.signal),
-          })) ?? {};
+          (!sessionSpend &&
+            runAssistantSideEffect(appConfig, () => ({
+              activityLabel: this.buildActivityLabelWiring(streamId, abortController.signal),
+              activityPhase: this.buildActivityPhaseWiring(streamId, abortController.signal),
+              reasoningLabel: this.buildReasoningLabelWiring(streamId, abortController.signal),
+            }))) ||
+          {};
         const offsetHandlers = createSteerIndexOffsetHandlers(
           this.options.eventHandlers,
           this.steerOffsetState,
@@ -4933,9 +4970,10 @@ class AgentClient extends BaseClient {
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
         const createRunPromise = createRun({
+          sessionSpend,
           sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
           sdkFiles: this.options.sdkFiles,
-          grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
+          grantExecution: runGrant,
           recordGrantDenial: createScheduledMCPPolicyRecorder(
             scheduleExecution(getMCPRequestContext(this.options.req)),
             {
@@ -4964,7 +5002,7 @@ class AgentClient extends BaseClient {
           // opts into the tool-approval wiring. Non-resumable callers (OpenAI-compat, Responses)
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
-          hitlCapable: pause.capable,
+          hitlCapable: !sessionSpend && pause.capable,
           approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
@@ -4978,7 +5016,7 @@ class AgentClient extends BaseClient {
           // Mid-run steering: drain queued user messages at each tool-batch
           // boundary and inject them into graph state. The offset wrapper
           // shifts SDK content indices past any spliced steer parts.
-          steering: this.buildSteerWiring(streamId),
+          steering,
           queuedCompaction: createQueuedCompactionControl({
             streamId,
             createdAt: this.jobCreatedAt,
@@ -5188,6 +5226,7 @@ class AgentClient extends BaseClient {
         logger.warn(`[api/server/controllers/agents/client.js #sendCompletion] ${err.message}`);
         throw err;
       }
+      const budgetFailure = sessionBudgetFailure(err);
       if (isContentFilterError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #sendCompletion] Blocked by content policy',
@@ -5199,7 +5238,9 @@ class AgentClient extends BaseClient {
         );
         throw err;
       }
-      if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
+      if (budgetFailure) {
+        this.contentParts.push({ type: ContentTypes.ERROR, [ContentTypes.ERROR]: budgetFailure });
+      } else if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
         logger.warn(
           '[api/server/controllers/agents/client.js #sendCompletion] Attachment rejected',
           {
