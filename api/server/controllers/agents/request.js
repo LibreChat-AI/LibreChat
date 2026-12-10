@@ -1769,7 +1769,6 @@ async function continueRequest({
   let providerExecutionId;
   let releaseEventChildLease;
   let disconnectSnapshots;
-  let claimTransferred = false;
   const occurrence = createFixedOccurrenceWriter(userId, conversationId);
   const scheduleOwner = () => ({ streamId, jobCreatedAt, providerExecutionId });
   const {
@@ -3612,10 +3611,9 @@ async function continueRequest({
     };
 
     // Start generation and handle any unhandled errors
-    const generation = occurrence.save(startGeneration);
-    claimTransferred = true;
-    void generation
-      .catch(async (err) => {
+    void dispatch.launch(
+      () => occurrence.save(startGeneration),
+      async (err) => {
         logger.error(
           '[ResumableAgentController] Unhandled error in background generation',
           getSafeErrorMetadata(err),
@@ -3657,19 +3655,18 @@ async function continueRequest({
         } finally {
           disposeBackgroundClient();
         }
-      })
-      .finally(() =>
-        dispatch.finish(scheduleOwner(), occurrence, disconnectSnapshots, async () => {
+      },
+      () => ({
+        owner: scheduleOwner(),
+        writer: occurrence,
+        snapshots: disconnectSnapshots,
+        drain: async () => {
           await title?.release();
           await finalization.drain(releaseEventChildLease);
-        }),
-      )
-      .catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record completed provider drain',
-          drainError,
-        );
-      });
+        },
+      }),
+      logger,
+    );
   } catch (error) {
     void title?.release();
     logGenerationStartFailure(error, {
@@ -3828,7 +3825,7 @@ async function continueRequest({
     await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
   } finally {
-    await dispatch.releaseUnlessTransferred(claimTransferred);
+    await dispatch.releaseForeground();
   }
 }
 

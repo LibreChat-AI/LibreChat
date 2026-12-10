@@ -360,7 +360,18 @@ interface ScheduleDispatch {
   attach: (controller: AbortController) => void;
   assertClaim: () => void;
   invoke: <T>(run: () => T) => T;
-  releaseUnlessTransferred: (transferred: boolean) => Promise<void> | undefined;
+  launch: (
+    run: () => Promise<void>,
+    onError: (error: unknown) => Promise<void>,
+    cleanup: () => {
+      owner: Owner;
+      writer: Writer;
+      snapshots: Snapshots;
+      drain: () => Promise<void>;
+    },
+    log: Log,
+  ) => Promise<void>;
+  releaseForeground: () => Promise<void> | undefined;
   createJob: (
     streamId: string,
     userId: string,
@@ -384,6 +395,7 @@ export function createScheduleDispatch(
 ): ScheduleDispatch {
   const ref = readFixedDispatch(req);
   let claim: ConversationClaim | undefined;
+  let transferred = false;
   const release = () => claim?.release();
   const outcome = createFixedDispatchOutcome(ref, jobs, record);
   const settle = (owner: Owner) => outcome?.settle(owner);
@@ -407,6 +419,15 @@ export function createScheduleDispatch(
   };
   const stage: ScheduleDispatch['stage'] = (input, streamId, createdAt, legacy) =>
     outcome ? outcome.stage(input, streamId, createdAt) : legacy();
+  const finish: ScheduleDispatch['finish'] = async (owner, writer, snapshots, drain) => {
+    try {
+      await writer.drain(snapshots);
+      await drain();
+      await settle(owner);
+    } finally {
+      await release();
+    }
+  };
   return {
     stage,
     outcome({ scheduled, isNew, read, trigger }) {
@@ -443,15 +464,7 @@ export function createScheduleDispatch(
       };
     },
     settle,
-    async finish(owner, writer, snapshots, drain) {
-      try {
-        await writer.drain(snapshots);
-        await drain();
-        await settle(owner);
-      } finally {
-        await release();
-      }
-    },
+    finish,
     drainInitialization,
     async finishInitialization(owner, writer, snapshots, logger) {
       await drainInitialization(owner, writer, snapshots, logger, 'error');
@@ -504,7 +517,20 @@ export function createScheduleDispatch(
       claim?.assert();
       return run();
     },
-    releaseUnlessTransferred: (transferred) => (transferred ? undefined : release()),
+    launch(run, onError, cleanup, log) {
+      const generation = run();
+      transferred = true;
+      return generation
+        .catch(onError)
+        .finally(() => {
+          const { owner, writer, snapshots, drain } = cleanup();
+          return finish(owner, writer, snapshots, drain);
+        })
+        .catch((error: unknown) => {
+          log.warn('[ResumableAgentController] Failed to record completed provider drain', error);
+        });
+    },
+    releaseForeground: () => (transferred ? undefined : release()),
     createJob(
       streamId: string,
       userId: string,

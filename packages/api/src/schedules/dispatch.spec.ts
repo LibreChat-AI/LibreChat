@@ -218,8 +218,13 @@ it.each([true, false])(
     const drain = jest.fn(async () => {});
     await expect(dispatch.claim(scope.userId, 'conversation')).resolves.toBe(true);
     expect(claimConversation).toHaveBeenCalledWith(scope.userId, 'conversation', fixed, undefined);
-    const finished = dispatch.finish(owner, { drain: () => writes.promise }, undefined, drain);
-    await dispatch.releaseUnlessTransferred(true);
+    const finished = dispatch.launch(
+      async () => {},
+      jest.fn(),
+      () => ({ owner, writer: { drain: () => writes.promise }, snapshots: undefined, drain }),
+      { warn: jest.fn() },
+    );
+    await dispatch.releaseForeground();
     expect(claim.release).not.toHaveBeenCalled();
     expect(drain).not.toHaveBeenCalled();
     writes.resolve();
@@ -228,3 +233,22 @@ it.each([true, false])(
     expect(claim.release).toHaveBeenCalledTimes(1);
   },
 );
+
+it('keeps foreground ownership if launching throws synchronously', async () => {
+  const { dispatch, claim } = setup(false);
+  await dispatch.claim(scope.userId, 'conversation');
+  const cleanup = jest.fn();
+  expect(() =>
+    dispatch.launch(
+      () => {
+        throw new Error('startup');
+      },
+      jest.fn(),
+      cleanup,
+      { warn: jest.fn() },
+    ),
+  ).toThrow('startup');
+  await dispatch.releaseForeground();
+  expect(claim.release).toHaveBeenCalledTimes(1);
+  expect(cleanup).not.toHaveBeenCalled();
+});
