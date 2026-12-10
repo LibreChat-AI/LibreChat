@@ -12,10 +12,10 @@ import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
+import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
-import { mergeHeaders } from '~/utils/headers';
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type FetchOptions = RequestInit & { dispatcher?: Dispatcher };
@@ -316,10 +316,11 @@ export function getOpenAIConfig(
       responsesURL.hash = '';
       configOptions.baseURL = responsesURL.toString();
 
-      configOptions.defaultHeaders = {
-        ...configOptions.defaultHeaders,
-        'api-key': apiKey,
+      const headers: Record<string, string> = {
+        ...(configOptions.defaultHeaders as Record<string, string> | undefined),
       };
+      setLiteralHeader(headers, 'api-key', apiKey);
+      configOptions.defaultHeaders = headers;
       configOptions.defaultQuery = {
         ...urlQuery,
         ...configOptions.defaultQuery,
