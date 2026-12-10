@@ -2197,6 +2197,7 @@ const initializeClientWithProvider = async ({
       },
       {
         db,
+        read: db.getSessionStartState,
         jobs: GenerationJobManager,
         moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
         getConfig: ({ id, tenantId, role, idOnTheSource }) =>

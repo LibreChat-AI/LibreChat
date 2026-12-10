@@ -48,6 +48,7 @@ type Access = Pick<SendDeps, 'getConfig' | 'moderationEnabled'> & {
 };
 type Deps = Access &
   Pick<SendDeps, 'jobs'> & {
+    read: import('@librechat/data-schemas').AllMethods['getSessionStartState'];
     enqueue: (
       envelope: AgentTriggerEnvelope,
       options: {
@@ -166,7 +167,7 @@ export async function createSessionStart(
     return;
   if (req.resolvedConversation === undefined) {
     try {
-      const conversation = await deps.db.getConvo(user.id, conversationId, { omitMessages: true });
+      const conversation = await deps.read(user.id, conversationId);
       if (
         conversation?.sessionStarted ||
         isTemporaryTurn({ ...req, resolvedConversation: conversation })

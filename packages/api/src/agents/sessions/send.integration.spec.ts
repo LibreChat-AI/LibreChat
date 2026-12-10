@@ -70,6 +70,7 @@ integration('session messages across two Redis replicas', () => {
   };
   const startDeps = {
     db,
+    read: db.getSessionStartState,
     jobs: ingress,
     getConfig: async () => appConfig,
     enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
@@ -170,7 +171,7 @@ integration('session messages across two Redis replicas', () => {
     await mongo?.stop();
   });
 
-  async function chat(fields: { tenantId?: string; user?: string; title?: string } = {}) {
+  async function chat(fields: { tenantId?: string; user?: string; title?: string; sessionStarted?: boolean } = {}) {
     const conversationId = randomUUID();
     await mongoose.models.Conversation.collection.insertOne({
       conversationId,
@@ -428,11 +429,7 @@ integration('session messages across two Redis replicas', () => {
 
   it('withholds start_session on an already-started chat after an authorization cache hit', () =>
     within(async () => {
-      const conversationId = await chat();
-      await mongoose.models.Conversation.collection.updateOne(
-        { conversationId, user: user.id, tenantId },
-        { $set: { sessionStarted: true } },
-      );
+      const conversationId = await chat({ sessionStarted: true });
       // A cache hit establishes access without populating resolvedConversation.
       const req = {
         user: mongoose.model<IUser>('User').hydrate(user),
@@ -442,9 +439,8 @@ integration('session messages across two Redis replicas', () => {
       };
       const scope = { agentId, conversationId, createdAt: 1, selected: true, triggered: false };
       await expect(createSessionStart(req, scope, startDeps)).resolves.toBeUndefined();
-      const read = jest.spyOn(db, 'getConvo').mockRejectedValueOnce(new Error('unavailable'));
-      await expect(createSessionStart(req, scope, startDeps)).resolves.toBeUndefined();
-      read.mockRestore();
+      const read = jest.fn().mockRejectedValueOnce(new Error('unavailable'));
+      await expect(createSessionStart(req, scope, { ...startDeps, read })).resolves.toBeUndefined();
     }));
 
   it('starts a new session only after one-time review of the title, agent and first message', () =>
