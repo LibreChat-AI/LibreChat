@@ -1,4 +1,4 @@
-import type { CodeEnvRef, CodeEnvRefMap } from 'librechat-data-provider';
+import type { CodeEnvRef, CodeEnvRefMap, SkillLearningMode } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 /**
@@ -92,6 +92,12 @@ export interface ISkill {
    * cheap as the catalog grows.
    */
   alwaysApply: boolean;
+  /**
+   * How agent edits to this skill are handled. Set only by the skill's author through the API,
+   * never derived from frontmatter or body, and absent on import and duplication. Absent means
+   * the admin default, which is `off`.
+   */
+  learning?: SkillLearningMode;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;

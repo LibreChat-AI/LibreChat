@@ -1744,6 +1744,8 @@ describe('resolveManualSkills', () => {
     allowedTools?: string[];
     userInvocable?: boolean;
     deployment?: boolean;
+    source?: 'inline' | 'github';
+    learning?: 'off' | 'review' | 'automatic';
   };
 
   const buildGetSkillByName =
@@ -1786,7 +1788,30 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(result).toEqual([{ _id: owned._id, name: 'my-skill', body: 'MY SKILL BODY' }]);
+    expect(result).toMatchObject([{ _id: owned._id, name: 'my-skill', body: 'MY SKILL BODY' }]);
+  });
+
+  it('carries the author, source and learning mode of the loaded skill', async () => {
+    const learner: SkillDoc = {
+      ...mkSkill('learner', otherAuthor),
+      source: 'inline',
+      learning: 'review',
+    };
+    const plain = mkSkill('plain', userOid);
+    const result = await resolveManualSkills({
+      names: ['learner', 'plain'],
+      getSkillByName: buildGetSkillByName({ learner, plain }),
+      accessibleSkillIds: [learner._id, plain._id],
+      userId,
+      defaultActiveOnShare: true,
+    });
+    expect(result[0]).toMatchObject({
+      author: otherAuthor.toString(),
+      source: 'inline',
+      learning: 'review',
+    });
+    expect(result[1]).toMatchObject({ author: userOid.toString() });
+    expect(result[1]).not.toHaveProperty('learning');
   });
 
   it('passes allowedTools through when the skill doc carries the field', async () => {
@@ -1800,7 +1825,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       {
         _id: owned._id,
         name: 'with-tools',
@@ -1818,7 +1843,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(resolved).toEqual({ _id: owned._id, name: 'no-tools', body: 'body' });
+    expect(resolved).toMatchObject({ _id: owned._id, name: 'no-tools', body: 'body' });
     expect(resolved).not.toHaveProperty('allowedTools');
   });
 
@@ -1830,7 +1855,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(resolved).toEqual({
+    expect(resolved).toMatchObject({
       _id: owned._id,
       name: 'empty-tools',
       body: 'body',
@@ -1846,7 +1871,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [real._id],
       userId,
     });
-    expect(result).toEqual([{ _id: real._id, name: 'real', body: 'body of real' }]);
+    expect(result).toMatchObject([{ _id: real._id, name: 'real', body: 'body of real' }]);
   });
 
   it('does not log a raw submitted name when the requested skill cannot be resolved', async () => {
@@ -1880,7 +1905,7 @@ describe('resolveManualSkills', () => {
     /* Defense-in-depth: even if a popover-bypassing API caller names a
        userInvocable:false skill, the resolver drops it with a warn log
        rather than priming SKILL.md. The rest of the batch survives. */
-    expect(result).toEqual([{ _id: open._id, name: 'open', body: 'body of open' }]);
+    expect(result).toMatchObject([{ _id: open._id, name: 'open', body: 'body of open' }]);
   });
 
   it('passes preferUserInvocable to getSkillByName so name-collision picks the user-invocable doc, but does NOT pass preferModelInvocable (manual primes for disabled skills are supported)', async () => {
@@ -1911,7 +1936,9 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [invocableDoc._id],
       userId,
     });
-    expect(result).toEqual([{ _id: invocableDoc._id, name: 'collide', body: 'invocable body' }]);
+    expect(result).toMatchObject([
+      { _id: invocableDoc._id, name: 'collide', body: 'invocable body' },
+    ]);
     expect(getSkillByName).toHaveBeenCalledWith('collide', [invocableDoc._id], {
       preferUserInvocable: true,
     });
@@ -1930,7 +1957,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [explicit._id, implicit._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: explicit._id, name: 'explicit', body: 'body of explicit' },
       { _id: implicit._id, name: 'implicit', body: 'body of implicit' },
     ]);
@@ -1969,7 +1996,7 @@ describe('resolveManualSkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared', body: 'shared-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared', body: 'shared-body' }]);
   });
 
   it('allows deployment skills even when shared skills default inactive', async () => {
@@ -1984,7 +2011,9 @@ describe('resolveManualSkills', () => {
       userId,
       defaultActiveOnShare: false,
     });
-    expect(result).toEqual([{ _id: deployment._id, name: 'deployment', body: 'deployment-body' }]);
+    expect(result).toMatchObject([
+      { _id: deployment._id, name: 'deployment', body: 'deployment-body' },
+    ]);
   });
 
   it('drops explicitly-deactivated skills (skillStates override wins over ownership default)', async () => {
@@ -2009,7 +2038,7 @@ describe('resolveManualSkills', () => {
       defaultActiveOnShare: false,
       skillStates: { [shared._id.toString()]: true },
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared-on', body: 'on-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared-on', body: 'on-body' }]);
   });
 
   it('skips skills with empty bodies (priming nothing adds no value)', async () => {
@@ -2037,7 +2066,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [good._id],
       userId,
     });
-    expect(result).toEqual([{ _id: good._id, name: 'good', body: 'good-body' }]);
+    expect(result).toMatchObject([{ _id: good._id, name: 'good', body: 'good-body' }]);
   });
 
   it('truncates manual skill lists above MAX_MANUAL_SKILLS to bound concurrent DB lookups', async () => {
@@ -2435,6 +2464,8 @@ describe('resolveAlwaysApplySkills', () => {
     author: Types.ObjectId | string;
     allowedTools?: string[];
     deployment?: boolean;
+    source?: 'inline' | 'github';
+    learning?: 'off' | 'review' | 'automatic';
   };
 
   const mkRow = (
@@ -2482,7 +2513,29 @@ describe('resolveAlwaysApplySkills', () => {
       accessibleSkillIds: [row._id],
       userId,
     });
-    expect(result).toEqual([{ _id: row._id, name: 'my-always', body: 'BODY' }]);
+    expect(result).toMatchObject([{ _id: row._id, name: 'my-always', body: 'BODY' }]);
+  });
+
+  it('carries the author, source and learning mode of the loaded row', async () => {
+    const learner: AlwaysApplyRow = {
+      ...mkRow('learner', otherAuthor),
+      source: 'inline',
+      learning: 'automatic',
+    };
+    const plain = mkRow('plain', userOid);
+    const result = await resolveAlwaysApplySkills({
+      listAlwaysApplySkills: buildLister([learner, plain]),
+      accessibleSkillIds: [learner._id, plain._id],
+      userId,
+      defaultActiveOnShare: true,
+    });
+    expect(result[0]).toMatchObject({
+      author: otherAuthor.toString(),
+      source: 'inline',
+      learning: 'automatic',
+    });
+    expect(result[1]).toMatchObject({ author: userOid.toString() });
+    expect(result[1]).not.toHaveProperty('learning');
   });
 
   it('passes allowedTools through when the row declares them', async () => {
@@ -2495,7 +2548,7 @@ describe('resolveAlwaysApplySkills', () => {
       accessibleSkillIds: [row._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: row._id, name: 'with-tools', body: 'body', allowedTools: ['execute_code'] },
     ]);
   });
@@ -2519,7 +2572,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared-on', body: 'shared-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared-on', body: 'shared-body' }]);
   });
 
   it('allows deployment always-apply skills even when shared skills default inactive', async () => {
@@ -2533,7 +2586,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: false,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: deployment._id, name: 'deployment-always', body: 'deployment body' },
     ]);
   });
@@ -2645,7 +2698,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: fresh._id, name: 'shared-name', body: 'FRESH BODY' }]);
+    expect(result).toMatchObject([{ _id: fresh._id, name: 'shared-name', body: 'FRESH BODY' }]);
   });
 
   it('dedupes across page boundaries, not just within a single page', async () => {
@@ -2658,7 +2711,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       maxAlwaysApplySkills: 5,
     });
-    expect(result).toEqual([{ _id: page1[0]._id, name: 'dup', body: 'FIRST' }]);
+    expect(result).toMatchObject([{ _id: page1[0]._id, name: 'dup', body: 'FIRST' }]);
   });
 
   it('stops after MAX_ALWAYS_APPLY_PAGES even when no active row is found', async () => {

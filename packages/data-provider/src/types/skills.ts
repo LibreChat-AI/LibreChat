@@ -32,6 +32,19 @@ export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export type SkillSource = 'inline' | 'deployment' | 'github' | 'notion';
 
 /**
+ * How edits an agent makes to a skill are handled, chosen by the skill's author. `off` keeps
+ * today's behavior, `review` asks before an edit lands, `automatic` applies edits within the
+ * admin limits. A skill with no value follows the admin default, which is `off`. The value is
+ * a column of its own: it is never read from the skill's frontmatter or body. The list runs from
+ * least to most autonomous, so an index comparison ranks two modes.
+ */
+export const skillLearningModes = ['off', 'review', 'automatic'] as const;
+export type SkillLearningMode = (typeof skillLearningModes)[number];
+
+/** `code` on the 403 a caller other than the skill's author gets for sending `learning`. */
+export const SKILL_LEARNING_AUTHOR_ONLY = 'SKILL_LEARNING_AUTHOR_ONLY';
+
+/**
  * Category inferred from a skill file's top-level directory prefix.
  * `script` for `scripts/...`, `reference` for `references/...`, `asset` for `assets/...`,
  * everything else (including root-level files) is `other`.
@@ -172,6 +185,8 @@ export type TSkill = {
    * show a pin badge on rows that apply ambiently.
    */
   alwaysApply?: boolean;
+  /** How agent edits to this skill are handled. Absent means the admin default, `off`. */
+  learning?: SkillLearningMode;
   isPublic?: boolean;
   tenantId?: string;
   createdAt: string;
@@ -315,6 +330,8 @@ export type TUpdateSkillPayload = {
   frontmatter?: Partial<SkillFrontmatter>;
   category?: string;
   alwaysApply?: boolean;
+  /** Author only: any other caller gets a 403 with `SKILL_LEARNING_AUTHOR_ONLY`. */
+  learning?: SkillLearningMode;
 };
 
 /** Variables passed into the update mutation: id + expectedVersion + partial payload. */

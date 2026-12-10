@@ -4,6 +4,7 @@ import {
   AccessRoleIds,
   PrincipalType,
   PermissionBits,
+  SKILL_LEARNING_AUTHOR_ONLY,
 } from 'librechat-data-provider';
 import type {
   TSkill,
@@ -175,6 +176,7 @@ function serializeSkill(
     sourceMetadata: serializeSourceMetadata(skill.sourceMetadata),
     fileCount: skill.fileCount,
     alwaysApply: skill.alwaysApply,
+    learning: skill.learning,
     isPublic: pub,
     tenantId: skill.tenantId,
     createdAt: (skill.createdAt ?? new Date()).toISOString(),
@@ -203,6 +205,7 @@ function serializeSkillSummary(
     sourceMetadata: serializeSourceMetadata(skill.sourceMetadata),
     fileCount: skill.fileCount,
     alwaysApply: skill.alwaysApply,
+    learning: skill.learning,
     isPublic: pub,
     tenantId: skill.tenantId,
     createdAt: (skill.createdAt ?? new Date()).toISOString(),
@@ -312,6 +315,18 @@ function blockFilteredSkillContent(
     return true;
   }
   return false;
+}
+
+/**
+ * A skill's learning mode is its author's call. EDIT access and `canManageSkills` do not stand
+ * in for it, so the author must match in the same tenant.
+ */
+function isSkillAuthor(skill: ISkill, user: ServerRequest['user']): boolean {
+  return (
+    user?.id != null &&
+    skill.author.toString() === user.id &&
+    (skill.tenantId || null) === (user.tenantId || null)
+  );
 }
 
 type SkillResponseOptions = { includePublicStatus?: boolean };
@@ -575,6 +590,26 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       }
       if (rest.category !== undefined) update.category = rest.category;
       if (rest.alwaysApply !== undefined) update.alwaysApply = rest.alwaysApply;
+      if (rest.learning !== undefined) {
+        // The middleware already loaded the skill; fall back to a read when the handler is
+        // called without it.
+        const skill =
+          (
+            req as ServerRequest & {
+              resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+            }
+          ).resourceAccess?.resourceInfo ?? (await getSkillById(id));
+        if (!skill) {
+          return res.status(404).json({ error: 'Skill not found' });
+        }
+        if (!isSkillAuthor(skill, req.user)) {
+          return res.status(403).json({
+            error: 'Only the author of a skill can change its learning mode',
+            code: SKILL_LEARNING_AUTHOR_ONLY,
+          });
+        }
+        update.learning = rest.learning;
+      }
 
       if (Object.keys(update).length === 0) {
         return res.status(400).json({ error: 'At least one field must be provided for update' });
