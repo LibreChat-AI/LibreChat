@@ -8,6 +8,7 @@ import useSkillForm, { SKILL_FORM_ID } from '~/components/Skills/page/form';
 import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import SkillState from '~/components/Skills/display/SkillState';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Suggestions from '~/components/Skills/page/Suggestions';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
 import Settings from '~/components/Skills/page/Settings';
 import Learned from '~/components/Skills/page/Learned';
@@ -178,7 +179,10 @@ function SkillDialogForm({
             <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
             {skill != null && permissions.isOwner && !readOnly && (
-              <History skill={skill} hour12={hour12} />
+              <>
+                <Suggestions skill={skill} hour12={hour12} />
+                <History skill={skill} hour12={hour12} />
+              </>
             )}
           </form>
         </FormProvider>
