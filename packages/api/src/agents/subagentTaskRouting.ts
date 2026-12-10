@@ -1070,7 +1070,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
         logger.warn('[subagentTaskRouting] Failed to answer a routed command', error);
       });
     }
-  });
+  }, 'subagent');
 
   private handleResponse(response: RoutedResponse): void {
     const pending = this.pending.get(response.requestId);

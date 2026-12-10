@@ -661,3 +661,69 @@ test('rechecks status when a replacement leaves no saved conversation', async ({
   await expect.poll(() => probes, { timeout: 15_000 }).toBe(2);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('hydrates a stored tool result through the packed root', async ({ page }) => {
+  const tool = {
+    id: 'stored-tool',
+    name: 'lookup_records',
+    args: '{}',
+    output: 'Preview only',
+    outputTruncated: true,
+    runStepStatus: 'completed',
+  };
+  await page.route('**/deployment/api/messages/fixture-parity?toolPreviews=1', (route) =>
+    route.fulfill({
+      json: [
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'stored-message',
+          isCreatedByUser: false,
+          content: [
+            { type: 'tool_call', tool_call: tool },
+            {
+              type: 'activity_label',
+              activity_label: 'Checked stored records',
+              activity_label_type: 'phase',
+              activity_start_index: 0,
+              activity_count: 1,
+              pending: false,
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  let requests = 0;
+  await page.route(
+    '**/deployment/api/messages/fixture-parity/stored-message/parts/0?*',
+    (route) => {
+      requests++;
+      expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+      expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
+      expect(new URL(route.request().url()).searchParams.get('toolCallId')).toBe('stored-tool');
+      return route.fulfill({
+        json: {
+          conversationId: 'fixture-parity',
+          messageId: 'stored-message',
+          partIndex: 0,
+          tool_call: { ...tool, output: 'Complete stored tool result', outputTruncated: false },
+        },
+      });
+    },
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  const result = page.getByText('Complete stored tool result', { exact: true });
+  const phase = page.getByRole('button', { name: 'Checked stored records' });
+  await expect(phase).toHaveAttribute('aria-expanded', 'false');
+  expect(requests).toBe(0);
+  await phase.click();
+  await expect(result).toBeVisible();
+  await phase.click();
+  await expect(result).toHaveCount(0);
+  await phase.click();
+  await expect(result).toBeVisible();
+  expect(requests).toBe(1);
+});

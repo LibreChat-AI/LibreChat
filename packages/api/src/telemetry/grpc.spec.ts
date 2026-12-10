@@ -394,10 +394,18 @@ describe('OTLP/gRPC export', () => {
       await redisReplay();
       await Promise.all([
         tenantStorage.run({ tenantId: 'tenant-a' }, () =>
-          runWithDetachedTelemetry(() => runAsSystem(async () => emitCanary('detached-a'))),
+          runWithDetachedTelemetry(
+            () => runAsSystem(async () => emitCanary('detached-a')),
+            'schedule',
+          ),
         ),
-        tenantStorage.run({ tenantId: 'tenant-b' }, () =>
-          runWithDetachedTelemetry(async () => emitCanary('detached-b')),
+        tenantStorage.run(
+          { tenantId: 'detached-private-tenant', userId: 'detached-private-user' },
+          () =>
+            runWithDetachedTelemetry(async () => {
+              emitCanary('detached-b');
+              logger.warn('detached-private-warning', new Error('detached-private-error'));
+            }, 'trigger'),
         ),
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
         chat('tenant-a', ordinary, async () => emitCanary('detached-trigger-receiver'), {
@@ -476,6 +484,10 @@ describe('OTLP/gRPC export', () => {
       'detached-a',
       'detached-b',
       'detached-trigger-receiver',
+      'detached-private-warning',
+      'detached-private-error',
+      'detached-private-user',
+      'detached-private-tenant',
       'protected-audit',
       'protected-missing-config',
       'protected-config-failure',
@@ -493,6 +505,9 @@ describe('OTLP/gRPC export', () => {
       expect(logs.includes(canary)).toBe(false);
       expect(spans.includes(canary)).toBe(false);
     }
+    expect(logs.includes('[schedules] Protected worker diagnostic')).toBe(true);
+    expect(logs.includes('[agent-triggers] Protected worker diagnostic')).toBe(true);
+    expect(logs.includes('[dispatch] Protected worker diagnostic')).toBe(true);
     expect(logs.includes('ordinary-redis-gap')).toBe(true);
     for (const canary of ['ordinary-b', 'ordinary-concurrent', 'recovered-a']) {
       expect(logs.includes(`${canary}-log`)).toBe(true);

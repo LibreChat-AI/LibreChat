@@ -10,7 +10,7 @@ import {
 } from './parsers';
 import { appendLogContext, attachRequestContext } from './requestLogContext';
 import { getLogDirectory, logLevels, resolveConsoleLevel } from './utils';
-import { allowsLogWrite } from './protectedLogs';
+import { DETACHED_LOG, projectLog } from './protectedLogs';
 
 const { NODE_ENV, DEBUG_LOGGING, CONSOLE_JSON, DEBUG_CONSOLE, LOG_TO_FILE } = process.env;
 
@@ -23,6 +23,7 @@ const useDebugLogging = typeof DEBUG_LOGGING === 'string' && DEBUG_LOGGING.toLow
 const useFileLogging = typeof LOG_TO_FILE !== 'string' || LOG_TO_FILE.toLowerCase() !== 'false';
 
 const requestContextFormat = winston.format((info) => {
+  if (Object.getOwnPropertyDescriptor(info, DETACHED_LOG)?.value === true) return info;
   const withContext = attachRequestContext(info);
   if (typeof withContext.request_path === 'string') {
     withContext.request_path = redactLogString(withContext.request_path);
@@ -148,10 +149,11 @@ logger.write = (
   encoding?: BufferEncoding | WriteCallback,
   callback?: WriteCallback,
 ) => {
-  if (allowsLogWrite()) {
+  const projected = projectLog(record);
+  if (projected != null) {
     return typeof encoding === 'string'
-      ? write(record, encoding, callback)
-      : write(record, encoding);
+      ? write(projected, encoding, callback)
+      : write(projected, encoding);
   }
   const done = typeof encoding === 'function' ? encoding : callback;
   if (done != null) {
