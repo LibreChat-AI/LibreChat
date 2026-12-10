@@ -728,7 +728,8 @@ export interface PrimeInvokedSkillsDeps {
     version: number;
     fileCount: number;
     source?: string;
-    author?: Types.ObjectId | string;
+    /** Any id type: the learning checks compare it as a string. */
+    author?: string | { toString(): string };
     learning?: SkillLearningMode;
   } | null>;
   /** The primary agent can author skill files; its history primes then carry the learning footer. */

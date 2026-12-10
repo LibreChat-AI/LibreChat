@@ -28,6 +28,10 @@ type SkillDetail = { _id: string; body: string };
 const editPrompt = (name: string) => `E2E file edit request\nE2E_EDIT_SKILL_BODY:${name}`;
 const editDone = (name: string) => `E2E file edit complete: ${name}`;
 
+/** Skills a test seeded. The suite shares its user with later specs, whose tool picker lists
+ *  every skill the user has, so each test deletes its own. */
+const seeded: string[] = [];
+
 async function seedSkill(page: Page, mode: Mode): Promise<{ id: string; name: string }> {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   const token = await getAccessToken(page);
@@ -42,6 +46,7 @@ async function seedSkill(page: Page, mode: Mode): Promise<{ id: string; name: st
       body: `---\nname: ${name}\ndescription: Use this skill to verify skill learning in mock end-to-end tests.\n---\n\n# ${name}\n\n${BEFORE} to verify skill learning.`,
     },
   });
+  seeded.push(skill._id);
   await requestJson<unknown>(page, {
     path: `/api/skills/${skill._id}`,
     token,
@@ -70,6 +75,22 @@ async function openSkillPage(page: Page, id: string) {
 }
 
 test.describe('skill learning', () => {
+  test.afterEach(async ({ page }) => {
+    const ids = seeded.splice(0);
+    if (ids.length === 0) {
+      return;
+    }
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    const token = await getAccessToken(page);
+    for (const id of ids) {
+      await requestJson<unknown>(page, {
+        path: `/api/skills/${encodeURIComponent(id)}`,
+        token,
+        method: 'DELETE',
+      });
+    }
+  });
+
   test('review mode asks before an edit and records it in History', async ({ page }) => {
     const { id, name } = await seedSkill(page, 'review');
     await startChat(page);
