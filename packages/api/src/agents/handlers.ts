@@ -3798,8 +3798,16 @@ async function writeSkillMd({
     const plain = splitSkillFrontmatter(skill.body) == null && splitSkillFrontmatter(raw) == null;
     if (plain) {
       content = raw;
-      parsedContent = { description: skill.description ?? parsedContent.description };
     }
+    /**
+     * An automatic edit changes the instructions only. The stored description and settings are
+     * written back as they are, since the YAML in the body can be stale (the skill page saves
+     * settings without rewriting it) and the body would otherwise re-derive them.
+     */
+    parsedContent = {
+      description: skill.description ?? parsedContent.description,
+      alwaysApply: skill.alwaysApply === true,
+    };
     const allowed = await checkAutomaticWrite({
       req,
       toolCallId: tc.id,

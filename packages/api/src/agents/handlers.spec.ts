@@ -3852,6 +3852,10 @@ describe('createToolExecuteHandler', () => {
     it.each([
       ['with frontmatter', '---\nname: notes\ndescription: Use for notes\n---\n# Notes\n'],
       ['stored without frontmatter', '# Notes\n'],
+      [
+        'whose body YAML is stale',
+        '---\nname: notes\ndescription: Use for notes\nalways-apply: true\n---\n# Notes\n',
+      ],
     ])(
       'applies an automatic edit the gate cleared to a skill %s, keeping its description',
       async (shape, body) => {
@@ -3869,7 +3873,7 @@ describe('createToolExecuteHandler', () => {
         };
         let current = skill;
         const modes: Array<{ mode: string; held?: string; verdict?: string }> = [];
-        const descriptions: string[] = [];
+        const updates: Array<Record<string, unknown>> = [];
         const skillCalls = new Map();
         const learningReq = {
           user: { id: author.toString(), _id: author, role: 'USER' },
@@ -3886,7 +3890,7 @@ describe('createToolExecuteHandler', () => {
             getSkillByName: jest.fn(async () => current),
             updateSkill: jest.fn(
               async ({ update }: { update: { body: string; description: string } }) => {
-                descriptions.push(update.description);
+                updates.push(update);
                 current = { ...current, body: update.body, version: current.version + 1 };
                 return { status: 'updated', skill: current, warnings: [] };
               },
@@ -3940,8 +3944,10 @@ describe('createToolExecuteHandler', () => {
         const [applied] = await edit('call_auto', '# Notes', '# Notes\n\nPrefer bullet lists.');
         expect(applied.status).toBe('success');
         expect(modes).toEqual([{ mode: 'automatic', held: undefined, verdict: 'automatic' }]);
-        expect(descriptions).toEqual(['Use for notes']);
-        expect(current.body.startsWith('---')).toBe(shape === 'with frontmatter');
+        expect(updates).toHaveLength(1);
+        expect(updates[0]).toMatchObject({ description: 'Use for notes', alwaysApply: false });
+        expect(updates[0]).not.toHaveProperty('frontmatter');
+        expect(current.body.startsWith('---')).toBe(shape !== 'stored without frontmatter');
         expect(skillCalls.get('call_auto')?.skillLearning).toEqual({
           skillId: skill._id.toString(),
           fromVersion: 1,
