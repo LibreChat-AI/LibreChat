@@ -461,7 +461,10 @@ class RequestExecutor {
           callback: (response: http.IncomingMessage) => void,
         ) => {
           if (request.protocol === 'https:') {
-            return https.request({ ...request, servername: hostname }, callback);
+            return https.request(
+              request.hostname === hostname ? { ...request, servername: hostname } : request,
+              callback,
+            );
           }
           return http.request(request, callback);
         },

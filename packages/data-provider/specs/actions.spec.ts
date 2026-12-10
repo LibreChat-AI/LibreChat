@@ -968,6 +968,80 @@ describe('Action header boundaries', () => {
     expect(validateAndParseOpenAPISpec(spec('X-Trace')).status).toBe(true);
   });
 
+  it.each([
+    ['direct', '', '', false],
+    ['HTTPS proxy', 'https://proxy.example.test:8443', '', true],
+    ['NO_PROXY excluded', 'https://proxy.example.test:8443', 'example.com', false],
+  ])('pins TLS only on %s action connections', async (_case, proxy, excluded, tunneled) => {
+    const previous = {
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      https_proxy: process.env.https_proxy,
+      ALL_PROXY: process.env.ALL_PROXY,
+      all_proxy: process.env.all_proxy,
+      NO_PROXY: process.env.NO_PROXY,
+      no_proxy: process.env.no_proxy,
+    };
+    Object.assign(process.env, {
+      HTTPS_PROXY: proxy,
+      https_proxy: '',
+      ALL_PROXY: '',
+      all_proxy: '',
+      NO_PROXY: excluded,
+      no_proxy: '',
+    });
+    try {
+      const actual = jest.requireActual<typeof axios>('axios');
+      let options: import('node:http').RequestOptions | undefined;
+      await expect(
+        actual.get('https://example.com/test', {
+          maxRedirects: 0,
+          transport: {
+            request: (request: import('node:http').RequestOptions) => {
+              options = request;
+              throw new Error('captured before connect');
+            },
+          },
+        }),
+      ).rejects.toThrow('captured before connect');
+      expect(options?.hostname).toBe('example.com');
+      expect(options?.agent?.constructor.name === 'HttpsProxyAgent').toBe(tunneled);
+      if (tunneled && options?.agent && 'proxy' in options.agent) {
+        expect(options.agent.proxy).toMatchObject({ hostname: 'proxy.example.test' });
+      }
+
+      const action = new ActionRequest('https://example.com', '/test', 'GET', 'read', false, '');
+      await action.createExecutor().execute();
+      const transport = mockedAxios.create.mock.lastCall?.[0]?.transport as {
+        request: (
+          options: object,
+          callback: () => void,
+        ) => {
+          on: (name: string, listener: () => void) => void;
+        };
+      };
+      let servername: string | undefined;
+      const socket = transport.request(
+        {
+          ...options,
+          agent: {
+            addRequest: (req: { destroy: () => void }, settings: { servername?: string }) => {
+              servername = settings.servername;
+              req.destroy();
+            },
+          },
+        },
+        () => undefined,
+      );
+      socket.on('error', () => undefined);
+      expect(servername).toBe('example.com');
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('ignores protected parameters in stored specifications and preserves auth headers', async () => {
     const request = new ActionRequest(
       'https://example.com',
