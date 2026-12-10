@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { DiffView } from '@librechat/chat/components';
+import { DiffBand, ToolIcon } from '@librechat/chat/components';
 import { Check, ChevronRight, MessageSquare } from 'lucide-react';
 import {
   Button,
@@ -23,8 +23,8 @@ import {
 import { Disclosure } from '~/components/Workspace/Page/Section';
 import { ErrorCard } from '~/components/ui';
 import { suggestionError } from './errors';
+import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
-import diff, { text } from './diff';
 import { REASONS } from './Held';
 import { cn } from '~/utils';
 
@@ -99,7 +99,7 @@ export default function Suggestions({ skill, hour12 }: { skill: TSkill; hour12: 
 
   return (
     <Disclosure title={localize('com_ui_skill_suggestions')} summary={String(suggestions.length)}>
-      <ul className="flex flex-col py-1">
+      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
         {suggestions.map((suggestion) => (
           <Suggestion
             key={suggestion._id}
@@ -126,20 +126,26 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
   );
   if (changes == null) {
     return query.isError ? (
-      <ErrorCard
-        message={localize('com_ui_skill_suggestion_load_error')}
-        action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
-      />
+      <div className="border-border-light border-y p-3">
+        <ErrorCard
+          message={localize('com_ui_skill_suggestion_load_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
+        />
+      </div>
     ) : (
-      <Skeleton className="h-16 w-full rounded-lg" />
+      <div className="border-border-light border-y p-3">
+        <Skeleton className="h-16 w-full rounded-lg" />
+      </div>
     );
   }
   if (changes.additions + changes.deletions === 0) {
     return (
-      <p className="text-text-secondary text-xs">{localize('com_ui_skill_suggestion_unchanged')}</p>
+      <p className="text-text-secondary border-border-light border-y p-3 text-xs">
+        {localize('com_ui_skill_suggestion_unchanged')}
+      </p>
     );
   }
-  return <DiffView parsed={changes} />;
+  return <DiffBand file={FILE} parsed={changes} localize={localize} />;
 }
 
 function Suggestion({
@@ -165,11 +171,17 @@ function Suggestion({
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
-      <li>
-        <div className="group hover:bg-surface-secondary flex items-center gap-2 rounded-lg py-1.5 pe-2">
+      <li className="border-border-light bg-surface-primary-alt rounded-theme-surface overflow-hidden border">
+        <div className="flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
-              <span className="flex min-w-0 flex-1 flex-col">
+              <span
+                aria-hidden="true"
+                className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm"
+              >
+                <ToolIcon type="skill" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <time
                   dateTime={suggestion.createdAt}
                   className="text-text-primary truncate text-sm font-medium"
@@ -207,13 +219,14 @@ function Suggestion({
           )}
         </div>
         <CollapsibleContent motion="height">
-          <div className="flex flex-col gap-2 ps-3 pe-2 pt-1 pb-2">
+          <div className="flex flex-col">
             {open && <Changes skillId={skillId} id={suggestion._id} current={current} />}
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end gap-1.5 p-3">
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="compact"
+                shape="round"
                 disabled={busy}
                 onClick={() => onDismiss(suggestion)}
               >
@@ -222,7 +235,8 @@ function Suggestion({
               <Button
                 type="button"
                 variant="submit"
-                size="sm"
+                size="compact"
+                shape="round"
                 disabled={busy}
                 onClick={() => onApprove(suggestion)}
               >

@@ -5,9 +5,10 @@ import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
-import DiffView, { parseUnifiedDiff } from '../parts/DiffView';
+import { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
+import DiffBand from '../parts/DiffBand';
 
 /** Copy for the approval surfaces. A method, so a host localize typed with its own key union
  *  still fits. The keys passed here come from these components. */
@@ -164,31 +165,24 @@ export default function ApprovalCard({
           )}
         </div>
       </div>
-      <div className="border-border-light border-y">
-        <div className="text-text-secondary flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 pt-2 pb-1 text-xs">
-          {diff != null && target ? (
-            <>
-              <span className="sr-only">{localize(KIND_LABELS[preview.kind])}</span>
-              <bdi className="min-w-0 font-medium wrap-anywhere">{target}</bdi>
-              {/* The signed counts read left to right in every locale; the wrapper keeps the
-                  row's own direction, so they still sit at its far end. */}
-              <span className="ms-auto tabular-nums" aria-hidden="true">
-                <span dir="ltr" className="flex gap-1.5">
-                  <span className="text-status-success">+{diff.additions}</span>
-                  <span className="text-status-error">-{diff.deletions}</span>
-                </span>
-              </span>
-              <span className="sr-only">
-                {localize('com_ui_diff_stats', { 0: diff.additions, 1: diff.deletions })}
-              </span>
-            </>
-          ) : (
-            <span className="font-medium">{localize(KIND_LABELS[preview.kind])}</span>
+      {diff != null && target ? (
+        <DiffBand
+          file={target}
+          parsed={diff}
+          localize={localize}
+          label={localize(KIND_LABELS[preview.kind])}
+        >
+          {preview.truncated && (
+            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+              {localize('com_ui_preview_truncated')}
+            </p>
           )}
-        </div>
-        {diff != null ? (
-          <DiffView parsed={diff} frame="inset" />
-        ) : (
+        </DiffBand>
+      ) : (
+        <div className="border-border-light border-y">
+          <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
+            {localize(KIND_LABELS[preview.kind])}
+          </p>
           <pre
             /* Commands, code and JSON read left to right in every locale; the empty-state
              * sentence follows the page. */
@@ -197,13 +191,13 @@ export default function ApprovalCard({
           >
             {preview.body || localize('com_ui_no_arguments')}
           </pre>
-        )}
-        {preview.truncated && (
-          <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
-            {localize('com_ui_preview_truncated')}
-          </p>
-        )}
-      </div>
+          {preview.truncated && (
+            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+              {localize('com_ui_preview_truncated')}
+            </p>
+          )}
+        </div>
+      )}
       <div className="p-3">{children}</div>
     </section>
   );
