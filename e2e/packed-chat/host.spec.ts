@@ -527,3 +527,44 @@ test('loads the persisted response after a recovered generation fails', async ({
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.getByText('Saved failure response')).toBeVisible();
 });
+
+test('clears an unsaved first turn after a server-error terminal', async ({ page }) => {
+  let failed = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    failed ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+    route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 3000 } }),
+  );
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) => {
+      failed = true;
+      const created = {
+        created: true,
+        message: {
+          messageId: 'unsaved-failed-prompt',
+          conversationId: 'fixture-parity',
+          isCreatedByUser: true,
+          text: 'Unsaved failed prompt',
+          content: [{ type: 'text', text: 'Unsaved failed prompt' }],
+        },
+        turn: { responseMessageId: 'unsaved-failed-reply' },
+      };
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify(created)}\n\nevent: error\ndata: {"error":"Fixture generation failed"}\n\n`,
+      });
+    },
+  );
+  const absent = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/deployment/api/messages/fixture-parity' &&
+      response.status() === 404,
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await absent;
+  await expect(page.getByText('Unsaved failed prompt')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Réessayer' })).toHaveCount(0);
+});

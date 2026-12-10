@@ -95,7 +95,7 @@ function Recovery({
           const { error } = result;
           const response = error instanceof Error && 'response' in error ? error.response : null;
           if (
-            (earlyAbort || refreshedWithoutStream) &&
+            (mayBeUnsaved || refreshedWithoutStream) &&
             persisted.length === 0 &&
             response != null &&
             typeof response === 'object' &&
@@ -103,6 +103,7 @@ function Recovery({
             response.status === 404
           ) {
             await follow.setMessages(persisted);
+            if (!disposed) follow.clearError();
             return !disposed;
           }
           setFailed(true);
@@ -130,7 +131,7 @@ function Recovery({
     };
     const applier = createEventApplier();
     let refreshedWithoutStream = false;
-    let earlyAbort = false;
+    let mayBeUnsaved = false;
     let receivedTerminal = false;
     let followedReplacement = false;
     async function followReplacement() {
@@ -147,7 +148,7 @@ function Recovery({
       transport: {
         async reconnectToStream(request) {
           applier.reset();
-          earlyAbort = false;
+          mayBeUnsaved = false;
           receivedTerminal = false;
           refreshedWithoutStream = false;
           const stream = await backend.reconnectToStream(request);
@@ -165,9 +166,10 @@ function Recovery({
       onEvent(event) {
         if (event.type === 'final') {
           receivedTerminal = true;
-          earlyAbort = event.data.earlyAbort === true;
+          mayBeUnsaved = event.data.earlyAbort === true;
         } else if (event.type === 'error' && event.status == null) {
           receivedTerminal = true;
+          mayBeUnsaved = true;
         }
       },
       onFinish({ isSettled, isDisconnect, reconcileReason }) {
