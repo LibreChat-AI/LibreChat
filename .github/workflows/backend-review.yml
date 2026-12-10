@@ -25,6 +25,7 @@ on:
       - 'e2e/setup/fake-model.js'
       - 'vendor/code/**'
       - 'formal/authz/vectors/**'
+      - 'scripts/protection/**'
       - '!**.md'
   pull_request:
     paths:
@@ -45,6 +46,7 @@ on:
       - 'e2e/setup/fake-model.js'
       - 'vendor/code/**'
       - 'formal/authz/vectors/**'
+      - 'scripts/protection/**'
       - '!**.md'
   # The merge queue tests the commit about to land on dev. It has no path filter and no
   # selection: every job below runs in full.
@@ -121,6 +123,15 @@ jobs:
       - name: Build data-schemas
         if: steps.cache-data-schemas.outputs.cache-hit != 'true'
         run: npm run build:data-schemas
+
+      - name: Verify managed-sink inventory and loopback egress
+        run: |
+          node --test scripts/protection/sinks.test.mts
+          node scripts/protection/sinks.mts scripts/protection/sinks.fixture.json
+          cd packages/api
+          npm run test:ci -- --coverage=false --runInBand --runTestsByPath \
+            src/telemetry/grpc.spec.ts src/telemetry/stream.spec.ts src/agents/startup.spec.ts \
+            src/langfuse/sdk.http.spec.ts src/langfuse/feedback.http.spec.ts
 
       - name: Restore api build cache
         id: cache-api
