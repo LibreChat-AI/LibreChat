@@ -6,7 +6,7 @@ import {
   SendButton,
   extendPartRenderers,
 } from '@librechat/chat/components';
-import { EModelEndpoint } from '@librechat/chat/host';
+import { ChatHistory, EModelEndpoint } from '@librechat/chat/host';
 import type { ChatBackend, TMessage } from '@librechat/chat';
 import type { ContentPartsSlots } from '@librechat/chat/components';
 
@@ -26,9 +26,6 @@ const cards: ContentPartsSlots = {
 
 export function Parity({ backend }: { backend: ChatBackend }) {
   const [agents, setAgents] = useState<Awaited<ReturnType<ChatBackend['listAgents']>>['data']>([]);
-  const [history, setHistory] = useState<
-    Awaited<ReturnType<ChatBackend['listConversations']>>['conversations']
-  >([]);
   const [messages, setMessages] = useState<TMessage[]>([]);
   const [agent, setAgent] = useState('');
   const [id, setId] = useState('');
@@ -40,14 +37,9 @@ export function Parity({ backend }: { backend: ChatBackend }) {
 
   useEffect(() => {
     const request = new AbortController();
-    void Promise.all([
-      backend.listAgents(undefined, request.signal),
-      backend.listConversations(undefined, request.signal),
-    ]).then(
-      ([agents, history]) => {
-        if (request.signal.aborted) return;
-        setAgents(agents.data);
-        setHistory(history.conversations);
+    void backend.listAgents(undefined, request.signal).then(
+      (agents) => {
+        if (!request.signal.aborted) setAgents(agents.data);
       },
       () => {
         if (!request.signal.aborted) setError('Could not load chat');
@@ -156,18 +148,13 @@ export function Parity({ backend }: { backend: ChatBackend }) {
           ))}
         </select>
       </label>
-      {history.map(
-        (item) =>
-          item.conversationId && (
-            <button
-              key={item.conversationId}
-              disabled={sending}
-              onClick={() => item.conversationId && void open(item.conversationId)}
-            >
-              {item.title}
-            </button>
-          ),
-      )}
+      <ChatHistory
+        backend={backend}
+        sessionKey="fixture-session"
+        conversationId={id}
+        disabled={sending}
+        onSelect={(id) => void open(id)}
+      />
       {messages.map((message, index) => (
         <ContentParts
           key={message.messageId}

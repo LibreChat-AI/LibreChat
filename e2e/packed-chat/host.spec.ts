@@ -137,14 +137,145 @@ for (const [theme, color] of [
   });
 }
 
+test('recovers conversation history after a failed first request', async ({ page }) => {
+  const path = '/deployment/api/convos';
+  await page.route(
+    (url) => url.pathname === path,
+    (route) => route.fulfill({ status: 503 }),
+    {
+      times: 1,
+    },
+  );
+  const failure = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === path && response.status() === 503,
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await failure;
+  const history = page.getByRole('region', { name: 'Conversations' });
+  await expect(history.getByRole('button', { name: 'First conversation' })).toBeVisible();
+});
+
+test('retries the failed history cursor without reloading the first page', async ({ page }) => {
+  const first = 'First conversation';
+  const cursors: (string | null)[] = [];
+  let fail = true;
+  await page.route(
+    (url) => url.pathname === '/deployment/api/convos',
+    (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      cursors.push(cursor);
+      return cursor && fail ? route.fulfill({ status: 503 }) : route.continue();
+    },
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const history = page.getByRole('region', { name: 'Conversations' });
+  await history.getByRole('button', { name: 'Charger davantage' }).click();
+  const retry = history.getByRole('button', { name: 'Réessayer' });
+  await expect(retry).toBeEnabled({ timeout: 15_000 });
+  await expect(history.getByRole('alert')).toBeVisible();
+  await expect(history.getByRole('button', { name: first })).toBeVisible();
+  cursors.length = 0;
+  fail = false;
+  await retry.click();
+  await expect(history.getByRole('button', { name: 'Fixture history' })).toBeVisible();
+  expect(cursors).toEqual(['fixture+next']);
+});
+
+test('drops cached history and cancels pagination when the account changes', async ({ page }) => {
+  const requests: { auth: string | undefined; cursor: string | null }[] = [];
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === '/deployment/api/convos',
+    async (route) => {
+      const auth = route.request().headers().authorization;
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      requests.push({ auth, cursor });
+      if (cursor) await pending;
+      const first = auth === 'Bearer fixture-first';
+      await route
+        .fulfill({
+          json: {
+            conversations: [
+              {
+                conversationId: first ? 'first' : 'second',
+                title: first ? 'First account' : 'Second account',
+              },
+            ],
+            nextCursor: first && !cursor ? 'first-cursor' : null,
+          },
+        })
+        .catch((error) => {
+          if (!cursor) throw error;
+        });
+    },
+  );
+  await page.goto('/?theme=session');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const first = page.getByRole('button', { name: 'First account' });
+  await expect(first).toBeVisible();
+  const next = page.waitForRequest(
+    (request) => new URL(request.url()).searchParams.get('cursor') === 'first-cursor',
+  );
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  const request = await next;
+  const cancelled = page.waitForEvent('requestfailed', (failed) => failed === request);
+  try {
+    await page.getByRole('button', { name: 'Switch account' }).click();
+    await expect(first).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Second account' })).toBeVisible();
+    await cancelled;
+  } finally {
+    release();
+  }
+  await page.getByRole('button', { name: 'Switch account' }).click();
+  await expect(first).toBeVisible();
+  expect(requests).toEqual([
+    { auth: 'Bearer fixture-first', cursor: null },
+    { auth: 'Bearer fixture-first', cursor: 'first-cursor' },
+    { auth: 'Bearer fixture-second', cursor: null },
+    { auth: 'Bearer fixture-first', cursor: null },
+  ]);
+});
+
+test('uses the scoped dark foreground for conversation history', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/?theme=parity');
+  await page.addStyleTag({ content: 'body { color: black; }' });
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const scope = page.locator('.librechat');
+  await expect(scope).toHaveClass(/\bdark\b/);
+  await expect(scope).toHaveAttribute('data-theme', 'clickhouse');
+  const color = await scope.evaluate((node) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'rgb(var(--text-primary))';
+    node.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  expect(color).not.toBe('rgb(0, 0, 0)');
+  await expect(page.getByRole('region', { name: 'Conversations' })).toHaveCSS('color', color);
+  await expect(page.getByRole('button', { name: 'First conversation' })).toHaveCSS('color', color);
+});
+
 test('sends from the packed composer and reloads tool and MCP cards from history', async ({
   page,
 }) => {
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Fixture history' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
   await page.getByLabel('Agent', { exact: true }).selectOption('fixture-second');
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Send parity');
   await page.getByTestId('send-button').click();
@@ -164,6 +295,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();
   await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();

@@ -11,6 +11,7 @@ import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librecha
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import { backendId } from './backend';
 import { locales } from './locales';
 
 export type ChatRootProps = {
@@ -75,19 +76,6 @@ function Scope({
       </QueryClientProvider>
     </Provider>
   );
-}
-
-// Query keys must serialize without credentials and distinguish even two backends at the same URL.
-const backendIds = new WeakMap<NonNullable<ChatRootProps['backend']>, number>();
-let nextBackendId = 0;
-
-function backendId(backend: ChatRootProps['backend']): number | undefined {
-  if (!backend) return;
-  const existing = backendIds.get(backend);
-  if (existing !== undefined) return existing;
-  const id = ++nextBackendId;
-  backendIds.set(backend, id);
-  return id;
 }
 
 function DeploymentTheme({
