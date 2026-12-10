@@ -218,7 +218,8 @@ function Review({
     refetchOnReconnect: false,
     retry: false,
   });
-  if (running && !query.data)
+  // A refetch can report a consumed pause while retaining its last successful payload.
+  if (running && (!query.data || fixedPauseStatus(query.error) === 404))
     return (
       <LiveRun
         run={run}

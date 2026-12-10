@@ -220,3 +220,62 @@ it('reattaches a running occurrence on reload and reconnects without submitting 
     query.clear();
   }
 });
+
+it('reattaches after a consumed pause refetch returns 404 with cached approval data', async () => {
+  const conversationId = 'target-conversation';
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pause = {
+    conversationId,
+    scheduledFor: '2026-12-01T00:00:00.000Z',
+    agentId: 'agent',
+    generationCreatedAt: 1,
+    actionId: 'action',
+    expiresAt: Date.now() + 60_000,
+    payload: { type: 'ask_user_question' as const, question: { question: 'Question' } },
+    approvalRef: 'approval',
+    streamRef: 'stream',
+  };
+  jest
+    .mocked(dataService.getFixedSchedulePause)
+    .mockResolvedValueOnce(pause)
+    .mockRejectedValue({ response: { status: 404 } });
+  jest.mocked(dataService.getFixedScheduleStop).mockResolvedValue({
+    conversationId,
+    paused: false,
+    stopRef: 'stop-only',
+    expiresAt: Date.now() + 60_000,
+  });
+  const approve = jest.mocked(followFixedPause).mockResolvedValue(undefined);
+  const follow = jest.mocked(followFixedRun);
+  const view = render(
+    <QueryClientProvider client={query}>
+      <MemoryRouter initialEntries={[`/?${FIXED_RUN_PARAM}=exact-run`]}>
+        <FixedRunReview conversationId={conversationId} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    follow.mockClear();
+    act(() => approve.mock.calls[0][0].onEnd('interrupted'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_fixed_run_check' }));
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+    expect(
+      query.getQueryData([
+        QueryKeys.fixedSchedulePause,
+        JSON.stringify(['owner', undefined]),
+        conversationId,
+        'exact-run',
+      ]),
+    ).toEqual(pause);
+    expect(follow.mock.calls[0][0]).toMatchObject({ run: 'exact-run', conversationId });
+    act(() => follow.mock.calls[0][0].onText('Recovered after approval'));
+    expect(screen.getByText('Recovered after approval')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
+    expect(approve).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    query.clear();
+  }
+});
