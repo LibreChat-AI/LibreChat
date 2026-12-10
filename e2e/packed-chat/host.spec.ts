@@ -678,7 +678,17 @@ test('hydrates a stored tool result through the packed root', async ({ page }) =
           conversationId: 'fixture-parity',
           messageId: 'stored-message',
           isCreatedByUser: false,
-          content: [{ type: 'tool_call', tool_call: tool }],
+          content: [
+            { type: 'tool_call', tool_call: tool },
+            {
+              type: 'activity_label',
+              activity_label: 'Checked stored records',
+              activity_label_type: 'phase',
+              activity_start_index: 0,
+              activity_count: 1,
+              pending: false,
+            },
+          ],
         },
       ],
     }),
@@ -706,13 +716,14 @@ test('hydrates a stored tool result through the packed root', async ({ page }) =
   await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   const result = page.getByText('Complete stored tool result', { exact: true });
-  // A sole tool can open by default; otherwise open its activity disclosures.
-  const scope = page.locator('.librechat');
-  for (let depth = 0; depth < 3 && !(await result.isVisible()); depth++) {
-    const toggle = scope.locator('button[aria-expanded="false"]').first();
-    if (!(await toggle.isVisible())) break;
-    await toggle.click();
-  }
+  const phase = page.getByRole('button', { name: 'Checked stored records' });
+  await expect(phase).toHaveAttribute('aria-expanded', 'false');
+  expect(requests).toBe(0);
+  await phase.click();
+  await expect(result).toBeVisible();
+  await phase.click();
+  await expect(result).toHaveCount(0);
+  await phase.click();
   await expect(result).toBeVisible();
   expect(requests).toBe(1);
 });
