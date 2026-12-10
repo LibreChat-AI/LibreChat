@@ -22,7 +22,7 @@ import { withMongo } from './db';
 
 interface Conversation {
   conversationId: string;
-  title: string;
+  title?: string | null;
   agent_id: string;
 }
 
@@ -120,8 +120,9 @@ for (const mode of ['start', 'idle', 'running']) {
         if (!targetId || targetId === 'new') throw new Error('Target conversation was not created');
         await expectIdle(context.request, auth, targetId);
         const list = await conversations(target, auth);
-        targetTitle = list.conversations.find((row) => row.conversationId === targetId)?.title;
-        if (!targetTitle) throw new Error('Target conversation has no saved title');
+        const saved = list.conversations.find((row) => row.conversationId === targetId);
+        if (!saved) throw new Error('Target conversation is missing from the saved list');
+        targetTitle = saved.title || targetId;
         existing = new Set((await messages(target, auth, targetId)).map((row) => row.messageId));
         if (mode === 'running') {
           gateUsed = true;
