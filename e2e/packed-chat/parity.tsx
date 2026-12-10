@@ -104,7 +104,7 @@ export function Parity({ backend }: { backend: ChatBackend }) {
       accepted = true;
       try {
         for await (const event of result.stream) {
-          if (request.signal.aborted) return;
+          if (request.signal.aborted) break;
           applier.applyEvent(event, transcript);
           if (event.type === 'error') throw new Error('Generation failed');
           if (event.type === 'final') {
