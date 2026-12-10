@@ -1326,8 +1326,8 @@ const initializeClientWithProvider = async ({
       {
         id: agent.id,
         author: agent.author,
-        /** The skill learning gate checks who else can edit a stored agent by this id. */
-        _id: agent._id,
+        /** The skill learning gate checks who else can edit the stored agent by this id. */
+        learningAclId: agent._id != null ? String(agent._id) : undefined,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
@@ -1664,7 +1664,7 @@ const initializeClientWithProvider = async ({
         return copyToolApprovalAdmissionMetadata(
           {
             id: metadata.id,
-            _id: metadata._id,
+            learningAclId: metadata.learningAclId,
             author: metadata.author,
             name: metadata.name,
             description: metadata.description,
