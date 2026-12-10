@@ -16,6 +16,7 @@ import type { SessionSend } from './contract';
 import { SESSION_START_EVENT, SESSION_START_SOURCE, sessionStartTitle } from './origin';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { AgentTriggerExecutionError } from '../triggers/host';
+import { isToolDeniedByApprovalPolicy } from '../hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { toToolParameters } from '~/tools/schema';
@@ -86,7 +87,12 @@ async function agentName(deps: Access, owner: Owner, agent: string): Promise<str
     db.isAgentTriggerPrincipalActive(owner.id),
     deps.getConfig({ ...owner, role: scope.role, idOnTheSource: scope.idOnTheSource }),
   ]);
-  if (!active || !sessionWritePolicyAllows(config, START_SESSION) || isTemporaryTurn({ config }))
+  if (
+    !active ||
+    !sessionWritePolicyAllows(config, START_SESSION) ||
+    isToolDeniedByApprovalPolicy(config.endpoints?.agents?.toolApproval, START_SESSION) ||
+    isTemporaryTurn({ config })
+  )
     return;
   if (
     !(await db

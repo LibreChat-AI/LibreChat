@@ -17,15 +17,16 @@ import {
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentTriggerService } from '../triggers/service';
 import { clearRedisTestPrefix, createRedisTestClient } from '~/stream/__tests__/helpers/redis';
+import { readSessionStartTitle, SESSION_START_EVENT, SESSION_START_SOURCE } from './origin';
 import { createSessionStart, createSessionStartAuthorization } from './start';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createStreamServices } from '~/stream/createStreamServices';
+import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { createAgentTriggerService } from '../triggers/service';
 import { createAgentQueuedTurnLifecycle } from '../queuedTurns';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { SEND_MESSAGE, START_SESSION } from './contract';
 import { buildHITLRunWiring } from '../hitl/runtime';
-import { readSessionStartTitle } from './origin';
 import { createSessionSend } from './send';
 
 const approvalPayload = z.object({
@@ -387,6 +388,44 @@ integration('session messages across two Redis replicas', () => {
       expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
       expect(await owner.steering.peek(id, job.createdAt)).toEqual([]);
     }));
+  it('refuses an approved start when the worker reloads an explicit tool deny', () =>
+    within(async () => {
+      const id = randomUUID();
+      const envelope = createAgentTriggerEnvelope({
+        mode: 'fire',
+        requestId: id,
+        deliveryId: id,
+        receivedAt: Date.now(),
+        principal: { id: user.id, tenantId },
+        event: {
+          id,
+          type: SESSION_START_EVENT,
+          occurredAt: Date.now(),
+          source: { type: 'internal', id: SESSION_START_SOURCE },
+        },
+        target: { agentId },
+        input: 'Approved first message',
+        run: {
+          conversationId: id,
+          metadata: { title: 'Approved chat', agent_name: 'Session agent' },
+        },
+      });
+      let current = appConfig;
+      const authorize = createSessionStartAuthorization({
+        ...startDeps,
+        getConfig: async () => current,
+      });
+      await expect(authorize(envelope)).resolves.toBeUndefined();
+      current = {
+        ...appConfig,
+        endpoints: { agents: { toolApproval: { enabled: true, deny: ['start_*'] } } },
+      };
+      await expect(authorize(envelope)).rejects.toMatchObject({
+        code: 'SESSION_START_STALE',
+        retryable: false,
+      });
+    }));
+
   it('starts a new session only after one-time review of the title, agent and first message', () =>
     within(async () => {
       const source = await chat();
