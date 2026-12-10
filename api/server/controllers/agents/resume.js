@@ -1540,8 +1540,16 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     // that releases it, so a store/Redis error here (unlike the clean `!claimed` branch)
     // would leak the concurrency slot until the counter TTL expires — spuriously 429'ing
     // the user when they retry the still-paused approval. Release the slot on that path too.
-    const claimJobApproval = () =>
-      GenerationJobManager.approvals.resolve(
+    const claimRejection = await execution.claimConversation(async () => {
+      const current = await GenerationJobManager.getJob(streamId).catch(() => null);
+      await rollbackUnconsumedScheduleClaim(current);
+      await releaseScheduleFence();
+      await decrementPendingRequest(userId);
+    });
+    if (claimRejection) return sendScheduleRejection(claimRejection);
+    const claimJobApproval = () => {
+      execution.assertClaim();
+      return GenerationJobManager.approvals.resolve(
         streamId,
         pendingAction.actionId,
         {
@@ -1556,6 +1564,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         job.createdAt,
         ...execution.previousProvider,
       );
+    };
     let claimed;
     try {
       /** The CAS that reopens steering must also publish THIS owner's seal
@@ -1738,6 +1747,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     let pausePersistenceFailureFinalized = false;
     try {
       job = await refreshResumedSignal(GenerationJobManager, job);
+      execution.attachClaim(job.abortController);
       const startFixed = execution.beginFixed();
       if (startFixed) await startFixed;
       const fence = execution.staleFence({
@@ -2002,6 +2012,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           addConvoToolApprovalAllows,
         }),
       );
+      execution.assertClaim();
       if (eventActorResumePromise == null) {
         await execution.save(resumeClient);
       } else {
@@ -2011,6 +2022,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           client.eventActorCheckpointId = actorContext.checkpointId;
           client.eventActorInvocationId = actorContext.invocationId;
           client.eventActorContinuation = actorContext.continuation;
+          execution.assertClaim();
           return execution.save(resumeClient);
         });
         const actorResult = await eventActorResumePromise;
@@ -2211,6 +2223,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       }
     }
   } finally {
+    await execution.releaseConversation();
     if (!eventLeaseTransferredToRun) {
       await releaseEventChildLease?.();
       releaseEventChildLease = undefined;

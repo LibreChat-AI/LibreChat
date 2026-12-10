@@ -38,6 +38,8 @@ const {
   excludeRumBodyParser,
   GenerationJobManager,
   createFixedDrainRecorder,
+  createConversationClaims,
+  conversationClaimsEnabled,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
   createCompactionRetirement,
@@ -187,6 +189,15 @@ const configureGenerationStreams = () => {
   GenerationJobManager.configure({
     ...streamServices,
     generationFence: createGenerationFenceStorage(mongoose),
+    conversationClaims: {
+      enabled: () => getAppConfig({ baseOnly: true }).then(conversationClaimsEnabled),
+      acquire: createConversationClaims({
+        acquireResourceLock: agentEventMethods.acquireResourceLock,
+        renewResourceLock: agentEventMethods.renewResourceLock,
+        releaseResourceLock: agentEventMethods.releaseResourceLock,
+        ...agentEventMethods.fixedScheduleWrites,
+      }),
+    },
     retireCompaction: createCompactionRetirement(agentEventMethods),
     recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
       getJob: (streamId) => streamServices.jobStore.getJob(streamId),

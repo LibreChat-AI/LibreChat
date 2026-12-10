@@ -50,6 +50,8 @@ function setup(signed = true) {
   const record = jest.fn(async () => true);
   const mark = jest.fn(async () => true);
   const getFixedScheduleJob = jest.fn();
+  const claim = { assert: jest.fn(), attach: jest.fn(), release: jest.fn(async () => {}) };
+  const claimConversation = jest.fn(async () => claim);
   const dispatch = createScheduleDispatch(
     req,
     {
@@ -65,11 +67,12 @@ function setup(signed = true) {
       getJobStore: jest.fn(),
       updateMetadata: jest.fn(),
       markProviderExecutionDrained: mark,
+      claimConversation,
     },
     jest.fn(),
     record,
   );
-  return { dispatch, getFixedScheduleJob, mark, record, body };
+  return { dispatch, getFixedScheduleJob, mark, record, body, claim, claimConversation };
 }
 
 it.each(['background', 'initialization'] as const)(
@@ -206,3 +209,22 @@ it('records a public schedule terminal once without suppressing pause updates', 
   ]);
   expect(record.mock.calls[1]).toEqual([expect.objectContaining({ status: 'success' })]);
 });
+
+it.each([true, false])(
+  'holds the conversation claim until persistence settles (fixed: %s)',
+  async (fixed) => {
+    const { dispatch, claim, claimConversation } = setup(fixed);
+    const writes = Promise.withResolvers<void>();
+    const drain = jest.fn(async () => {});
+    await expect(dispatch.claim(scope.userId, 'conversation')).resolves.toBe(true);
+    expect(claimConversation).toHaveBeenCalledWith(scope.userId, 'conversation', fixed, undefined);
+    const finished = dispatch.finish(owner, { drain: () => writes.promise }, undefined, drain);
+    await dispatch.releaseUnlessTransferred(true);
+    expect(claim.release).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+    writes.resolve();
+    await finished;
+    expect(drain).toHaveBeenCalledTimes(1);
+    expect(claim.release).toHaveBeenCalledTimes(1);
+  },
+);
