@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import {
+  familyIn,
   hasTranslation,
   isTranslationReferenced,
   referenceIn,
@@ -56,6 +57,30 @@ test('picks the translations a source refers to, with every plural form of a cou
     com_ui_files_other: '{{count}} files',
     com_ui_rank_ordinal_two: '{{count}}nd',
   });
+});
+
+test('places a key in a family English has as that base or any plural form of it', () => {
+  const inEnglish = familyIn([
+    'com_ui_copy',
+    'com_ui_files_one',
+    'com_ui_files_other',
+    'com_ui_rank_ordinal_two',
+  ]);
+  for (const key of [
+    'com_ui_copy',
+    'com_ui_files',
+    'com_ui_files_zero',
+    'com_ui_files_two',
+    'com_ui_files_few',
+    'com_ui_files_many',
+    'com_ui_rank',
+    'com_ui_rank_ordinal_few',
+  ]) {
+    assert.equal(inEnglish(key), true, key);
+  }
+  for (const key of ['com_ui', 'com_ui_gone', 'com_ui_gone_few', 'com_ui_files_dropped']) {
+    assert.equal(inEnglish(key), false, key);
+  }
 });
 
 test('finds copy for a key under its own name or its plural forms, and nowhere else', () => {

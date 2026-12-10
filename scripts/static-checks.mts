@@ -143,6 +143,7 @@ const FILTERS = {
   ],
   i18n: [
     'scripts/i18n*.mts',
+    'scripts/*locize*',
     'scripts/static-checks.mts',
     'api/**',
     'client/src/**',

@@ -69,6 +69,12 @@ jobs:
           ref: dev
           persist-credentials: false
 
+      # The merge and validation scripts import the repository's TypeScript plural rules.
+      - name: Set Up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+
       # Keep a baseline so generated changes can be checked before opening a PR.
       - name: Snapshot Repository Locales
         run: cp -R client/src/locales "$RUNNER_TEMP/locize-locale-baseline"
@@ -81,7 +87,8 @@ jobs:
           path: "client/src/locales"
           version: latest
 
-      - name: Preserve Repository Translations Missing from locize
+      # The push sync skips deletes, so locize keeps every key English removed; drop those here.
+      - name: Preserve Repository Translations and Drop Keys English Removed
         run: |
           node scripts/merge-locize-download.mjs \
             --base-dir "$RUNNER_TEMP/locize-locale-baseline" \
