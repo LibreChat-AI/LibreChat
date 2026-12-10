@@ -420,7 +420,7 @@ function processSingleValue({
   if (customUserVars) {
     for (const [varName, varVal] of Object.entries(customUserVars)) {
       // Custom names may match one token only. Authenticated user fields own their namespace.
-      if (varName.startsWith('LIBRECHAT_USER_') || /[{}]/.test(varName)) continue;
+      if (varName.startsWith('LIBRECHAT_') || /[{}]/.test(varName)) continue;
       const escapedVarName = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const placeholderRegex = new RegExp(`\\{\\{${escapedVarName}\\}\\}`, 'g');
       value = value.replace(placeholderRegex, () => varVal);

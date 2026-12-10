@@ -5,6 +5,7 @@ import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { RecordAuditEntry } from '~/admin/audit';
 import { recordSystemAuditEntry } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { hasOpenIDRoleAudience } from '~/utils/oidc';
 import { isEnabled } from '~/utils';
 
 /** Roles that always exist: a write to one never needs reading back. */
@@ -142,6 +143,13 @@ export async function getOpenIdRolesForOpenIdSync({
     case 'userinfo':
       source = userinfo;
       break;
+  }
+
+  if (options.claimSource === 'access' && source && !hasOpenIDRoleAudience(source)) {
+    logger.warn(
+      '[openidRoleSync] Access token audience does not match the configured role audience; skipping role sync',
+    );
+    return;
   }
 
   if (!source || !options.claim) {
