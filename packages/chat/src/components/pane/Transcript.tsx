@@ -73,7 +73,7 @@ function Recovery({
 }: Pick<ChatTranscriptProps, 'backend' | 'children'> & {
   id: string;
   initial: TMessage[];
-  refetch: () => Promise<{ data?: TMessage[]; isError: boolean }>;
+  refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
   const [seed] = useState(initial);
   const [chat, setChat] = useState<Chat>();
@@ -91,6 +91,19 @@ function Recovery({
         const result = await refetch();
         if (disposed) return;
         if (result.isError || !result.data) {
+          const { error } = result;
+          const response = error instanceof Error && 'response' in error ? error.response : null;
+          if (
+            earlyAbort &&
+            seed.length === 0 &&
+            response != null &&
+            typeof response === 'object' &&
+            'status' in response &&
+            response.status === 404
+          ) {
+            await follow.setMessages(seed);
+            return;
+          }
           setFailed(true);
           return;
         }

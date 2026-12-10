@@ -323,10 +323,20 @@ async function startTranscript(page: Page, earlyAbort = false) {
   return headers;
 }
 
-test('reattaches to a running generation and reloads a reconciliation-only final', async ({
-  page,
-}) => {
+test('follows a replaced attachment and reloads a reconciliation-only final', async ({ page }) => {
   const headers = await startTranscript(page);
+  await page.route(
+    '**/deployment/api/agents/chat/status/fixture-parity',
+    (route) =>
+      route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 2000 } }),
+    { times: 1 },
+  );
+  await page.route(
+    (url) =>
+      url.pathname.endsWith('/stream/fixture-parity') &&
+      url.searchParams.get('generationCreatedAt') === '2000',
+    (route) => route.fulfill({ status: 409, json: { code: 'GENERATION_REPLACED' } }),
+  );
   await page.route(
     '**/deployment/api/messages/fixture-parity',
     (route) => route.fulfill({ status: 503 }),
@@ -379,4 +389,21 @@ test('removes preliminary rows after an early abort', async ({ page }) => {
   expect(finish.ok()).toBe(true);
   await expect(prompt).toHaveCount(0);
   await expect(page.getByText('Stored reply')).toBeVisible();
+});
+
+test('clears an early-aborted first turn when no conversation was saved', async ({ page }) => {
+  const headers = await startTranscript(page, true);
+  let aborted = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    aborted ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Send parity', { exact: true });
+  await expect(prompt).toBeVisible();
+  aborted = true;
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(prompt).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
