@@ -10,17 +10,17 @@ import {
   getCachedImageDimensions,
 } from '../../core/dimensions';
 import {
-  resolveInlineMedia,
-  resolveSandboxLink,
-  toAbsoluteFilePath,
-  findAttachmentByPath,
-} from '../../core/media';
-import {
   ConversationFilesContext,
   useMediaBase,
   useMediaContext,
   useProtectedImage,
 } from '../../react/parts/media';
+import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  findAttachmentByPath,
+} from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
