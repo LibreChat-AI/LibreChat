@@ -722,7 +722,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
     // Permissions are validated by middleware before calling this function.
     // Load the agent with a `version` count but without the heavy `versions`
     // array; version history is fetched lazily via GET /agents/:id/versions.
-    const agent = await db.getAgentWithVersionCount({ id });
+    const agent = await db.getAgentWithVersionCount({ id }).then(toUpdatableAgent);
 
     if (!agent) {
       return res.status(404).json({ error: 'Agent not found' });
@@ -738,8 +738,6 @@ const getAgentHandler = async (req, res, expandProperties) => {
         logger.warn('[/Agents/:id] Failed to refresh S3 URL', e);
       }
     }
-
-    agent.author = agent.author.toString();
 
     // Check if agent is public
     const isPublic = await hasPublicPermission({
