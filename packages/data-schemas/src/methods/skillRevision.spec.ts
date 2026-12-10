@@ -209,7 +209,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
   });
 
   describe('suggestions', () => {
-    const suggest = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
+    const store = (skillId: string, overrides: Partial<CreateSkillSuggestionInput> = {}) =>
       methods.createSkillSuggestion({
         skillId,
         author,
@@ -223,6 +223,14 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         maxPerSkill: 20,
         ...overrides,
       });
+    const suggest = async (
+      skillId: string,
+      overrides: Partial<CreateSkillSuggestionInput> = {},
+    ) => {
+      const stored = await store(skillId, overrides);
+      if (!('id' in stored)) throw new Error('The suggestion queue is full');
+      return stored;
+    };
 
     it('lists suggestions newest first and keeps them out of every committed-row read', async () => {
       const skillId = newSkillId();
@@ -247,16 +255,29 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       });
     });
 
-    it('drops the oldest suggestions beyond the cap', async () => {
+    it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 3; i++) {
         ids.push((await suggest(skillId, { maxPerSkill: 3 })).id);
       }
 
+      expect(await store(skillId, { maxPerSkill: 3 })).toEqual({ full: true });
       const list = await methods.listSkillSuggestions({ skillId });
+      expect(list.map((row) => row.id)).toEqual([ids[2], ids[1], ids[0]]);
+    });
 
-      expect(list.map((row) => row.id)).toEqual([ids[3], ids[2], ids[1]]);
+    it('keeps the cap when suggestions race for the last slot', async () => {
+      const skillId = newSkillId();
+      await suggest(skillId, { maxPerSkill: 3 });
+      await suggest(skillId, { maxPerSkill: 3 });
+
+      const raced = await Promise.all(
+        Array.from({ length: 4 }, () => store(skillId, { maxPerSkill: 3 })),
+      );
+
+      expect(raced.filter((result) => 'id' in result)).toHaveLength(1);
+      expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(3);
     });
 
     it('counts an abandoned claim toward the cap and keeps a live one', async () => {
@@ -268,11 +289,11 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
       );
       await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
-
-      const d = await suggest(skillId, { maxPerSkill: 2 });
+      /** The abandoned claim and the queued one fill a cap of two; the live claim does not count. */
+      expect(await store(skillId, { maxPerSkill: 2 })).toEqual({ full: true });
 
       const list = await methods.listSkillSuggestions({ skillId });
-      expect(list.map((row) => row.id)).toEqual([d.id, c.id]);
+      expect(list.map((row) => row.id)).toEqual([c.id, a.id]);
       expect(await count({ _id: new Types.ObjectId(b.id), status: 'applying' })).toBe(1);
     });
 
