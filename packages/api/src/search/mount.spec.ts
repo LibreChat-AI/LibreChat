@@ -14,7 +14,9 @@ const options = {
 function fixture() {
   const app = express();
   const legacy = jest.fn(async () => ({ messages: [], nextCursor: null }));
-  app.get('/messages', (req, res) => sendMessageSearch(req, res, 'query', 25, legacy));
+  app.get('/messages', async (req, res, next) => {
+    await sendMessageSearch(req, res, 'query', 25, legacy).catch(next);
+  });
   app.get(
     '/enable',
     createSearchAvailability(async () => true),
