@@ -47,7 +47,7 @@ export type GenerationTransportInit = {
    */
   wire: () => WireTransport;
   /** Reads a conversation's generation state from the status route. */
-  getStatus: (conversationId: string) => Promise<ChatStreamStatus>;
+  getStatus: (conversationId: string, signal?: AbortSignal) => Promise<ChatStreamStatus>;
   /**
    * POSTs a turn to the generation route and resolves to the server's start response, the way
    * the app's transport does for main chat (auth refresh included). With it the transport starts
@@ -89,6 +89,7 @@ function openStream(
     generationCreatedAt?: number;
     generationProtocolVersion?: number;
     signal?: AbortSignal;
+    reportReplacement?: boolean;
     /** Replay the generation so far before live events; false for a turn this client started. */
     resume: boolean;
   },
@@ -155,6 +156,16 @@ function openStream(
       }
       if (!opened && event.type === 'error') {
         finish();
+        const replacement =
+          target.reportReplacement &&
+          event.status === 409 &&
+          event.data != null &&
+          typeof event.data === 'object' &&
+          event.data.code === 'GENERATION_REPLACED';
+        if (replacement) {
+          reject(transportError('The generation was replaced', 'GENERATION_REPLACED'));
+          return;
+        }
         if (isGone(event.status)) {
           resolve(null);
           return;
@@ -351,29 +362,48 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
       return startTurn(init.start, init.wire, baseUrl, request);
     },
     async reconnectToStream(request: ChatReconnectRequest) {
-      const status = await init.getStatus(request.chatId);
-      if (!status.active || request.abortSignal?.aborted === true) {
-        return null;
+      const followLatest = request.generationCreatedAt == null && request.streamId == null;
+      let retried = false;
+      while (!request.abortSignal?.aborted) {
+        const status = await init.getStatus(request.chatId, request.abortSignal);
+        if (!status.active || request.abortSignal?.aborted === true) {
+          return null;
+        }
+        /** The caller named a generation; a different one running is not the one it asked for. */
+        if (
+          request.generationCreatedAt != null &&
+          status.createdAt != null &&
+          status.createdAt !== request.generationCreatedAt
+        ) {
+          return null;
+        }
+        const target = {
+          streamId: request.streamId ?? status.streamId ?? request.chatId,
+          generationCreatedAt: request.generationCreatedAt ?? status.createdAt,
+          generationProtocolVersion: status.generationProtocolVersion,
+        };
+        request.onGeneration?.(target);
+        try {
+          return await openStream(init.wire(), baseUrl, {
+            ...target,
+            signal: request.abortSignal,
+            resume: true,
+            reportReplacement: followLatest,
+          });
+        } catch (error) {
+          if (request.abortSignal?.aborted) return null;
+          if (
+            !(error instanceof Error) ||
+            !('code' in error) ||
+            error.code !== 'GENERATION_REPLACED'
+          ) {
+            throw error;
+          }
+          if (retried) throw error;
+          retried = true;
+        }
       }
-      /** The caller named a generation; a different one running is not the one it asked for. */
-      if (
-        request.generationCreatedAt != null &&
-        status.createdAt != null &&
-        status.createdAt !== request.generationCreatedAt
-      ) {
-        return null;
-      }
-      const target = {
-        streamId: request.streamId ?? status.streamId ?? request.chatId,
-        generationCreatedAt: request.generationCreatedAt ?? status.createdAt,
-        generationProtocolVersion: status.generationProtocolVersion,
-      };
-      request.onGeneration?.(target);
-      return openStream(init.wire(), baseUrl, {
-        ...target,
-        signal: request.abortSignal,
-        resume: true,
-      });
+      return null;
     },
     abort(request) {
       if (init.abort == null) {

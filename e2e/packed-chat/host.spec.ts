@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 test('packed renderer leaves the surrounding page unchanged', async ({ page }) => {
   const errors: string[] = [];
@@ -292,9 +293,13 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   }
   await field.fill('Send parity');
   await expect(field).toHaveValue('Send parity');
-  await page.route('**/deployment/api/agents/chat/agents', (route) => route.fulfill({ status: 400 }), {
-    times: 1,
-  });
+  await page.route(
+    '**/deployment/api/agents/chat/agents',
+    (route) => route.fulfill({ status: 400 }),
+    {
+      times: 1,
+    },
+  );
   await field.press('Enter');
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(field).toHaveValue('Send parity');
@@ -323,4 +328,336 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
+});
+
+async function startTranscript(page: Page, earlyAbort = false) {
+  const headers = {
+    Authorization: 'Bearer fixture-token',
+    'X-Tenant': 'fixture-tenant',
+    'X-LibreChat-Generation-Protocol': '2',
+  };
+  const start = await page.request.post('/deployment/api/agents/chat/agents', {
+    headers,
+    data: {
+      conversationId: 'fixture-parity',
+      agent_id: 'fixture-second',
+      text: 'Send parity',
+      parentMessageId: 'prior',
+      fixtureEarlyAbort: earlyAbort,
+      fixtureContext: 'external',
+    },
+  });
+  expect(start.ok()).toBe(true);
+  return headers;
+}
+
+for (const mode of ['HTTP 409', 'SSE final']) {
+  test(`follows a replacement reported by ${mode} and reloads a reconciliation-only final`, async ({
+    page,
+  }) => {
+    const headers = await startTranscript(page);
+    await page.route(
+      '**/deployment/api/agents/chat/status/fixture-parity',
+      (route) =>
+        route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 2000 } }),
+      { times: 1 },
+    );
+    await page.route(
+      (url) =>
+        url.pathname.endsWith('/stream/fixture-parity') &&
+        url.searchParams.get('generationCreatedAt') === '2000',
+      (route) =>
+        mode === 'HTTP 409'
+          ? route.fulfill({ status: 409, json: { code: 'GENERATION_REPLACED' } })
+          : route.fulfill({
+              contentType: 'text/event-stream',
+              body: `data: ${JSON.stringify({
+                final: true,
+                reconcile: true,
+                reconcileReason: 'generation_replaced',
+                generationCreatedAt: 2000,
+                conversation: { conversationId: 'fixture-parity' },
+              })}\n\n`,
+            }),
+    );
+    await page.route(
+      '**/deployment/api/messages/fixture-parity',
+      (route) => route.fulfill({ status: 503 }),
+      { times: 1 },
+    );
+    await page.goto('/?theme=transcript');
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await expect(page.getByText('Stored reply')).toBeVisible();
+    await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+    await expect(page.getByText('Send parity', { exact: true })).toHaveCount(1);
+    const finish = await page.request.post('/deployment/api/fixture/finish?reconcile', {
+      headers,
+      data: {},
+    });
+    expect(finish.ok()).toBe(true);
+    await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  });
+}
+
+test('reloads history when the generation finishes before attachment', async ({ page }) => {
+  let finished = false;
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) => {
+    finished = true;
+    return route.fulfill({ json: { active: false } });
+  });
+  await page.route('**/deployment/api/messages/fixture-parity', (route) => {
+    if (!finished) return route.continue();
+    return route.fulfill({
+      json: [
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'finished-reply',
+          content: [{ type: 'text', text: 'Reply saved before attachment' }],
+          isCreatedByUser: false,
+        },
+      ],
+    });
+  });
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Reply saved before attachment')).toBeVisible();
+});
+
+test('removes preliminary rows after an early abort', async ({ page }) => {
+  const headers = await startTranscript(page, true);
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Send parity', { exact: true });
+  await expect(prompt).toBeVisible();
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(prompt).toHaveCount(0);
+  await expect(page.getByText('Stored reply')).toBeVisible();
+});
+
+test('clears an early-aborted first turn when no conversation was saved', async ({ page }) => {
+  const headers = await startTranscript(page, true);
+  let aborted = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    aborted ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Send parity', { exact: true });
+  await expect(prompt).toBeVisible();
+  aborted = true;
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(prompt).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('reconciles older saved replies after a recovered stream finishes normally', async ({
+  page,
+}) => {
+  const headers = await startTranscript(page);
+  let finished = false;
+  await page.route('**/deployment/api/messages/fixture-parity', async (route) => {
+    if (!finished) return route.continue();
+    const response = await route.fetch();
+    const messages: object[] = await response.json();
+    await route.fulfill({
+      response,
+      json: [
+        ...messages,
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'previous-generation',
+          content: [{ type: 'text', text: 'Previous generation saved reply' }],
+          isCreatedByUser: false,
+        },
+      ],
+    });
+  });
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  finished = true;
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByText('Previous generation saved reply')).toBeVisible();
+});
+
+test('clears an unsaved first turn when retry missed the abort final', async ({ page }) => {
+  let inactive = false;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    inactive ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+    route.fulfill({ json: { active: !inactive, streamId: 'fixture-parity', createdAt: 3000 } }),
+  );
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) =>
+      route.fulfill({
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify({
+          created: true,
+          message: {
+            messageId: 'unsaved-prompt',
+            conversationId: 'fixture-parity',
+            isCreatedByUser: true,
+            text: 'Unsaved first turn',
+            content: [{ type: 'text', text: 'Unsaved first turn' }],
+          },
+          turn: { responseMessageId: 'unsaved-reply' },
+        })}\n\n`,
+      }),
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Unsaved first turn');
+  await expect(prompt).toBeVisible();
+  const retry = page.getByRole('button', { name: 'Réessayer' });
+  await expect(retry).toBeVisible();
+  inactive = true;
+  await retry.click();
+  await expect(prompt).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+for (const scenario of ['successful reconciliation', 'a reconciliation retry']) {
+  test(`clears the transcript error after ${scenario}`, async ({ page }) => {
+    let failed = false;
+    let unavailable = scenario === 'a reconciliation retry';
+    let refused = 0;
+    await page.route('**/deployment/api/messages/fixture-parity', (route) => {
+      if (failed && unavailable) {
+        refused++;
+        return route.fulfill({ status: 503 });
+      }
+      return route.fulfill({
+        json: failed
+          ? [
+              {
+                conversationId: 'fixture-parity',
+                messageId: 'failed-reply',
+                content: [{ type: 'text', text: 'Saved failure response' }],
+                isCreatedByUser: false,
+              },
+            ]
+          : [],
+      });
+    });
+    await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+      route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 3000 } }),
+    );
+    await page.route(
+      (url) => url.pathname.endsWith('/stream/fixture-parity'),
+      (route) => {
+        failed = true;
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'event: error\ndata: {"error":"Fixture generation failed"}\n\n',
+        });
+      },
+    );
+    await page.goto('/?theme=transcript');
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    const retry = page.getByRole('button', { name: 'Réessayer' });
+    const saved = page.getByText('Saved failure response');
+    if (unavailable) {
+      await expect.poll(() => refused).toBeGreaterThan(0);
+      await expect(retry).toBeEnabled({ timeout: 15_000 });
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(saved).toHaveCount(0);
+      unavailable = false;
+      await retry.click();
+    }
+    await expect(saved).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+  });
+}
+
+for (const terminal of ['a server error', 'a control-only final']) {
+  test(`clears an unsaved first turn after ${terminal}`, async ({ page }) => {
+    let failed = false;
+    await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+      failed ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+    );
+    await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) =>
+      route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 3000 } }),
+    );
+    await page.route(
+      (url) => url.pathname.endsWith('/stream/fixture-parity'),
+      (route) => {
+        failed = true;
+        const created = {
+          created: true,
+          message: {
+            messageId: 'unsaved-failed-prompt',
+            conversationId: 'fixture-parity',
+            isCreatedByUser: true,
+            text: 'Unsaved failed prompt',
+            content: [{ type: 'text', text: 'Unsaved failed prompt' }],
+          },
+          turn: { responseMessageId: 'unsaved-failed-reply' },
+        };
+        const ending =
+          terminal === 'a server error'
+            ? 'event: error\ndata: {"error":"Fixture generation failed"}'
+            : `data: ${JSON.stringify({
+                final: true,
+                reconcile: true,
+                reconcileReason: 'terminal_payload_missing',
+                terminalStatus: 'aborted',
+                conversation: { conversationId: 'fixture-parity' },
+              })}`;
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: `data: ${JSON.stringify(created)}\n\n${ending}\n\n`,
+        });
+      },
+    );
+    const absent = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/deployment/api/messages/fixture-parity' &&
+        response.status() === 404,
+    );
+    await page.goto('/?theme=transcript');
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await absent;
+    await expect(page.getByText('Unsaved failed prompt')).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByRole('button', { name: 'Réessayer' })).toHaveCount(0);
+  });
+}
+
+test('rechecks status when a replacement leaves no saved conversation', async ({ page }) => {
+  let replaced = false;
+  let probes = 0;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    replaced ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) => {
+    probes++;
+    return route.fulfill({
+      json: { active: !replaced, streamId: 'fixture-parity', createdAt: 3000 },
+    });
+  });
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) => {
+      replaced = true;
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify({
+          final: true,
+          reconcile: true,
+          reconcileReason: 'generation_replaced',
+          conversation: { conversationId: 'fixture-parity' },
+        })}\n\n`,
+      });
+    },
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect.poll(() => probes, { timeout: 15_000 }).toBe(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
