@@ -728,7 +728,20 @@ test('hydrates a stored tool result through the packed root', async ({ page }) =
   expect(requests).toBe(1);
 });
 
+async function resetPanel(page: Page) {
+  const response = await page.request.post('/deployment/api/fixture/reset', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(response.ok()).toBe(true);
+}
+
 test('runs the whole packed panel without host-owned chat orchestration', async ({ page }) => {
+  await resetPanel(page);
   await page.route('**/deployment/api/files/download/fixture-owner/fixture-csv', (route) => {
     expect(route.request().headers().authorization).toBe('Bearer fixture-token');
     expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
@@ -752,6 +765,7 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
   const thumbnail = page.getByRole('button', { name: 'View chart.png in dialog' });
+  await expect(thumbnail).toHaveCount(1);
   await expect(thumbnail.locator('img')).toHaveAttribute(
     'src',
     /\/deployment\/images\/chart\.png$/,
@@ -791,6 +805,7 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
   await expect(field).toHaveValue('');
+  await page.getByRole('button', { name: 'Afficher 2 fichiers' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: /result\.csv/ }).click();
   expect((await download).suggestedFilename()).toBe('result.csv');
@@ -838,6 +853,7 @@ test('recovers a new panel conversation when its first stream cannot open', asyn
 
 for (const pause of ['ask', 'approval']) {
   test(`resumes the packed panel after ${pause}`, async ({ page }) => {
+    await resetPanel(page);
     if (pause === 'approval') {
       await page.route(
         '**/deployment/api/agents/chat/resume',
@@ -856,7 +872,14 @@ for (const pause of ['ask', 'approval']) {
       .selectOption('fixture-second');
     const field = page.getByRole('textbox', { name: 'Saisie du message' });
     await field.fill('Send parity');
+    const start = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/deployment/api/agents/chat/agents' &&
+        response.request().method() === 'POST',
+    );
+    await expect(page.getByTestId('composer-send-button')).toBeEnabled();
     await field.press('Enter');
+    expect((await start).ok()).toBe(true);
     if (pause === 'ask') {
       await page.getByRole('button', { name: /Staging/ }).click();
     } else {

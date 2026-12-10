@@ -112,6 +112,15 @@ async function handle(req, res, next) {
   ) {
     return json(res, 200, { agents: ['fixture-model'] });
   }
+  if (req.method === 'POST' && url.pathname === `${api}/fixture/reset`) {
+    parityRows = [initial];
+    earlyAbort = false;
+    pause = undefined;
+    holdTool = false;
+    finishParity = undefined;
+    resumeParity = undefined;
+    return json(res, 200, { success: true });
+  }
   if (req.method === 'POST' && url.pathname === `${api}/fixture/finish`) {
     if (!finishParity) return json(res, 409, {});
     finishParity(url.searchParams.has('reconcile'));
@@ -283,7 +292,7 @@ async function handle(req, res, next) {
           {
             type: 'file',
             filename: 'fallback.csv',
-            filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}?execution_profile=stateful`,
+            filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'g'.repeat(21)}?execution_profile=stateful`,
             toolCallId: 'fixture-card',
             messageId: 'parity-reply',
             conversationId: parityId,
@@ -398,7 +407,7 @@ async function handle(req, res, next) {
       parityRows = [
         initial,
         {
-          ...initial,
+          conversationId: parityId,
           messageId: 'parity-prompt',
           parentMessageId: payload.parentMessageId,
           isCreatedByUser: true,
