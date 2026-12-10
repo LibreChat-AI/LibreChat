@@ -1,13 +1,16 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
+  LEASE_TTL_MS,
   createModels,
   createMethods,
   tenantStorage,
   withGenerationWrites,
   createFixedScheduleHold,
 } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import { conversationClaimsEnabled, createConversationClaims } from './claim';
 
 const db = new mongoose.Mongoose();
@@ -33,6 +36,9 @@ beforeAll(async () => {
   createModels(db);
   createModels(peer);
   await Promise.all([db.connect(mongo.getUri()), peer.connect(mongo.getUri())]);
+  // The race targets lease ownership, not the cold unique-index build deadline.
+  await db.models.ResourceLock.init();
+  await peer.models.ResourceLock.init();
 });
 
 afterAll(async () => {
@@ -40,16 +46,15 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
+function config(interfaceConfig?: AppConfig['interfaceConfig']): AppConfig {
+  return { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png', interfaceConfig };
+}
+
 it('keeps fencing off by default and does not use the scheduler stop as a fence switch', () => {
-  expect(conversationClaimsEnabled({ config: {} })).toBe(false);
-  expect(conversationClaimsEnabled({ config: {}, interfaceConfig: { schedules: true } })).toBe(
-    false,
-  );
+  expect(conversationClaimsEnabled(config())).toBe(false);
+  expect(conversationClaimsEnabled(config({ schedules: true }))).toBe(false);
   expect(
-    conversationClaimsEnabled({
-      config: {},
-      interfaceConfig: { schedules: { fixedDispatch: true, use: false } },
-    }),
+    conversationClaimsEnabled(config({ schedules: { fixedDispatch: true, use: false } })),
   ).toBe(true);
 });
 
@@ -135,4 +140,32 @@ it('keeps the existing fixed hold authoritative after the provider lease drains'
   // A fixed resume may acquire a new provider lease without clearing its occurrence hold.
   const resumed = await first(conversationId, true);
   await resumed.release();
+});
+
+it('retries a transient renewal error while preserving the current deadline', async () => {
+  jest.useFakeTimers();
+  const renew = jest.fn().mockRejectedValueOnce(new Error('disconnected')).mockResolvedValue(true);
+  const acquire = createConversationClaims({
+    acquireResourceLock: async () => true,
+    renewResourceLock: renew,
+    releaseResourceLock: async () => true,
+    claimFixedScheduleWrite: async () => {},
+  });
+  try {
+    await withGenerationWrites(async () => {
+      const claim = await acquire({ user, conversationId: randomUUID(), tenantId, fixed: false });
+      try {
+        await jest.advanceTimersByTimeAsync(LEASE_TTL_MS / 3);
+        expect(renew).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(LEASE_TTL_MS / 6);
+        expect(renew).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(LEASE_TTL_MS / 2);
+        expect(() => claim.assert()).not.toThrow();
+      } finally {
+        await claim.release();
+      }
+    });
+  } finally {
+    jest.useRealTimers();
+  }
 });

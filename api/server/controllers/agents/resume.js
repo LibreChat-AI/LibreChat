@@ -1540,13 +1540,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     // that releases it, so a store/Redis error here (unlike the clean `!claimed` branch)
     // would leak the concurrency slot until the counter TTL expires — spuriously 429'ing
     // the user when they retry the still-paused approval. Release the slot on that path too.
-    const claimRejection = await execution.claimConversation(async () => {
-      const current = await GenerationJobManager.getJob(streamId).catch(() => null);
-      await rollbackUnconsumedScheduleClaim(current);
-      await releaseScheduleFence();
-      await decrementPendingRequest(userId);
-    });
-    if (claimRejection) return sendScheduleRejection(claimRejection);
+    const claimCleanup = {
+      rollback: rollbackUnconsumedScheduleClaim,
+      releaseFence: releaseScheduleFence,
+      decrementPending: decrementPendingRequest,
+    };
+    if (!(await execution.claimConversation(claimCleanup, sendScheduleRejection))) return;
     const claimJobApproval = () => {
       execution.assertClaim();
       return GenerationJobManager.approvals.resolve(
@@ -1710,11 +1709,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ]);
       }
     } catch (err) {
-      claimed = await execution.recoverClaim(err, {
-        rollback: rollbackUnconsumedScheduleClaim,
-        releaseFence: releaseScheduleFence,
-        decrementPending: decrementPendingRequest,
-      });
+      claimed = await execution.recoverClaim(err, claimCleanup);
       if (!claimed) {
         return sendGenerationJson(
           res,

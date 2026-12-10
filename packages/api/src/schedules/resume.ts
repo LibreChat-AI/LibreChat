@@ -157,8 +157,17 @@ type ProviderArgs = [provider?: string];
 type CompleteArgs = [
   options?: NonNullable<Parameters<GenerationJobManagerClass['completeJob']>[3]>,
 ];
+type ClaimCleanup = {
+  rollback: (job: GenerationJob | null | undefined) => Promise<void>;
+  releaseFence: () => Promise<void>;
+  decrementPending: (userId: string) => Promise<void>;
+};
+
 interface ResumeExecution {
-  claimConversation: (cleanup: () => Promise<void>) => Promise<ResumeRejection | undefined>;
+  claimConversation: (
+    cleanup: ClaimCleanup,
+    reject: (rejection: ResumeRejection) => void,
+  ) => Promise<boolean>;
   releaseConversation: () => Promise<void> | undefined;
   assertClaim: () => void;
   attachClaim: (controller: AbortController) => void;
@@ -168,14 +177,7 @@ interface ResumeExecution {
     slot: number | undefined,
     release: Release,
   ) => Promise<void>;
-  recoverClaim: (
-    error: unknown,
-    cleanup: {
-      rollback: (job: GenerationJob | null | undefined) => Promise<void>;
-      releaseFence: () => Promise<void>;
-      decrementPending: (userId: string) => Promise<void>;
-    },
-  ) => Promise<boolean>;
+  recoverClaim: (error: unknown, cleanup: ClaimCleanup) => Promise<boolean>;
   previousProvider: ProviderArgs;
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
@@ -425,25 +427,32 @@ function createResumeExecution(
     });
   const complete = async (reason: string) =>
     (await jobs.completeJob(streamId, reason, job.createdAt, ...completeArgs)) === true;
+  const cleanupClaim = async (cleanup: ClaimCleanup, current: GenerationJob | null | undefined) => {
+    await cleanup.rollback(current);
+    await cleanup.releaseFence();
+    await cleanup.decrementPending(userId);
+  };
   let claim: ConversationClaim | undefined;
   let started = false;
   let retired = false;
   let terminal: ResumeOutcome | undefined;
   return {
-    async claimConversation(cleanup) {
+    async claimConversation(cleanup, reject) {
       try {
         claim = await jobs.claimConversation?.(userId, conversationId, fixed != null);
+        return true;
       } catch (error) {
         logger.warn(
           '[ResumeAgentController] Conversation claim refused',
           getSafeErrorMetadata(error),
         );
-        await cleanup();
-        return {
+        await cleanupClaim(cleanup, await jobs.getJob(streamId).catch(() => null));
+        reject({
           status: 503,
           retryAfter: '1',
           body: { code: 'SERVER_NOT_READY', error: 'Conversation is busy. Please retry shortly.' },
-        };
+        });
+        return false;
       }
     },
     releaseConversation: () => claim?.release(),
@@ -479,9 +488,7 @@ function createResumeExecution(
         current.metadata?.providerExecutionId === provider
       )
         return true;
-      await cleanup.rollback(current);
-      await cleanup.releaseFence();
-      await cleanup.decrementPending(userId);
+      await cleanupClaim(cleanup, current);
       logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(error));
       return false;
     },

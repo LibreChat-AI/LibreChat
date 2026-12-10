@@ -91,6 +91,7 @@ export function createConversationClaims(
       } catch (error) {
         // The deadline stays armed even if a Mongo operation hangs or its reply is lost.
         logger.warn('[conversationClaim] Renewal failed', getSafeErrorMetadata(error));
+        if (valid()) heartbeat = setTimeout(renew, lock.ttlMs / 6).unref();
       }
     };
     const release = async () => {
