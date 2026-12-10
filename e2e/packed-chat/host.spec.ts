@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 test('packed renderer leaves the surrounding page unchanged', async ({ page }) => {
   const errors: string[] = [];
@@ -301,9 +302,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
 });
 
-test('reattaches to a running generation and reloads a reconciliation-only final', async ({
-  page,
-}) => {
+async function startTranscript(page: Page, earlyAbort = false) {
   const headers = {
     Authorization: 'Bearer fixture-token',
     'X-Tenant': 'fixture-tenant',
@@ -316,10 +315,18 @@ test('reattaches to a running generation and reloads a reconciliation-only final
       agent_id: 'fixture-second',
       text: 'Send parity',
       parentMessageId: 'prior',
+      fixtureEarlyAbort: earlyAbort,
       fixtureContext: 'external',
     },
   });
   expect(start.ok()).toBe(true);
+  return headers;
+}
+
+test('reattaches to a running generation and reloads a reconciliation-only final', async ({
+  page,
+}) => {
+  const headers = await startTranscript(page);
   await page.route(
     '**/deployment/api/messages/fixture-parity',
     (route) => route.fulfill({ status: 503 }),
@@ -360,4 +367,16 @@ test('reloads history when the generation finishes before attachment', async ({ 
   await page.goto('/?theme=transcript');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.getByText('Reply saved before attachment')).toBeVisible();
+});
+
+test('removes preliminary rows after an early abort', async ({ page }) => {
+  const headers = await startTranscript(page, true);
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  const prompt = page.getByText('Send parity', { exact: true });
+  await expect(prompt).toBeVisible();
+  const finish = await page.request.post('/deployment/api/fixture/finish', { headers, data: {} });
+  expect(finish.ok()).toBe(true);
+  await expect(prompt).toHaveCount(0);
+  await expect(page.getByText('Stored reply')).toBeVisible();
 });

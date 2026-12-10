@@ -20,6 +20,7 @@ const initial = {
 };
 let parityRows = [initial];
 let finishParity;
+let earlyAbort = false;
 
 const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
 function json(res, code, body) {
@@ -100,7 +101,7 @@ async function handle(req, res, next) {
     return json(res, 200, { success: true });
   }
   if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
-    return json(res, 200, parityRows);
+    return json(res, 200, earlyAbort ? [initial] : parityRows);
   if (
     req.method === 'GET' &&
     url.pathname === `${base}/stream/${parityId}` &&
@@ -110,6 +111,37 @@ async function handle(req, res, next) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
     const prompt = parityRows[1];
     const runId = 'parity-reply';
+    if (earlyAbort) {
+      send(res, {
+        sync: true,
+        resumeState: {
+          conversationId: parityId,
+          responseMessageId: runId,
+          sender: 'Fixture agent',
+          userMessage: prompt,
+          runSteps: [],
+          aggregatedContent: [],
+        },
+      });
+      const finish = () => {
+        parityRows = [initial];
+        earlyAbort = false;
+        send(res, {
+          final: true,
+          terminalStatus: 'aborted',
+          aborted: true,
+          earlyAbort: true,
+          responseMessage: null,
+          conversation: { conversationId: parityId },
+        });
+        res.end();
+      };
+      finishParity = finish;
+      res.once('close', () => {
+        if (finishParity === finish) finishParity = undefined;
+      });
+      return;
+    }
     send(res, {
       created: true,
       message: { ...prompt, responseMessageId: runId },
@@ -241,6 +273,7 @@ async function handle(req, res, next) {
         payload.fixtureContext !== 'external'
       )
         return json(res, 400, {});
+      earlyAbort = payload.fixtureEarlyAbort === true;
       parityRows = [
         initial,
         {

@@ -113,16 +113,19 @@ function Recovery({
       },
     };
     const applier = createEventApplier();
-    let refreshingFromReconnect = false;
+    let refreshedWithoutStream = false;
+    let earlyAbort = false;
     const follow = new Chat({
       id,
       state,
       transport: {
         async reconnectToStream(request) {
           applier.reset();
+          earlyAbort = false;
+          refreshedWithoutStream = false;
           const stream = await backend.reconnectToStream(request);
-          refreshingFromReconnect = !stream && !request.abortSignal?.aborted;
-          if (refreshingFromReconnect) await reconcile();
+          refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
+          if (refreshedWithoutStream) await reconcile();
           return stream;
         },
         sendMessages: () => Promise.reject(new Error('Transcript cannot send messages')),
@@ -132,8 +135,11 @@ function Recovery({
         throw new Error('Transcript cannot prepare a turn');
       },
       applyEvent: applier.applyEvent,
+      onEvent(event) {
+        if (event.type === 'final') earlyAbort = event.data.earlyAbort === true;
+      },
       onFinish({ isSettled }) {
-        if (isSettled && !refreshingFromReconnect) void reconcile();
+        if ((isSettled || earlyAbort) && !refreshedWithoutStream) void reconcile();
       },
     });
     setChat(follow);
