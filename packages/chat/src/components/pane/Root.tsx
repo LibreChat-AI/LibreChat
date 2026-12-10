@@ -12,16 +12,19 @@ import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import { backendId } from './backend';
+import { Results } from './Results';
 import { locales } from './locales';
 
 export type ChatRootProps = {
   children: ReactNode;
-  backend?: Pick<ChatBackend, 'getStartupConfig'>;
+  backend?: Pick<ChatBackend, 'getStartupConfig' | 'getToolCallPart'>;
+  /** Non-secret account or tenant session key. Change it when identity changes. */
+  sessionKey?: string;
   theme?: ThemeDefinition;
 };
 
 /** Owns the state, translations, drag surface and portals of one embedded chat. */
-export function ChatRoot({ children, theme, backend }: ChatRootProps): ReactElement {
+export function ChatRoot({ children, theme, backend, sessionKey }: ChatRootProps): ReactElement {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [resources] = useState(() => {
     const i18n = createInstance();
@@ -36,7 +39,13 @@ export function ChatRoot({ children, theme, backend }: ChatRootProps): ReactElem
   return (
     <div ref={setRoot} className="librechat bg-surface-primary font-sans">
       {root && (
-        <Scope root={root} resources={resources} theme={theme} backend={backend}>
+        <Scope
+          root={root}
+          resources={resources}
+          theme={theme}
+          backend={backend}
+          sessionKey={sessionKey}
+        >
           {children}
         </Scope>
       )}
@@ -49,6 +58,7 @@ function Scope({
   resources,
   theme,
   backend,
+  sessionKey,
   children,
 }: ChatRootProps & {
   root: HTMLElement;
@@ -69,7 +79,11 @@ function Scope({
         <DndProvider manager={manager}>
           <I18nextProvider i18n={resources.i18n}>
             <DeploymentTheme root={root} theme={theme} backend={backend}>
-              <PortalProvider container={root}>{children}</PortalProvider>
+              <PortalProvider container={root}>
+                <Results backend={backend} sessionKey={sessionKey}>
+                  {children}
+                </Results>
+              </PortalProvider>
             </DeploymentTheme>
           </I18nextProvider>
         </DndProvider>
