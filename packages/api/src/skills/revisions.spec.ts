@@ -311,7 +311,7 @@ describe('skill revision endpoints', () => {
     expect(list.body.revisions[1].conversationId).toBeUndefined();
     expect(list.body.revisions[0].userId).toBe(author.toString());
     /** Still hidden once the collaborator's account is erased. */
-    await db.scrubSkillRevisionUser(editor.toString());
+    await inTenant(() => db.scrubSkillRevisionUser(editor.toString()));
     const scrubbed = await request(app).get(`/skills/${id}/revisions`).expect(200);
     expect(scrubbed.body.revisions[1].conversationId).toBeUndefined();
     const undone = await request(app)
