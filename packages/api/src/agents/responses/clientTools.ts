@@ -113,7 +113,11 @@ function isToolObject(value: unknown): value is Tool {
 // provider serialization and prompt-cache canonicalization allocate their own copies.
 const DEFAULT_FUNCTION_SCHEMA_LIMITS = responsesToolSchemaLimitsSchema.parse({});
 
-function spendSchemaBudget(value: unknown, budget: { remaining: number }, depth = 0): boolean {
+function spendSchemaBudget(
+  value: unknown,
+  budget: { remaining: number; maxDepth: number },
+  depth = 0,
+): boolean {
   if (depth > budget.maxDepth || --budget.remaining < 0) return false;
   if (value == null || typeof value !== 'object') return true;
   if (Array.isArray(value)) {
