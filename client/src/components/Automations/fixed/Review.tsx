@@ -179,7 +179,7 @@ function LiveRun({
             setAttempt((value) => value + 1);
           }}
         >
-          {localize('com_ui_fixed_run_check')}
+          {localize('com_ui_fixed_run_reconnect')}
         </Button>
       )}
     </div>

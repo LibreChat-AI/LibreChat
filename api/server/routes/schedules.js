@@ -8,10 +8,10 @@ const {
   createFixedPauseHandler,
   createFixedStopHandlers,
   createFixedStreamHandler,
-  protectChatReplayTelemetry,
   GenerationJobManager,
   rejectClusteredScheduleWrites,
 } = require('@librechat/api');
+const { protectChatReplayTelemetry } = require('@librechat/api/telemetry');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
 const {
   getLimits,
@@ -26,7 +26,7 @@ const methods = require('~/models');
 const { getRoleByName } = methods;
 
 const router = express.Router();
-router.use(protectChatReplayTelemetry, requireJwtAuth, rejectClusteredScheduleWrites);
+router.use(requireJwtAuth, rejectClusteredScheduleWrites);
 router.use(configMiddleware);
 
 const checkSchedulesAccess = generateCheckAccess({
@@ -126,6 +126,7 @@ router.get(
 router.get(
   '/runs/:runId/stream',
   checkSchedulesAccess,
+  protectChatReplayTelemetry,
   createFixedStreamHandler({
     getKey: () => process.env.CREDS_KEY,
     registry: methods,

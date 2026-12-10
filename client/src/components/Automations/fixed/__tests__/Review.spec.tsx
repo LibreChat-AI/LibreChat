@@ -205,7 +205,7 @@ it('reattaches a running occurrence on reload and reconnects without submitting 
       first.onEnd('interrupted');
     });
     expect(screen.getByText('Recovered output')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_fixed_run_check' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_fixed_run_reconnect' }));
     await waitFor(() => expect(follow).toHaveBeenCalledTimes(2));
     expect(first.controller.signal.aborted).toBe(true);
     const second = follow.mock.calls[1][0];
