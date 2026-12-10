@@ -959,17 +959,21 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
 test('opens and retries an authenticated file preview without a host renderer', async ({
   page,
 }) => {
-  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
-    route.fulfill({
-      json: [
-        {
-          conversationId: 'fixture-parity',
-          messageId: 'attachment-message',
-          isCreatedByUser: true,
-          files: [{ file_id: 'report/2026', filename: 'report.txt', type: 'text/plain' }],
-        },
-      ],
-    }),
+  await page.route(
+    (url) => url.pathname === '/deployment/api/messages/fixture-parity',
+    (route) => {
+      expect(new URL(route.request().url()).searchParams.get('toolPreviews')).toBe('1');
+      return route.fulfill({
+        json: [
+          {
+            conversationId: 'fixture-parity',
+            messageId: 'attachment-message',
+            isCreatedByUser: true,
+            files: [{ file_id: 'report/2026', filename: 'report.txt', type: 'text/plain' }],
+          },
+        ],
+      });
+    },
   );
   let reads = 0;
   await page.route('**/deployment/api/files/report%2F2026/preview', (route) => {
