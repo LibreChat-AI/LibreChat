@@ -751,8 +751,18 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await page.getByRole('button', { name: 'Charger davantage' }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
-  await expect(page.locator('img[src$="/deployment/images/chart.png"]')).toBeVisible();
-  await expect(page.getByRole('button', { name: /notes\.txt/ })).toBeVisible();
+  const thumbnail = page.getByRole('button', { name: 'View chart.png in dialog' });
+  await expect(thumbnail.locator('img')).toHaveAttribute(
+    'src',
+    /\/deployment\/images\/chart\.png$/,
+  );
+  await page.route('**/deployment/api/files/download/fixture-owner/fixture-document', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    return route.fulfill({ contentType: 'text/plain', body: 'stored notes' });
+  });
+  const notes = page.waitForEvent('download');
+  await page.getByRole('button', { name: /notes\.txt/ }).click();
+  expect((await notes).suggestedFilename()).toBe('notes.txt');
   await page
     .getByRole('combobox', { name: 'Sélectionner un agent' })
     .selectOption('fixture-second');
@@ -821,4 +831,80 @@ test('recovers a new panel conversation when its first stream cannot open', asyn
   await page.getByRole('button', { name: 'Réessayer' }).click();
   await expect(page.getByText('Saved first reply')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+for (const pause of ['ask', 'approval']) {
+  test(`resumes the packed panel after ${pause}`, async ({ page }) => {
+    await page.goto(`/?theme=panel&pause=${pause}`);
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await page.getByRole('button', { name: 'Charger davantage' }).click();
+    await page.getByRole('button', { name: 'Fixture history' }).click();
+    await page
+      .getByRole('combobox', { name: 'Sélectionner un agent' })
+      .selectOption('fixture-second');
+    const field = page.getByRole('textbox', { name: 'Saisie du message' });
+    await field.fill('Send parity');
+    await field.press('Enter');
+    if (pause === 'ask') {
+      await page.getByRole('button', { name: /Staging/ }).click();
+    } else {
+      await page.getByRole('button', { name: 'Approuver', exact: true }).click();
+      await page.getByRole('button', { name: 'Soumettre', exact: true }).click();
+    }
+    await expect(page.getByText('Reloaded final reply')).toBeVisible();
+    await field.fill('Follow up');
+    await expect(page.getByTestId('composer-send-button')).toBeEnabled();
+  });
+}
+
+test('renders a deployment-prefixed Markdown image from the panel backend origin', async ({
+  page,
+}) => {
+  const backend = 'https://backend.example/deployment';
+  const image = `${backend}/images/chart.png`;
+  await page.route(`${backend}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const headers = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'authorization,x-tenant,x-librechat-generation-protocol',
+    };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    if (path.endsWith('/images/chart.png')) {
+      return route.fulfill({
+        headers,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>',
+      });
+    }
+    if (path.endsWith('/convos')) {
+      return route.fulfill({
+        headers,
+        json: {
+          conversations: [{ conversationId: 'media-chat', title: 'Media chat' }],
+          nextCursor: null,
+        },
+      });
+    }
+    if (path.endsWith('/messages/media-chat')) {
+      return route.fulfill({
+        headers,
+        json: [
+          {
+            conversationId: 'media-chat',
+            messageId: 'media-reply',
+            isCreatedByUser: false,
+            content: [{ type: 'text', text: '![Backend chart](/deployment/images/chart.png)' }],
+          },
+        ],
+      });
+    }
+    return route.fulfill({
+      headers,
+      json: path.endsWith('/agents') ? { data: [], has_more: false } : { active: false },
+    });
+  });
+  await page.goto('/?theme=panel&crossOrigin');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Media chat' }).click();
+  await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', image);
 });

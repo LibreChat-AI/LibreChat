@@ -10,6 +10,7 @@ import type { ChatRootProps } from './Root';
 import { createChatBackend } from '../../core/transport/backend';
 import { MediaBaseContext } from '../../react/parts/media';
 import { ChatComposer } from '../composer/ChatComposer';
+import { useFilesHost } from '../../react/files';
 import { ContentParts } from '../ContentParts';
 import { ChatTranscript } from './Transcript';
 import MessageFiles from '../messages/Files';
@@ -202,7 +203,7 @@ function Rows({
     <>
       {rows.map((message, index) => (
         <Fragment key={message.messageId}>
-          <MessageFiles files={message.files} />
+          <StoredFiles files={message.files} />
           <ContentParts
             messageId={message.messageId}
             conversationId={message.conversationId}
@@ -219,4 +220,32 @@ function Rows({
       ))}
     </>
   );
+}
+
+function StoredFiles({ files }: { files: TMessage['files'] }): ReactElement {
+  const { useAttachmentDownload } = useFilesHost();
+  return (
+    <>
+      {files?.map((file, index) => (
+        <StoredFile key={file.file_id ?? index} file={file} useDownload={useAttachmentDownload} />
+      ))}
+    </>
+  );
+}
+
+function StoredFile({
+  file,
+  useDownload,
+}: {
+  file: NonNullable<TMessage['files']>[number];
+  useDownload: ReturnType<typeof useFilesHost>['useAttachmentDownload'];
+}): ReactElement {
+  const download = useDownload({
+    href: file.filepath ?? '',
+    filename: file.filename ?? '',
+    fileId: file.file_id,
+    user: file.user,
+    source: file.source,
+  });
+  return <MessageFiles files={[file]} onOpen={(_file, event) => download(event)} />;
 }

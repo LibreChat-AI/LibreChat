@@ -164,10 +164,14 @@ function App() {
       </Host>
       {mounted && scenario === 'panel' && (
         <ChatPanel
-          baseUrl={`${location.origin}/deployment`}
+          baseUrl={`${new URLSearchParams(location.search).has('crossOrigin') ? 'https://backend.example' : location.origin}/deployment`}
           sessionKey="fixture-session"
           headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
-          extendPayload={() => ({ fixtureContext: 'external', fixtureHoldTool: true })}
+          extendPayload={() => ({
+            fixtureContext: 'external',
+            fixtureHoldTool: true,
+            fixturePause: new URLSearchParams(location.search).get('pause'),
+          })}
           slots={{
             renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
           }}

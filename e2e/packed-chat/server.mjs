@@ -18,12 +18,17 @@ const initial = {
   isCreatedByUser: false,
   content: [{ type: 'text', text: 'Stored reply' }],
   files: [
-    { file_id: 'fixture-document', filename: 'notes.txt', type: 'text/plain' },
+    {
+      file_id: 'fixture-document',
+      user: 'fixture-owner',
+      filename: 'notes.txt',
+      type: 'text/plain',
+    },
     {
       file_id: 'fixture-image',
       filename: 'chart.png',
       type: 'image/png',
-      filepath: '/images/chart.png',
+      filepath: '/deployment/images/chart.png',
     },
   ],
 };
@@ -31,6 +36,8 @@ let parityRows = [initial];
 let finishParity;
 let earlyAbort = false;
 let holdTool = false;
+let pause;
+let resumeParity;
 
 const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
 function json(res, code, body) {
@@ -109,6 +116,25 @@ async function handle(req, res, next) {
     if (!finishParity) return json(res, 409, {});
     finishParity(url.searchParams.has('reconcile'));
     return json(res, 200, { success: true });
+  }
+  if (req.method === 'POST' && url.pathname === `${base}/resume`) {
+    const payload = await body(req);
+    if (
+      !resumeParity ||
+      payload.actionId !== 'fixture-pause' ||
+      payload.conversationId !== parityId ||
+      payload.agent_id !== 'fixture-second' ||
+      payload.generationCreatedAt !== 3000 ||
+      (pause === 'ask'
+        ? payload.answer !== 'staging'
+        : payload.decisions?.length !== 1 ||
+          payload.decisions[0].tool_call_id !== 'fixture-lookup' ||
+          payload.decisions[0].decision !== 'approve')
+    )
+      return json(res, 400, {});
+    json(res, 200, { status: 'resuming', streamId: parityId, conversationId: parityId });
+    resumeParity();
+    return;
   }
   if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
     return json(res, 200, earlyAbort ? [initial] : parityRows);
@@ -288,6 +314,44 @@ async function handle(req, res, next) {
       });
       res.end();
     };
+    if (pause) {
+      const payload =
+        pause === 'ask'
+          ? {
+              type: 'ask_user_question',
+              tool_call_id: 'fixture-ask',
+              question: {
+                question: 'Which environment?',
+                options: [{ label: 'Staging', value: 'staging' }],
+              },
+            }
+          : {
+              type: 'tool_approval',
+              action_requests: [{ name: tool.name, tool_call_id: tool.id, arguments: {} }],
+              review_configs: [
+                {
+                  action_name: tool.name,
+                  tool_call_id: tool.id,
+                  allowed_decisions: ['approve', 'reject'],
+                },
+              ],
+            };
+      send(res, {
+        event: 'on_pending_action',
+        data: {
+          actionId: 'fixture-pause',
+          streamId: parityId,
+          conversationId: parityId,
+          responseMessageId: runId,
+          createdAt: Date.now(),
+          payload,
+        },
+      });
+      resumeParity = () => finish(false);
+      res.once('close', () => {
+        resumeParity = undefined;
+      });
+    }
     finishParity = finish;
     res.once('close', () => {
       if (finishParity === finish) finishParity = undefined;
@@ -306,6 +370,7 @@ async function handle(req, res, next) {
         return json(res, 400, {});
       earlyAbort = payload.fixtureEarlyAbort === true;
       holdTool = payload.fixtureHoldTool === true;
+      pause = payload.fixturePause;
       parityRows = [
         initial,
         {

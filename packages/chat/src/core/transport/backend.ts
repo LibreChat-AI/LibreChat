@@ -2,6 +2,7 @@ import { v4 } from 'uuid';
 import {
   PermissionBits,
   codeOutputDownload,
+  chatResume,
   fileDownload,
   messageToolCallPart,
   TOOL_CALL_PREVIEWS_PARAM,
@@ -107,6 +108,7 @@ export function createChatBackend({
   });
   return {
     ...transport,
+    resume: (payload) => request(chatResume(base), payload),
     sendMessages(request) {
       const { payload } = request;
       const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };

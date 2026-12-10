@@ -450,7 +450,7 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
-export const chatResume = () => `${BASE_URL}/api/agents/chat/resume`;
+export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
 export const fixedScheduleStream = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
 

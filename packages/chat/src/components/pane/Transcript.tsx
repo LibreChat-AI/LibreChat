@@ -7,6 +7,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatState } from '../../core/chat';
 import { createEventApplier } from '../../core/apply';
+import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
 import { backendId } from './backend';
 
@@ -19,7 +20,7 @@ export type ChatTranscriptState = {
 
 export type ChatTranscriptProps = {
   backend: Pick<ChatBackend, 'loadMessages' | 'reconnectToStream'> &
-    Partial<Pick<ChatBackend, 'sendMessages' | 'abort'>>;
+    Partial<Pick<ChatBackend, 'sendMessages' | 'abort' | 'resume'>>;
   agentId?: string;
   /** Non-secret account or tenant session key. Rotate it on identity changes. */
   sessionKey: string;
@@ -187,6 +188,7 @@ function Recovery({
       id,
       state,
       transport: {
+        resume: backend.resume?.bind(backend),
         async reconnectToStream(request) {
           applier.reset();
           mayBeUnsaved = false;
@@ -291,6 +293,7 @@ function Recovery({
       refreshing={refreshing}
       failed={failed}
       retry={retry}
+      approvals={backend.resume != null && agentId != null}
       send={backend.sendMessages ? send : undefined}
       stop={stop}
     >
@@ -307,6 +310,7 @@ function Live({
   failed,
   retry,
   send,
+  approvals,
   stop,
   children,
 }: {
@@ -315,6 +319,7 @@ function Live({
   failed: boolean;
   retry: () => void;
   send?: ChatTranscriptState['send'];
+  approvals: boolean;
   stop?: ChatTranscriptState['stop'];
   children: ChatTranscriptProps['children'];
 }): ReactElement {
@@ -330,9 +335,10 @@ function Live({
     chat.connection !== 'idle' ||
     chat.status === 'submitted' ||
     chat.pendingAction != null;
+  const content = children({ messages: chat.messages, recovering, send, stop });
   return (
     <>
-      {children({ messages: chat.messages, recovering, send, stop })}
+      {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
       {(failed || chat.status === 'error') && (
         <div className="text-text-primary">
           <p role="alert">{localize('com_ui_conversation_load_error')}</p>
